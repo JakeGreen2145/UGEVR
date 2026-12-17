@@ -1,10 +1,37 @@
 using UnityEngine;
 
-// Replay the recorded left eye binary32 parent
+// Replay the recorded binary32 parent
 // transforms in child-to-root order, omitting identity transforms.
 sealed class OuterEyeReplay : Transform
 {
     readonly float[][] Chain;
+    // ow-matrix123a frame 6279, right eye. The three middle parents
+    // are shared with frame 6391.
+    sealed class RightBasis : Transform
+    {
+        public override Vector3 InverseTransformVector(Vector3 v)
+        {
+            return new Vector3(
+                .31660906f*v.x - .70125645f*v.y + .63874867f*v.z,
+                .74841689f*v.x - .22904181f*v.y - .62242408f*v.z,
+                .58277872f*v.x + .67511528f*v.y + .45231528f*v.z);
+        }
+    }
+
+    public static OuterEyeReplay Right6279()
+    {
+        return new OuterEyeReplay(new RightBasis(), new float[][] {
+            new float[] { 1.8486203f, 1.000001f, .763287067f, -.00135401532f, -.8311039f, -.003204172f, .556106269f, .999999344f, 1f, .9999998f },
+            Coupled[1], Coupled[2], Coupled[3],
+            new float[] { -148.794f, 43.5059471f, 119.823257f, 0f, .8811456f, 0f, .4728451f, 1.00000024f, 1f, 1.00000024f }
+        }) { localPosition = new Vector3(.0629928f, .8857708f, .09004497f) };
+    }
+
+    OuterEyeReplay(Transform basis, float[][] chain)
+    {
+        parent = basis;
+        Chain = chain;
+    }
     // ow-shadow83c frame 6391
     static readonly float[][] Coupled = {
         new float[] { 1.84435487f, 1.000001f, 0.773537159f, -0.0015787438f, -0.832644641f, -0.00357211521f, 0.553793848f, 0.9999998f, 1.00000012f, 0.99999994f },

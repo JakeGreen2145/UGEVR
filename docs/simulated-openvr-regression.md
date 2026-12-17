@@ -2,6 +2,20 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Three assisted Outer Wilds launches, 2026-12-17
+
+**Two of three expeditions passed strict gameplay verification.** Clean revision `772e1a4` produced `UGEVR-matrix123.zip` (SHA-256 `0785b5001d2cab1c059131b0864616483e8948c63646fbc1203a0a4b8e7d4c39`). Each fresh process used simulated hands, canted eyes, right-hand confirm, scale 0.75 and the opt-in guard described below. Local reports are `evidence/ow-matrix123{a,b,c}-report.json`.
+
+| Run | PID | Stereo pairs | Destroyed clouds skipped | Median client interval at camp / elevator | Placement |
+| --- | ---: | ---: | ---: | --- | --- |
+| a | 46032 | 54 | 1 | 32.29 / 31.52 ms | Right eye missed at frame 6279 |
+| b | 53656 | 55 | 1 | 32.27 / 30.63 ms | Passed |
+| c | 50640 | 51 | 0 | 31.84 / 31.43 ms | Passed |
+
+All 160 pairs passed render-view and submitted-pixel checks. All three runs passed tracking sweeps, trigger pressure before and after VR restart, desktop checks, the elevator interaction and return to title without a logged exception. Timing histories passed validation but exceeded the 11.11 ms budget. Each deployment restored, nine save hashes matched after each run, and 640 raw BMPs went to X: with none in the local sessions. The isolated runtime exited gracefully. Physical gameplay remains unverified.
+
+The right eye at full extension after restart missed by 0.00002326 world units. The managed replay in `OuterEyeReplay.Right6279` reproduces the recorded position. Full and dominant-axis corrections increase the distance in this hierarchy. A final bounded attempt using twice the remaining components reduces the replay error below 0.000012 world units. This change follows the archive tested above and requires a fresh live run.
+
 ## Outer Wilds cloud teardown guard, 2026-12-17
 
 **One assisted expedition passed the gameplay and timing data checks.** Development archive `UGEVR-moon122.zip` (SHA-256 `4da601357d04e90038e26bcf2559e7bf96bc190035d119ebe44623e112187762`) added the [opt-in compatibility setting](session-controller.md#test-game-presets) to `fd5bc4b`. Session `evidence/moon122/ow-moon122a` (PID 54868) used the same canted simulator, right-hand confirm and 0.75 scale as matrix119. Local report `evidence/ow-moon122a-report.json` covers the expedition.

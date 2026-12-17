@@ -131,7 +131,7 @@ namespace Ugevr
                 if (before <= 1e-10f * units * units) return;
                 if (ProbeSides(eye, target, local, step, before, maxError)) break;
 
-                // One bounded fallback per eye, only for a multi-axis plateau.
+                // Isolate axes only for a multi-axis plateau.
                 Vector3 axis = DominantAxis(error);
                 if (axis.sqrMagnitude >= error.sqrMagnitude) return;
                 step = parent.InverseTransformVector(axis);
@@ -143,7 +143,17 @@ namespace Ugevr
                 // boundary at both 1x and 1.5x. Probe their midpoint once.
                 if (before > 4e-10 * units * units && before <= maxError * maxError / 1.5625f &&
                     step.sqrMagnitude <= 1f / 1.5625f)
-                    TryStep(eye, target, local, step * 1.25f, before);
+                {
+                    if (TryStep(eye, target, local, step * 1.25f, before)) return;
+                    // A rotated parent can round the dominant coordinate closer
+                    // when only the other coordinates move. Cross their rounding
+                    // boundary once, retaining the same world and local bounds.
+                    Vector3 remaining = (error - axis) * 2f;
+                    if (remaining.sqrMagnitude > maxError * maxError) return;
+                    step = parent.InverseTransformVector(remaining);
+                    if (step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)
+                        TryStep(eye, target, local, step, before);
+                }
                 return;
             }
 

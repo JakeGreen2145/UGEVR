@@ -154,6 +154,15 @@ static class EyePositionChecks
         var corrected = plateau.position;
         check(Math.Abs(corrected.x-expected.X) < 2e-5 && Math.Abs(corrected.y-expected.Y) < 2e-5 &&
               Math.Abs(corrected.z-expected.Z) < 2e-5, "Avoid coupled X and Z rounding in frame 6391");
+        var right = OuterEyeReplay.Right6279();
+        var missed = new Vector3(-4.3696136474609375f, -.5422935485839844f, .0584564208984375f);
+        check(right.position.Equals(missed), "Reproduce the right eye of frame 6279 exactly");
+        var desiredRight = new Position(-4.369635643982293, -.5422931243374196, .058463966799096434);
+        EyePositionRefinement.Apply(right, desiredRight, .875f, out _, out var rightStart);
+        var result = right.position;
+        double dx = result.x - desiredRight.X, dy = result.y - desiredRight.Y, dz = result.z - desiredRight.Z;
+        check(rightStart.HasValue && rightStart.Value.Equals(missed) && dx*dx + dy*dy + dz*dz < 1.44e-10,
+              "Correct frame 6279 when every dominant axis step worsens the total error");
         var joint = new RoundedEye {parent = new Transform(), Phase = 8e-6f};
         EyePositionRefinement.Apply(joint, new Vector3(21e-6f, 5e-6f, 0), 1);
         check(joint.Writes == 3 && joint.position.x > 0 && joint.position.y == 0,
@@ -179,8 +188,8 @@ static class EyePositionChecks
             "Bound all coupled probes and restore the original pose when none improves");
         var unreachable = new RoundedEye {parent = new Transform()};
         EyePositionRefinement.Apply(unreachable, new Vector3(0, 1e-6f, 23e-6f), 1);
-        check(unreachable.Writes == 14 && unreachable.localPosition.sqrMagnitude == 0,
-            "A failed midpoint attempt restores the pose and ends the search");
+        check(unreachable.Writes == 16 && unreachable.localPosition.sqrMagnitude == 0,
+            "A failed secondary correction restores the pose and ends the search");
         var root = new Transform {localPosition=new Vector3(0,500,0), localRotation=new Quaternion(0,0,0,1), localScale=new Vector3(1,1,1)};
         var shift = new Transform {parent=root, localPosition=new Vector3(855.4876f,169.0653f,1202.25525f),
             localRotation=root.localRotation, localScale=root.localScale};
