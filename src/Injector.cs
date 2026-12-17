@@ -214,20 +214,17 @@ public class Injector : BaseUnityPlugin
             string gameplayProfile=Config.Bind("Input","GameplayInputProfile","none","Explicit session-long paired input profile. Select a supported dual-stick gamepad or five-channel Rewired profile with both input diagnostic switches off. Stops on focus loss, disable or source failure.").Value;
             string gameName=session.Available?Environment.GetEnvironmentVariable(GamePreset.EnvironmentKey):null;
             GamePreset game=String.IsNullOrEmpty(gameName)?null:GamePreset.Parse(gameName);
+            var compatibility=game==null?null:new GameCompatibility(game);
             if(game!=null)
             {
                 if(allowGamepad || allowRewired || allowEngineInputExperiment)
                     throw new InvalidOperationException("Game presets cannot run alongside input experiments.");
-                gameplayProfile=game.Name==GamePreset.MenuFirewatch?PublicOwnedRewiredInput.ObservedMenuPairProfile:
-                    game.Name==GamePreset.PauseFirewatch?PublicOwnedRewiredInput.ObservedPausePairProfile:
-                    game.ObservedHands?PublicOwnedRewiredInput.ObservedConfirmPairProfile:
-                    game.Firewatch?PublicOwnedRewiredInput.ConfirmPairProfile:
-                    game.RightConfirm?OuterGamepadCompatibilityProfile.RightConfirmName:OuterGamepadCompatibilityProfile.AnalogName;
+                gameplayProfile=compatibility.InputProfile;
                 inputNeutralReads=3;
                 inputDeadzone=rewiredDeadzone=0.2f;
-                inputConflict=game.Firewatch?"refuse":"prefer-owned";
+                inputConflict=compatibility.InputConflict;
                 rewiredConflict="refuse";
-                if(game.Firewatch) rewiredSeconds=5f;
+                if(compatibility.UsesRewired) rewiredSeconds=5f;
                 else inputSeconds=5f;
             }
             var route=GameplayInput.Select(gameplayProfile,session.Available,allowGamepad,allowRewired,allowEngineInputExperiment);
@@ -283,7 +280,7 @@ public class Injector : BaseUnityPlugin
                 }
                 catch(Exception inputError) {Logger.LogWarning("INPUT_DIAGNOSTIC unavailable: "+inputError.Message);}
             }
-            if(game!=null && (game.Firewatch?rewiredFiveDiagnostic==null:gamepadBinding==null || gamepadBinding.Dual==null))
+            if(game!=null && (compatibility.UsesRewired?rewiredFiveDiagnostic==null:gamepadBinding==null || gamepadBinding.Dual==null))
                 throw new InvalidOperationException("Game preset paired input binding unavailable.");
             if(Config.Bind("Input","ResumeGameplayInput",false,"Allow fresh neutral admission after each explicit disable and enable of a paired gameplay session. Requires confirmed cleanup.").Value || game!=null)
             {
@@ -294,7 +291,7 @@ public class Injector : BaseUnityPlugin
                 else Logger.LogWarning("ResumeGameplayInput unavailable. Select a paired gameplay profile.");
             }
             string loadingCamera=Config.Bind("Input","RewiredLoadingCamera","","Optional exact loading camera name. Release paired gameplay input before scene teardown, then wait for a stable non-loading camera and fresh neutral input. Requires ResumeGameplayInput.").Value;
-            if(game!=null) loadingCamera=game.Firewatch?"LoadingCamera":"";
+            if(game!=null) loadingCamera=compatibility.LoadingCamera;
             if(!String.IsNullOrEmpty(loadingCamera))
             {
                 if(rewiredFiveDiagnostic!=null && rewiredFiveDiagnostic.RepeatResume && loadingCamera!=rewiredResumeCamera)
@@ -302,14 +299,14 @@ public class Injector : BaseUnityPlugin
                 else Logger.LogWarning("RewiredLoadingCamera requires repeated gameplay admission and a distinct start camera.");
             }
             string confirmCamera=Config.Bind("Input","RewiredReleaseOnConfirmCamera","","Exact menu camera name. Release the owned controller after a Confirm update before scene teardown. Requires the Confirm profile, ResumeGameplayInput and a loading camera.").Value;
-            if(game!=null) confirmCamera=game.Firewatch?"Main Camera":"";
+            if(game!=null) confirmCamera=compatibility.ConfirmCamera;
             if(!String.IsNullOrEmpty(confirmCamera))
             {
                 if(rewiredLoadingCamera!=null && confirmCamera!=rewiredLoadingCamera && PublicOwnedRewiredInput.HasConfirm(rewiredDiagnosticProfile))
                     rewiredConfirmCamera=confirmCamera;
                 else Logger.LogWarning("RewiredReleaseOnConfirmCamera requires a distinct loading camera and paired Confirm gameplay.");
             }
-            if(Config.Bind("Input","RecoverRewiredExpiryOnce",false,"After a paired gameplay source timeout, allow one clean replacement per VR activation after stable rendering and fresh neutral reads. Requires ResumeGameplayInput.").Value || (game!=null && game.Firewatch))
+            if(Config.Bind("Input","RecoverRewiredExpiryOnce",false,"After a paired gameplay source timeout, allow one clean replacement per VR activation after stable rendering and fresh neutral reads. Requires ResumeGameplayInput.").Value || (game!=null && compatibility.UsesRewired))
             {
                 recoverRewiredExpiry=rewiredFiveDiagnostic!=null && rewiredFiveDiagnostic.RepeatResume;
                 if(!recoverRewiredExpiry) Logger.LogWarning("RecoverRewiredExpiryOnce requires paired Rewired gameplay and ResumeGameplayInput.");
@@ -337,7 +334,7 @@ public class Injector : BaseUnityPlugin
             if(game!=null)
             {
                 refineEyeView=refineEyePosition=true;
-                bodySelector=game.Firewatch?"ActualCamera/henry/body/henryArmLeftRing1/HenryWeddingRing 1":"";
+                bodySelector=compatibility.BodySelector;
             }
             if(!String.IsNullOrEmpty(bodySelector)) eyeBodyFilter=new EyeBodyFilter(bodySelector);
             float shadowMeters=Config.Bind("Rendering","EyeShadowDistanceMeters",0f,
@@ -405,7 +402,7 @@ public class Injector : BaseUnityPlugin
                 overlaySceneScanLimit=OverlayLayerInventory.DefaultScanLimit;
             }
             fullViewCanvas=Config.Bind("UI","FullViewCanvasName","","Optional exact root overlay canvas name for a dedicated fullscreen fade. Requires DepthSlice without CopyPanelOnly.").Value;
-            if(game!=null) fullViewCanvas=game.Firewatch?"":"LoadManagerFadeCanvas";
+            if(game!=null) fullViewCanvas=compatibility.FullViewCanvas;
             if(!String.IsNullOrEmpty(fullViewCanvas) && (!depthSlice || copyPanelOnly))
                 throw new ArgumentException("FullViewCanvasName requires DepthSlice without CopyPanelOnly.");
             if(panelClipping!=UiPanelClipping.None&&(!captureOverlayCanvases||!overlayAfterImageEffects))throw new ArgumentException("UI.PanelClipping requires CaptureOverlayCanvases and OverlayAfterImageEffects.");
@@ -456,7 +453,7 @@ public class Injector : BaseUnityPlugin
             }
             string rootSelector=Config.Bind("Rendering","RootEyeCamera","",
                 "Experimental exact camera/parent. Temporarily renders the camera at scene root to avoid parent rounding. Requires guarded-local restoration. Triggers hierarchy callbacks.").Value;
-            if(game!=null) rootSelector=game.Firewatch?"ActualCamera/PlayerCamera":"";
+            if(game!=null) rootSelector=compatibility.RootSelector;
             if(!String.IsNullOrEmpty(rootSelector))
             {
                 if(cameraTransformRestoration!=CameraTransformRestoration.GuardedLocal)
@@ -498,7 +495,7 @@ public class Injector : BaseUnityPlugin
             if(Config.Bind("Compatibility","OuterWildsDestroyedCloudGuard",false,
                 "Outer Wilds test build only. Skip QuantumMoon.OnDisable when its detached cloud has already been destroyed.").Value)
             {
-                if(game==null || game.Firewatch) throw new InvalidOperationException("Cloud guard requires an Outer Wilds session preset.");
+                GameCompatibility.RequireCloudGuardSupport(game);
                 cloudGuard=OuterCloudGuard.Install(()=>active && runtimeReady && !draining && !quitting && isActiveAndEnabled,
                     message=>Logger.LogInfo(message));
             }

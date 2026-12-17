@@ -30,6 +30,7 @@ class Program
             }));
             return;
         }
+        GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
         RawBitmapStorageChecks.Run(Assert);
         EyeCaptureWriterChecks.Run(Assert);

@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>
+    <Compile Include="../../src/RenderPreset.cs" Link="RenderPreset.cs" />
+    <Compile Include="../../src/GamePreset.cs" Link="GamePreset.cs" />
+    <Compile Include="../../src/GameCompatibility.cs" Link="GameCompatibility.cs" />
     <Compile Include="../../src/OuterCloudGuard.cs" Link="OuterCloudGuard.cs" />
     <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
