@@ -2,6 +2,23 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch repeat launches on matrix119, 2026-12-17
+
+**Three of four simulated launches passed the Firewatch gameplay checks.** All used the clean archive and settings below. The local sessions are under `evidence/matrix119`. The passing records in `evidence/firewatch119-summary.json` have distinct processes, start times, deployments and run IDs, with matching payload, game executable hash, Unity version, game preset, render preset and scale.
+
+| Session | PID | Tap duration | Held samples Down / Up / Confirm | Median client ms Continue / Walk |
+| --- | ---: | ---: | ---: | ---: |
+| fw-matrix119a | 7164 | 140 ms | 2 / 2 / 6 | 20.93 / 19.61 |
+| fw-matrix119b | 38300 | 140 ms | 2 / **1** / 6 | 19.83 / 19.88 |
+| fw-matrix119c | 49020 | 160 ms | 2 / 2 / 6 | 20.09 / 19.74 |
+| fw-matrix119d | 360 | 160 ms | 3 / 3 / 6 | 19.71 / 19.72 |
+
+In run b, both eyes showed Resume after Up, but the receiver was neutral at 4 ms, held at 67 ms and neutral at 130 ms relative to the estimated command origin. The verifier rejects this recording. The simulator script now uses 160 ms vertical taps. Both subsequent runs moved one row per tap, with two or more held samples and neutral input before and after. The verifier retains the same criteria for earlier 140 and 220 ms recordings. No injector input binding changed.
+
+Runs a, c and d passed Continue, recentering, restart, turning, walking, Pause, menu navigation and return to gameplay. All 63 pairs passed placement, render-view, panel copy and submitted pixel comparisons. All 21 tracking checkpoints passed. Active, disabled and resumed desktop samples were 3840 × 2160. One of 138 matched GPU eye intervals exceeded 11.11 ms. Full client cadence still missed 90 Hz.
+
+Runs b, c and d each generated 84 external BMPs and 126 session PNGs. All three deployments restored, the nine save hashes matched and SteamVR exited gracefully. These runs cover the Firewatch portion of the simulation only. Use a, c and d for the combined audit with three Outer Wilds launches from the same archive.
+
 ## Firewatch depth-slice inventory and timing, 2026-12-17
 
 Clean build `12f0db5`, archive `UGEVR-matrix119.zip` (SHA-256 `0a1a74f72ad9f48755b17e06c1cbb0a4c0d2517e66ddd03d929feac1c67d768e`), ran with the canted simulator, observed controller layout, `firewatch-observed-menu-v1` and 1.25 render scale. Local session `evidence/matrix119/fw-matrix119a` used PID 7164. This is one simulated launch.

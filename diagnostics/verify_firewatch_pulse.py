@@ -11,8 +11,9 @@ else:
     from verify_simulated_launches import require
 
 
-# Keep the original 220 ms recordings replayable.
-PULSES = {"menuDown": ((140, 220), -0.95, 0), "menuUp": ((140, 220), 0.95, 0), "confirmResume": ((400,), 0, 1)}
+# Keep both previous tap durations replayable with the same receipt requirements.
+TAP_MS = (140, 160, 220)
+PULSES = {"menuDown": (TAP_MS, -0.95, 0), "menuUp": (TAP_MS, 0.95, 0), "confirmResume": ((400,), 0, 1)}
 
 
 def timestamp(value):

@@ -46,8 +46,18 @@ class FirewatchPulseTests(unittest.TestCase):
         for label, count in (("menuDown", 4), ("menuUp", 4), ("confirmResume", 8)):
             self.assertEqual(self.verify(label), count)
         self.assertEqual(self.verify(tap=140), 3)
+        for label in ("menuDown", "menuUp"):
+            self.assertEqual(self.verify(label, tap=160), 3)
         with self.assertRaises(ValueError):
             self.verify(tap=180)
+
+    def test_single_held_sample_still_fails(self):
+        def single(ms, snapshot):
+            if ms != 70:
+                snapshot["controllers"][0]["axes"][0][1] = 0
+        for duration in (140, 160):
+            with self.assertRaisesRegex(ValueError, "Insufficient baseline, held or release"):
+                self.verify("menuUp", single, duration)
 
     def test_reject_invalid_windows(self):
         for case in ("missed", "late", "wrong", "stale", "focus", "stuck"):
