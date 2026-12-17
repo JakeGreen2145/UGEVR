@@ -2,6 +2,23 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch depth-slice inventory and timing, 2026-12-17
+
+Clean build `12f0db5`, archive `UGEVR-matrix119.zip` (SHA-256 `0a1a74f72ad9f48755b17e06c1cbb0a4c0d2517e66ddd03d929feac1c67d768e`), ran with the canted simulator, observed controller layout, `firewatch-observed-menu-v1` and 1.25 render scale. Local session `evidence/matrix119/fw-matrix119a` used PID 7164. This is one simulated launch.
+
+* Continue loaded gameplay. Recenter, disable, re-enable, turning and walking passed. The active, disabled and resumed desktop samples and all Unity captures were 3840 × 2160.
+* Both eyes showed Resume, Save Game, Resume and then gameplay. OpenVR observed two held samples each for Down and Up and six for Confirm, with neutral baselines and releases. All seven tracking checkpoints passed. All 21 pairs passed placement, render-view, panel copy and submitted pixel comparisons.
+* The timeline recorded 25 events without exceptions, drops or write failures. All 84 raw BMPs went to X: and 126 PNGs stayed in the session. Deployment restored, nine save hashes matched and SteamVR exited gracefully.
+
+Enable `MeasureEyeGpuTime` under `[Diagnostics]`. On the second invocation of `Test-SimulatedFirewatchContinue.ps1` after inspecting Continue, use `-MeasureEyeTiming -CheckRecenter -CaptureDesktop`. The timing switch includes both stationary compositor windows. Retain the Unity log and run `python diagnostics/measure_eye_gpu.py "$session/eye-timing-continue.txt" --log "$session/test.log"`, then repeat for `eye-timing-walk.txt`.
+
+| Window | Matched pairs | Median preparation | Median restoration | Median combined eye GPU intervals | Median client interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Continue | 22 | 2.22 ms | 0.56 ms | 5.29 ms | 20.93 ms |
+| After walking | 24 | 2.14 ms | 0.53 ms | 5.37 ms | 19.61 ms |
+
+All 46 matched pairs consumed their pose within the requesting Unity frame. Each combined eye GPU interval was within 11.11 ms. The full client cadence still missed 90 Hz. The GPU markers only span the two eye passes. These measurements cannot establish physical playback or isolate desktop rendering costs.
+
 ## Outer Wilds depth-slice inventory, 2026-12-17
 
 Development archive `UGEVR-rect118.zip` (SHA-256 `de436b836ea68f3dd653b4b09e81c2ea4d5a8097f302de6c35fb7a04aa1f9097`) adds a depth-only canvas inventory to `660cf82`. The injector still collects the renderer layer mask and all rectangle transforms. It skips building the object list for layer borrowing. Unless layout diagnostics are enabled, a descendant mismatch uses its name at verification time and the instance ID saved at admission. Root names remain snapshots.

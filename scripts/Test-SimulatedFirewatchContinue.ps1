@@ -5,11 +5,17 @@ param(
     [int]$HighlightedContinueFrame,
     [switch]$CheckRecenter,
     [switch]$MeasureTiming,
-    [switch]$CaptureDesktop
+    [switch]$CaptureDesktop,
+    [switch]$MeasureEyeTiming
 )
 # Run once to capture the selection. Inspect the left eye, then pass the verified
 # frame number to continue. The caller owns launch, stop and evidence retention.
 $ErrorActionPreference = 'Stop'
+$timingOptions = @{}
+if ($MeasureEyeTiming) {
+    $MeasureTiming = $true
+    $timingOptions.EyeTimingLog = $GameLog
+}
 $session = (Resolve-Path -LiteralPath $SessionDirectory).ProviderPath
 $images = Join-Path $session 'UnityVR-evidence'
 $hands = Join-Path $PSScriptRoot 'Send-SimulatedHands.ps1'
@@ -93,7 +99,7 @@ if ($prior -notmatch 'status=active resumeCount=0 ' -or $prior.Contains('reason=
 }
 Send-WorldPulse confirm @{A=$true} 520
 if ($MeasureTiming) {
-    & "$PSScriptRoot/Measure-SimulatedTiming.ps1" -SessionDirectory $session -Checkpoint continue
+    & "$PSScriptRoot/Measure-SimulatedTiming.ps1" -SessionDirectory $session -Checkpoint continue @timingOptions
 }
 if ($CheckRecenter) {
     & "$PSScriptRoot/Test-SimulatedRecenter.ps1" -Controller $Controller -SessionDirectory $session
@@ -116,5 +122,5 @@ if ($CaptureDesktop) {
 Send-WorldPulse turn @{RightX=0.65} 450
 Send-WorldPulse walk @{LeftY=0.8} 950
 if ($MeasureTiming) {
-    & "$PSScriptRoot/Measure-SimulatedTiming.ps1" -SessionDirectory $session -Checkpoint walk
+    & "$PSScriptRoot/Measure-SimulatedTiming.ps1" -SessionDirectory $session -Checkpoint walk @timingOptions
 }
