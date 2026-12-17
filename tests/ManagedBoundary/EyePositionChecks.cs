@@ -69,6 +69,58 @@ static class EyePositionChecks
         }
     }
 
+    public static void Replay(Action<bool,string> check)
+    {
+        var outer = new OuterEyeReplay { localPosition = new Vector3(.00700052828f, .8857104f, .09003104f) };
+        var recorded = new Vector3(-5.4423065185546875f, -.4944801330566406f, -1.1512069702148438f);
+        check(outer.position.Equals(recorded), "Reproduce frame 7078 exactly");
+        var goal = new Position(-5.442285080818312, -.49447976229277396, -1.151209733882395);
+        // Synthetic starting points that reach the recorded world position
+        // after a half step and after three full steps respectively.
+        foreach (var start in new[] { new Vector3(.00700704055f, .885703683f, .090031274f),
+                                      new Vector3(.00702997018f, .885671258f, .090056643f) })
+        {
+            outer.localPosition = start;
+            EyePositionRefinement.Apply(outer, goal, .875f, out bool unused, out var axis, out var prior);
+            check(!axis.HasValue && prior.HasValue && prior.Value.Equals(recorded),
+                  "Report the prior pose only for the attempted final correction");
+            check(outer.PreviousRead.HasValue && outer.PreviousRead.Value.Equals(recorded),
+                  "Reach frame 7078 before the final half step");
+            var actual = outer.position;
+            check(Math.Abs(actual.x-goal.X) < 2e-5 && Math.Abs(actual.y-goal.Y) < 2e-5 &&
+                  Math.Abs(actual.z-goal.Z) < 2e-5, "Resolve residual after a successful bounded search");
+        }
+        var plateau = new OuterEyeReplay(true) {
+            localPosition = new Vector3(.00699086115f, .885760784f, .0900518298f)
+        };
+        var initial = new Vector3(-4.3486480712890625f, -.4051704406738281f, -.08162689208984375f);
+        check(plateau.position.Equals(initial), "Reproduce frame 6391 exactly");
+        var expected = new Position(-4.348622208945647, -.4051714044503186, -.08162238143457462);
+        EyePositionRefinement.Apply(plateau, expected, .875f, out var limited, out var axisPrior);
+        check(!limited && axisPrior.HasValue && axisPrior.Value.Equals(initial), "Reproduce isolated-axis plateau");
+        var corrected = plateau.position;
+        check(Math.Abs(corrected.x-expected.X) < 2e-5 && Math.Abs(corrected.y-expected.Y) < 2e-5 &&
+              Math.Abs(corrected.z-expected.Z) < 2e-5, "Avoid coupled X and Z rounding in frame 6391");
+        var right = OuterEyeReplay.Right6279();
+        var missed = new Vector3(-4.3696136474609375f, -.5422935485839844f, .0584564208984375f);
+        check(right.position.Equals(missed), "Reproduce the right eye of frame 6279 exactly");
+        var desiredRight = new Position(-4.369635643982293, -.5422931243374196, .058463966799096434);
+        EyePositionRefinement.Apply(right, desiredRight, .875f, out _, out var rightStart);
+        var result = right.position;
+        double dx = result.x - desiredRight.X, dy = result.y - desiredRight.Y, dz = result.z - desiredRight.Z;
+        check(rightStart.HasValue && rightStart.Value.Equals(missed) && dx*dx + dy*dy + dz*dz < 1.44e-10,
+              "Correct frame 6279 when every dominant axis step worsens the total error");
+        var camp = OuterEyeReplay.Right6332();
+        var campRecorded = new Vector3(-4.0142059326171875f, -.5724411010742188f, .2961578369140625f);
+        check(camp.position.Equals(campRecorded), "Reproduce the right eye of frame 6332 exactly");
+        var campTarget = new Position(-4.014215622552612, -.5724428490970155, .2961792101973921);
+        EyePositionRefinement.Apply(camp, campTarget, .875f, out _, out var campStart);
+        var correctedCamp = camp.position;
+        check(campStart.HasValue && campStart.Value.Equals(campRecorded) &&
+              Math.Abs(correctedCamp.x - campTarget.X) < 1e-5 && Math.Abs(correctedCamp.y - campTarget.Y) < 1e-5 &&
+              Math.Abs(correctedCamp.z - campTarget.Z) < 1e-5, "Avoid overshooting the residual in frame 6332");
+    }
+
     public static void Run(Action<bool,string> check)
     {
         var view = new Matrix4x4();
@@ -124,54 +176,7 @@ static class EyePositionChecks
             check(eye.Writes == 5 && Math.Abs(eye.position.x - target.x) < 11e-6f,
                 "Larger step crosses a rounding plateau");
         }
-        var outer = new OuterEyeReplay { localPosition = new Vector3(.00700052828f, .8857104f, .09003104f) };
-        var recorded = new Vector3(-5.4423065185546875f, -.4944801330566406f, -1.1512069702148438f);
-        check(outer.position.Equals(recorded), "Reproduce frame 7078 exactly");
-        var goal = new Position(-5.442285080818312, -.49447976229277396, -1.151209733882395);
-        // Synthetic starting points that reach the recorded world position
-        // after a half step and after three full steps respectively.
-        foreach (var start in new[] { new Vector3(.00700704055f, .885703683f, .090031274f),
-                                      new Vector3(.00702997018f, .885671258f, .090056643f) })
-        {
-            outer.localPosition = start;
-            EyePositionRefinement.Apply(outer, goal, .875f, out bool unused, out var axis, out var prior);
-            check(!axis.HasValue && prior.HasValue && prior.Value.Equals(recorded),
-                  "Report the prior pose only for the attempted final correction");
-            check(outer.PreviousRead.HasValue && outer.PreviousRead.Value.Equals(recorded),
-                  "Reach frame 7078 before the final half step");
-            var actual = outer.position;
-            check(Math.Abs(actual.x-goal.X) < 2e-5 && Math.Abs(actual.y-goal.Y) < 2e-5 &&
-                  Math.Abs(actual.z-goal.Z) < 2e-5, "Resolve residual after a successful bounded search");
-        }
-        var plateau = new OuterEyeReplay(true) {
-            localPosition = new Vector3(.00699086115f, .885760784f, .0900518298f)
-        };
-        var initial = new Vector3(-4.3486480712890625f, -.4051704406738281f, -.08162689208984375f);
-        check(plateau.position.Equals(initial), "Reproduce frame 6391 exactly");
-        var expected = new Position(-4.348622208945647, -.4051714044503186, -.08162238143457462);
-        EyePositionRefinement.Apply(plateau, expected, .875f, out var limited, out var axisPrior);
-        check(!limited && axisPrior.HasValue && axisPrior.Value.Equals(initial), "Reproduce isolated-axis plateau");
-        var corrected = plateau.position;
-        check(Math.Abs(corrected.x-expected.X) < 2e-5 && Math.Abs(corrected.y-expected.Y) < 2e-5 &&
-              Math.Abs(corrected.z-expected.Z) < 2e-5, "Avoid coupled X and Z rounding in frame 6391");
-        var right = OuterEyeReplay.Right6279();
-        var missed = new Vector3(-4.3696136474609375f, -.5422935485839844f, .0584564208984375f);
-        check(right.position.Equals(missed), "Reproduce the right eye of frame 6279 exactly");
-        var desiredRight = new Position(-4.369635643982293, -.5422931243374196, .058463966799096434);
-        EyePositionRefinement.Apply(right, desiredRight, .875f, out _, out var rightStart);
-        var result = right.position;
-        double dx = result.x - desiredRight.X, dy = result.y - desiredRight.Y, dz = result.z - desiredRight.Z;
-        check(rightStart.HasValue && rightStart.Value.Equals(missed) && dx*dx + dy*dy + dz*dz < 1.44e-10,
-              "Correct frame 6279 when every dominant axis step worsens the total error");
-        var camp = OuterEyeReplay.Right6332();
-        var campRecorded = new Vector3(-4.0142059326171875f, -.5724411010742188f, .2961578369140625f);
-        check(camp.position.Equals(campRecorded), "Reproduce the right eye of frame 6332 exactly");
-        var campTarget = new Position(-4.014215622552612, -.5724428490970155, .2961792101973921);
-        EyePositionRefinement.Apply(camp, campTarget, .875f, out _, out var campStart);
-        var correctedCamp = camp.position;
-        check(campStart.HasValue && campStart.Value.Equals(campRecorded) &&
-              Math.Abs(correctedCamp.x - campTarget.X) < 1e-5 && Math.Abs(correctedCamp.y - campTarget.Y) < 1e-5 &&
-              Math.Abs(correctedCamp.z - campTarget.Z) < 1e-5, "Avoid overshooting the residual in frame 6332");
+        Replay(check);
         var joint = new RoundedEye {parent = new Transform(), Phase = 8e-6f};
         EyePositionRefinement.Apply(joint, new Vector3(21e-6f, 5e-6f, 0), 1);
         check(joint.Writes == 3 && joint.position.x > 0 && joint.position.y == 0,

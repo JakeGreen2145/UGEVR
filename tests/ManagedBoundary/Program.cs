@@ -18,6 +18,18 @@ class Program
     {
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],args[2]); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
+        if (args.Length == 1 && args[0] == "--replay-eyes")
+        {
+            var timer = Stopwatch.StartNew();
+            string failure = null;
+            try { EyePositionChecks.Replay(Assert); }
+            catch (Exception error) { failure = error.Message; Environment.ExitCode = 1; }
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
+                scenario = "outer-eye-replay", passed = failure == null, checks,
+                elapsedMs = timer.Elapsed.TotalMilliseconds, failure
+            }));
+            return;
+        }
         SessionFilesChecks.Run(Assert);
         RawBitmapStorageChecks.Run(Assert);
         EyeCaptureWriterChecks.Run(Assert);
