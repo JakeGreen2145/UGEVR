@@ -57,6 +57,10 @@ Use one of these optional session presets to reproduce the simulated headset con
 | `--game-preset outer-wilds-v1 --steam-app-id 753640` | 0.75 | 0.875 | Paired analog trigger input, permission to make the session gamepad current, desktop layout flush and full-view loading fade |
 | `--game-preset outer-wilds-right-confirm-v1 --steam-app-id 753640` | 0.75 | 0.875 | Right B plus right trigger for Confirm, right B plus left trigger click held one second for Pause |
 
+Outer Wilds has an optional workaround for a scene teardown exception. To enable it in a disposable copy, set `OuterWildsDestroyedCloudGuard = true` under `[Compatibility]` in `BepInEx/config/dev.codex.unityvrinjector.cfg` before launching with an Outer Wilds game preset. This setting persists in the copy. Set it to `false` to restore the default. Enabling it without the matching preset and tested game assembly fails initialization.
+
+The guard uses BepInEx's Harmony library to patch `QuantumMoon.OnDisable` in memory. While VR is active, it skips that method only if the detached cloud transform is a destroyed Unity wrapper. A live transform or an unassigned field still runs the original method. The prefix passes through while VR is disabled and is removed at injector shutdown. It does not edit game assemblies. See the [simulated test and assembly identity](simulated-openvr-regression.md#outer-wilds-cloud-teardown-guard-2026-12-17). Report this as game-specific assistance.
+
 From the extracted distribution in PowerShell, set `$root` to a disposable game copy. Start the intended SteamVR runtime first. For Outer Wilds use `OuterWilds.exe` and one of the Outer Wilds rows.
 
 ```powershell

@@ -27,6 +27,19 @@ else:
 EXCEPTION_LINE = re.compile(r"^[ \t]*([\w.]*Exception)(?::|[ \t]*\r?$)")
 
 
+def outer_cloud_guard(log):
+    """Expose opt-in assistance without exempting any exception from the verdict."""
+    markers = [line.split("OUTER_CLOUD_GUARD ", 1)[1].strip() for line in log.splitlines()
+               if "OUTER_CLOUD_GUARD " in line]
+    if not markers:
+        return None
+    digest = "0ef96f7ff2c37ff95012bb881c760c28e0fa2f60731945c61b7cc6b30deace87"
+    require(len(markers) >= 2 and markers[0] == "installed sha256=" + digest and markers[-1] == "removed"
+            and all(m == "skipped destroyed detached cloud" for m in markers[1:-1]),
+            "Incomplete or unexpected Outer Wilds cloud guard lifecycle")
+    return dict(assembly_sha256=digest, destroyed_cloud_skips=len(markers)-2, removed=True)
+
+
 def exception_context(log):
     """Preserve event ordering without exporting messages, arguments or file paths."""
     lines = log.split("\n")
@@ -301,6 +314,9 @@ def verify_gameplay(archive, folders, outer_world=False, canted_sessions=(), che
             row["timeline"] = timeline
         row["exception_context"] = exception_context(log)
         row["unity_exceptions"] = [event["exception"] for event in row["exception_context"]]
+        row["outer_cloud_guard"] = outer_cloud_guard(log)
+        if row["outer_cloud_guard"]:
+            require(row["executable"].lower() == "outerwilds.exe", "Cloud guard in unrelated game")
         if row["executable"].lower() == "firewatch.exe":
             evidence = check_continue(folder, payload, canted=canted, require_recenter=require_recenter)
             require(all(evidence["feed_states"]), "Missing Firewatch input states")
@@ -364,6 +380,9 @@ def verify_gameplay(archive, folders, outer_world=False, canted_sessions=(), che
             require(len(frames) == row["pairs"], "Incomplete UI comparison")
             panel = row["executable"].lower() == "firewatch.exe"
             row["ui_comparisons"] = [compare(images, frame, require_panel=panel) for frame in frames]
+    require(len({bool(row["outer_cloud_guard"]) for row in report["sessions"]
+                 if row["executable"].lower() == "outerwilds.exe"}) == 1,
+            "Mixed assisted and unassisted Outer Wilds sessions")
     mode = "campfire" if outer_world else "options"
     report.update(scope="simulated_firewatch_continue_and_outer_wilds_" + mode,
                   physical_gameplay_validated=False,

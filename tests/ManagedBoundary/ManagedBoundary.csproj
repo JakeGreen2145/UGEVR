@@ -6,6 +6,8 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>
+    <Compile Include="../../src/OuterCloudGuard.cs" Link="OuterCloudGuard.cs" />
     <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../src/EyeCaptureWriter.cs" Link="EyeCaptureWriter.cs" />

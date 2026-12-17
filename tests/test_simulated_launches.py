@@ -13,6 +13,20 @@ from diagnostics.verify_simulated_gameplay import audit_timeline, client_budget,
 
 
 class GameplayLogs(unittest.TestCase):
+    def test_cloud_guard_log_preserves_exception_and_requires_shutdown(self):
+        from diagnostics.verify_simulated_gameplay import outer_cloud_guard
+        begin = "OUTER_CLOUD_GUARD installed sha256=0ef96f7ff2c37ff95012bb881c760c28e0fa2f60731945c61b7cc6b30deace87"
+        skip = "OUTER_CLOUD_GUARD skipped destroyed detached cloud"
+        end = "OUTER_CLOUD_GUARD removed"
+        self.assertIsNone(outer_cloud_guard("ordinary log"))
+        self.assertEqual(outer_cloud_guard(begin+"\n"+end)["destroyed_cloud_skips"], 0)
+        log = "\n".join([begin, skip, "NullReferenceException", end])
+        self.assertEqual(outer_cloud_guard(log)["destroyed_cloud_skips"], 1)
+        self.assertEqual(unity_exceptions(log), ["NullReferenceException"])
+        for invalid in ([skip], [begin, skip], [end, begin], [begin, begin, end], [begin[:-1], end]):
+            with self.assertRaises(ValueError):
+                outer_cloud_guard("\n".join(invalid))
+
     def test_cleanup_after_exception_stays_within_camera_interval(self):
         log = "\n".join(["[Info] CAMERA selected=PlayerCamera depth=0", "NullReferenceException",
                          "Exception: second fault", "LOCATOR: References Cleared", "LOCATOR: References Cleared",

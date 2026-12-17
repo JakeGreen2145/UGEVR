@@ -37,7 +37,7 @@ $loader=Join-Path $stage 'loader'
 $published=Join-Path $stage 'controller'
 $null=New-Item -ItemType Directory -Path $stage
 Expand-Archive -LiteralPath $BepInExArchive -DestinationPath $loader
-foreach($dependency in @('BepInEx/core/BepInEx.dll')) {
+foreach($dependency in @('BepInEx/core/BepInEx.dll','BepInEx/core/0Harmony.dll')) {
     $prepared=Join-Path (Join-Path $repo 'vendor/BepInEx') $dependency
     if(-not (Test-Path -LiteralPath $prepared) -or (Get-FileHash -LiteralPath $prepared).Hash -ne (Get-FileHash -LiteralPath (Join-Path $loader $dependency)).Hash) { throw 'Prepare the pinned BepInEx dependency before building.' }
 }

@@ -41,6 +41,11 @@ class Program
         GuardedCameraRestorationChecks.Run(Assert);
         CameraOverlayOwnershipChecks.Run(Assert);
         OverlayPairPreparationChecks.Run(Assert);
+        var cloud=new Transform();
+        Assert(!OuterCloudGuard.AlreadyDestroyed(null),"A missing serialized reference still reaches the game callback");
+        Assert(!OuterCloudGuard.AlreadyDestroyed(cloud),"A live cloud still reaches the game callback");
+        UnityEngine.Object.Destroy(cloud);
+        Assert(OuterCloudGuard.AlreadyDestroyed(cloud),"A destroyed cloud wrapper is distinct from an unassigned reference");
         GuardedCameraFailureChecks.Run(Assert);GuardedAlreadyRestoredChecks.Run(Assert); CameraEvidenceFailureStageChecks.Run(Assert);
         CameraRestorationPoseChecks.Run(Assert);
         CameraLocalRestorationChecks.Run(Assert);

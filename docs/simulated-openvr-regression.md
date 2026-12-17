@@ -2,6 +2,16 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds cloud teardown guard, 2026-12-17
+
+**One assisted expedition passed the gameplay and timing data checks.** Development archive `UGEVR-moon122.zip` (SHA-256 `4da601357d04e90038e26bcf2559e7bf96bc190035d119ebe44623e112187762`) added the [opt-in compatibility setting](session-controller.md#test-game-presets) to `fd5bc4b`. Session `evidence/moon122/ow-moon122a` (PID 54868) used the same canted simulator, right-hand confirm and 0.75 scale as matrix119. Local report `evidence/ow-moon122a-report.json` covers the expedition.
+
+The tested Assembly-CSharp.dll has SHA-256 `0ef96f7ff2c37ff95012bb881c760c28e0fa2f60731945c61b7cc6b30deace87` and module ID `995fa289-c662-4f44-9176-33f00ebf2052`. In that build, QuantumMoon.Awake detaches the outer cloud transform at IL_00b7–00bd. OnDisable only retrieves its game object and deactivates it. The failing getter at IL_0006 matches the stack in matrix119 and in the earlier control without UGEVR. The guard checks both assembly identifiers. A destroyed wrapper makes deactivation impossible.
+
+The log recorded installation, one destroyed-cloud skip between reference cleanup and title camera selection, and removal. No exceptions, timeline drops or write failures were recorded. The combined verifier reports assistance separately, rejects mixed assistance across Outer Wilds launches and keeps the original exception gate.
+
+All 54 stereo pairs passed placement, render-view and submitted-pixel comparisons. Both tracking sweeps, pressure checks before and after VR restart, desktop samples, elevator prompt and return to title passed. Median client intervals were 32.33 ms at camp and 31.60 ms at the elevator, above the 11.11 ms budget. The assembly hash was unchanged after exit, deployment restored, nine save hashes matched and all 216 raw BMPs were on X:. This run does not establish repeatability, physical compatibility or a new six-launch result.
+
 ## Six-launch matrix119 audit, 2026-12-17
 
 **Gameplay and timing failed separately.** Clean `12f0db5` archive `UGEVR-matrix119.zip` (SHA-256 `0a1a74f72ad9f48755b17e06c1cbb0a4c0d2517e66ddd03d929feac1c67d768e`) ran with canted simulated eyes and two simulated hands. The three passing Firewatch runs below used the observed menu preset at 1.25 scale. Outer Wilds used right-hand confirm, 0.75 scale and 0.875 units per metre. These were separate launches with the same 26 payload files. No physical gameplay was tested.

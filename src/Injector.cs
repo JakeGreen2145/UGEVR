@@ -120,6 +120,7 @@ public class Injector : BaseUnityPlugin
     int phase, updateCount, rendered;
     int uiFailureCaptures;
     bool active=true, runtimeReady, draining, quitting;
+    OuterCloudGuard cloudGuard;
     readonly RenderActivity renderActivity=new RenderActivity();
     bool ownsBackground, oldBackground;
     bool capturesEnabled, retainGameTilt, disableOcclusionCulling, matchEyeFov;
@@ -492,6 +493,13 @@ public class Injector : BaseUnityPlugin
             var inputType=Type.GetType("UnityEngine.Input, UnityEngine.InputLegacyModule",false) ??
                 Type.GetType("UnityEngine.Input, UnityEngine.InputModule",false) ?? Type.GetType("UnityEngine.Input, UnityEngine",false);
             if (inputType!=null) getKeyDown=inputType.GetMethod("GetKeyDown",new[] { typeof(string) });
+            if(Config.Bind("Compatibility","OuterWildsDestroyedCloudGuard",false,
+                "Outer Wilds test build only. Skip QuantumMoon.OnDisable when its detached cloud has already been destroyed.").Value)
+            {
+                if(game==null || game.Firewatch) throw new InvalidOperationException("Cloud guard requires an Outer Wilds session preset.");
+                cloudGuard=OuterCloudGuard.Install(()=>active && runtimeReady && !draining && !quitting && isActiveAndEnabled,
+                    message=>Logger.LogInfo(message));
+            }
             Publish(true);
             StartCoroutine(Run());
         }
@@ -1624,6 +1632,11 @@ public class Injector : BaseUnityPlugin
     void OnDisable() {CancelGamepadDiagnostic("component_disabled");CancelRewiredDiagnostic("component_disabled");if(rewiredSourceObservation!=null) rewiredSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());if(rewiredPairSourceObservation!=null)rewiredPairSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());if(rewiredPairSourceReadiness!=null){rewiredPairSourceReadiness.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS component_disabled attempted="+rewiredPairSourceReadiness.Attempted+" disposed="+rewiredPairSourceReadiness.Disposed);}}
     void StopOwnedWork()
     {
+        if(cloudGuard!=null)
+        {
+            try {cloudGuard.Dispose();cloudGuard=null;}
+            catch(Exception error) {Logger.LogError("Cloud guard cleanup failed: "+error);}
+        }
         if(session!=null && session.Available) Application.logMessageReceived-=OnUnityLog;
         CancelGamepadDiagnostic("game_lifecycle_end");
         CancelRewiredDiagnostic("game_lifecycle_end");
