@@ -1,0 +1,88 @@
+import math
+import unittest
+
+from diagnostics.verify_root_eyes import check_root
+
+from diagnostics.verify_firewatch_continue import check_handoff, check_recenter_log, movement
+
+
+def sample(yaw, x=0, z=0):
+    angle = math.radians(yaw) / 2
+    return dict(basePosition=[x, 0, z], baseRotation=[0, math.sin(angle), 0, math.cos(angle)])
+
+
+def diagnostic(count, reason=""):
+    state = "complete" if reason else "active"
+    cleanup = "owned_resources_removed" if reason else "owned_active"
+    return ("REWIRED_DIAGNOSTIC profile=firewatch-2017-rewired-dual-sticks-declared-trigger-confirm-v1 "
+            f"channelCount=6 status={state} resumeCount={count} reason={reason} neutralReads=3 "
+            f"requiredNeutralReads=3 addAttempts=1 removeAttempts={int(bool(reason))} "
+            f"cleanup={cleanup} failureStage=none")
+
+
+class FirewatchContinueTests(unittest.TestCase):
+    def test_root_eye_restoration_requires_each_eye_in_order(self):
+        pair = "ROOT_EYE_RESTORED eye=0\nROOT_EYE_RESTORED eye=1\n"
+        check_root(pair * 2, 2)
+        for log in (pair, pair * 3, pair.replace("eye=1", "eye=0") * 2,
+                    pair * 2 + "ROOT_EYE_SKIPPED", pair * 2 + "NullReferenceException: camera"):
+            with self.assertRaises(ValueError):
+                check_root(log, 2)
+
+    def test_recenter_log_requires_two_ordered_gestures(self):
+        first = "[Info] CAMERA_SHORTCUT count=1 recenter=position_and_yaw\n"
+        second = first.replace("count=1", "count=2")
+        check_recenter_log(first + second)
+        for log in ("", first, second + first, first + first + second,
+                    first + second.replace("position_and_yaw", "yaw")):
+            with self.assertRaisesRegex(ValueError, "two position"):
+                check_recenter_log(log)
+
+    def test_turn_and_walk_in_local_space(self):
+        result = movement(sample(-90), sample(-80), sample(-80, -1))
+        self.assertAlmostEqual(result["turn_degrees"], 10)
+        self.assertGreater(result["forward_units"], .98)
+        for turn, walk in [(sample(-90), sample(-90, -1)), (sample(-80), sample(-80, 1)),
+                           (sample(-80), sample(-80, 0, 1)), (sample(-80), sample(-60, -1))]:
+            with self.assertRaises(ValueError):
+                movement(sample(-90), turn, walk)
+
+    def test_handoff_requires_release_before_loading_and_clean_stop(self):
+        lines = ["CAMERA selected=Main Camera depth=-1", diagnostic(0), diagnostic(0),
+                 diagnostic(0, "menu_confirm"), "CAMERA selected=LoadingCamera depth=0",
+                 "CAMERA selected=ActualCamera depth=-1", diagnostic(1),
+                 diagnostic(1, "session_disabled"), diagnostic(2), diagnostic(2, "session_disabled")]
+        log = "\n".join(lines)
+        check_handoff(log)
+        observed = log.replace("declared-trigger-confirm", "observed-trigger-axis1-confirm")
+        check_handoff(observed, observed=True)
+        seven = observed.replace("confirm-v1", "confirm-pause-v1").replace("channelCount=6", "channelCount=7")
+        check_handoff(seven, pause=True)
+        with self.assertRaises(ValueError):
+            check_handoff(observed, pause=True)
+        with self.assertRaises(ValueError):
+            check_handoff(seven, observed=True)
+        with self.assertRaises(ValueError):
+            check_handoff(observed)
+        with self.assertRaises(ValueError):
+            check_handoff(log, observed=True)
+        pending = (diagnostic(0).replace("status=active", "status=waiting_neutral")
+                   .replace("reason= ", "reason=neutral_pair_admission_pending ")
+                   .replace("neutralReads=3", "neutralReads=1").replace("addAttempts=1", "addAttempts=0")
+                   .replace("owned_active", "not_created") + " publicUpdateFeedsReturned=0 expiryRecovery=False")
+        check_handoff("\n".join(lines[:1] + [pending] + lines[1:]))
+        for bad in (pending.replace("addAttempts=0", "addAttempts=1"),
+                    pending.replace("resumeCount=0", "resumeCount=1"),
+                    pending.replace("publicUpdateFeedsReturned=0", "publicUpdateFeedsReturned=1"),
+                    pending.replace("expiryRecovery=False", "expiryRecovery=True")):
+            with self.assertRaises(ValueError):
+                check_handoff("\n".join(lines[:1] + [bad] + lines[1:]))
+        with self.assertRaises(ValueError):
+            check_handoff("\n".join(lines[:2] + [pending] + lines[2:]))
+        for invalid in (log.replace("neutralReads=3", "neutralReads=2", 1),
+                        log.replace("owned_resources_removed", "cleanup_unconfirmed", 1),
+                        log.replace("resumeCount=2", "resumeCount=1"),
+                        "\n".join(lines[:3] + [lines[4], lines[3]] + lines[5:]),
+                        "\n".join(lines[:-1] + [diagnostic(2, "source_expired_or_clock_invalid")])):
+            with self.assertRaises(ValueError):
+                check_handoff(invalid)

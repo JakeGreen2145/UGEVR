@@ -1,5 +1,5 @@
 // Diagnostic simulated HMD. This does not represent physical headset tracking.
-// Interface implementation follows Valve's simplehmd sample; no controllers.
+// Interface implementation follows Valve's simplehmd sample.
 #include "openvr_driver.h"
 #include "pose_path.h"
 #include <Windows.h>
@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include "test_hands.h"
 
 namespace {
 constexpr char kSerial[] = "unityvr-diagnostic-simulated-hmd-001";
@@ -55,6 +56,15 @@ public:
         vr::HmdMatrix34_t left{},right{};
         for(int i=0;i<3;++i) { left.m[i][i]=1; right.m[i][i]=1; }
         left.m[0][3]=-0.032f; right.m[0][3]=0.032f;
+        if(vr::VRSettings()->GetBool("driver_unityvrtest","cantedEyes")) {
+            // OpenVR looks down -Z. Positive yaw turns the left eye outward.
+            const float c=static_cast<float>(std::cos(kPi/36));
+            const float s=static_cast<float>(std::sin(kPi/36));
+            left.m[0][0]=left.m[2][2]=right.m[0][0]=right.m[2][2]=c;
+            left.m[0][2]=right.m[2][0]=s;
+            right.m[0][2]=left.m[2][0]=-s;
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD requested five degrees outward per eye.");
+        }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
         vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
         RunFrame();
@@ -118,16 +128,37 @@ public:
 };
 class Provider final : public vr::IServerTrackedDeviceProvider {
     SimulatedHmd hmd_;
+    DiagnosticHand left_{false},right_{true};
+    std::wstring handsPath_;
 public:
     vr::EVRInitError Init(vr::IVRDriverContext* context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
         vr::VRDriverLog()->Log("Loading diagnostic simulated HMD driver, no physical hardware.");
-        return vr::VRServerDriverHost()->TrackedDeviceAdded(kSerial,vr::TrackedDeviceClass_HMD,&hmd_) ?
-            vr::VRInitError_None:vr::VRInitError_Driver_Unknown;
+        auto host=vr::VRServerDriverHost();
+        if(!host->TrackedDeviceAdded(kSerial,vr::TrackedDeviceClass_HMD,&hmd_)) return vr::VRInitError_Driver_Unknown;
+        if(vr::VRSettings()->GetBool("driver_unityvrtest","simulateHands")) {
+            wchar_t config[MAX_PATH]{};
+            auto length=GetEnvironmentVariableW(L"VR_CONFIG_PATH",config,MAX_PATH);
+            if(!length || length>=MAX_PATH) return vr::VRInitError_Driver_Unknown;
+            handsPath_=std::wstring(config)+L"\\hands.txt";
+            for(auto hand:{&left_,&right_})
+                if(!host->TrackedDeviceAdded(hand->Serial(),vr::TrackedDeviceClass_Controller,hand))
+                    return vr::VRInitError_Driver_Unknown;
+        }
+        return vr::VRInitError_None;
     }
-    void Cleanup() override { hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT(); }
+    void Cleanup() override {
+        handsPath_.clear(); left_.Deactivate(); right_.Deactivate();
+        hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT();
+    }
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
-    void RunFrame() override { hmd_.RunFrame(); }
+    void RunFrame() override {
+        hmd_.RunFrame();
+        if(!handsPath_.empty()) {
+            const auto state=ReadHands(handsPath_);
+            left_.Update(state); right_.Update(state);
+        }
+    }
     bool ShouldBlockStandbyMode() override { return false; }
     void EnterStandby() override {}
     void LeaveStandby() override {}

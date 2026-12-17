@@ -6,10 +6,14 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Valve.VR;
 
-internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false)
+internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false, bool TimingHistory = false, bool TimingWindow = false)
 {
     public static ProbeOptions Parse(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--timing-window")
+            return new ProbeOptions(false, null, TimingHistory: true, TimingWindow: true);
+        if (args.Length == 1 && args[0] == "--timing-history")
+            return new ProbeOptions(false, null, TimingHistory: true);
         bool controllers = false;
         bool window = false;
         bool head = false;
@@ -112,6 +116,16 @@ internal static class ControllerProbe
 {
     public static readonly int DeviceLimit = Math.Min(64, (int)OpenVR.k_unMaxTrackedDeviceCount);
     public static readonly uint StateSize = checked((uint)Marshal.SizeOf<VRControllerState_t>());
+
+    public static ControllerSnapshot CaptureOneShot(IControllerReadback source, uint expectedPid, IWindowClock clock)
+    {
+        // A newly connected legacy client can report neutral on its first poll
+        // even during a held trigger. Never merge samples or wait for a press.
+        var initial = Capture(source, expectedPid);
+        if (initial.Status != "observed") return initial;
+        clock.Sleep(.12);
+        return Capture(source, expectedPid);
+    }
 
     public static ControllerSnapshot Capture(IControllerReadback source, uint expectedPid, bool headPose = false)
     {
