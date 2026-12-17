@@ -43,6 +43,37 @@ class Profiles(unittest.TestCase):
         (self.shared / "profile.yaml").write_text("".join(key + ": " + json.dumps(value) + "\n" for key, value in data.items()))
         (self.shared / "config.txt").write_text("[Tracking]\nUnitsPerMeter=3\nRetainGamePitchAndRoll=true\n")
 
+    def test_render_scale_round_trip_and_lower_layers(self):
+        key = "Rendering.RenderScale"
+        def scale(*args):
+            state = self.cli("resolve", *args)
+            return state["Rendering_RenderScale"], state["Rendering_RenderScale_source"]
+
+        self.assertEqual(scale(), ("plugin", "built_in"))
+        self.save("global", 0, key, "0.250")
+        self.assertEqual(scale(), ("0.25", "global"))
+        self.shared_fixture()
+        (self.shared / "config.txt").write_text("[Rendering]\nRenderScale=auto\n")
+        self.assertEqual(scale(), ("auto", "shared"))
+        self.save("personal", 0, "Tracking.UnitsPerMeter", "1.5")
+        self.save("personal", 1, key, "2.00")
+        self.assertEqual(scale(), ("2", "personal"))
+        self.assertEqual(self.cli("resolve")["Tracking_UnitsPerMeter"], "1.5")
+        session = self.root / "session.txt"
+        session.write_text("[Rendering]\nRenderScale=plugin\n[Tracking]\nCameraSlot=2\n")
+        self.assertEqual(scale("--session-config", session), ("plugin", "session"))
+        prior = self.personal.read_bytes()
+        for invalid in ("0.24999", "2.01", "1e0", "1,25", "NaN", "AUTO"):
+            self.save("personal", 2, key, invalid, success=False)
+            self.assertEqual(self.personal.read_bytes(), prior)
+        for bad in ("[Rendering]\n[Rendering]", "[Rendering]\nUnitsPerMeter=1", "[Tracking]\nRenderScale=1"):
+            session.write_text(bad)
+            self.cli("validate", "--session-config", session, success=False)
+        self.cli("reset", "--scope", "personal", "--expected-revision", "2", "--setting", key)
+        self.assertEqual(scale(), ("auto", "shared"))
+        self.assertNotIn("[Rendering]", self.personal.read_text())
+        self.assertEqual(self.cli("resolve")["Tracking_UnitsPerMeter"], "1.5")
+
     def test_all_five_layers_and_reset_reveal_the_lower_value(self):
         state = self.cli("resolve")
         self.assertEqual((state["Tracking_UnitsPerMeter"], state["Tracking_UnitsPerMeter_source"]), ("1", "built_in"))

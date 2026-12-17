@@ -165,7 +165,7 @@ try
     Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT", "inherited-invalid");
     Environment.SetEnvironmentVariable("UGEVR_CAMERA_OFFSET", "inherited-invalid");
     var overlay = Path.Combine(root, "session.txt");
-    File.WriteAllText(overlay, "[Tracking]\nUnitsPerMeter=1.25\n");
+    File.WriteAllText(overlay, "[Tracking]\nUnitsPerMeter=1.25\n[Rendering]\nRenderScale=0.750\n");
     foreach (var (gameId, number, flag) in new[] { ("steam:100", "2", "true"), ("steam:200", "3", "false") })
     {
         var store = Path.Combine(root, "store-" + number);
@@ -182,6 +182,9 @@ try
                 "--setting",i==3 ? "Tracking.CameraSlot" : "Tracking.CameraPreset"+(i+1),
                 "--value",i==3 ? "2" : presets[i],"--expected-revision",(i+2).ToString())).Code==0,"save camera setting "+i);
         if (number == "2") options.AddRange(new[] { "--session-config",overlay });
+        Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+            "--setting","Rendering.RenderScale","--value","1.25","--expected-revision","6")).Code==0,
+            "save render scale alongside tracking");
         var result = await Launch("profile", options.ToArray());
         if (result.Code != 0) Console.WriteLine(result.Output);
         string expected = number == "2" ? "1.25" : number;
@@ -191,6 +194,12 @@ try
             && File.ReadAllText(Path.Combine(result.Directory,"first-tracking.txt")) == expected + "/" + bool.Parse(flag),
             $"startup applies resolved {gameId} settings before first publish");
         Require(Field(result.Output,"camera_offset","2:0,150,0"),"startup camera from persisted slot");
+        string scale = number == "2" ? "0.75" : "1.25";
+        Require(Field(result.Output,"requested_render_scale",scale) && Field(result.Output,"render_scale",scale)
+            && Field(result.Output,"render_scale_source",number=="2" ? "session" : "personal")
+            && Field(result.Output,"eye_width",number=="2" ? "1576" : "2626")
+            && Field(result.Output,"eye_height",number=="2" ? "1202" : "2003"),
+            "startup applies profile scale to both dimensions independently of tracking");
         foreach (var slot in new[] { 3,1,2,0 })
         {
             var changed = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-preset",slot.ToString());
@@ -221,7 +230,23 @@ try
             && Field(tiltEdit.Output,"live_Tracking_RetainGamePitchAndRoll","true"),"tilt edit preserves live scale");
         Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop profile child");
     }
-    foreach (var malformed in new[] { "UnitsPerMeter=NaN", "Unknown=1", "RetainGamePitchAndRoll=maybe" })
+    var scaleOptions = new[] { "--storage-root",root,"--game-id","steam:200","--session-config",overlay };
+    var explicitScale = await Launch("profile",scaleOptions.Concat(new[]{"--render-scale","auto"}).ToArray());
+    Require(explicitScale.Code==0 && Field(explicitScale.Output,"render_scale_source","command_line")
+        && Field(explicitScale.Output,"render_scale","auto") && Field(explicitScale.Output,"eye_width","1400"),
+        "command line auto overrides session resolution");
+    Require((await Cli("stop","--session-dir",explicitScale.Directory,"--force","true")).Code==0,"stop scale override");
+    foreach (var mode in new[] { "legacy-scale", "scale-mismatch" })
+    {
+        var rejectedProfile = await Launch(mode,scaleOptions);
+        Require(rejectedProfile.Code==4 && Field(rejectedProfile.Output,"injector_status","invalid"),"reject missing or wrong profile scale "+mode);
+        Require((await Cli("stop","--session-dir",rejectedProfile.Directory,"--force","true")).Code==0,"stop rejected profile scale "+mode);
+    }
+    var inherited = await Launch("legacy-scale","--storage-root",root,"--game-id","steam:200");
+    Require(inherited.Code==0 && Field(inherited.Output,"requested_render_scale","")
+        && Field(inherited.Output,"render_scale_source","built_in"),"omitted scale preserves plugin resolution");
+    Require((await Cli("stop","--session-dir",inherited.Directory,"--force","true")).Code==0,"stop inherited scale");
+    foreach (var malformed in new[] { "UnitsPerMeter=NaN", "Unknown=1", "RetainGamePitchAndRoll=maybe", "[Rendering]\nRenderScale=2.01" })
     {
         File.WriteAllText(overlay, "[Tracking]\n"+malformed);
         var result = await Launch("invalid-profile","--storage-root",root,"--game-id","steam:200","--session-config",overlay);

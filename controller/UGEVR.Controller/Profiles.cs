@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
@@ -14,11 +14,14 @@ public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue>
 
 public static class ProfileModel
 {
+    public const string PluginScale = "plugin";
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
+            ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, PluginScale,
+                value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
             ["Tracking.CameraPreset1"] = CameraPreset(1),
             ["Tracking.CameraPreset2"] = CameraPreset(2),
             ["Tracking.CameraPreset3"] = CameraPreset(3),
@@ -56,11 +59,11 @@ public static class ProfileModel
             if (line.StartsWith('[') && line.EndsWith(']'))
             {
                 section = line[1..^1];
-                if (section != "Tracking" || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
                 continue;
             }
             var equal = line.IndexOf('=');
-            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] and key=value settings.");
+            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
             var key = section + "." + line[..equal].Trim();
             if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim()))) throw new FormatException("Duplicate profile setting: " + key);
         }
@@ -71,11 +74,18 @@ public static class ProfileModel
     {
         if (layer.Revision < 0) throw new FormatException("Invalid profile revision.");
         var text = new StringBuilder("# UGEVR profile revision: " + layer.Revision.ToString(CultureInfo.InvariantCulture) + "\n");
-        if (layer.Values.Count != 0) text.Append("[Tracking]\n");
+        string? section = null;
         foreach (var pair in layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var value = Validate(pair.Key, pair.Value);
-            text.Append(pair.Key["Tracking.".Length..]).Append('=').Append(value).Append('\n');
+            int dot = pair.Key.IndexOf('.');
+            string next = pair.Key[..dot];
+            if (section != next)
+            {
+                section = next;
+                text.Append('[').Append(section).Append("]\n");
+            }
+            text.Append(pair.Key[(dot + 1)..]).Append('=').Append(value).Append('\n');
         }
         return text.ToString();
     }

@@ -15,7 +15,7 @@ internal static class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nProfile commands are offline; they do not apply settings to a game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nProfile commands are offline; they do not apply settings to a game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 return 0;
             }
@@ -69,6 +69,7 @@ internal static class Program
             ["schema_version"] = "1", ["run_id"] = run, ["state"] = "preparing", ["executable"] = executable,
             ["process_id"] = "0", ["process_start_utc_ticks"] = "0", ["owned_process"] = "true", ["last_error"] = "",
             ["requested_render_scale"] = renderScale,
+            ["render_scale_source"] = renderScale.Length == 0 ? "plugin" : "command_line",
             ["requested_render_preset"] = renderPreset,
             ["prepared_mode"] = prepared ? "true" : "false", ["deployment_restored"] = prepared ? "not_applicable" : "false",
             ["executable_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))).ToLowerInvariant(),
@@ -82,6 +83,7 @@ internal static class Program
             game.CheckTarget(o.Required("steam-app-id"), Path.GetFileName(executable), launch["executable_sha256"]);
             launch["requested_game_preset"] = game.Name;
             launch["requested_render_scale"] = game.Scale;
+            launch["render_scale_source"] = game.Name;
             launch["requested_render_preset"] = game.Render;
             launch["profile_game_id"] = "steam:" + game.SteamId;
             void SetTracking(string key, string value)
@@ -109,6 +111,14 @@ internal static class Program
             launch["profile_global_revision"] = Number(profile.GlobalRevision);
             launch["profile_personal_revision"] = Number(profile.PersonalRevision);
             foreach (var entry in profile.Metadata) launch[entry.Key] = entry.Value;
+            // Resolve once before starting the supervisor. An omitted scale must
+            // leave the existing plugin setting and legacy handshake intact.
+            var scale = profile.Values["Rendering.RenderScale"];
+            if (renderScale.Length == 0)
+            {
+                launch["render_scale_source"] = scale.Source;
+                if (scale.Value != ProfileModel.PluginScale) launch["requested_render_scale"] = scale.Value;
+            }
             foreach (var key in new[] { "Tracking.UnitsPerMeter", "Tracking.RetainGamePitchAndRoll",
                          "Tracking.CameraSlot", "Tracking.CameraPreset1", "Tracking.CameraPreset2", "Tracking.CameraPreset3" })
             {

@@ -27,6 +27,26 @@ Omit either tracking option to keep its current value. Scale changes physical tr
 
 Look for `operation_result` equal to `acknowledged`. The launch values stay in `Tracking_*`. After the first live edit, read both active values from `live_Tracking_UnitsPerMeter` and `live_Tracking_RetainGamePitchAndRoll`. The last tracking edit has its own `tracking_revision`. Disable and resume preserve the edit. To revert, send the original values again. To keep changes across runs, save the corresponding profile settings separately.
 
+## Saved render scale
+
+Set `Rendering.RenderScale` to change the eye texture allocation on the next profile launch. This leaves the field of view, tracking units and camera offsets unchanged.
+
+| Value | Effect |
+| --- | --- |
+| `plugin` (default) | Let the plugin choose its configured scale. This also overrides a lower profile layer without forcing a resolution. |
+| `auto` | Apply the original 1400-pixel longest-axis cap to the runtime recommendation. |
+| `0.25` through `2` | Multiply each recommended dimension by this decimal. Use `1` for the runtime recommendation. |
+
+Use the current personal revision in place of `0` when editing an existing profile.
+
+```powershell
+scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profiles --scope personal --expected-revision 0 --setting Rendering.RenderScale --value 0.75
+```
+
+For a single session, add `[Rendering]` and `RenderScale=0.75` on separate lines in the session file. An explicit launch `--render-scale` overrides every profile layer. Test game presets supply their own scale and remain incompatible with profile options.
+
+Check `Rendering_RenderScale` and `Rendering_RenderScale_source` in profile resolution. At launch, `render_scale_source` records the winning layer or override. An empty `requested_render_scale` delegates allocation to the plugin. Otherwise the controller requires the injector to report a matching `render_scale`, `eye_width` and `eye_height` based on the reported runtime recommendation. Edits leave running sessions unchanged.
+
 ## Saved camera viewpoints
 
 Each profile can store three camera offsets under `[Tracking]`. All components are whole millimeters from -10000 to 10000 in right, up, forward order. A positive Y raises the viewpoint. The camera follows game orientation according to the tilt setting. The offset moves both eyes and the UI together, before physical head motion. It does not move the player or check collisions. Start with small changes to avoid clipping.
