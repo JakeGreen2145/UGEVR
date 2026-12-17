@@ -329,7 +329,7 @@ namespace Ugevr
                     // can resolve the live label by reference and retain the saved ID.
                     saved.Name=depthSliceOnly && layoutInputs==null && !System.Object.ReferenceEquals(rect,root)?null:rect.name;
                     saved.AnchorMin=rect.anchorMin;saved.AnchorMax=rect.anchorMax;saved.Pivot=rect.pivot;saved.Size=rect.sizeDelta;
-                    saved.AnchoredPosition=rect.anchoredPosition3D;saved.LocalPosition=rect.localPosition;
+                    saved.AnchoredPosition=ReadPositions(rect,out saved.LocalPosition);
                     saved.LocalScale=rect.localScale;saved.LocalRotation=rect.localRotation;
                     if(layoutInputs!=null) layoutInputs.RegisterSnapshot(rect,canvas,saved.Id,saved.Name);
                 }
@@ -650,11 +650,21 @@ namespace Ugevr
             return a.x==b.x && a.y==b.y && a.z==b.z && a.w==b.w &&
                 Math.Abs((double)a.x*a.x+(double)a.y*a.y+(double)a.z*a.z+(double)a.w*a.w-1)<=UnitTolerance;
         }
+        // Unity's anchoredPosition3D getter reads anchored XY and local Z.
+        // Share that local read within this observation only. Layout callbacks
+        // can move the rectangle between snapshot, restoration and verification.
+        static Vector3 ReadPositions(RectTransform rect,out Vector3 local)
+        {
+            Vector2 xy=rect.anchoredPosition;
+            local=rect.localPosition;
+            return new Vector3(xy.x,xy.y,local.z);
+        }
         static bool MatchesSnapshot(RectState s,RectTransform r)
         {
+            Vector3 local;
             return Exact(s.AnchorMin,r.anchorMin) && Exact(s.AnchorMax,r.anchorMax) &&
                 Exact(s.Pivot,r.pivot) && Exact(s.Size,r.sizeDelta) &&
-                Exact(s.AnchoredPosition,r.anchoredPosition3D) && Exact(s.LocalPosition,r.localPosition) &&
+                Exact(s.AnchoredPosition,ReadPositions(r,out local)) && Exact(s.LocalPosition,local) &&
                 Exact(s.LocalScale,r.localScale) && ExactUnit(s.LocalRotation,r.localRotation);
         }
         // Two verification passes over thousands of rectangles. Allocate the
@@ -665,8 +675,9 @@ namespace Ugevr
             Verify(state,"anchorMax",state.AnchorMax,rect.anchorMax);
             Verify(state,"pivot",state.Pivot,rect.pivot);
             Verify(state,"sizeDelta",state.Size,rect.sizeDelta);
-            Verify(state,"anchoredPosition3D",state.AnchoredPosition,rect.anchoredPosition3D);
-            Verify(state,"localPosition",state.LocalPosition,rect.localPosition,true);
+            Vector3 local;
+            Verify(state,"anchoredPosition3D",state.AnchoredPosition,ReadPositions(rect,out local));
+            Verify(state,"localPosition",state.LocalPosition,local,true);
             Verify(state,"localScale",state.LocalScale,rect.localScale);
             Quaternion a=state.LocalRotation,b=rect.localRotation;
             if(ExactUnit(a,b)) return;

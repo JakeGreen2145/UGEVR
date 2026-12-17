@@ -85,7 +85,14 @@ static class OverlayPairPreparationChecks
             }
         }
         MeasureRestore();
+        roots[1].AnchorReference=new Vector3(17,-9,0);
+        roots[1].anchoredPosition3D=new Vector3(3,5,-2);
+        foreach(var rect in roots) rect.LocalReads=0;
         long large=MeasureRestore();
+        for(int i=1;i<roots.Length;i++)
+            if(roots[i].LocalReads!=3) throw new Exception("Expected one local position read per phase for descendant "+i+", got "+roots[i].LocalReads);
+        check(roots[1].anchoredPosition3D.Equals(new Vector3(3,5,-2)) && roots[1].localPosition.Equals(new Vector3(20,-4,-2)),
+              "Shared local read preserves independent anchored XY and nonzero local Z");
         canvas.Rects=new[]{roots[0]};
         long single=MeasureRestore();
         Console.WriteLine("Overlay restoration and rebuild bytes, 1 rectangle="+single+" 2711 rectangles="+large);
