@@ -40,13 +40,13 @@ int windowSamples = 0;
 try {
     if (options.ControllerWindow) {
         Console.WriteLine(JsonSerializer.Serialize(new { type = "begin", timestamp = DateTime.UtcNow, elapsedSeconds = windowClock.ElapsedSeconds,
-            durationSeconds = ControllerWindow.DurationSeconds, maximumSamples = ControllerWindow.MaximumSamples,
+            durationSeconds = ControllerWindow.Duration(options.ShortPulse), maximumSamples = ControllerWindow.MaximumSamples,
             expectedScenePid = options.ExpectedScenePid.Value, expectedProcessStartUtcTicks = options.ExpectedProcessStartUtcTicks.Value,
             observerProcessId = Environment.ProcessId, inputReceipt = "unknown", gateEligible = false }));
         Console.Out.Flush();
         windowSamples = ControllerWindow.Run(new OpenVrControllerReadback(vr, OpenVR.Compositor), identity, windowClock,
             options.ExpectedScenePid.Value, options.ExpectedProcessStartUtcTicks.Value,
-            sample => { Console.WriteLine(JsonSerializer.Serialize(sample, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })); Console.Out.Flush(); }, options.HeadPose);
+            sample => { Console.WriteLine(JsonSerializer.Serialize(sample, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })); Console.Out.Flush(); }, options.HeadPose, options.ShortPulse);
     }
     else {
     if (options.Controllers) {

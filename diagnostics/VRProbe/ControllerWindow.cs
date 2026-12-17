@@ -45,7 +45,7 @@ internal sealed record WindowSample(string Type, int Sequence, DateTime Timestam
 
 internal static class ControllerWindow
 {
-    public const double DurationSeconds = 15;
+    public static double Duration(bool shortPulse) => shortPulse ? 6 : 15;
     public const int MaximumSamples = 300;
     public static WindowSample Capture(IControllerReadback source, IProcessIdentity identity, IWindowClock clock,
         uint pid, long start, int sequence, bool headPose = false)
@@ -79,20 +79,21 @@ internal static class ControllerWindow
             "unknown", false);
     }
     public static int Run(IControllerReadback source, IProcessIdentity identity, IWindowClock clock,
-        uint pid, long start, Action<WindowSample> emit, bool headPose = false)
+        uint pid, long start, Action<WindowSample> emit, bool headPose = false, bool shortPulse = false)
     {
+        double duration = Duration(shortPulse);
         double began = clock.ElapsedSeconds;
         int sequence = 0;
-        while (sequence < MaximumSamples && clock.ElapsedSeconds - began < DurationSeconds)
+        while (sequence < MaximumSamples && clock.ElapsedSeconds - began < duration)
         {
             var sample = Capture(source, identity, clock, pid, start, sequence, headPose);
             // An SDK call may cross the boundary. Its completed read is excluded rather than extending the window.
-            if (clock.ElapsedSeconds - began >= DurationSeconds) break;
+            if (clock.ElapsedSeconds - began >= duration) break;
             emit(sample);
             sequence++;
-            // Space reads by at least 50 ms. Slow SDK calls reduce sample count without catch-up bursts.
-            double next = clock.ElapsedSeconds + 0.05;
-            clock.Sleep(Math.Min(next - clock.ElapsedSeconds, Math.Max(0, DurationSeconds - (clock.ElapsedSeconds - began))));
+            // Wait a full interval after each read. Slow SDK calls reduce sample count without catch-up bursts.
+            double next = clock.ElapsedSeconds + duration / MaximumSamples;
+            clock.Sleep(Math.Min(next - clock.ElapsedSeconds, Math.Max(0, duration - (clock.ElapsedSeconds - began))));
         }
         return sequence;
     }

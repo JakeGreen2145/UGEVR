@@ -145,6 +145,17 @@ Check(samplesCount == 300 && samples.Count == 300 && clock.ElapsedSeconds >= 15,
 Check(samples[^1].Sequence == 299 && samples[^1].ElapsedSeconds < 15 && clock.MinSleep >= .049999, "20Hz no catchup burst");
 Check(!windowOptions.HeadPose && !json.Contains("headPose"), "head opt-in absent by default including JSON");
 var headArgs = new[] { "--controller-window", "--expected-scene-pid", "123", "--expected-process-start-utc-ticks", "7", "--head-pose" };
+var pulseArgs = new[] { "--controller-window", "--expected-scene-pid", "123", "--expected-process-start-utc-ticks", "7", "--short-pulse" };
+Check(ProbeOptions.Parse(pulseArgs).ShortPulse, "short pulse window accepted");
+Reject(new[] { "--short-pulse" });
+Reject(new[] { "--controllers", "--expected-scene-pid", "123", "--short-pulse" });
+Reject([.. pulseArgs, "--short-pulse"]);
+Reject([.. headArgs, "--short-pulse"]);
+var pulseClock = new FakeClock();
+var pulseSamples = new List<WindowSample>();
+ControllerWindow.Run(new FakeReadback(123, 123), new FakeIdentity(7, 7), pulseClock, 123, 7, pulseSamples.Add, shortPulse: true);
+Check(pulseSamples.Count == 300 && pulseSamples[^1].ElapsedSeconds < 6 && pulseClock.ElapsedSeconds >= 5.99999 &&
+    pulseClock.MinSleep >= .019999, "short window bounded to six seconds at up to 50Hz");
 Check(ProbeOptions.Parse(headArgs).HeadPose, "head option accepted with bounded controller window");
 Reject(new[] { "--head-pose" });
 Reject(new[] { "--controllers", "--expected-scene-pid", "123", "--head-pose" });

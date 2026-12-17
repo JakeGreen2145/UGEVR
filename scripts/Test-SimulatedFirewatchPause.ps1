@@ -21,7 +21,7 @@ for ($attempt=0; ; $attempt++) {
         $status=[IO.File]::ReadAllText("$session/injector-status.yaml")
         break
     } catch [System.IO.IOException] {
-        if ($attempt -ge 5 -or ($_.Exception.HResult -band 0xffff) -notin 2,32,33) { throw }
+        if ($attempt -ge 5 -or ($_.Exception.GetBaseException().HResult -band 0xffff) -notin 2,32,33) { throw }
         Start-Sleep -Milliseconds 40
     }
 }
@@ -33,7 +33,7 @@ foreach ($file in "$Checkpoint-window.jsonl","$Checkpoint-origin.txt","$Checkpoi
 }
 $probe=Join-Path (Split-Path $PSScriptRoot -Parent) 'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe'
 $pulse=switch ($Checkpoint) {
-    # Allow two receiver samples at ~63 ms spacing without a 220 ms menu repeat.
+    # Sample more frequently without extending the tap into menu repeat.
     'menuDown' { @{LeftY=-0.95;Milliseconds=160} }
     'menuUp' { @{LeftY=0.95;Milliseconds=160} }
     'confirmResume' { @{A=$true;Milliseconds=400} }
@@ -43,7 +43,7 @@ if ($Checkpoint -in 'menuDown','menuUp','confirmResume') {
     $window="$session/$Checkpoint-window.jsonl"
     $ticks=$game.StartTime.ToUniversalTime().Ticks
     $receiver=Start-Process -FilePath $probe -WindowStyle Hidden -PassThru -RedirectStandardOutput $window -ArgumentList @(
-        '--controller-window','--expected-scene-pid',$game.Id,'--expected-process-start-utc-ticks',$ticks)
+        '--controller-window','--short-pulse','--expected-scene-pid',$game.Id,'--expected-process-start-utc-ticks',$ticks)
     try {
         $null=$receiver.Handle
         $deadline=[datetime]::UtcNow.AddSeconds(4)

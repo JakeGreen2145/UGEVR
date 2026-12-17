@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Valve.VR;
 
-internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false, bool TimingHistory = false, bool TimingWindow = false)
+internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false, bool TimingHistory = false, bool TimingWindow = false, bool ShortPulse = false)
 {
     public static ProbeOptions Parse(string[] args)
     {
@@ -17,12 +17,14 @@ internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bo
         bool controllers = false;
         bool window = false;
         bool head = false;
+        bool shortPulse = false;
         long? start = null;
         uint? expectedPid = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--controllers" && !controllers) controllers = true;
             else if (args[i] == "--controller-window" && !window) window = true;
+            else if (args[i] == "--short-pulse" && !shortPulse) shortPulse = true;
             else if (args[i] == "--head-pose" && !head) head = true;
             else if (args[i] == "--expected-process-start-utc-ticks" && start == null && ++i < args.Length)
             {
@@ -44,9 +46,9 @@ internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bo
             }
             else throw new ArgumentException("Unknown, duplicate or incomplete probe option.");
         }
-        if ((controllers && window) || (controllers || window) != expectedPid.HasValue || window != start.HasValue || (head && !window))
+        if ((controllers && window) || (controllers || window) != expectedPid.HasValue || window != start.HasValue || (head && !window) || (shortPulse && (!window || head)))
             throw new ArgumentException("Select --controllers with a PID, or --controller-window with a PID and process start UTC ticks.");
-        return new ProbeOptions(controllers, expectedPid, window, start, head);
+        return new ProbeOptions(controllers, expectedPid, window, start, head, ShortPulse: shortPulse);
     }
 }
 
