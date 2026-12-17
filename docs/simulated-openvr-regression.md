@@ -2,6 +2,16 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds eye placement follow-up, 2026-12-17
+
+**One fresh expedition passed** on revision `e2b45d4` in `ow-matrix129a` (PID 60264). The development archive SHA-256 was `928d4b284ec5f1eff4709ed64ef03f6e9d93cd0c2874ee218754947e4beb1cc4`. It passed 181 CLI checks and distribution verification. The same saved 0.625 scale, canted eyes, simulated hands and opt-in cloud guard were used.
+
+All 53 stereo pairs passed, including trigger extension before and after restart. Maximum absolute errors were 0.00001308 on X, 0.00000443 on Y and 0.00001568 on Z. Both tracking sweeps and the return to title passed. All 212 raw images went to X:. Deployment hashes and all nine save hashes matched after exit. This is a single-session result for the corrected archive. A fresh six-launch test and physical gameplay remain open.
+
+```powershell
+python diagnostics/verify_outer_world.py dist/UGEVR-matrix129.zip evidence/matrix129/ow-matrix129a --analog --canted --render-scale 0.625
+```
+
 ## Six simulated launches with saved settings, 2026-12-17
 
 **Matrix128 failed strict eye placement in one of six runs.** The archive identified below produced 226 stereo pairs in Firewatch runs `fw-matrix128{a,b,e}` and Outer Wilds runs `ow-matrix128{d,b,c}`. Every pair matched the submitted textures. Render-view checks passed throughout. There were no Unity exceptions, timeline drops or write failures. All deployments restored and all nine save hashes matched.
