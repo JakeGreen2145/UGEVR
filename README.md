@@ -4,7 +4,11 @@ A proof-of-concept VR injector for Unity games. UGEVR renders the game's camera 
 
 The prototype works through Unity's ordinary camera and texture APIs. It does not require the game to include Unity XR providers, and it contains no game-specific rendering code.
 
+See [gameplay input](docs/gameplay-input.md) for optional paired controller mappings without a diagnostic time limit.
+
 ## Validation
+
+The [December 2026 simulated OpenVR regression](docs/simulated-openvr-regression.md#six-simulated-launches-on-restore104-2026-12-17) covers three fresh launches per game with the same development archive, both native eye textures and controller-driven interactions in Firewatch and Outer Wilds. The optional [simulated hands](docs/simulated-openvr-regression.md#simulated-hands) use SteamVR with a local test driver. Outer Wilds needs the [full-view fade setting](docs/session-controller.md#experimental-rendering-presets) to cover both eyes during loading. Two of the three Outer Wilds launches recorded an exception on return to title. Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts also remain open. Physical gameplay remains unverified.
 
 The same plugin binary rendered the 3D title scenes of two originally non-VR games:
 
@@ -41,6 +45,8 @@ The [decomposition](docs/wayfinder/decomposition.md) groups the target into subs
 ## Implementation progress
 
 The first S1 wave adds a [standalone session controller](docs/session-controller.md), [reversible deployment](docs/session-deployment.md), a [checked native frame contract](docs/native-frame-contract.md) and [managed tracking/session state](docs/injector-session-protocol.md). These changes have controlled tests and clean builds against Firewatch and Outer Wilds assemblies. The updated code has not yet passed same-binary physical gameplay in those games.
+
+To try the [experimental rendering presets](docs/session-controller.md#experimental-rendering-presets), append `--render-preset slice-copy-tilt-fov-v1 --render-scale 1.25` for Firewatch or `--render-preset slice-flush-tilt-v1 --render-scale 0.75` for Outer Wilds. Both retain game pitch and roll. Omit the preset to use the normal plugin settings. Neither preset enables input experiments or image capture.
 
 The [root-panel clipping experiment](docs/ui-panel-clipping-experiment.md) adds explicit clipping around an isolated UI render for inspected standard Unity UI components. It is disabled by default. Managed admission and cleanup checks pass, but native cropping, retained HUD content and restored desktop pixels remain unvalidated.
 
@@ -85,27 +91,53 @@ The diagnostic driver publishes file-controlled poses through SteamVR's server-d
 ```powershell
 dotnet build .\diagnostics\VRProbe\VRProbe.csproj -c Release
 .\diagnostics\test-hmd-driver\build.ps1
-# With SteamVR closed:
-.\scripts\Use-SimulatedHeadset.ps1
-.\scripts\Use-TrackingTestHeadset.ps1
+# With SteamVR closed, in a dedicated PowerShell window
+.\scripts\Use-IsolatedTestHeadset.ps1
+Start-Process "$env:VR_OVERRIDE\bin\win64\vrmonitor.exe" -WindowStyle Hidden
+# Once SteamVR starts, verify valid tracking and serial unityvr-diagnostic-simulated-hmd-001
+.\diagnostics\VRProbe\bin\Release\net10.0\VRProbe.exe
 ```
 
 Set `Diagnostics.CaptureImages=true` explicitly in the plugin configuration before launching. If using the session controller, pass its session directory to the tracking script. Capture records now include the applied eye transforms, scale, origin and frame identity; the independent runtime probe records full eye transforms. Image statistics alone do not establish valid stereo.
 
-Start SteamVR and the prepared game. Once its scene is visible:
+Launch the controller or prepared game from that same shell so it inherits the isolated OpenVR paths. Once the scene is visible, run the following commands.
 
 ```powershell
-.\scripts\Test-SimulatedTracking.ps1 -GameRoot 'C:\Games\Game-Test' -OutputName 'game-test'
+.\scripts\Test-SimulatedTracking.ps1 -GameRoot 'C:\Games\Game-Test' -OutputName 'game-test' -RequireStereoDumps
 python .\diagnostics\verify_captures.py game-test
+# For a separate controller run with --render-scale 0.75 and native dumps enabled
+$session = '.\evidence\example-session'
+.\scripts\Test-SimulatedTracking.ps1 -GameRoot 'C:\Games\Game-Test' -OutputName 'session-sweep' -SessionDirectory $session -RequireStereoDumps
+python .\diagnostics\verify_captures.py session-sweep --session-dir $session --render-scale 0.75 --check-stereo-submission
 ```
 
-The verifier needs NumPy and Pillow. Results and settings backups go into the ignored `evidence` folder. An empty `UnityVR-evidence/capture-request` file in the game's directory requests another capture.
+For `--session-dir`, save the controller's active launch output as `receipt.yaml` in the session directory. The verifier requires PyYAML, checks the focus and renderer process IDs from each probe against that receipt, compares the numeric capture JSON files byte for byte and reads the original images from the session. Add `--check-render-view` when `[Rendering] RefineEyeView = true` to check the pre-render view and transform separately.
 
-After closing the game and SteamVR, restore the previous settings and remove the diagnostic driver registration:
+The tracking script restores the original pose file on exit. With a session directory it also requires SteamVR focus and renderer IDs to match the injector process before each request. The verifier checks the requested pose against OpenVR before comparing the injected eyes. It requires Python assertions enabled, NumPy and Pillow. Results and settings backups go into the ignored `evidence` folder.
+
+To request another capture, create an empty `capture-request` file in the session's `UnityVR-evidence` directory (under the game directory for standalone runs). While the background PNG writer is busy, one request can remain pending. Wait for a new `capture-<frame>.json` with a numeric frame before reading the PNGs. The diagnostics JSON can appear earlier. A write failure logs `CAPTURE_WRITE_FAILED` and leaves no completion receipt. Wait separately for compositor dumps when comparing submissions.
+
+Use `--check-left-submission` for older captures containing only the left dump. The stereo check compares both Unity images with the native textures and decodes both asynchronous SteamVR mirrors. Add `--check-early-pose` for a continuous run with `[Rendering] EarlyPose = true`. The [regression notes](docs/simulated-openvr-regression.md) describe the test settings and limits.
+
+After stopping the game through the controller, quit the simulator from the same dedicated shell. The isolated setup writes its own registry and settings under `evidence` and makes no persistent driver registration. It sets `steamvr.neverKillProcesses` so SteamVR leaves game shutdown to the controller.
 
 ```powershell
-.\scripts\Use-TrackingTestHeadset.ps1 -Restore
+.\scripts\Stop-IsolatedTestHeadset.ps1
 ```
+
+The script checks the server and monitor against the isolated logs, verifies simulator identity and requires zero scene focus. It waits for a graceful exit and reports any remaining SteamVR processes. The default wait allows 45 seconds for the server and five more for the monitor. If it fails, inspect the test logs before switching to a physical headset. Close the dedicated shell when finished.
+
+If the isolated server log shows repeated `Failed Watchdog timeout in thread server_main quitall` failures, use these commands in a fresh dedicated shell. The first command also launches the monitor. Skip the separate `Start-Process` step above.
+
+```powershell
+.\scripts\Use-IsolatedTestHeadset.ps1 -SimulateHands -StartMonitorWithSlowShutdown
+# Verify the simulated headset, run the game, then stop it through the controller.
+.\scripts\Stop-IsolatedTestHeadset.ps1 -ServerTimeoutSeconds 90
+```
+
+This diagnostic workaround sets `STEAMVR_DISABLE_THREAD_WATCHDOGS=1` only for the test monitor and its children. It can suppress thread hang detection throughout that runtime session. Keep it limited to attended simulator tests. The stop script retains an independent timeout and requires a graceful server log entry. A longer timeout alone cannot prevent a server watchdog abort. See the [shutdown measurements](docs/simulated-openvr-regression.md#isolated-steamvr-shutdown).
+
+For unattended tests, pass `-RecoverOrphanedMonitor` on the initial stop request to permit cleanup after a confirmed SteamVR quit watchdog failure. This can terminate the original test monitor only after the server exits and the compositor is gone. A warning and `GracefulExit=False` distinguish recovery from success. The default command leaves a stranded monitor untouched.
 
 Rebuild the diagnostic driver after moving the repository because its pose-file path is generated at build time.
 

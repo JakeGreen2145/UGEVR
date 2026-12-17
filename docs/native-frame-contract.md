@@ -2,18 +2,34 @@
 
 This is the S1 transport behind [S1: make OpenVR D3D11 frame transport reject invalid and stale work](https://github.com/JakeGreen2145/UGEVR/issues/27). It supports the existing Windows x64 Mono producer, D3D11 and the pinned OpenVR API. It does not establish physical-headset support or runtime/device recovery.
 
+## Discarded UI pairs and controller input
+
+When panel projection skews, the producer restores the borrowed state, discards both eyes and retries with a fresh pose. A fourth consecutive skew fails the session. During retries, rendering reports inactive and no new input device can be admitted. An already started controller diagnostic can keep processing fresh samples, including button releases, for less than 250 ms after the last acknowledged successful submit. Each retry uses the same deadline. Only a successful submit refreshes it.
+
+Focus, tracking, generation, device identity and the diagnostic deadline still apply. Camera loss, a restoration failure, disable and teardown clear retry eligibility. Source observation and the Rewired start-camera gate still require active rendering.
+
 ## Producer and callback ordering
 
 1. Start a nonzero generation. Use a strictly increasing frame ID for each attempted eye pair within that generation. Call `SetFrameState(generation, frame)` and `SetEyeTextures(left, right)` before issuing render event 0.
 2. Event 0 checks the texture pair, calls `WaitGetPoses` on the Unity render thread, checks its error and HMD validity, and records the generation/frame that completed. The producer polls `GetCompletedPoseGeneration()` and `GetCompletedPoseFrame()`. Completion means the call returned, including a failure. Require `GetPoseWaitError() == 0` and `GetBridgeStatus() == 0` before rendering.
 3. Obtain that completed pose without another wait. Render both real eye cameras from one gameplay state, then queue render event 1. Do not advance the producer frame or replace textures while a callback is pending.
 4. Poll `GetCompletedSubmitGeneration()` and `GetCompletedSubmitFrame()`. Check the bridge and individual submit errors. The bridge consumes a pose once, even when one Submit fails. A failed pair cannot be retried under the same frame.
-5. Render event 2 performs an explicitly requested mirror capture. It requires valid retained textures and a successful submission. A capture is diagnostic evidence and does not establish stereo correctness.
+5. Render event 2 performs an explicitly requested mirror capture. It requires valid retained textures and a successful submission. `RequestStereoMirrorCapture` queues both paths together. The old `RequestMirrorCapture` entry point still requests just the left eye. Drain clears both paths.
+
+For each eye the bridge dumps the retained texture to `compositor-{side}-{frame}.bmp-submitted.bmp` and the OpenVR mirror to `compositor-{side}-{frame}.bmp`. The stereo verifier requires exact RGB agreement with Unity after reversing the native row order. Mirror readback is asynchronous, so the verifier records dimensions and color ranges separately. It cannot prove which frame reached the display.
 6. To disable, advance the generation, keep a nonzero frame ID, and queue event 3. Poll `GetCompletedDrainGeneration()` for that generation. Event 3 works with an empty texture pair and without a compositor. Resume only in a generation newer than the drained generation.
 
 The existing export signatures and event IDs 0, 1 and 2 remain. Verified transport now requires the additive frame-state API. An older producer that never supplies identity is rejected rather than silently receiving a stale pose. All exports use the existing C calling convention; the callback returned by `GetRenderEventFunc()` uses `__stdcall`.
 
 The producer must not infer callback completion from a native texture pointer query. It must not issue a second wait or advance the frame while waiting for a pose or submission acknowledgment. Every callback runs on the same Unity render thread. A callback on another thread is rejected; switching the Unity render thread requires a future explicit lifecycle contract.
+
+## Optional earlier pose request
+
+With `Rendering.EarlyPose = true`, Update checks whether the previous submit has completed. LateUpdate can retry if it is still outstanding. Both hooks require an active session with a ready runtime, no drain and no queued mirror for the previous pair. They use the same generation, frame and error checks as the end-of-frame path. Once event 0 is queued, the phase changes to waiting for a pose, which prevents a duplicate request. A pending mirror keeps the original end-of-frame ordering.
+
+The coroutine still consumes the pose at end of frame. A late callback defers rendering until a subsequent frame. Startup, camera loss and tracking retries enter through the original idle phase. Disable still invalidates outstanding work before queuing the drain. The option defaults to false.
+
+For one uninterrupted seven-pose series, pass `--check-early-pose` to the capture verifier. It checks request ordering within the generation and records the Unity frame count between request and use. Zero means both happened in the same Unity frame. The frame deltas between samples include any fallback after a mirror request. They do not measure the age of the pose at presentation.
 
 ## Ownership and GPU scope
 

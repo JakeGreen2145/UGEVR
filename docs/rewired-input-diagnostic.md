@@ -1,6 +1,24 @@
 # Owned Rewired input prototype
 
-This default-off prototype offers explicit right-hand look/trigger profiles and a separate five-channel profile for both sticks and the observed right finger trigger. It uses public Rewired definitions, maps, assignments and input-update callbacks. It invokes no private game method, changes no interaction requirement, and installs no native hook or global device driver. The right-hand route has private public-axis and original-camera response evidence. The new five-channel consumer route remains physically unvalidated.
+For play beyond the timed diagnostic window, see [gameplay input](gameplay-input.md).
+
+## Optional recovery after an explicit disable
+
+Set `ResumeRewiredPairOnce = true` under `[Input]` to allow one recovery within the original five-channel diagnostic duration. The default is false. The right-hand-only profiles and the separate Unity Input System option `ResumeDualGamepadOnce` are unaffected.
+
+Disable an active session, then enable it again and release both sticks, all buttons and the trigger. A successful disable must request neutral input and remove the owned resources cleanly. The log entry `recovery=waiting_for_fresh_admission` means the adapter is waiting. Check for a subsequent `status=active` with three neutral reads. The configured camera gate runs again. The same controllers must return with matching identities and valid packet ordering. Time spent disabled or waiting still counts against the original deadline.
+
+A second disable ends input for the session. Rendering can still resume. Expiry, source failure and failed cleanup do not grant another attempt.
+
+## Profiles and admission
+
+This default-off prototype offers explicit right-hand look/trigger profiles and two five-channel profiles for both sticks and the right trigger. It uses public Rewired definitions, maps, assignments and input-update callbacks. It invokes no private game method, changes no interaction requirement, and installs no native hook or global device driver. The right-hand route has private public-axis and original-camera response evidence. The new five-channel consumer route remains physically unvalidated.
+
+For a gameplay-only run set `RewiredStartCamera = ActualCamera` in the Input section. An empty value starts normally. A nonempty value requires two seconds of acknowledged stereo submissions from the same camera instance with that exact name. A gap of 250 ms or more, a discarded panel pair, a camera change or a rendering interruption restarts the wait. The gate stays in effect through neutral admission. It does not select a camera or restart a cancelled window. During initial setup the adapter can retry an inactive manager or unready ReInput every two seconds for up to 31 total attempts before acquiring a controller.
+
+The callback still releases expired input and ends the diagnostic. For the combined reason `source_expired_or_clock_invalid`, check `failureCategory`. A late callback on a monotonic clock reports `source_refresh_expired`. Invalid time reports `backend_clock_invalid`. Neither result identifies what delayed the callback.
+
+Timed diagnostics never restart on expiry. In [paired gameplay](gameplay-input.md), enabling both `ResumeGameplayInput` and `RecoverRewiredExpiryOnce` permits one automatic replacement per activation. Look for `cleanup=owned_resources_removed` and `failureCategory=source_refresh_expired` followed by `recovery=expiry_waiting_for_fresh_admission`. Only a later `status=active` with `expiryRecovery=True` confirms admission. The automatic replacement preserves `resumeCount`. An explicit restart increments it. These messages describe the input adapter and do not establish game consumption.
 
 Select the profile explicitly in a controller-managed launch:
 
@@ -21,6 +39,8 @@ CaptureRewiredActionReadback = false
 
 ## Explicit five-channel route
 
+Use `RewiredDiagnosticProfile = firewatch-2017-rewired-dual-sticks-declared-trigger-v1` for the [simulated hands](simulated-openvr-regression.md#simulated-hands) or controllers with the same public axis declarations. Both hands must declare joystick 0, trigger 1 and no other axes (`[2,3,0,0,0]`). Each model must be nonempty and remain stable. Distinct serials and roles are required. This profile only reads the right trigger. It uses the same public actions and neutral admission checks as the observed-trigger profile. The temporary simulation used `RewiredStartCamera = ActualCamera` and `RewiredDurationSeconds = 300`. Desktop Continue loaded the save.
+
 `RewiredDiagnosticProfile = firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-v1` selects one separate compiled profile. Keep the same explicit activation, controller-owned session, CaptureImages requirement, refuse conflict policy, bounded duration and optional readback settings. Selecting a failed pair never falls back to a single hand or starts another window.
 
 | Owned axis | Ordinary Rewired action | Source |
@@ -31,7 +51,7 @@ CaptureRewiredActionReadback = false
 | 3 | LookYAxis_Stick 32 | Right axis0 Y |
 | 4 | DialogDownButton 36 | Right axis1 X |
 
-The compiled source cell requires exact models `Oculus Quest2 (Left Controller)` and `Oculus Quest2 (Right Controller)`, with successful axis signatures `[2,3,3,0,0]` for both. Its passive evidence contains 706 records with stable distinct hand identities and successful independent pre/post model and serial queries. Isolated right look, left positive diagonal and right trigger requests reached the declared raw channels. Another 675 records exercised left negative X, negative Y and positive X independently. These points support the selected hand/channel signs; they do not prove a full range, other controllers or original movement/Use consumption. Real serials are neither hardcoded nor logged.
+The observed-trigger profile requires exact models `Oculus Quest2 (Left Controller)` and `Oculus Quest2 (Right Controller)`, with successful axis signatures `[2,3,3,0,0]` for both. Its passive evidence contains 706 records with stable distinct hand identities and successful independent pre/post model and serial queries. Isolated right look, left positive diagonal and right trigger requests reached the declared raw channels. Another 675 records exercised left negative X, negative Y and positive X independently. These points support the selected hand/channel signs; they do not prove a full range, other controllers or original movement/Use consumption. Real serials are neither hardcoded nor logged.
 
 Each active read independently brackets both valid connected finite joint state/poses with bounded public model/serial and metadata queries, then repeats the pair's properties and contexts. It requires distinct LeftHand/RightHand indices and identities, correct Controller class/roles, exact successful models/signatures, finite raw sticks within [-1,1] and right trigger within [0,1]. No unknown-property fallback or duplicate-trigger inference is used. A valid-role poll may prime initially unavailable application properties, but that read remains unavailable. A later read must establish its own complete brackets. The complete query interval must be monotonic and at most 250ms. Sequential SDK calls are not an atomic snapshot or a hardware-age measurement.
 
@@ -169,7 +189,7 @@ Every value write also checks the admitted public runtime context. A missing cal
 
 The pinned Core's `ReInput.Reset` calls `InputManager_Base.ResetAll`, teardown, and a helper that clears the same event container used by public `InputSourceUpdateEvent` add/remove. Ordinary `OnSceneLoaded` dispatches a separate scene event and does not clear that container itself. This static evidence motivates delivery/context checks; it does not establish that a particular saved-game transition called Reset.
 
-Image capture synchronously performs `ReadPixels`, `Apply`, PNG encoding and file writes on Unity's main thread. A sufficiently long capture or other main-thread stall can exceed the existing source-refresh deadline. Its duration is not measured by this adapter. A controlled elapsed-clock fixture confirms that an ordinary callback after a 500ms refresh gap neutralizes intact channels, retains `source_expired_or_clock_invalid` and ends the window on the next policy tick. It does not establish the cause or duration of any physical stall. Capture and input validation should use separate windows when measuring original game response.
+Image capture still performs `ReadPixels` and copies RGB data on Unity's main thread. Since capture47 a background worker encodes and publishes the PNGs. A sufficiently long main-thread stall can exceed the existing source-refresh deadline. Its duration is not measured by this adapter. A controlled elapsed-clock fixture confirms that an ordinary callback after a 500ms refresh gap neutralizes intact channels, retains `source_expired_or_clock_invalid` and ends the window on the next policy tick. It does not establish the cause or duration of any physical stall. Capture and input validation should use separate windows when measuring original game response.
 
 The pinned nonvirtual `AddCustomController` CIL constructs a fresh concrete definition and inserts it with `List.Add`; its constructor, ID factory and name helpers contain no application callback or overridable dispatch. Only a normally returned call followed by the sole new definition is admitted. A thrown void creation leaves an unknown new definition untouched. Runtime creation passes a unique public controller `tag`; both returned devices and recovery after null/throw require that exact tag, source ID and sole global reference. A foreign device using the same definition ID is preserved. A newly returned definition map must be empty; preexisting entries are preserved without clearing them.
 

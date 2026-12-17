@@ -15,6 +15,10 @@ Run this from PowerShell 7 with the chosen Mono game's Managed directory. Supply
     -ReferenceBuild 'Firewatch Unity 2017.4.40f1 Mono'
 ```
 
+For older Mono games that throw from `BepInEx.Logging.DiskLogListener.Finalize` during exit, add `-DisableBepInExDiskLog` to the packaging command. This sets `Enabled = false` under `[Logging.Disk]` in the deployed loader configuration and records `bepinex_disk_log_disabled: true` in the manifest. It affects every plugin using that loader. Omit the switch if you need a separate BepInEx log. When using the switch, collect the Unity player log and check that it contains current injector messages. A preexisting `BepInEx/LogOutput.log` can contain stale data.
+
+The Windows loader writes a full configuration at startup, including generated descriptions and mixed line endings. The package uses the pinned 5.4.23.5 template with those exact bytes so that startup does not invalidate the deployed file hash. Retain the template's Git attributes. Any later external configuration edit still triggers the normal restoration conflict check.
+
 The destination directory and its sibling ZIP must be absent. The operation builds the managed injector once against that reference set, builds the native bridge, and publishes the controller for Windows x64. It never recursively deletes or overwrites an existing package. A failed partial destination is retained for inspection; choose another destination for a retry. Temporary build staging directories are retained under `build/`.
 
 The managed DLL and controller omit debugging paths and PDBs. Existing `Build-Prototype.ps1` behavior is retained; its added `-DistributionBuild` option selects those packaging build flags. `Package-Prototype.ps1` remains the older payload-only prototype command. Use the new command for a distribution containing the session controller and provenance.

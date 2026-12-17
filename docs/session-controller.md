@@ -2,9 +2,21 @@
 
 The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 on PATH. It has no Unity or Frame Testbench dependency. The frontend and external test tools can call the same CLI. Frame Testbench remains in its own repository.
 
+Use `launch --wait-for-render true` when the caller needs the first stereo submission. This requires a fresh, active engine and runtime snapshot with rendering active and at least one submitted pair. By default launch waits for the engine and runtime only. A render timeout returns code 4 and leaves the owned session available for status and stop. Neither mode establishes stream or headset readiness.
+
+For public configuration and disable commands, a fresh injector acknowledgement can arrive while the supervisor still reports `waiting_for_injector`. If both readiness flags are true, the CLI checks up to five more times at 100 ms intervals within the original deadline. It keeps the last fresh matching acknowledgement and never promotes the supervisor state itself. A receipt can therefore still show a waiting session. The preliminary disable during stop skips this extra wait.
+
+### Local injector timeline
+
+Controller launches write `injector-timeline.yaml` in the session directory. Match `run_id` and `process_id` with the session before using a snapshot. The adapter assembly's module version ID identifies the managed build. Use the deployment receipt for file hashes. The timeline records changes in session state, acknowledged revision, gameplay input state, selected camera instance ID and exceptions delivered through Unity's main-thread log callback. Only null and missing reference exceptions get named categories. Other exceptions share one category. Camera names, message bodies, stacks, images and raw input are excluded. The file stays local.
+
+Each event includes generation, frame, cumulative submitted pairs and the last acknowledged revision at observation. Divide ticks by `ticks_per_second` for elapsed seconds from the timeline origin. The UTC start is an approximate wall-clock anchor. These are observations on the game thread. They cannot establish which draw caused an artifact, catch every game error or measure compositor or streaming latency. Keep game logs and separately requested captures for those investigations.
+
+The last 128 events are held in memory. A changed snapshot is serialized and replaced synchronously on status publication (one-second heartbeat or forced update). A failed write leaves the snapshot dirty until another publication. Check `timeline_total`, `timeline_written` (last persisted sequence), `timeline_dropped` (events evicted from the ring) and `timeline_write_failures` in `injector-status.yaml`. Sudden process termination can lose events after the last successful write. Older builds and launches without a controller session may have no timeline.
+
 The [installed-player inspection command](installed-player-inspection.md) reports bounded file evidence before launch without establishing runtime support.
 
-The [offline profile commands](profiles.md) validate and edit layered tracking settings without starting a session. They report value provenance and do not apply settings to a game.
+Use [startup profiles](profiles.md#apply-at-startup) with `launch --game-id ID --storage-root PATH` and an optional `--session-config PATH`. The resolved tracking values take precedence over the tracking defaults of any render preset. Editing a profile leaves running sessions unchanged.
 
 Build with `dotnet build controller/UGEVR.Controller -c Release`. Invoke `scripts/UGEVR.ps1` or run the compiled executable directly. An extracted distribution places the controller under `controller/` and deployment scripts under `scripts/`. Only its `payload/` directory belongs in `--distribution-root`.
 
@@ -24,13 +36,101 @@ Repeat `--game-arg VALUE` to pass exact child arguments. Repeat `--replace-path 
 
 The controller records the chosen executable and SHA-256, run GUID, PID and process creation ticks. It verifies PID and creation time on every status/command operation. An exited process invalidates readiness even if its last heartbeat file remains. The actual injector must produce a matching run and PID and a heartbeat no older than ten seconds. Process existence alone never sets engine, runtime or stream readiness. This version always reports stream readiness as unavailable; an external test tool must collect peer, returned-image and input evidence separately.
 
-Disable requests the injector's own restoration/drain path and requires a revision acknowledgment. It does not unload the DLL. Recenter accepts `true`, `position`, `yaw`, `height` or `false`. A recenter request requires enabled rendering; the producer keeps it pending until it can apply it. The controller cannot substitute an acknowledgment for engine or GPU safety proof.
+Disable requests the injector's own restoration/drain path and requires a revision acknowledgment. It does not unload the DLL. See [calibration](#calibration) for recenter operations. A recenter request requires enabled rendering; the producer keeps it pending until it can apply it. The controller cannot substitute an acknowledgment for engine or GPU safety proof.
 
 Stop requests disable first, then requests `CloseMainWindow` on the exact owned process. A console fixture or a game without a closeable window may remain running. The command reports pending when its deadline expires. `--force true` explicitly permits termination of that process. It does not kill child process trees, original unrelated processes or SteamVR. Stop waits for the supervisor's deployment cleanup, so game exit alone is not successful cleanup. Cleanup failures return a failure and preserve receipts. Monitoring failure stays visible while a live game runs and still permits an explicit owned stop.
 
 A held configuration lease or command-file I/O failure can make the preliminary disable request unavailable. Stop still posts its explicit graceful or forced request to the owning supervisor. Its result separately reports `disable_result` as `acknowledged`, `pending`, `unavailable`, `process_exited` or `not_requested`, with `disable_error` for I/O failure. An unavailable disable does not become a successful injector drain. Graceful stop remains graceful; termination requires `--force true` and applies only to the already verified owned process. Process exit and deployment cleanup remain the stop completion boundary.
 
 Ctrl+C cancels the current CLI operation. Cancelling launch records a graceful stop request without forcing termination. `--cancel-after-seconds N` provides the same cancellation path with a bounded timer for automation. `--timeout-seconds N` accepts 1 through 300. Deployment operations have a separate 60-second limit. Process stdout and stderr are retained locally up to 65,536 characters each, and remaining output is drained without retention.
+
+## Test game presets
+
+Use one of these optional session presets to reproduce the simulated headset configuration with paired controller input. They require the tested Windows executable name, SHA-256 and matching Steam ID. The executable hash does not cover the game's data or managed assemblies. Use the normal launch path for other builds.
+
+| Launch options | Eye scale | World units per meter | Game changes during VR |
+| --- | --- | --- | --- |
+| `--game-preset firewatch-v1 --steam-app-id 383870` | 1.25 | 1.25 | Paired Rewired Confirm input, loading camera release and recovery, headset FOV, temporary scene-root camera rendering and wedding ring filter |
+| `--game-preset firewatch-observed-v1 --steam-app-id 383870` | 1.25 | 1.25 | Same behavior with the [observed Firewatch controller layout](gameplay-input.md#firewatch-confirmation-and-loading) including axis 2 |
+| `--game-preset firewatch-observed-pause-v1 --steam-app-id 383870` | 1.25 | 1.25 | Observed Firewatch layout with left A for Pause and right A for Confirm |
+| `--game-preset firewatch-observed-menu-v1 --steam-app-id 383870` | 1.25 | Experimental left-stick UI navigation with the observed pause layout. Selection can skip rows. |
+| `--game-preset outer-wilds-v1 --steam-app-id 753640` | 0.75 | 0.875 | Paired analog trigger input, permission to make the session gamepad current, desktop layout flush and full-view loading fade |
+| `--game-preset outer-wilds-right-confirm-v1 --steam-app-id 753640` | 0.75 | 0.875 | Right B plus right trigger for Confirm, right B plus left trigger click held one second for Pause |
+
+From the extracted distribution in PowerShell, set `$root` to a disposable game copy. Start the intended SteamVR runtime first. For Outer Wilds use `OuterWilds.exe` and one of the Outer Wilds rows.
+
+```powershell
+$session = Join-Path $env:TEMP ("UGEVR-" + [guid]::NewGuid())
+.\controller\UGEVR.Controller.exe launch --exe "$root\Firewatch.exe" --game-root $root `
+  --game-preset firewatch-v1 --steam-app-id 383870 --session-dir $session `
+  --distribution-root "$PWD\payload" --deployment-script "$PWD\scripts\Deploy-Session.ps1" `
+  --wait-for-render true --timeout-seconds 120 --game-arg -force-d3d11
+.\controller\UGEVR.Controller.exe status --session-dir $session
+# After play
+.\controller\UGEVR.Controller.exe stop --session-dir $session --timeout-seconds 80
+```
+
+All presets enable eye position and view refinement, retained tilt, repeated neutral input admission and camera shortcuts. The initial slot is 2. Slots 1 through 3 are `0,50,0`, `40,0,-80` and `-30,25,50` mm. Omit storage, game ID, session config and separate render options. Keep input experiments off. Presets override runtime fields for this launch only. BepInEx can still create or update its normal config file. Capture settings remain independent.
+
+Check that `game_preset` matches `requested_game_preset` and inspect `gameplay_input_state` for controller admission. Preset acknowledgement confirms configuration only. Physical tracking, controller compatibility and gameplay require separate checks. See [gameplay input](gameplay-input.md) for bindings.
+
+## Calibration
+
+Use [saved camera viewpoints](profiles.md#saved-camera-viewpoints) to change the camera position independently of tracking calibration.
+
+Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter horizontal` while tracking is valid. Replace the last argument with one operation below. The first valid pose sets position and yaw. Later adjustments stay in memory across game camera changes within this process.
+
+| Operation | Effect |
+| --- | --- |
+| `horizontal` | Use current tracking X and Z, keeping height. |
+| `height` | Use current tracking Y, keeping horizontal position. |
+| `position` | Use all three tracking coordinates, keeping rotation. |
+| `yaw` | Take heading after correcting for stored headset tilt. |
+| `horizon` | Treat current headset pitch and roll as level, keeping stored heading. |
+| `rotation` | Use the complete current headset orientation, keeping position. |
+| `reset-horizon` | Remove headset tilt correction while retaining heading. |
+| `true` | Recenter position and yaw, keeping horizon correction. F9 uses this operation. |
+| `false` | Leave calibration unchanged. |
+
+For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
+
+## Experimental rendering presets
+
+For cameras whose world position loses precision through a transform hierarchy, `RefineEyePosition = true` in `[Rendering]` enables up to three correction passes before each eye render. It converts only the measured world position error into a local vector, without translating through the parent again. It skips unparented cameras and errors outside one micrometer to two millimeters. If a full step stalls above ten micrometers, the last pass tries half the step and, if needed and within bounds, one and a half times the step. Each trial must reduce the measured distance to the target or the injector restores the prior local position. This option defaults to false and does not change camera restoration policy or the pose verifier tolerance.
+
+When a translation-only chain above the camera parent cancels a large offset, `RefineEyePosition` can stop at the nearest representable point instead of repeating local writes. This shortcut checks up to eight ancestors beginning at the grandparent. It requires exact identity rotations, unit scales and no additional translation along the affected axes above the cancelling offset. Other cases retain the measured correction path.
+
+For private diagnostic captures, `CaptureEyeHierarchy = true` under `[Diagnostics]` requires a controller session and `CaptureImages`. Each eye records up to 32 camera-to-root local transforms as position XYZ, quaternion XYZW and scale XYZ. The receipt flags a truncated chain and records whether the refinement stopped at the translation limit. Names and siblings are omitted. This is off by default.
+
+The optional `[Rendering]` setting `RefineEyeView = true` preserves the engine's view basis and recomputes its translation from the requested eye position in double precision. It writes only when rounding the result to floats improves the original translation by reducing a residual of at most two millimeters in camera space. It defaults to false. It can be used alongside `RefineEyePosition`. Game code that reads the transform directly can still see rounding errors. Captures record `eyeViews` and `eyeViewReads` at Unity's pre-render callback. Use `verify_captures.py --check-render-view` to check both measurements and retain the transform failure count. See [the Firewatch experiment](simulated-openvr-regression.md#firewatch-render-time-eye-placement-on-view48).
+
+The optional plugin setting `EyeNearClipLimitMeters` in `[Rendering]` caps the near clip distance during eye rendering, including when using a preset. Zero preserves the game setting. Values from 0.01 to 1 metre are converted to game units. An existing closer plane stays unchanged. A smaller distance can reduce depth precision or expose unfinished character geometry. See the [Firewatch comparison](simulated-openvr-regression.md#firewatch-near-clipping) before enabling it.
+
+For diagnosis, `CaptureNearbyRenderers = true` under `[Diagnostics]` with `CaptureImages = true` scans active scene renderers on capture. The camera diagnostics record up to 64 enabled candidates with bounds within one metre of the restored camera and layers in its mask. This scan can stall a frame. It does not establish which objects drew pixels.
+
+Append one of these combinations to a launch for the corresponding simulator settings. Resolution is independently selectable. These presets apply only to this game process and override the rendering, tracking and UI fields below. Omit the preset for normal plugin configuration. No executable or game name selects a preset automatically.
+
+| Test case | Launch arguments |
+| --- | --- |
+| Firewatch with headset FOV | `--render-preset slice-copy-tilt-fov-v1 --render-scale 1.25` |
+| Firewatch with original camera FOV | `--render-preset slice-copy-tilt-v1 --render-scale 1.25` |
+| Outer Wilds | `--render-preset slice-flush-tilt-v1 --render-scale 0.75` |
+
+For games with a dedicated full-screen fade, the flush preset also reads the optional `FullViewCanvasName` key in the plugin's `[UI]` section. In Outer Wilds, set `FullViewCanvasName = LoadManagerFadeCanvas` in `BepInEx/config/dev.codex.unityvrinjector.cfg` before launch. This setting persists in that game configuration. Clear the value to disable it. No game name selects it automatically.
+
+Use the exact name of one active root screen-space overlay canvas. The setting enlarges its entire contents to cover the union of both eye frusta, preserving aspect and adding a 1% margin. Avoid canvases containing prompts or menus. An absent name match leaves the normal panel layout intact. Multiple active matches stop the render pair. This option requires depth slicing and is incompatible with panel-only copying.
+
+All three enable early pose requests, guarded local camera restoration, one unit per meter, game pitch and roll, and a 3.6 m wide overlay at 2 m rendered after image effects with a depth slice. All three leave panel clipping, extra overlay layers, Camera.current restoration and the occlusion remedy off. Copy restricts the composite to whole pixels inside the shared projected panel and requires basic texture copy support. Flush runs pending desktop layout callbacks before selecting the camera. Only one of those two options runs.
+
+The headset FOV preset temporarily sets the scalar camera field of view to twice the larger absolute vertical half-angle of each eye. The full asymmetric projection matrix still controls the view. This removed a circular lighting boundary in [Firewatch tests](simulated-openvr-regression.md#firewatch-lighting-and-truck-transition). Physical lens cameras are refused. An unexpected FOV write during rendering stops the pair and preserves the foreign value.
+
+The depth slice supports canted eyes with or without panel-only copying when all frustum corners face the panel with sufficient clearance. See [depth slicing](overlay-layer-isolation.md). Game tilt can affect comfort and unrelated geometry may enter the slice. These switches leave diagnostics and input permissions unchanged. No preset values are written back to the plugin configuration. BepInEx can still generate configuration files during launch.
+
+## Eye texture resolution
+
+Launch with `--render-scale 1` for the complete OpenVR per-eye recommendation or a decimal from 0.25 through 2 to scale each dimension before creating either target. For example, `--render-scale 0.75` requests 75% of each recommended dimension, about 56% of the original pixel count. The injector rounds half pixels up and rejects zero or unsupported dimensions. Projection tangents, physical eye spacing and world scale stay independent. Changing this setting requires relaunch.
+
+The controller passes this override only to the game process. Without the option, the injector reads `[Rendering] RenderScale` from the BepInEx configuration. The default `auto` preserves the prototype's 1400-pixel long-edge cap. Selecting `auto` explicitly also overrides a local numeric setting. A request requires a matching heartbeat before readiness. Older injectors can still launch without the option.
 
 ## External protocol
 

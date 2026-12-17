@@ -1,8 +1,20 @@
 # Owned OpenVR-to-Input-System gamepad diagnostic
 
+For play beyond the timed diagnostic window, see [gameplay input](gameplay-input.md).
+
 This source prototype tests explicitly selected mappings through normal Unity input updates. It is off by default. It does not establish received Windows controller buttons, original game binding consumption or a gameplay gate pass. The separate existing-keyboard E experiment remains a separate diagnostic and must be disabled for this path.
 
 ## Dual-hand source adapter
+
+### Optional recovery after an explicit disable
+
+Set `ResumeDualGamepadOnce = true` in the plugin's `[Input]` section to test a single recovery with the dual-stick or dual-stick trigger-confirm profile. The default remains false. This option does not affect the single-hand, dual-cancel or Rewired profiles. The original duration starts at the first admission and includes time spent disabled.
+
+An explicit disable queues neutral input. Recovery requires observed neutral state, confirmed removal of the original device and layout, and no unresolved current-device conflict. Explicit enable requests recovery. If release is still being processed, the request waits for cleanup. A timeout, failed cleanup, changed controller identity or regressed packet prevents recovery. The same pair must supply three fresh neutral readings in the new generation. A held stick or button keeps the new device absent. Once admitted, the replacement starts with no queued input and uses the configured conflict policy. Another disable ends that diagnostic window for the session.
+
+In the log, `resumed=True` identifies the recovery attempt. Check `status=active` and `neutralReads=3` to confirm admission. The [Outer Wilds recovery run](simulated-openvr-regression.md#controller-recovery-in-outer-wilds) includes fresh gameplay input after enable.
+
+For menu confirmation as well as interaction, explicitly select `outer-1.4.1-dual-hand-a-west-trigger-south-sticks-v1`. It retains right A (bit 7) as West and maps the right trigger press (bit 33) to South. The right controller must declare axis 1 as a trigger. The older dual profile retains its original mapping. See the [simulated run](simulated-openvr-regression.md#simulated-hands) for the tested configuration.
 
 The separate explicitly activated [dual-hand cancel profile](outer-dual-cancel-profile.md) adds the measured right-B route to owned East. Existing profiles retain their original one-button behavior.
 
