@@ -1,6 +1,17 @@
 # S1 screen UI findings
 
-Source review at `99790f8`. No new runtime validation. [UI defect #32](https://github.com/JakeGreen2145/UGEVR/issues/32) and [physical gameplay gate #30](https://github.com/JakeGreen2145/UGEVR/issues/30) remain open.
+Original source review at `99790f8`. [UI defect #32](https://github.com/JakeGreen2145/UGEVR/issues/32) and [physical gameplay gate #30](https://github.com/JakeGreen2145/UGEVR/issues/30) remain open.
+
+## Firewatch pause panel
+
+On 2026-12-17, the [focused simulator route](simulator-feedback.md) used the `f8433d1` distribution, canted eyes, 1.25 scale and the observed menu preset. The local run `smoke-cb51136d9c44484181c3112a97884007` captured walking (4084), Pause (4513) and unpause (4883). All six 1565-square final images matched the submitted textures. The owned 3840 × 2160 game window was sampled separately at each checkpoint, with the same session, process and acknowledged revision. These window samples are adjacent in time to the eye captures.
+
+Two effects were distinguishable.
+
+- The uncropped UI pass contained 137,806 solid black pixels on the left and 137,803 on the right that the panel copy excluded at each checkpoint. The original scene remained outside the panel. Neither final eye contained a solid black pixel at any checkpoint.
+- The pause menu darkened the scene inside the projected panel. The game window also dimmed during Pause. Across ten horizontal sections of the central 70% of the panel, at least 94% of sampled pixels darkened in every RGB channel. The largest difference in coverage between either eye and either desktop comparison was 0.75 percentage points. Gold highlights appeared during Pause in both eyes and disappeared on unpause.
+
+The evidence supports keeping the pause backdrop and the existing panel crop. Coverage measures the area affected, not identical brightness or physical readability. Identifying the exact child responsible for the excluded strips would require a draw-level observation of the uncropped UI target. No runtime change is justified by this capture.
 
 ## What the evidence establishes
 

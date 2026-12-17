@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Firewatch','OuterWilds')][string]$Game,
     [Parameter(Mandatory)][string]$Fixtures,
     [Parameter(Mandatory)][string]$Package,
-    [Parameter(Mandatory)][string]$Store
+    [Parameter(Mandatory)][string]$Store,
+    [switch]$PauseComparison
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
@@ -15,6 +16,7 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
+    if($PauseComparison -and $Game -ne 'Firewatch'){throw 'Pause comparison requires Firewatch'}
     try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
     if (!$owned -or (Get-Process Firewatch,OuterWilds,vrmonitor,vrserver,vrcompositor -ErrorAction SilentlyContinue)) {
         throw 'A game, SteamVR or another scenario is active.'
@@ -42,7 +44,9 @@ try {
     if($copy.ExitCode -ge 8 -or !(Test-Path -LiteralPath "$root/$Game.exe")){throw 'Staging failed'}
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -StartMonitorWithSlowShutdown *> "$base/start.log"
     $started=$true
-    & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store *> "$base/python.log"
+    $options=@()
+    if($PauseComparison){$options+='--pause-comparison'}
+    & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
     $result.worker=Get-Content -LiteralPath "$base/result.json" -Raw | ConvertFrom-Json
     if($exitCode -or !$result.worker.passed){throw 'Scenario failed'}

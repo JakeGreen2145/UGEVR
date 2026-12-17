@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$SessionDirectory,
-    [Parameter(Mandatory)][ValidateSet('active','disabled','resumed')][string]$Checkpoint
+    [Parameter(Mandatory)][ValidateSet('active','disabled','resumed','walk','pause','unpause')][string]$Checkpoint
 )
 # Capture only the owned Unity player client area. Never sample the desktop,
 # which can include other windows even when the game is the foreground app.
@@ -18,7 +18,7 @@ function Read-SessionSnapshot([string]$Path) {
     for ($attempt = 0; ; $attempt++) {
         try { return [IO.File]::ReadAllText($Path) }
         catch [System.IO.IOException] {
-            if ($attempt -ge 5 -or ($_.Exception.HResult -band 0xffff) -notin 32,33) { throw }
+            if ($attempt -ge 5 -or ($_.Exception.GetBaseException().HResult -band 0xffff) -notin 32,33) { throw }
             Start-Sleep -Milliseconds 40
         }
     }

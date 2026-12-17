@@ -10,8 +10,10 @@ import yaml
 
 if __package__:
     from .smoke_scenarios import firewatch, outer_wilds, require
+    from .verify_firewatch_panel import check as check_panel
 else:
     from smoke_scenarios import firewatch, outer_wilds, require
+    from verify_firewatch_panel import check as check_panel
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
@@ -26,7 +28,9 @@ def hashes(paths):
 
 
 class Smoke:
-    def __init__(self, game, base, package, store):
+    def __init__(self, game, base, package, store, pause_comparison=False):
+        require(not pause_comparison or game == "Firewatch", "Pause comparison requires Firewatch")
+        self.pause_comparison = pause_comparison
         self.game = game
         self.base = base
         self.folder = base / "session"
@@ -126,12 +130,19 @@ class Smoke:
                 if self.game == "OuterWilds":
                     stream.write("[Compatibility]\nOuterWildsDestroyedCloudGuard = true\n")
                 stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
+                if self.pause_comparison:
+                    stream.write("CaptureUncroppedUi = true\n")
                 if self.game == "Firewatch":
                     stream.write("[Input]\nCaptureRewiredActionReadback = true\n")
             try:
                 self.launch()
             finally:
                 self.stop(baseline)
+            if self.pause_comparison:
+                self.details["stage"] = "pause comparison"
+                panel = check_panel(self.folder)
+                (self.base/"panel.json").write_text(json.dumps(panel), encoding="utf8")
+                self.details["metrics"]["maxCoverageDelta"] = panel["maxCoverageDelta"]
             self.details.update(passed=True, stage="done")
         except Exception as exc:
             self.details["failure"] = str(exc)[:400]
@@ -143,6 +154,7 @@ class Smoke:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", choices=GAMES)
+    parser.add_argument("--pause-comparison", action="store_true")
     for key in ("base", "package", "store"):
         parser.add_argument(key, type=Path)
     raise SystemExit(0 if Smoke(**vars(parser.parse_args())).run() else 1)

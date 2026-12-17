@@ -31,6 +31,8 @@ Use `-Game OuterWilds` for the second fixture. The runner serializes access, ref
 
 The final JSON includes overall success, worker time, total wall time, restoration and cleanup. A nonzero exit requires inspection. Logs stay in the reported directory. If shutdown or ownership is uncertain, inspect the controller receipt and live processes before removing any preserved copy. The runner never force-kills a game or SteamVR.
 
+For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
+
 ## Release or significant shared runtime changes
 
 Use the [six-launch regression](simulated-openvr-regression.md) for three independent launches per game from one package. Keep stereo, UI, timing data quality, performance budget and hardware verdicts separate. The short routes omit the full axis sweeps, pause menu, elevator and timing windows.

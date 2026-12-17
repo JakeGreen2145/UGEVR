@@ -7,11 +7,11 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .verify_firewatch_continue import movement
+    from .verify_firewatch_continue import check_pause, movement
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
-    from verify_firewatch_continue import movement
+    from verify_firewatch_continue import check_pause, movement
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
 
@@ -84,7 +84,17 @@ def firewatch(run):
     def pose(label):
         frame = int((run.folder / (label+".frame")).read_text())
         return json.loads((run.folder / "UnityVR-evidence" / f"capture-{frame}.json").read_bytes())
-    return movement(*(pose(k) for k in ("resumed", "turn", "walk")))
+    walk = pose("walk")
+    metrics = movement(pose("resumed"), pose("turn"), walk)
+    if run.pause_comparison:
+        run.script("Save-SimulatedDesktop", "-Checkpoint", "walk")
+        for label in ("pause", "unpause"):
+            run.ready()
+            run.script("Test-SimulatedFirewatchPause", "-Checkpoint", label)
+            capture(run.folder, label)
+            run.script("Save-SimulatedDesktop", "-Checkpoint", label)
+        metrics["pause"] = check_pause(run.folder, run.pid, walk, run.log.read_text(errors="replace"))
+    return metrics
 
 
 def outer_wilds(run):
