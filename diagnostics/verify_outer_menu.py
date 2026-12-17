@@ -42,6 +42,19 @@ def simulated_hands(snapshot, pid):
     return hands
 
 
+def receiver_samples(path, pid, start):
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines()]
+    begin, end = records[0], records[-1]
+    require(begin["type"] == "begin" and begin["expectedScenePid"] == pid
+            and begin["expectedProcessStartUtcTicks"] == start and end["type"] == "end"
+            and end["shutdownConfirmed"] and end["samples"] == len(records)-2, "Incomplete receiver window")
+    for i, row in enumerate(records[1:-1]):
+        require(row["type"] == "sample" and row["sequence"] == i and row["status"] == "observed"
+                and row["processStartBefore"] == row["processStartAfter"] == start
+                and row["inputAvailableBefore"] and row["inputAvailableAfter"], "Receiver identity or input lost")
+        yield row
+
+
 def check_receiver(folder, session):
     """Correlate a continuous OpenVR receiver with the two independent snapshots."""
     def read(name):
@@ -57,17 +70,8 @@ def check_receiver(folder, session):
         left = hands["LeftHand"]
         return left["axes"][1][0], int(left["pressed"]), int(hands["RightHand"]["pressed"])
 
-    records = [json.loads(line) for line in (folder / "back-window.jsonl").read_text(encoding="utf-8-sig").splitlines()]
-    begin, end = records[0], records[-1]
-    require(begin["type"] == "begin" and begin["expectedScenePid"] == pid
-            and begin["expectedProcessStartUtcTicks"] == start and end["type"] == "end"
-            and end["shutdownConfirmed"] and end["samples"] == len(records)-2, "Incomplete receiver window")
-    samples = []
-    for i, row in enumerate(records[1:-1]):
-        require(row["type"] == "sample" and row["sequence"] == i and row["status"] == "observed"
-                and row["processStartBefore"] == row["processStartAfter"] == start
-                and row["inputAvailableBefore"] and row["inputAvailableAfter"], "Receiver identity or input lost")
-        samples.append((time(row), state(row["snapshot"])))
+    samples = [(time(row), state(row["snapshot"]))
+               for row in receiver_samples(folder / "back-window.jsonl", pid, start)]
     result = {}
     for label, modifier in (("modified", 2), ("cancel", 0)):
         pulse = read(label + "-pulse.json")

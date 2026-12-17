@@ -19,7 +19,7 @@ $status=Get-Content -LiteralPath "$session/injector-status.yaml" -Raw
 if ($game.ProcessName -ne 'Firewatch' -or $status -notmatch "(?m)^process_id: $($game.Id)\s*$" -or
     $status -notmatch "(?m)^gameplay_input_state: 'active'\s*$" -or
     $status -notmatch "(?m)^game_preset: '$preset'\s*$") { throw 'Input is not ready.' }
-foreach ($file in "$Checkpoint-held.json","$Checkpoint-neutral.json","$Checkpoint.frame","$Checkpoint-input.txt") {
+foreach ($file in "$Checkpoint-window.jsonl","$Checkpoint-origin.txt","$Checkpoint-held.json","$Checkpoint-neutral.json","$Checkpoint.frame","$Checkpoint-input.txt") {
     if (Test-Path -LiteralPath "$session/$file") { throw "Existing evidence $file" }
 }
 $probe=Join-Path (Split-Path $PSScriptRoot -Parent) 'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe'
@@ -28,6 +28,33 @@ $pulse=switch ($Checkpoint) {
     'menuUp' { @{LeftY=0.95;Milliseconds=220} }
     'confirmResume' { @{A=$true;Milliseconds=400} }
     default { @{LeftA=$true;Milliseconds=1500} }
+}
+if ($Checkpoint -in 'menuDown','menuUp','confirmResume') {
+    $window="$session/$Checkpoint-window.jsonl"
+    $ticks=$game.StartTime.ToUniversalTime().Ticks
+    $receiver=Start-Process -FilePath $probe -WindowStyle Hidden -PassThru -RedirectStandardOutput $window -ArgumentList @(
+        '--controller-window','--expected-scene-pid',$game.Id,'--expected-process-start-utc-ticks',$ticks)
+    try {
+        $null=$receiver.Handle
+        $deadline=[datetime]::UtcNow.AddSeconds(4)
+        do {
+            Start-Sleep -Milliseconds 100
+            $ready=Select-String -LiteralPath $window -Pattern '"type":"sample"' -Quiet
+        } until ($ready -or $receiver.HasExited -or [datetime]::UtcNow -gt $deadline)
+        if (!$ready -or $receiver.HasExited) { throw 'No live receiver.' }
+        & "$PSScriptRoot/Send-SimulatedHands.ps1" -SessionDirectory $session @pulse
+        $command=[IO.File]::ReadAllText((Join-Path $env:VR_CONFIG_PATH 'hands.txt'))
+        # The simulator starts the deadline at the command tick, before file I/O.
+        $age=[long][UgevrDiagnosticClock]::GetTickCount64() - [long]($command.Split(' ')[0])
+        [datetime]::UtcNow.AddMilliseconds(-$age).ToString('o') | Set-Content "$session/$Checkpoint-origin.txt" -Encoding ascii
+        $command | Set-Content "$session/$Checkpoint-input.txt" -Encoding ascii
+    } finally {
+        $receiver.WaitForExit()
+    }
+    if ($receiver.ExitCode -or $game.HasExited) { throw 'Receiver or game exited unexpectedly.' }
+    & python "$PSScriptRoot/../diagnostics/verify_firewatch_pulse.py" $session $Checkpoint $game.Id $ticks
+    if ($LASTEXITCODE) { throw 'Menu pulse was not verified. Inspect both eyes before further input.' }
+    return
 }
 & "$PSScriptRoot/Send-SimulatedHands.ps1" -SessionDirectory $session @pulse
 [IO.File]::ReadAllText((Join-Path $env:VR_CONFIG_PATH 'hands.txt')) | Set-Content -LiteralPath "$session/$Checkpoint-input.txt" -Encoding ascii
