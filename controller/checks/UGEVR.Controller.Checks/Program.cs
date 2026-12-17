@@ -9,7 +9,9 @@ if (args.FirstOrDefault() == "child")
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
     var limit = DateTime.UtcNow.AddSeconds(mode == "natural" ? 3 : 90);
     bool initializationFailed = mode.StartsWith("initialization-failure", StringComparison.Ordinal);
-    var producer = new Ugevr.InjectorSession(mode is "wrong" or "initialization-failure-wrong" ? Guid.Empty.ToString() : run, directory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    bool stale = mode is "stale" or "initialization-failure-stale";
+    var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
+    var producer = new Ugevr.InjectorSession(mode is "wrong" or "initialization-failure-wrong" ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     double units = 1;
     bool tilt = true;
@@ -49,7 +51,17 @@ if (args.FirstOrDefault() == "child")
         if (mode != "missing")
         {
             producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), mode=="zero-pairs"?0UL:8UL, true);
-            if (mode is "stale" or "initialization-failure-stale") File.SetLastWriteTimeUtc(Path.Combine(directory, "injector-status.yaml"), DateTime.UtcNow.AddSeconds(-20));
+            if (stale)
+            {
+                // Simulate a stalled producer. Never expose a fresh heartbeat,
+                // even briefly, while preparing the stale initialization error.
+                var staged = Path.Combine(producerDirectory, "injector-status.yaml");
+                File.SetLastWriteTimeUtc(staged, DateTime.UtcNow.AddSeconds(-20));
+                File.Move(staged, Path.Combine(directory, "injector-status.yaml"));
+                var remaining = limit - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero) await Task.Delay(remaining);
+                break;
+            }
         }
         await Task.Delay(50);
     }
