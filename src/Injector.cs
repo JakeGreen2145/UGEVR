@@ -25,7 +25,7 @@ public class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedSubmitGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetBridgeStatus();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedDrainGeneration();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void RequestStereoMirrorCapture(string left,string right);
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
 
     CVRSystem system;
     CVRCompositor compositor;
@@ -956,6 +956,7 @@ public class Injector : BaseUnityPlugin
         RigidPose anchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
         var actualEyes=new RigidPose[2];
         var beforeRenderProjection=new Matrix4x4[2];
+        long pairStartTicks=Stopwatch.GetTimestamp();
         string request=Path.Combine(evidenceDir,"capture-request");
         var poseRequests=cameraPoseCaptureRequests;
         var poseDiagnostics=cameraPoseDiagnostics;
@@ -1205,31 +1206,38 @@ public class Injector : BaseUnityPlugin
         }
         if (consumeCapture)
         {
-            var snapshots=new System.Collections.Generic.List<EyeSnapshot>(5);
+            long readStartTicks=Stopwatch.GetTimestamp();
+            var snapshots=new System.Collections.Generic.List<EyeSnapshot>(7);
+            Texture2D staging=null;
             captureDeleteWarning=false;
             if(cameraPoseDetails!=null)cameraPoseDetails.CaptureRequestConsumed=true;
             try
             {
                 if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=1;
-                snapshots.Add(CaptureEye(eyes[0],"eye-0"));
+                snapshots.Add(CaptureEye(ref staging,eyes[0],"eye-0"));
                 if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=2;
-                snapshots.Add(CaptureEye(eyes[1],"eye-1"));
+                snapshots.Add(CaptureEye(ref staging,eyes[1],"eye-1"));
                 if(cameraPoseDetails!=null)cameraPoseDetails.EyeCapturesReturned=true;
                 if(copiedEyes==2)
                 {
-                    snapshots.Add(CaptureEye(beforeUiEyes[0],"before-ui-0"));
-                    snapshots.Add(CaptureEye(beforeUiEyes[1],"before-ui-1"));
+                    snapshots.Add(CaptureEye(ref staging,beforeUiEyes[0],"before-ui-0"));
+                    snapshots.Add(CaptureEye(ref staging,beforeUiEyes[1],"before-ui-1"));
                     if(captureUncroppedUi)
                     {
-                        snapshots.Add(CaptureEye(uncroppedUiEyes[0],"uncropped-ui-0"));
-                        snapshots.Add(CaptureEye(uncroppedUiEyes[1],"uncropped-ui-1"));
+                        snapshots.Add(CaptureEye(ref staging,uncroppedUiEyes[0],"uncropped-ui-0"));
+                        snapshots.Add(CaptureEye(ref staging,uncroppedUiEyes[1],"uncropped-ui-1"));
                     }
-                    if(captureOpaqueLeft) snapshots.Add(CaptureEye(opaqueLeft,"opaque-0"));
+                    if(captureOpaqueLeft) snapshots.Add(CaptureEye(ref staging,opaqueLeft,"opaque-0"));
                 }
                 else if(captureAdmission.CaptureBeforeUi)
                     Logger.LogWarning("CAPTURE_BEFORE_UI no separate UI pair at frame="+rendered);
             }
-            finally {if(cameraPoseDetails!=null)cameraPoseDetails.Observe("after_eye_captures");}
+            finally
+            {
+                if(staging!=null) Destroy(staging);
+                if(cameraPoseDetails!=null)cameraPoseDetails.Observe("after_eye_captures");
+            }
+            long readEndTicks=Stopwatch.GetTimestamp();
             bool gameCameraRestored=cameraPoseDetails==null?
                 camera.transform.position==basePosition && camera.transform.rotation==baseRotation:
                 CameraRestorationComparison.Evaluate(camera,basePosition,baseRotation,cameraPoseDetails);
@@ -1238,11 +1246,22 @@ public class Injector : BaseUnityPlugin
             string receipt=CaptureJson(head,anchor,actualEyes,gameCameraRestored,eyeView,hierarchy,copiedEyes==2 && captureUncroppedUi);
             try { CameraDiagnostics.Write(evidenceDir,rendered,system,camera,beforeRenderProjection,overlays==null?null:overlays.DiagnosticJson(),captureNearbyRenderers?(float)unitsPerMeter:0); }
             catch (Exception diagnosticError) { Logger.LogWarning("Capture diagnostics unavailable: "+diagnosticError.Message); }
-            RequestStereoMirrorCapture(Path.Combine(evidenceDir,"compositor-left-"+rendered+".bmp"),
-                Path.Combine(evidenceDir,"compositor-right-"+rendered+".bmp"));
-            mirrorQueued=true;
-            GL.IssuePluginEvent(renderEvent,2);
-            captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt);
+            long diagnosticEndTicks=Stopwatch.GetTimestamp();
+            ulong ticket=BeginDeferredMirrorCapture(Path.Combine(evidenceDir,"compositor-left-"+rendered+".bmp"),
+                Path.Combine(evidenceDir,"compositor-right-"+rendered+".bmp"),generation,frameId);
+            if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
+            else
+            {
+                mirrorQueued=true;
+                GL.IssuePluginEvent(renderEvent,2);
+                captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt,ticket);
+            }
+            double ms=1000.0/Stopwatch.Frequency;
+            Logger.LogInfo("CAPTURE_TIMING frame="+rendered+" images="+snapshots.Count+
+                " pairToReadMs="+Number((readStartTicks-pairStartTicks)*ms)+
+                " readbackMs="+Number((readEndTicks-readStartTicks)*ms)+
+                " diagnosticsMs="+Number((diagnosticEndTicks-readEndTicks)*ms)+
+                " enqueueMs="+Number((Stopwatch.GetTimestamp()-diagnosticEndTicks)*ms));
         }
         Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
             (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
@@ -1433,18 +1452,21 @@ public class Injector : BaseUnityPlugin
     static Orientation Rotation(Quaternion q) { return new Orientation(q.x,q.y,q.z,q.w); }
     static Vector3 Vector(Position p) { return new Vector3((float)p.X,(float)p.Y,(float)p.Z); }
     static Quaternion QuaternionValue(Orientation q) { return new Quaternion((float)q.X,(float)q.Y,(float)q.Z,(float)q.W); }
-    EyeSnapshot CaptureEye(RenderTexture source,string prefix)
+    EyeSnapshot CaptureEye(ref Texture2D image,RenderTexture source,string prefix)
     {
         var old=RenderTexture.active;
-        Texture2D image=null;
         try
         {
             RenderTexture.active=source;
-            image=new Texture2D(source.width,source.height,TextureFormat.RGB24,false);
+            // All targets in a pair use the eye size. The byte[] overload of
+            // GetRawTextureData copies the pixels before the next ReadPixels.
+            if(image==null) image=new Texture2D(source.width,source.height,TextureFormat.RGB24,false);
+            else if(image.width!=source.width || image.height!=source.height)
+                throw new InvalidOperationException("Capture targets must match the eye size.");
             image.ReadPixels(new Rect(0,0,image.width,image.height),0,0,false);
             return new EyeSnapshot(prefix,image.width,image.height,image.GetRawTextureData());
         }
-        finally { RenderTexture.active=old; if (image!=null) Destroy(image); }
+        finally { RenderTexture.active=old; }
     }
     static string Number(double value) { return value.ToString("R",CultureInfo.InvariantCulture); }
     static string VectorJson(Position p) { return "["+Number(p.X)+","+Number(p.Y)+","+Number(p.Z)+"]"; }

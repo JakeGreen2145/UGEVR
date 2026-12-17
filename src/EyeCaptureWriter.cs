@@ -30,6 +30,9 @@ namespace Ugevr
         static extern int WriteEyePng([MarshalAs(UnmanagedType.LPWStr)] string path,
             [In] byte[] pixels, int length, int width, int height);
 
+        [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl, ExactSpelling=true)]
+        static extern int WriteDeferredMirrorCapture(ulong ticket);
+
         static void Encode(string path, EyeSnapshot image)
         {
             int result = WriteEyePng(path, image.Pixels, image.Pixels.Length, image.Width, image.Height);
@@ -54,7 +57,7 @@ namespace Ugevr
             return true;
         }
 
-        internal void Start(string directory, string frame, EyeSnapshot[] images, string receipt)
+        internal void Start(string directory, string frame, EyeSnapshot[] images, string receipt, ulong mirrorTicket = 0)
         {
             if (worker != null) throw new InvalidOperationException("Capture still pending.");
             var next = new Thread(delegate()
@@ -62,6 +65,11 @@ namespace Ugevr
                 string temporary = null;
                 try
                 {
+                    if (mirrorTicket != 0)
+                    {
+                        int result = WriteDeferredMirrorCapture(mirrorTicket);
+                        if (result != 0) throw new IOException("Mirror capture failed: " + result);
+                    }
                     foreach (var image in images)
                     {
                         var path = Path.Combine(directory, image.Prefix + "-" + frame + ".png");

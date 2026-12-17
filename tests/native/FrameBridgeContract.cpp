@@ -51,7 +51,9 @@ static void CheckCaptureEncoder(HMODULE dll) {
 }
 
 static void CheckBitmap(HMODULE dll, ID3D11Device* device, DXGI_FORMAT format) {
-    auto save = Load<int (*)(ID3D11Device*, ID3D11Texture2D*, const char*)>(dll, "TestSaveTexture");
+    auto begin = Load<uint64_t (*)(const char*, const char*, uint64_t, uint64_t)>(dll, "BeginDeferredMirrorCapture");
+    auto stage = Load<int (*)(ID3D11Device*, ID3D11Texture2D*, uint64_t)>(dll, "TestStageTexture");
+    auto write = Load<int (*)(uint64_t)>(dll, "WriteDeferredMirrorCapture");
     char dir[MAX_PATH]{}, path[MAX_PATH]{};
     DWORD size = GetTempPathA(MAX_PATH,dir);
     Check(size && size < MAX_PATH && GetTempFileNameA(dir,"vrb",0,path), "temporary bitmap");
@@ -60,7 +62,7 @@ static void CheckBitmap(HMODULE dll, ID3D11Device* device, DXGI_FORMAT format) {
         const char *path, *metadata;
         ~Temp() { DeleteFileA(path); DeleteFileA(metadata); }
     } temp{path,metadata.c_str()};
-    // Odd dimensions exercise staging pitch padding and a partial last batch.
+    // Odd dimensions exercise staging pitch padding.
     const bool benchmark = GetEnvironmentVariableA("UGEVR_BENCH_BITMAP",nullptr,0)!=0;
     const UINT width = benchmark ? 2504 : 513, height = benchmark ? 2504 : 527;
     std::vector<DWORD> pixels(width*height);
@@ -71,9 +73,25 @@ static void CheckBitmap(HMODULE dll, ID3D11Device* device, DXGI_FORMAT format) {
     D3D11_SUBRESOURCE_DATA data{pixels.data(),width*4,0};
     ID3D11Texture2D* texture=nullptr;
     Check(SUCCEEDED(device->CreateTexture2D(&desc,&data,&texture)), "bitmap source");
+    if(format==DXGI_FORMAT_R8G8B8A8_UNORM) {
+        auto missed=begin(path,nullptr,1,1);
+        Check(missed && write(missed)!=0,"missing render event times out");
+        // A regular file cannot serve as the destination directory.
+        auto failed=begin((std::string(path)+"\\missing.bmp").c_str(),nullptr,1,2);
+        Check(failed && stage(device,texture,failed)==0 && write(failed)!=0,
+            "worker reports write failure and releases the batch");
+    }
     for(int i=0;i<(benchmark ? 7 : 1);++i) {
         auto start=std::chrono::steady_clock::now();
-        Check(save(device,texture,path)==0, "save bitmap");
+        Check(DeleteFileA(path)!=0,"clear bitmap destination");
+        auto ticket=begin(path,nullptr,1,1);
+        Check(ticket && !begin(path,nullptr,1,1) && write(ticket+1)!=0,"single pending capture and exact ticket");
+        Check(stage(device,texture,ticket)==0,"stage bitmap");
+        Check(GetFileAttributesA(path)==INVALID_FILE_ATTRIBUTES,"staging performs no disk write");
+        int status=-1;
+        std::thread worker([&]{status=write(ticket);});
+        worker.join();
+        Check(status==0 && write(ticket)!=0,"write bitmap exactly once");
         if(benchmark) printf("BMP %u %.2f ms\n",unsigned(format),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }

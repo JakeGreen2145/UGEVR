@@ -2,6 +2,15 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch capture stalls, 2026-12-17
+
+Two simulated canted-eye sessions used the menu preset at scale 1.25, with six PNGs and four bitmaps per request. Both were development builds based on `9d74f1a`. The per-frame `CAPTURE_TIMING` log measures the Unity thread through enqueue. It excludes subsequent render events, background encoding and disk writes. The controller expiry remained 500 ms.
+
+* `fwmenu110/fw-fwmenu110a` (PID 51924, archive SHA-256 `627a28f7d6f27dc37e0e7995ceea197fe541bb5db7fad18b75a3e17eac73b22e`) reused one RGB24 staging texture per batch. All 10 stereo pairs matched the submitted bitmaps and passed the canted eye audit. Frame 4608 took 85.50 ms for readback. The left submitted bitmap had a 596 ms interval between file creation and last write while the render event still did synchronous I/O. Controller input expired and recovered.
+* `fwmenu111/fw-fwmenu111a` (PID 15192, archive SHA-256 `dfcf8828c360031300e78ed256d547cce9cfc53114859d9fa67ac4abc52e07af`) also deferred bitmap writes to the evidence worker. All 23 stereo pairs matched both submitted eyes pixel for pixel and passed the canted eye and render-view checks. Readback took 85.64 ms median and 128.154 ms maximum. Continue, recenter, disable, enable, turn and walk completed before the first expiry. The input timeline entered recovery at 5451 submitted pairs and expired again at 5816 (768.481 and 848.666 ms callback gaps). Neither was a capture frame. Pause opened, Down was refused before input, and after another VR restart left A did not resume. Both eyes showed Resume before right A returned to gameplay. The six-axis sweep and reset restored the camera. Deployment and save hashes matched after shutdown.
+
+These runs verify the capture path. They do not establish a performance improvement across comparable workloads or uninterrupted input. The second expiry was logged repeatedly for the same controller instance. Count input timeline transitions when diagnosing distinct stalls.
+
 ## Experimental Firewatch menu navigation, 2026-12-17
 
 **Continuous receiver verified, gameplay reliability still failed.** In `fwmenu109/fw-fwmenu109a` (PID 51388), the clean `5c8a2ee` archive had SHA-256 `315be02694c57f45eeb0bc3e5b381cd5b0bdff29c2238d8e06d7132f5baba1eb`. The first priming frame (185) was still loading. The first Confirm after the title appeared did not advance. After a second prime and visual selection check, Continue reached the elevator. The first Pause registered on the left controller and in Rewired but left gameplay visible. After restarting VR and turning, Pause opened the menu.
