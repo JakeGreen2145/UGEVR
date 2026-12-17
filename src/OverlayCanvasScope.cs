@@ -198,6 +198,10 @@ namespace Ugevr
         {
             internal readonly List<RectState> Active=new List<RectState>();
             internal readonly HashSet<int> Seen=new HashSet<int>();
+            // Reuse only result storage. Every root is queried again each pair.
+            internal readonly List<CanvasRenderer> Renderers=new List<CanvasRenderer>();
+            internal readonly List<Canvas> Nested=new List<Canvas>();
+            internal readonly List<RectTransform> Descendants=new List<RectTransform>();
             readonly Stack<RectState> free=new Stack<RectState>();
             bool leased;
             internal RectBuffer Begin()
@@ -213,8 +217,17 @@ namespace Ugevr
                 Active.Add(state);
                 return state;
             }
+            static void Release<T>(List<T> results)
+            {
+                results.Clear();
+                // A refused hierarchy must not set the retained capacity forever.
+                if(results.Capacity>RectLimit) results.Capacity=0;
+            }
             public void Dispose()
             {
+                Release(Renderers);
+                Release(Nested);
+                Release(Descendants);
                 foreach(var state in Active)
                 {
                     state.Rect=null;
@@ -262,6 +275,9 @@ namespace Ugevr
             OverlayPanelGeometry.PixelScale(panelWidthMeters,1,1);
             var seen=buffer==null?new HashSet<int>():buffer.Seen;
             var inactiveSeen=new HashSet<int>();
+            var renderers=buffer?.Renderers??new List<CanvasRenderer>();
+            var nestedCanvases=buffer?.Nested??new List<Canvas>();
+            var descendants=buffer?.Descendants??new List<RectTransform>();
             foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType(typeof(Canvas)))
             {
                 if (canvas==null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas || canvas.renderMode!=RenderMode.ScreenSpaceOverlay || canvas.targetDisplay!=camera.targetDisplay) continue;
@@ -285,13 +301,15 @@ namespace Ugevr
                 OverlayLayerMask|=1<<canvas.gameObject.layer;
                 isolatedObjects?.Add(canvas.gameObject);
                 if(nativeUiState!=null)nativeUiState.RegisterGraphicRoot(canvases[canvases.Count-1].Id,root);
-                foreach (CanvasRenderer renderer in canvas.GetComponentsInChildren<CanvasRenderer>(true))
+                canvas.GetComponentsInChildren(true,renderers);
+                foreach (CanvasRenderer renderer in renderers)
                     if (renderer!=null)
                     {
                         OverlayLayerMask|=1<<renderer.gameObject.layer;isolatedObjects?.Add(renderer.gameObject);
                         if(nativeUiState!=null) nativeUiState.Admit(renderer,canvases[canvases.Count-1].Id);
                     }
-                foreach(Canvas nested in canvas.GetComponentsInChildren<Canvas>(true))
+                canvas.GetComponentsInChildren(true,nestedCanvases);
+                foreach(Canvas nested in nestedCanvases)
                 {
                     if(nested==null) continue;
                     if(nested!=canvas && nested.isRootCanvas)
@@ -315,7 +333,8 @@ namespace Ugevr
                     }
                     isolatedObjects?.Add(nested.gameObject);
                 }
-                foreach (RectTransform rect in canvas.GetComponentsInChildren<RectTransform>(true))
+                canvas.GetComponentsInChildren(true,descendants);
+                foreach (RectTransform rect in descendants)
                 {
                     if (rect==null) continue;
                     int id=rect.GetInstanceID();
@@ -333,6 +352,9 @@ namespace Ugevr
                     saved.LocalScale=rect.localScale;saved.LocalRotation=rect.localRotation;
                     if(layoutInputs!=null) layoutInputs.RegisterSnapshot(rect,canvas,saved.Id,saved.Name);
                 }
+                renderers.Clear();
+                nestedCanvases.Clear();
+                descendants.Clear();
             }
             if(layoutInputs!=null) layoutInputs.FinishAdmission();
             CaptureLayoutPhase(0);

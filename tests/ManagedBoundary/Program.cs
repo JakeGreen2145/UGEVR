@@ -16,6 +16,12 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--overlay-pair")
+        {
+            OverlayPairPreparationChecks.Run(Assert);
+            Console.WriteLine("Overlay pair checks passed: " + checks);
+            return;
+        }
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],args[2]); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
         if (args.Length == 1 && args[0] == "--replay-eyes")

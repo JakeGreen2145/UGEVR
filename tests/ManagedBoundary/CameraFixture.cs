@@ -241,7 +241,15 @@ namespace UnityEngine
         public Canvas[] NestedCanvases;
         public Renderer[] WorldRenderers=new Renderer[0];
         public Component[] ClipComponents=new Component[0];
-        public T[] GetComponentsInChildren<T>(bool inactive) { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
+        T[] Children<T>() { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
+        // Model the result storage of the two Unity query overloads.
+        public T[] GetComponentsInChildren<T>(bool inactive) { return (T[])Children<T>().Clone(); }
+        public void GetComponentsInChildren<T>(bool inactive, System.Collections.Generic.List<T> results)
+        {
+            if (!inactive) throw new System.Exception("Expected inactive children in overlay inventory");
+            results.Clear();
+            results.AddRange(Children<T>());
+        }
     }
     public class Camera : Component
     {

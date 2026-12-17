@@ -57,6 +57,24 @@ static class OverlayPairPreparationChecks
         for(int i=0;i<roots.Length;i++) roots[i]=Root();
         var canvas=new Canvas {Rects=roots,renderMode=RenderMode.ScreenSpaceOverlay};
         Canvas.Instances.Add(canvas);
+        canvas.NestedCanvases=new[]{canvas};
+        long Inventory()
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=buffer.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true)) {}
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        canvas.Renderers=new CanvasRenderer[2710];
+        for(int i=0;i<canvas.Renderers.Length;i++) canvas.Renderers[i]=new CanvasRenderer();
+        Inventory();
+        long fullInventory=Inventory();
+        canvas.Renderers=new CanvasRenderer[0];
+        canvas.Rects=new[]{roots[0]};
+        long smallInventory=Inventory();
+        Console.WriteLine("Warm overlay inventory bytes, 1 rectangle="+smallInventory+" 2711 rectangles and 2710 renderers="+fullInventory);
+        check(fullInventory<=smallInventory+1024,"Warm child queries avoid per-component result arrays");
+        canvas.Rects=roots;
         long Measure(OverlayCanvasScope.RectBuffer storage)
         {
             long start=GC.GetAllocatedBytesForCurrentThread();
@@ -144,6 +162,20 @@ static class OverlayPairPreparationChecks
         bool failed=false;
         try { Measure(buffer); } catch(InvalidOperationException e){failed=e.Message.Contains("8192");}
         check(failed&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Failed admission releases partial inventory");
+        check(buffer.Descendants.Count==0 && buffer.Descendants.Capacity<=8192 &&
+              buffer.Renderers.Count==0 && buffer.Nested.Count==0,"Release failed queries and bound retained result storage");
+        var second=Root();
+        Canvas.Instances.Add(new Canvas {Rects=new[]{second},Renderers=new[]{renderer},renderMode=RenderMode.ScreenSpaceOverlay});
+        canvas.Rects=new[]{replacement};
+        using(buffer.Begin())
+        using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer,true))
+        {
+            check(buffer.Active.Count==2 && buffer.Active[0].Rect==replacement && buffer.Active[1].Rect==second,
+                  "Fresh inventory after failure preserves both roots in order");
+            check(buffer.Renderers.Count==0 && buffer.Nested.Count==0 && buffer.Descendants.Count==0,
+                  "Completed queries drop temporary scene references immediately");
+        }
+        Canvas.Instances.RemoveAt(1);
         canvas.Rects=roots;Measure(buffer);
         Canvas.Instances.Clear();
     }
