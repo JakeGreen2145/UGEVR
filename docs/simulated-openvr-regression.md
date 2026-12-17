@@ -2,6 +2,19 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Overlay position reads, 2026-12-17
+
+**One assisted Outer Wilds expedition passed all 52 stereo pairs.** Revision `28d42fe` produced `UGEVR-matrix125.zip` (SHA-256 `be59e1c889f99ced73fea2db34c2b54539918232b70978768c2ff0e97744f7a4`). Session `evidence/matrix125/ow-matrix125c` used PID 54368. Its parsed post-test configuration matched all three Outer Wilds sessions below. The cloud guard intervened once. Tracking, recentering, pressure, restart, desktop, title return and restoration passed. All nine save hashes matched. The timeline recorded no exceptions, drops or write failures.
+
+In both test games, the Unity CoreModule getter for `anchoredPosition3D` reads anchored XY and local Z. The overlay now shares that local position read within each observation. It still reads fresh values at admission, before restoration and after the desktop rebuild. The managed fixture checks three local reads per unchanged descendant across 2,710 descendants, avoiding 8,130 redundant reads per pair.
+
+| Checkpoint | Baseline preparation (ms) | Revised (ms) | Baseline restoration (ms) | Revised (ms) | Revised client interval (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Camp | 5.59–5.97 | 5.34 | 6.21–6.45 | 6.42 | 31.64 |
+| Elevator | 5.49–5.99 | 5.26 | 5.95–6.30 | 5.76 | 31.48 |
+
+The ranges span three matrix124 run medians. Each revised window had 15 matched samples from `diagnostics.measure_eye_gpu.summarize` using the checkpoint eye timing file and game log. Preparation was lower at both locations. Restoration overlapped the baseline at camp. Viewpoints vary and a single run cannot establish an overall speedup. Median combined eye GPU intervals were 12.95 and 13.38 ms respectively, both above the 90 Hz budget. This archive still needs Firewatch and physical tests.
+
 ## Six simulated launches after position refinement, 2026-12-17
 
 **All six gameplay and timing-data checks passed. Physical gameplay and sustained 90 Hz remain open.** Clean revision `90e9e83` produced `UGEVR-matrix124.zip` (SHA-256 `db8a405bc117e1036a2621c28d9a49d04e1ba17ab81ee7107d77e4a90a85403b`). The same archive supplied all 26 payload files for both games. Tests used an isolated SteamVR runtime with simulated hands and canted eyes.
