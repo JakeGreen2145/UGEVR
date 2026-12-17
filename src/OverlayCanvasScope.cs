@@ -14,7 +14,7 @@ namespace Ugevr
         const int RootLimit=64,RectLimit=8192;
         readonly List<CanvasState> canvases=new List<CanvasState>();
         readonly List<CanvasState> inactiveCanvases=new List<CanvasState>();
-        readonly List<RectState> rects=new List<RectState>();
+        readonly List<RectState> rects;
         CameraLocalRestoration guardedCache;
         RectState guardedCameraRect,guardedParentRect;
         int guardedCameraWriteAttempts,guardedParentWriteAttempts,guardedFinalWriteAttempts,guardedCameraLayoutAttempts,guardedParentLayoutAttempts;
@@ -102,6 +102,20 @@ namespace Ugevr
         Camera uiCamera;
         readonly double unitsPerMeter;
         readonly double panelWidthMeters;
+        CanvasState fullViewRoot;
+        double fullViewWidth;
+        internal void CoverEye(string name,EyeFrustum bounds,Position offset,Orientation rotation)
+        {
+            if(applied || !DepthSlice) throw new InvalidOperationException("Full-view UI requires an unprepared depth slice.");
+            foreach(var state in canvases)
+            {
+                if(state.Name!=name) continue;
+                if(fullViewRoot!=null && fullViewRoot!=state)
+                    throw new InvalidOperationException("Full-view canvas name is ambiguous.");
+                fullViewRoot=state;
+                fullViewWidth=Math.Max(fullViewWidth,OverlayPanelGeometry.CoverWidth(bounds,offset,rotation,PlaneDistance,state.Width/state.Height));
+            }
+        }
         RigidPose commonHead;
         bool commonHeadSet;
         bool disposed,applied;
@@ -118,7 +132,26 @@ namespace Ugevr
         public int SelectedCameraRectRestorations { get; private set; }
         public int InactiveCanvasValidationPasses {get;private set;}
         public int SelectedCount { get { return canvases.Count; } }
+        public void GetPanelCorners(int index,Vector3[] corners)
+        {
+            if(!applied || disposed || canvases[index].Root==null)
+                throw new InvalidOperationException("UI panel is unavailable during the isolated pass.");
+            canvases[index].Root.GetWorldCorners(corners);
+        }
         public int IsolatedMask {get {return layerLease==null?0:layerLease.Mask;}}
+        public bool DepthSlice {get;private set;}
+        public int UiMask {get {return DepthSlice?OverlayLayerMask:IsolatedMask;}}
+        public void UseDepthSlice(Camera ui)
+        {
+            if(applied || uiCamera!=null || ui==null || ui==camera || OverlayLayerMask==0 || panelClip!=null)
+                throw new InvalidOperationException("Invalid UI depth slice selection.");
+            DepthSlice=true;uiCamera=ui;
+        }
+        public Position SliceEye(RigidPose eye,bool allowOblique,out double depth,out Position normal)
+        {
+            depth=OverlayPanelGeometry.SliceDepth(commonHead,eye,PlaneDistance,allowOblique,out normal);
+            return OverlayPanelGeometry.SlicePoint(commonHead,eye.Position,PlaneDistance);
+        }
         public string RestorationError { get { return String.Join("; ",errors.ToArray()); } }
         public void EnableWallTiming() {if(applied || layerLease!=null) throw new InvalidOperationException("Enable timing before UI layer selection.");wallTiming=new OverlayWallTiming();}
         public void RenderGameEye(int eye)
@@ -159,7 +192,41 @@ namespace Ugevr
             public Vector2 Pivot;
             public string OriginalUiContext;
         }
-        sealed class RectState
+        // Owned by one injector. The lease outlives Dispose on the overlay:
+        // restoration verification and failure evidence still read its snapshots.
+        internal sealed class RectBuffer : IDisposable
+        {
+            internal readonly List<RectState> Active=new List<RectState>();
+            internal readonly HashSet<int> Seen=new HashSet<int>();
+            readonly Stack<RectState> free=new Stack<RectState>();
+            bool leased;
+            internal RectBuffer Begin()
+            {
+                if(leased) throw new InvalidOperationException("Overlay snapshot buffer already in use.");
+                leased=true;
+                return this;
+            }
+            internal RectState Rent()
+            {
+                if(!leased) throw new InvalidOperationException("Overlay snapshot buffer is not leased.");
+                var state=free.Count==0?new RectState():free.Pop();
+                Active.Add(state);
+                return state;
+            }
+            public void Dispose()
+            {
+                foreach(var state in Active)
+                {
+                    state.Rect=null;
+                    state.Name=null;
+                    free.Push(state);
+                }
+                Active.Clear();
+                Seen.Clear();
+                leased=false;
+            }
+        }
+        internal sealed class RectState
         {
             public RectTransform Rect;
             public string Name;
@@ -171,8 +238,9 @@ namespace Ugevr
 
         public OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters=1.8,bool captureLayoutInputs=false,string layoutInputRootRectIds=null,bool captureNativeUiState=false,int nativeUiRendererLimit=NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping panelClipping=UiPanelClipping.None,bool captureUiGraphicDetails=false)
             : this(camera,unitsPerMeter,planeDistanceMeters,includeLayers,panelWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails) {}
-        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false)
+        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null)
         {
+            rects=buffer==null?new List<RectState>():buffer.Active;
             if(captureLayoutInputs) layoutInputs=new UiLayoutDiagnostics(layoutInputRootRectIds);
             if(captureNativeUiState) nativeUiState=new NativeUiStateDiagnostics(camera,nativeUiRendererLimit,captureUiGraphicDetails);
             this.camera=camera; this.includeLayers=includeLayers;
@@ -184,7 +252,7 @@ namespace Ugevr
             double margin=Math.Min((far-near)*.1,Math.Max(.0001,unitsPerMeter*.01));
             PlaneDistance=(float)Math.Max(near+margin,Math.Min(far-margin,planeDistanceMeters*unitsPerMeter));
             OverlayPanelGeometry.PixelScale(panelWidthMeters,1,1);
-            var seen=new HashSet<int>();
+            var seen=buffer==null?new HashSet<int>():buffer.Seen;
             var inactiveSeen=new HashSet<int>();
             foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType(typeof(Canvas)))
             {
@@ -243,9 +311,12 @@ namespace Ugevr
                 {
                     if (rect==null || !seen.Add(rect.GetInstanceID())) continue;
                     if (rects.Count==RectLimit) throw new InvalidOperationException("Overlay UI exceeds 8192 RectTransforms; an explicit profile selection is required.");
-                    var saved=new RectState {Rect=rect,Name=rect.name,Id=rect.GetInstanceID(),AnchorMin=rect.anchorMin,AnchorMax=rect.anchorMax,Pivot=rect.pivot,Size=rect.sizeDelta,
-                        AnchoredPosition=rect.anchoredPosition3D,LocalPosition=rect.localPosition,LocalScale=rect.localScale,LocalRotation=rect.localRotation};
-                    rects.Add(saved);
+                    var saved=buffer==null?new RectState():buffer.Rent();
+                    if(buffer==null) rects.Add(saved);
+                    saved.Rect=rect;saved.Name=rect.name;saved.Id=rect.GetInstanceID();
+                    saved.AnchorMin=rect.anchorMin;saved.AnchorMax=rect.anchorMax;saved.Pivot=rect.pivot;saved.Size=rect.sizeDelta;
+                    saved.AnchoredPosition=rect.anchoredPosition3D;saved.LocalPosition=rect.localPosition;
+                    saved.LocalScale=rect.localScale;saved.LocalRotation=rect.localRotation;
                     if(layoutInputs!=null) layoutInputs.RegisterSnapshot(rect,canvas,saved.Id,saved.Name);
                 }
             }
@@ -326,7 +397,7 @@ namespace Ugevr
             applied=true;
             ValidateInactiveCanvases("before UI borrowing");
             if(layerLease!=null) layerLease.Apply();
-            AppliedMask=layerLease!=null?OriginalMask & ~layerLease.Mask:(includeLayers?OriginalMask | OverlayLayerMask:OriginalMask);
+            AppliedMask=layerLease!=null?OriginalMask & ~layerLease.Mask:(includeLayers && !DepthSlice?OriginalMask | OverlayLayerMask:OriginalMask);
             camera.cullingMask=AppliedMask;
             foreach (CanvasState state in canvases)
             {
@@ -344,7 +415,13 @@ namespace Ugevr
                 state.Root.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal,state.Width);
                 state.Root.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical,state.Height);
                 double width=panelWidthMeters*unitsPerMeter;
+                if(state==fullViewRoot) width=Math.Max(width,fullViewWidth);
                 RigidPose panel=OverlayPanelGeometry.Place(commonHead,PlaneDistance,width,state.Width/state.Height,state.Pivot.x,state.Pivot.y);
+                if(DepthSlice)
+                {
+                    panel.Position=OverlayPanelGeometry.SlicePoint(commonHead,panel.Position,PlaneDistance);
+                    width*=OverlayPanelGeometry.SliceScale;
+                }
                 state.Root.position=new Vector3((float)panel.Position.X,(float)panel.Position.Y,(float)panel.Position.Z);
                 state.Root.rotation=new Quaternion((float)panel.Rotation.X,(float)panel.Rotation.Y,(float)panel.Rotation.Z,(float)panel.Rotation.W);
                 float scale=(float)OverlayPanelGeometry.PixelScale(width,state.Width,state.ParentScale);
@@ -394,26 +471,15 @@ namespace Ugevr
             {
                 RectTransform rect=state.Rect;
                 if (rect==null) { ++DestroyedObjects; continue; }
-                Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMin=state.AnchorMin;NoteGuardedLayoutReturned(state);},"rect anchor min");
-                Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMax=state.AnchorMax;NoteGuardedLayoutReturned(state);},"rect anchor max");
-                Attempt(delegate {NoteGuardedLayoutWrite(state);rect.pivot=state.Pivot;NoteGuardedLayoutReturned(state);},"rect pivot");
-                Attempt(delegate {NoteGuardedLayoutWrite(state);rect.sizeDelta=state.Size;NoteGuardedLayoutReturned(state);},"rect size");
-                Attempt(delegate {NoteGuardedWrite(state,false);rect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,false);},"rect rotation");
-                Attempt(delegate {NoteGuardedWrite(state,false);rect.localScale=state.LocalScale;NoteGuardedWriteReturned(state,false);},"rect scale");
-                // Anchored and local position are coupled. Assigning local XY after
-                // anchored XY subtracts the anchor reference again and loses bits.
-                // Restore the authoritative anchored value once, including Z.
-                Attempt(delegate {NoteGuardedWrite(state,false);rect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,false);},"rect anchored position");
-                Attempt(delegate {
-                    Verify(state,"anchorMin",Values(state.AnchorMin),Values(rect.anchorMin));
-                    Verify(state,"anchorMax",Values(state.AnchorMax),Values(rect.anchorMax));
-                    Verify(state,"pivot",Values(state.Pivot),Values(rect.pivot));
-                    Verify(state,"sizeDelta",Values(state.Size),Values(rect.sizeDelta));
-                    Verify(state,"anchoredPosition3D",Values(state.AnchoredPosition),Values(rect.anchoredPosition3D));
-                    Verify(state,"localPosition",Values(state.LocalPosition),Values(rect.localPosition),true);
-                    Verify(state,"localScale",Values(state.LocalScale),Values(rect.localScale));
-                    VerifyRotation(state,Values(state.LocalRotation),Values(rect.localRotation));
-                },"verify rect restoration "+state.Name);
+                // In the opt-in slice pass many inactive descendants are unchanged.
+                // Avoid dirtying their layout. The final post-rebuild check still
+                // covers every rectangle, including these exact matches.
+                if(DepthSlice && state!=guardedCameraRect && state!=guardedParentRect)
+                {
+                    try {if(MatchesSnapshot(state,rect)) continue;}
+                    catch(Exception error) {Conflict("Read before rect restoration: "+error.Message);}
+                }
+                RestoreRect(state,rect);
             }
             foreach (CanvasState state in canvases)
             {
@@ -429,6 +495,34 @@ namespace Ugevr
             }
             if (camera!=null) Attempt(delegate {camera.cullingMask=OriginalMask;},"restore camera UI layers");
             CaptureLayoutPhase(5);
+        }
+        // Keep captured setters out of the traversal loops. Otherwise the compiler
+        // allocates a closure even for each unchanged or unrelated descendant.
+        void RestoreRect(RectState state,RectTransform rect)
+        {
+            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMin=state.AnchorMin;NoteGuardedLayoutReturned(state);},"rect anchor min");
+            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMax=state.AnchorMax;NoteGuardedLayoutReturned(state);},"rect anchor max");
+            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.pivot=state.Pivot;NoteGuardedLayoutReturned(state);},"rect pivot");
+            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.sizeDelta=state.Size;NoteGuardedLayoutReturned(state);},"rect size");
+            Attempt(delegate {NoteGuardedWrite(state,false);rect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,false);},"rect rotation");
+            Attempt(delegate {NoteGuardedWrite(state,false);rect.localScale=state.LocalScale;NoteGuardedWriteReturned(state,false);},"rect scale");
+            // Anchored and local position are coupled. Assigning local XY after
+            // anchored XY subtracts the anchor reference again and loses bits.
+            // Restore the authoritative anchored value once, including Z.
+            Attempt(delegate {NoteGuardedWrite(state,false);rect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,false);},"rect anchored position");
+            Attempt(delegate {
+                VerifyRect(state,rect);
+            },"verify rect restoration "+state.Name);
+        }
+        void RestoreCameraRect(RectState state,RectTransform cameraRect)
+        {
+            // CameraState writes world position/rotation after this scope
+            // restored local UI values. World-to-local float cancellation
+            // can lose a small anchored offset. Restore its saved canonical
+            // local pose last; no changed local value is accepted as roundoff.
+            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.Name);
+            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.Name);
+            ++SelectedCameraRectRestorations;
         }
         void CaptureLayoutPhase(int phase)
         {
@@ -474,13 +568,7 @@ namespace Ugevr
                 foreach(RectState state in rects)
                 {
                     if(state.Rect==null || state.Rect!=cameraRect) continue;
-                    // CameraState writes world position/rotation after this scope
-                    // restored local UI values. World-to-local float cancellation
-                    // can lose a small anchored offset. Restore its saved canonical
-                    // local pose last; no changed local value is accepted as roundoff.
-                    Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.Name);
-                    Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.Name);
-                    ++SelectedCameraRectRestorations;
+                    RestoreCameraRect(state,cameraRect);
                     break;
                 }
             }
@@ -491,16 +579,8 @@ namespace Ugevr
             foreach(RectState state in rects)
             {
                 if(state.Rect==null) continue;
-                Attempt(delegate {
-                    Verify(state,"anchorMin",Values(state.AnchorMin),Values(state.Rect.anchorMin));
-                    Verify(state,"anchorMax",Values(state.AnchorMax),Values(state.Rect.anchorMax));
-                    Verify(state,"pivot",Values(state.Pivot),Values(state.Rect.pivot));
-                    Verify(state,"sizeDelta",Values(state.Size),Values(state.Rect.sizeDelta));
-                    Verify(state,"anchoredPosition3D",Values(state.AnchoredPosition),Values(state.Rect.anchoredPosition3D));
-                    Verify(state,"localPosition",Values(state.LocalPosition),Values(state.Rect.localPosition),true);
-                    Verify(state,"localScale",Values(state.LocalScale),Values(state.Rect.localScale));
-                    VerifyRotation(state,Values(state.LocalRotation),Values(state.Rect.localRotation));
-                },"verify final desktop rectangle "+state.Name);
+                try { VerifyRect(state,state.Rect); }
+                catch(Exception error) { Conflict("verify final desktop rectangle "+state.Name+": "+error.Message); }
             }
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
         }
@@ -548,6 +628,44 @@ namespace Ugevr
             }
             return text.Append(']').ToString();
         }
+        static bool Exact(Vector2 a,Vector2 b) {return a.x==b.x && a.y==b.y;}
+        static bool Exact(Vector3 a,Vector3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;}
+        static bool ExactUnit(Quaternion a,Quaternion b)
+        {
+            return a.x==b.x && a.y==b.y && a.z==b.z && a.w==b.w &&
+                Math.Abs((double)a.x*a.x+(double)a.y*a.y+(double)a.z*a.z+(double)a.w*a.w-1)<=UnitTolerance;
+        }
+        static bool MatchesSnapshot(RectState s,RectTransform r)
+        {
+            return Exact(s.AnchorMin,r.anchorMin) && Exact(s.AnchorMax,r.anchorMax) &&
+                Exact(s.Pivot,r.pivot) && Exact(s.Size,r.sizeDelta) &&
+                Exact(s.AnchoredPosition,r.anchoredPosition3D) && Exact(s.LocalPosition,r.localPosition) &&
+                Exact(s.LocalScale,r.localScale) && ExactUnit(s.LocalRotation,r.localRotation);
+        }
+        // Two verification passes over thousands of rectangles. Allocate the
+        // diagnostic arrays and compute ULP bounds only when components differ.
+        void VerifyRect(RectState state,RectTransform rect)
+        {
+            Verify(state,"anchorMin",state.AnchorMin,rect.anchorMin);
+            Verify(state,"anchorMax",state.AnchorMax,rect.anchorMax);
+            Verify(state,"pivot",state.Pivot,rect.pivot);
+            Verify(state,"sizeDelta",state.Size,rect.sizeDelta);
+            Verify(state,"anchoredPosition3D",state.AnchoredPosition,rect.anchoredPosition3D);
+            Verify(state,"localPosition",state.LocalPosition,rect.localPosition,true);
+            Verify(state,"localScale",state.LocalScale,rect.localScale);
+            Quaternion a=state.LocalRotation,b=rect.localRotation;
+            if(ExactUnit(a,b)) return;
+            VerifyRotation(state,Values(a),Values(b));
+        }
+        const double UnitTolerance=.000002;
+        void Verify(RectState state,string field,Vector2 a,Vector2 b)
+        {
+            if(!Exact(a,b)) Verify(state,field,Values(a),Values(b));
+        }
+        void Verify(RectState state,string field,Vector3 a,Vector3 b,bool derivedPosition=false)
+        {
+            if(!Exact(a,b)) Verify(state,field,Values(a),Values(b),derivedPosition);
+        }
         static float[] Values(Vector2 value) { return new[]{value.x,value.y}; }
         static float[] Values(Vector3 value) { return new[]{value.x,value.y,value.z}; }
         static float[] Values(Quaternion value) { return new[]{value.x,value.y,value.z,value.w}; }
@@ -588,7 +706,6 @@ namespace Ugevr
         }
         void VerifyRotation(RectState state,float[] expected,float[] observed)
         {
-            const double unitTolerance=.000002;
             double expectedNorm=0,observedNorm=0,dot=0;bool finite=true,changed=false;
             for (int i=0;i<4;++i)
             {
@@ -596,7 +713,7 @@ namespace Ugevr
                 expectedNorm+=(double)expected[i]*expected[i];observedNorm+=(double)observed[i]*observed[i];dot+=(double)expected[i]*observed[i];
                 changed|=expected[i]!=observed[i];
             }
-            bool unit=finite && Math.Abs(expectedNorm-1)<=unitTolerance && Math.Abs(observedNorm-1)<=unitTolerance;
+            bool unit=finite && Math.Abs(expectedNorm-1)<=UnitTolerance && Math.Abs(observedNorm-1)<=UnitTolerance;
             if (!changed && unit) return;
             NoteLayoutContext(state.Id);
             bool signAligned=dot<0,accepted=unit;double maximum=0,tolerance=0;
@@ -649,7 +766,8 @@ namespace Ugevr
                 .Append(",\"planeDistance\":").Append(PlaneDistance.ToString("R",CultureInfo.InvariantCulture))
                 .Append(",\"commonHeadPosition\":").Append(Vector(new Vector3((float)commonHead.Position.X,(float)commonHead.Position.Y,(float)commonHead.Position.Z)))
                 .Append(",\"layout\":\"original desktop logical dimensions and aspect\"")
-                .Append(",\"afterImageEffects\":").Append(layerLease==null?"false":"true")
+                .Append(",\"afterImageEffects\":").Append(uiCamera==null?"false":"true")
+                .Append(",\"depthSlice\":").Append(DepthSlice?"true":"false")
                 .Append(",\"isolatedLayer\":").Append(layerLease==null?-1:layerLease.Layer)
                 .Append(",\"isolatedObjectCount\":").Append(layerLease==null?0:layerLease.ObjectCount)
                 .Append(",\"protectedInactiveCanvasCount\":").Append(inactiveCanvases.Count)

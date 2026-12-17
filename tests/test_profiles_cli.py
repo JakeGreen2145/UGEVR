@@ -67,6 +67,28 @@ class Profiles(unittest.TestCase):
         self.assertEqual(shared_before, {p.name: p.read_bytes() for p in self.shared.iterdir()})
         self.assertEqual(self.cli("resolve")["runtime_applied"], "false")
 
+    def test_camera_slots_survive_invalid_and_stale_edits(self):
+        self.save("global", 0, "Tracking.CameraPreset1", "0,50,0")
+        self.save("personal", 0, "Tracking.CameraPreset1", "20,0,-10")
+        self.save("personal", 1, "Tracking.CameraSlot", "1")
+        before = self.personal.read_bytes()
+        self.save("personal", 1, "Tracking.CameraSlot", "2", success=False)
+        for key, value in (("CameraSlot", "4"), ("CameraSlot", "01"), ("CameraPreset4", "0,0,0"),
+                           ("CameraPreset1", "1.5,0,0"), ("CameraPreset2", "0,-10001,0"),
+                           ("CameraPreset3", "0,0,0\nCameraSlot=2")):
+            self.save("personal", 2, "Tracking." + key, value, success=False)
+        self.assertEqual(self.personal.read_bytes(), before)
+        session = self.root / "camera.txt"
+        session.write_text("[Tracking]\nCameraPreset1=-5,20,5\nCameraSlot=0\n")
+        state = self.cli("resolve", "--session-config", session)
+        self.assertEqual(state["Tracking_CameraSlot"], "0")
+        self.assertEqual(state["Tracking_CameraPreset1"], "-5,20,5")
+        self.assertEqual(self.cli("resolve")["Tracking_CameraPreset1"], "20,0,-10")
+        self.cli("reset", "--scope", "personal", "--setting", "Tracking.CameraPreset1", "--expected-revision", 2)
+        state = self.cli("resolve")
+        self.assertEqual(state["Tracking_CameraSlot"], "1")
+        self.assertEqual(state["Tracking_CameraPreset1"], "0,50,0")
+
     def test_same_named_games_have_distinct_explicit_identity(self):
         # Names never enter the storage key. Two assigned titles called Game.exe
         # are separate by identity, regardless of their basename or path.

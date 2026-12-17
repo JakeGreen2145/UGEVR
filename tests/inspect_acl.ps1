@@ -6,6 +6,17 @@ $taskSnapshot=[IO.Path]::GetFullPath($Snapshot)
 if(-not $taskPath.StartsWith($taskRoot,[StringComparison]::OrdinalIgnoreCase) -or -not $taskSnapshot.StartsWith($taskRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'ACL fixture path outside its temporary root.'}
 if($Action -eq 'deny') {
     $taskOriginal=Get-Acl -LiteralPath $taskPath
+    # NTFS may set the auto-inherited bit on the first ACL write beneath
+    # a private Python temp directory. Establish a stable fixture before deny.
+    $taskInitial=$taskOriginal.Sddl
+    if($taskInitial.Contains('D:(')){
+        $taskOriginal.SetSecurityDescriptorSddlForm($taskInitial)
+        Set-Acl -LiteralPath $taskPath -AclObject $taskOriginal
+        $taskOriginal=Get-Acl -LiteralPath $taskPath
+        if($taskOriginal.Sddl -cne $taskInitial -and $taskOriginal.Sddl -cne $taskInitial.Replace('D:(', 'D:AI(')){
+            throw 'Unexpected fixture ACL change during setup.'
+        }
+    }
     [IO.File]::WriteAllText($taskSnapshot,$taskOriginal.Sddl)
     $taskSid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $taskRule=[Security.AccessControl.FileSystemAccessRule]::new($taskSid,[Security.AccessControl.FileSystemRights]::ReadData,[Security.AccessControl.InheritanceFlags]::None,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Deny)

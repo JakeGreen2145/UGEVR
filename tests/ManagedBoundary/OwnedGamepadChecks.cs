@@ -55,11 +55,16 @@ static class OwnedGamepadChecks
         check(Hub.Registers==0 && Hub.Adds==0 && !b.NeedsCleanup,"Unowned layout collision is never replaced");
         Hub.Reset();Hub.AddThenThrow=true;b=Backend();try {b.Add(false);} catch { }
         check(b.HasOwnedDevice && b.AddFailures==1,"Synchronous public device callback captures exact identity before add-then-throw");b.Remove();
+        check(b.CleanupStatus.Contains("addFailureStage=add_device"),"Retain add_device after cleanup");
+        check(b.CleanupStatus.Contains("addFailureType=invalid_operation") && !b.CleanupStatus.Contains("Controlled"),
+            "Unwrap the public add exception without reporting game messages");
         check(Hub.Removes==1 && Hub.LayoutRemoves==1,"Add-then-throw cleanup removes only the captured reference");
         Hub.Reset();Hub.RegisterThenThrow=true;b=Backend();try {b.Add(false);} catch { }b.Remove();
+        check(b.CleanupStatus.Contains("addFailureStage=register_layout"),"Retain register_layout after cleanup");
         check(Hub.Adds==0 && Hub.LayoutRemoves==1 && !b.NeedsCleanup,"Registration-then-throw cleanup owns the exact unique unchanged layout without creating a device");
         Hub.Reset();Hub.DisableAdded=true;b=Backend();try {b.Add(false);} catch { }
         check(b.HasOwnedDevice && !b.Read().Enabled && Hub.Adds==1,"Game-disabled owned device is reported without re-enabling it");b.Remove();
+        check(b.CleanupStatus.Contains("addFailureStage=verify_enabled"),"Distinguish disabled device from public add exception");
         Hub.Reset();b=Backend();b.Add(false);owned=Pad.current;Hub.Replace(owned.layout);try {b.Queue(true,0,0);} catch { }
         check(Hub.Queues==0,"Externally changed layout refuses further queued input");b.Remove();
         check(Hub.LayoutRemoves==0 && Hub.Layouts.Count==1,"Changed layout definition is preserved during owned device removal");
@@ -79,6 +84,7 @@ static class OwnedGamepadChecks
             pendingInput.A=false;waiting.Tick(true,true,2,pendingInput,0.4);
             check(waiting.Status=="active" && waitingFactories==1 && Hub.Adds==1,"A resumed never-started diagnostic starts exactly its first window: "+pauseReason);
             pendingInput.A=true;waiting.Tick(true,true,2,pendingInput,0.5);Hub.NormalUpdate();waiting.Pause(pauseReason,0.6);Hub.NormalUpdate();waiting.Tick(true,true,3,Neutral(),0.7);
+            check(waiting.ReleaseObserved==(pauseReason=="session_disabled"),"Only ordinary session disable awaits processed single-hand release: "+pauseReason);
             check(waiting.Complete && waiting.ReleaseAttempts==1 && Hub.Removes==1 && waitingFactories==1 && Hub.Adds==1,"Pause after a started window releases once and cannot create a second window: "+pauseReason);
         }
         foreach(string lifecycle in new[]{"component_disabled","game_lifecycle_end"})

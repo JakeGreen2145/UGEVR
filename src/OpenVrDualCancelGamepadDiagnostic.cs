@@ -34,6 +34,7 @@ namespace Ugevr
         public int ReleaseAttempts {get;private set;}
         public int RemoveAttempts {get;private set;}
         public bool ReleaseObserved {get;private set;}
+        public bool Started {get {return started && !finished;}}
         public bool Complete {get {return finished;}}
         public string CleanupStatus {get {return pad==null?"not_created":pad.CleanupStatus;}}
         public OpenVrDualCancelGamepadDiagnostic(Func<IOwnedDualCancelGamepad> factory,double seconds,double deadzone,string conflictPolicy)

@@ -18,7 +18,22 @@ class Program
     {
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],args[2]); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
-        MathChecks(); ProjectionChecks(); RestoreChecks(); TrackingReacquisitionChecks(); OverlayChecks(); PanelGeometryChecks(); RotationRoundoffChecks(); AfterEffectsChecks(); CameraRectOrderChecks(); InactiveCanvasChecks(); SessionChecks(); KeyboardProbeChecks();
+        EyeCaptureWriterChecks.Run(Assert);
+        EyePositionChecks.Run(Assert);
+        RootEyeChecks.Run(Assert);
+        EyeShadowChecks.Run(Assert);
+        var legacySize=new EyeTargetSize(2400,1800,"auto",4096);
+        Assert(legacySize.Width==1400 && legacySize.Height==1050,"Automatic sizing preserves legacy cap and aspect");
+        var recommended=new EyeTargetSize(2400,1800,"1",4096);
+        Assert(recommended.Width==2400 && recommended.Height==1800,"Explicit one preserves the complete runtime recommendation");
+        foreach (uint width in new uint[]{0,1,16386,uint.MaxValue})
+        {
+            bool rejected=false;
+            try { new EyeTargetSize(width,1800,"0.25",4096); }
+            catch(ArgumentException) { rejected=true; }
+            Assert(rejected,"Refuse zero, rounded-zero or oversized target before allocation: "+width);
+        }
+        MathChecks(); ProjectionChecks(); RestoreChecks(); TrackingReacquisitionChecks(); OverlayChecks(); PanelGeometryChecks(); RotationRoundoffChecks(); AfterEffectsChecks(); CameraRectOrderChecks(); InactiveCanvasChecks(); SessionChecks(); TimelineChecks(); KeyboardProbeChecks();
         UiLayoutDiagnosticChecks.Run(Assert);
         TrackingMatrixOracleChecks.Run(Assert);
         GuardedCameraRestorationChecks.Run(Assert);
@@ -57,6 +72,52 @@ class Program
     }
     static void ProjectionChecks()
     {
+        var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
+        try
+        {
+            using(var scope=new EyeNearClipScope(clipCamera,.04,2))
+            {
+                scope.Apply();
+                scope.Apply();
+                Assert(clipCamera.nearClipPlane==.08f,"Eye clip uses world units for both eyes");
+                throw new ApplicationException("render failed");
+            }
+        }
+        catch(ApplicationException) {}
+        Assert(clipCamera.nearClipPlane==.3f,"Restore clip after render failure");
+        using(var scope=new EyeNearClipScope(clipCamera,.4,1))
+        {
+            scope.Apply();
+            Assert(clipCamera.nearClipPlane==.3f,"Do not push an existing near plane farther out");
+        }
+        bool clipConflict=false;
+        try {using(var scope=new EyeNearClipScope(clipCamera,.05,1)) {scope.Apply();clipCamera.nearClipPlane=.2f;}}
+        catch(InvalidOperationException) {clipConflict=true;}
+        Assert(clipConflict && clipCamera.nearClipPlane==.2f,"Preserve conflicting near clip writes");
+        var lens=new Camera();
+        var square=EyeProjection.FromOpenVrRaw(-1,1,-1,1,.3,1000);
+        try
+        {
+            using(var scope=new CameraFieldOfViewScope(lens))
+            {
+                scope.Apply(square);
+                Assert(lens.fieldOfView==90,"Square headset sets 90 degree scalar camera FOV");
+                scope.Apply(EyeProjection.FromOpenVrRaw(-1,1,-1.7561004,1.157068,1,2500));
+                Assert(Math.Abs(lens.fieldOfView-360/Math.PI*Math.Atan(1.7561004))<.0001,"Asymmetric eye covers the larger vertical tangent");
+                throw new IOException("render failed");
+            }
+        }
+        catch(IOException) {}
+        Assert(lens.fieldOfView==55,"Failed render restores the desktop FOV");
+        bool conflict=false;
+        try { using(var scope=new CameraFieldOfViewScope(lens)) {scope.Apply(square);lens.fieldOfView=61;} }
+        catch(InvalidOperationException) {conflict=true;}
+        Assert(conflict && lens.fieldOfView==61,"External camera FOV changes survive a refused restore");
+        lens.usePhysicalProperties=true;
+        bool refused=false;
+        try { using(var scope=new CameraFieldOfViewScope(lens)) scope.Apply(square); }
+        catch(InvalidOperationException) {refused=true;}
+        Assert(refused && lens.fieldOfView==61,"Physical lens cameras are not modified");
         // Independent Steam Frame GetProjectionMatrix observations at near=1,
         // far=2500. XY coefficients do not depend on depth API conventions.
         double[][] observations={
@@ -244,6 +305,40 @@ class Program
         Near(origin.Center.Y,7,"Yaw recenter preserves position");
         var recentered=TrackingMath.ComposeEye(Rigid(new Position(0,0,0),identity),Rigid(origin.Center,Orientation.Yaw(Math.PI/2)),Rigid(new Position(0,0,0),identity),origin,1,false);
         Near(recentered.Rotation.Rotate(new Position(0,0,1)).Z,1,"Recenter yaw cancels reference yaw");
+        var pitch30=new Orientation(Math.Sin(Math.PI/12),0,0,Math.Cos(Math.PI/12));
+        var roll45=new Orientation(0,0,Math.Sin(Math.PI/8),Math.Cos(Math.PI/8));
+        var sample=Rigid(new Position(9,4,6),pitch30*roll45);
+        origin.Recenter("horizontal",sample);
+        Near(origin.Center.X,9,"Horizontal sets X"); Near(origin.Center.Z,6,"Horizontal sets Z");
+        Near(origin.Center.Y,7,"Horizontal leaves height alone");
+        origin.Recenter("horizon",sample);
+        var unitForward=new Position(0,0,1);
+        var up=new Position(0,1,0);
+        var corrected=origin.Rotation.Inverse()*sample.Rotation;
+        Near(corrected.Rotate(up).Y,1,"Horizon levels pitch and roll");
+        Near(corrected.Rotate(unitForward).X,-1,"Horizon retains previous ninety degree heading");
+        origin.Recenter("yaw",sample);
+        Near((origin.Rotation.Inverse()*sample.Rotation).Rotate(up).Y,1,"Yaw preserves tilt correction");
+        Near((origin.Rotation.Inverse()*sample.Rotation).Rotate(unitForward).Z,1,"Yaw uses leveled sample");
+        origin.Recenter("rotation",Rigid(new Position(),Orientation.Yaw(.5)*pitch30*roll45));
+        Near(origin.Center.X,9,"Rotation leaves X"); Near(origin.Center.Y,7,"Rotation leaves height");
+        Near(origin.Center.Z,6,"Rotation leaves Z");
+        var moved=Rigid(origin.Center,Orientation.Yaw(.5)*pitch30*roll45);
+        var replacement=TrackingMath.ComposeEye(Rigid(new Position(8,7,6),Orientation.Yaw(Math.PI/2)),moved,
+            Rigid(new Position(.032,0,0),identity),origin,2,true);
+        Near(replacement.Position.Z,5.936,"Calibrated eye offset follows replacement camera");
+        Near(replacement.Rotation.Rotate(unitForward).X,1,"All rotation axes canceled in new camera");
+        foreach (var item in new[] { "1:100,0,0", "2:0,150,0", "3:0,0,-200", "custom:-50,30,110", "0:0,0,0" })
+        {
+            origin.Offset=CameraOffset.Parse(item);
+            var view=TrackingMath.ComposeEye(Rigid(new Position(8,7,6),Orientation.Yaw(Math.PI/2)),moved,
+                Rigid(new Position(.032,0,0),identity),origin,2,true);
+            Near(view.Position.X,8+origin.Offset.Z*.002,"Camera forward follows game anchor "+item);
+            Near(view.Position.Y,7+origin.Offset.Y*.002,"Camera up scaled once "+item);
+            Near(view.Position.Z,5.936-origin.Offset.X*.002,"Right offset independent of calibration "+item);
+        }
+        origin.Recenter("reset-horizon",sample);
+        Near(origin.Rotation.Rotate(unitForward).X,Math.Sin(.5),"Reset horizon restores native tilt and keeps yaw");
         double s=Math.Sin(Math.PI/6),c=Math.Cos(Math.PI/6);
         var converted=TrackingMath.FromOpenVr(new[] {c,0,s,1,0,1,0,2,-s,0,c,3});
         Near(converted.Position.Z,-3,"OpenVR position basis conversion");
@@ -289,6 +384,53 @@ class Program
         automatic.transform.position=new Vector3(42,0,0);
         Assert(automatic.worldToCameraMatrix.Marker==54,"Restored automatic view still follows subsequent game movement");
     }
+    static void TimelineChecks()
+    {
+        var dir=Path.Combine(Path.GetTempPath(),"UGEVR timeline "+Guid.NewGuid().ToString("N"));
+        var id=Guid.NewGuid().ToString("D");
+        var now=DateTime.UtcNow;
+        var session=new InjectorSession(id,dir,4321);
+        var dest=Path.Combine(dir,"injector-timeline.yaml");
+        var status=Path.Combine(dir,"injector-status.yaml");
+        try
+        {
+            Directory.CreateDirectory(dest);
+            session.Publish(now,"test",true,false,false,0,false);
+            Assert(File.ReadAllText(status).Contains("timeline_write_failures: 1") &&
+                Directory.GetFiles(dir,"*.tmp").Length==0,"Timeline failure isolated from status");
+            Directory.Delete(dest);
+            session.Publish(now.AddSeconds(1),"test",true,false,false,0,false);
+            var initial=File.ReadAllText(dest);
+            Assert(initial.Contains("total: 1\n") && initial.Contains("write_failures: 1") &&
+                initial.Contains(id) && initial.Contains("process_id: 4321") && initial.Contains("ticks_per_second: "),"Retry dirty snapshot");
+            for(int i=0;i<300;i++) session.CameraSelected(i,2,10,4);
+            session.GameplayInputState="active";
+            session.AcknowledgedRevision=7;
+            session.Publish(now.AddSeconds(1),"test",true,true,true,5,false,2,11);
+            session.UnityException("NullReferenceException: private message",2,12,6);
+            session.UnityException("private message",2,12,6);
+            session.GameplayInputState="private input";
+            Assert(File.ReadAllText(dest)==initial,"Callbacks and throttled publish avoid writes");
+            session.Publish(now.AddSeconds(2),"test",true,true,true,6,false,2,12);
+            var result=File.ReadAllText(dest);
+            Assert(result.Length<65536 && result.Contains("total: 306\n") && result.Contains("dropped: 178\n") &&
+                File.ReadAllText(status).Contains("timeline_written: 306"),"Bounded timeline and loss counters");
+            var matches=System.Text.RegularExpressions.Regex.Matches(result,@"sequence: (\d+)\n    ticks: (\d+)");
+            Assert(matches.Count==128,"Only latest entries retained");
+            long previous=0;
+            for(int i=0;i<matches.Count;i++)
+            {
+                long ticks=long.Parse(matches[i].Groups[2].Value);
+                Assert(int.Parse(matches[i].Groups[1].Value)==179+i && ticks>=previous,"Ring order and monotonic ticks");
+                previous=ticks;
+            }
+            Assert(result.Contains("value: 'active'") && result.Contains("value: 'NullReferenceException'") &&
+                result.Contains("value: 'other'") && result.Contains("value: 'unavailable'") && !result.Contains("private") &&
+                result.Contains("generation: 2\n    frame: 12\n    submitted_pairs: 6\n    revision: 7"),"Transition context and privacy");
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
     static void SessionChecks()
     {
         string directory=Path.Combine(Path.GetTempPath(),"UGEVR managed boundary "+Guid.NewGuid().ToString("N"));
@@ -326,8 +468,49 @@ class Program
             ContentionChecks(consumer,directory,now);
             ExternalProducer(directory,new string('x',4097));
             Assert(consumer.Poll(now.AddSeconds(7))==null && consumer.LastError.Contains("4096"),"Oversized commands rejected");
+            LiveTrackingChecks(id,directory,now);
         }
         finally { Directory.Delete(directory,true); }
+    }
+    static void LiveTrackingChecks(string id,string directory,DateTime now)
+    {
+        var session=new InjectorSession(id,directory,4321);
+        SessionCommand Poll(string body)
+        {
+            ExternalProducer(directory,"run_id="+id+"\n"+body+"\n");
+            now=now.AddSeconds(1);
+            return session.Poll(now);
+        }
+        const string prefix="revision=1\nenabled=true\n";
+        Assert(Poll(prefix+"units_per_meter=2")==null,"Unprofiled tracking edit rejected");
+        string oldUnits=Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
+        string oldTilt=Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+        double units=0; bool tilt=false;
+        try
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS","1.25");
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT","true");
+            Assert(session.ApplyStartupTracking(ref units,ref tilt),"Load tracking before edits");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS",oldUnits);
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT",oldTilt);
+        }
+        foreach(string bad in new[]{"0","-1","NaN","Infinity","1e99","1,5","2\nunits_per_meter=1","2\nretain_game_tilt=TRUE"})
+            Assert(Poll(prefix+"units_per_meter="+bad)==null,"Invalid compound edit rejected "+bad);
+        Assert(Poll("revision=1\nenabled=false\nretain_game_tilt=false")==null,"Disabled edit rejected");
+        var edit=Poll(prefix+"units_per_meter=0.75\nretain_game_tilt=false\nrecenter=yaw\ncamera=custom:10,0,0");
+        Assert(edit.NeedsPose && edit.Camera.X==10 && edit.Recenter=="yaw" && units==1.25 && tilt && session.AcknowledgedRevision==0,"Compound edit waits for pose");
+        session.ApplyTracking(edit,ref units,ref tilt); session.Acknowledge(edit);
+        Assert(units==.75 && !tilt && Poll(prefix+"units_per_meter=1")==null,"Applied edit rejects stale overwrite");
+        edit=Poll("revision=2\nenabled=true\nretain_game_tilt=true");
+        session.ApplyTracking(edit,ref units,ref tilt); session.Acknowledge(edit);
+        Assert(units==.75 && tilt,"Tilt preserves live scale");
+        session.Publish(now,"test",true,true,true,5,true);
+        var report=File.ReadAllText(Path.Combine(directory,"injector-status.yaml"));
+        Assert(report.Contains("tracking_revision: 2\n") && report.Contains("live_Tracking_UnitsPerMeter: '0.75'") &&
+            report.Contains("\nTracking_UnitsPerMeter: '1.25'"),"Report both startup and live settings");
     }
     static Canvas Overlay(string name,int layer)
     {
@@ -409,8 +592,114 @@ class Program
         scope.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
         return scope;
     }
+    static void CheckPanelRuns(Position[] quad)
+    {
+        var coverage=new PanelCoverage();
+        coverage.Set(quad,20,16,true);
+        var included=new bool[20,16];
+        foreach(var run in coverage.Runs)
+            for(int x=run.Left;x<run.Left+run.Width;x++)
+                for(int y=run.Bottom;y<run.Bottom+run.Height;y++)
+                {
+                    if(included[x,y]) throw new Exception("Overlapping panel spans");
+                    included[x,y]=true;
+                }
+        bool exact=true;
+        for(int x=0;x<20;x++) for(int y=0;y<16;y++)
+        {
+            bool inside=true;
+            for(int i=0;i<4;i++)
+            {
+                var a=quad[i];var b=quad[(i+1)%4];
+                for(int u=x;u<=x+1;u++) for(int v=y;v<=y+1;v++)
+                    if((b.X-a.X)*(v-a.Y)>(b.Y-a.Y)*(u-a.X)) inside=false;
+            }
+            exact &= inside==included[x,y];
+        }
+        Assert(exact,"Projected runs cover exactly the fully enclosed pixels");
+    }
+
     static void PanelGeometryChecks()
     {
+        var trapezoid=new[]{new Position(-3,3,2),new Position(-3,13,2),new Position(17,18,2),new Position(17,-2,2)};
+        CheckPanelRuns(trapezoid);
+        CheckPanelRuns(new[]{new Position(4,1,2),new Position(0,11,2),new Position(16,15,2),new Position(19,6,2)});
+        CheckPanelRuns(new[]{new Position(9,-3,2),new Position(-1,7,2),new Position(9,17,2),new Position(19,7,2)});
+        var coverage=new PanelCoverage();
+        var other=new PanelCoverage();
+        coverage.Set(trapezoid,20,16,true);
+        other.Set(trapezoid,20,16,true);
+        Assert(coverage.SameRegion(other) && coverage.Runs.Count<10,"Merge adjacent equal columns");
+        trapezoid[0].Y+=1;
+        other.Set(trapezoid,20,16,true);
+        Assert(!coverage.SameRegion(other),"Changed footprint invalidates a copied panel");
+        trapezoid[0]=trapezoid[2];
+        bool refused=false;
+        try {other.Set(trapezoid,20,16,true);} catch(InvalidOperationException) {refused=true;}
+        Assert(refused,"Reject folded or degenerate panel");
+        var symmetric=EyeProjection.FromOpenVrRaw(-1,1,-1,1,.1,100);
+        Assert(Math.Abs(OverlayPanelGeometry.CoverWidth(symmetric,new Position(.032,0,0),2,16.0/9)-4.04*16/9)<1e-9,"fade covers vertical extent at desktop aspect");
+        var wide=EyeProjection.FromOpenVrRaw(-2,1,-1,1,.25,100);
+        Assert(Math.Abs(OverlayPanelGeometry.CoverWidth(wide,new Position(-.04,0,-.1),2,1)-2.02*4.24)<1e-9,"fade covers asymmetric outer edge and eye offsets");
+        var headPose=new RigidPose(new Position(15,502,-7),Orientation.Yaw(.7));
+        foreach(double dx in new[]{-.032,.032})
+        {
+            var sliceEye=new RigidPose(headPose.Position+headPose.Rotation.Rotate(new Position(dx,0,.01)),headPose.Rotation);
+            var corner=OverlayPanelGeometry.Place(headPose,2,3.6,2,1,1);
+            var shifted=headPose.Rotation.Inverse().Rotate(OverlayPanelGeometry.SlicePoint(headPose,corner.Position,2)-
+                OverlayPanelGeometry.SlicePoint(headPose,sliceEye.Position,2));
+            Assert(Math.Abs(shifted.Z-OverlayPanelGeometry.SliceDepth(headPose,sliceEye,2))<1e-10 &&
+                Math.Abs(shifted.X/shifted.Z-(1.8-dx)/1.99)<1e-10 && Math.Abs(shifted.Y/shifted.Z-.9/1.99)<1e-10,
+                "Slice preserves each eye's projected panel corner");
+        }
+        bool cantRejected=false;
+        try {OverlayPanelGeometry.SliceDepth(headPose,new RigidPose(headPose.Position,Orientation.Yaw(.75)),2);}
+        catch(InvalidOperationException) {cantRejected=true;}
+        Assert(cantRejected,"Rectangular slice rejects canted eye views");
+        foreach(double angle in new[]{-.0872664626,.0872664626})
+        {
+            var cant=Orientation.Yaw(angle);
+            var eye=new RigidPose(headPose.Position,headPose.Rotation*cant);
+            Position normal;
+            double depth=OverlayPanelGeometry.SliceDepth(headPose,eye,2,true,out normal);
+            double slope=OverlayPanelGeometry.ClipSlope(normal,wide);
+            double width=OverlayPanelGeometry.CoverWidth(wide,new Position(0,0,0),cant,2,1);
+            foreach(double x in new[]{-2d,1d})
+            {
+                var ray=cant.Rotate(new Position(x,1,1));
+                double dot=normal.X*x+normal.Y+normal.Z;
+                Assert(Math.Abs(dot-ray.Z)<1e-10 && Math.Abs(depth-.25)<1e-10,
+                    "Cant composes relative to a rotated head");
+                Assert(Math.Abs(2*ray.X/ray.Z)<width/2 && Math.Abs(2*ray.Y/ray.Z)<width/2,
+                    "Canted corner covered by shared fade");
+                Assert(Math.Abs(slope*(dot*(depth/dot)-depth))<1e-10 && slope*dot>=101-1e-10,
+                    "Oblique slice centers the panel and bounds depth");
+            }
+        }
+        Near(OverlayPanelGeometry.TrackedDepth(2.5,.0125),.3109375,"Tracked clip depth includes nonzero axial offsets");
+        bool badOffset=false;
+        try {OverlayPanelGeometry.TrackedDepth(2.5,double.NaN);} catch(InvalidOperationException) {badOffset=true;}
+        Assert(badOffset,"Invalid tracked offset rejected");
+        bool grazing=false;
+        try {OverlayPanelGeometry.ClipSlope(new Position(.8,0,.6),wide);}
+        catch(InvalidOperationException) {grazing=true;}
+        Assert(grazing,"Reject grazing views");
+        var corners=new[]{new Position(-3,4.2,2),new Position(-3,18.8,2),new Position(12.8,18.8,2),new Position(12.8,4.2,2)};
+        var pixels=new PanelPixels(corners,20,20);
+        Assert(pixels.Left==0 && pixels.Bottom==5 && pixels.Width==12 && pixels.Height==13,"Only visible whole panel pixels are copied");
+        Assert(!pixels.SameRegion(new PanelPixels(corners,10,16)),"Different panel extents are detected");
+        foreach(var invalid in new[]{new Position(-2,4.2,2),new Position(-3,4.2,-1),new Position(double.NaN,4.2,2)})
+        {
+            corners[0]=invalid;
+            bool rejected=false;
+            try {new PanelPixels(corners,20,20);}
+            catch(InvalidOperationException error)
+            {
+                rejected=true;
+                Assert((error is PanelSkewException)==(invalid.X==-2),"Only skew is eligible for a fresh pose");
+            }
+            Assert(rejected,"Reject skew, behind-camera or invalid projections");
+        }
         var center=OverlayPanelGeometry.Place(new RigidPose(new Position(0,0,0),Orientation.Identity),2,1.8,16.0/9,.5,.5);
         Near(center.Position.X,0,"Common panel center X");Near(center.Position.Y,0,"Common panel center Y");Near(center.Position.Z,2,"Common panel physical distance");
         Near(OverlayPanelGeometry.PixelScale(1.8,1920,2),.00046875,"Panel scale accounts for logical pixel width and uniform parent");
@@ -506,6 +795,25 @@ class Program
         LayerMask.Name=layer=>layer==30?"Reserved":null;
         var scene=new Camera {enabled=true,targetTexture=new RenderTexture(),renderingPath=RenderingPath.DeferredShading,cullingMask=-1,clearFlags=CameraClearFlags.Skybox};
         var ui=new Camera();var originalTarget=scene.targetTexture;
+        var unchanged=new RectTransform {localRotation=new Quaternion(0,0,0,1)};
+        var changedRect=new RectTransform {localRotation=new Quaternion(0,0,0,1)};
+        var previousRects=overlay.Rects;
+        overlay.Rects=new[]{previousRects[0],unchanged,changedRect};
+        var slice=PanelScope(scene,1,2,false);
+        using(slice)
+        {
+            slice.UseDepthSlice(ui);
+            slice.ApplyEye();
+            Assert(slice.IsolatedMask==0 && slice.UiMask==slice.OverlayLayerMask && slice.UiMask!=0,"Slice uses original UI layers");
+            Assert(scene.cullingMask==-1 && overlay.gameObject.layer==5,"Slice preserves scene mask and original object layer");
+            changedRect.sizeDelta=new Vector2(.000001f,0);
+        }
+        Assert(unchanged.AnchoredWrites==0 && changedRect.AnchoredWrites==1 && changedRect.sizeDelta.x==0,"Only exactly unchanged rectangles skip writes");
+        unchanged.sizeDelta=new Vector2(.000001f,0);
+        slice.RebuildRestoredGeometry();
+        Assert(slice.RestorationConflicts>0,"Final verification includes skipped descendants");
+        overlay.Rects=previousRects;
+        Assert(overlay.renderMode==RenderMode.ScreenSpaceOverlay,"Slice restores desktop UI");
         var scope=PanelScope(scene,1,2,false);scope.UseAfterEffectsCamera(ui);
         var order=new System.Collections.Generic.List<string>();
         using(scope)
@@ -515,7 +823,16 @@ class Program
             Assert(overlay.gameObject.layer==29 && overlay.Renderers[0].gameObject.layer==29,"Only selected root and UI renderer objects move to private layer");
             Assert(originalWorld.gameObject.layer==7 && originalWorld.renderMode==RenderMode.WorldSpace,"Original world-space UI remains unchanged");
             Assert(scene.cullingMask==~(1<<29),"Game eye excludes only unused private UI layer");
+            scene.depthTextureMode=DepthTextureMode.DepthNormals|DepthTextureMode.MotionVectors;
+            scene.allowHDR=scene.allowMSAA=true;
+            OverlayCameraPass.Prepare(scene,ui,scope.IsolatedMask,true);
+            Assert(!ui.allowHDR && !ui.allowMSAA && ui.depthTextureMode==DepthTextureMode.None,
+                "Private UI can omit auxiliary scene buffers");
+            Assert(scene.allowHDR && scene.allowMSAA && scene.depthTextureMode==(DepthTextureMode.DepthNormals|DepthTextureMode.MotionVectors),
+                "Reduced UI pass leaves scene requirements untouched");
             OverlayCameraPass.Prepare(scene,ui,scope.IsolatedMask);
+            Assert(ui.allowHDR && ui.allowMSAA && ui.depthTextureMode==scene.depthTextureMode,
+                "Default pass restores copied camera settings after reuse");
             scene.RenderAction=delegate {order.Add("world-effects");};
             ui.RenderAction=delegate {
                 order.Add("ui-no-effects");Assert(ui.targetTexture==originalTarget,"UI pass writes the same eye target");

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.Json;
 
 if (args.FirstOrDefault() == "child")
@@ -10,8 +10,27 @@ if (args.FirstOrDefault() == "child")
     var limit = DateTime.UtcNow.AddSeconds(mode == "natural" ? 3 : 90);
     bool initializationFailed = mode.StartsWith("initialization-failure", StringComparison.Ordinal);
     var producer = new Ugevr.InjectorSession(mode is "wrong" or "initialization-failure-wrong" ? Guid.Empty.ToString() : run, directory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
+    double units = 1;
+    bool tilt = true;
+    if (mode == "wrong-tracking") Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "7");
+    if (mode != "legacy-tracking" && producer.ApplyStartupTracking(ref units, ref tilt))
+        File.WriteAllText(Path.Combine(directory, "first-tracking.txt"), FormattableString.Invariant($"{units}/{tilt}"));
+    var preset = Environment.GetEnvironmentVariable("UGEVR_RENDER_PRESET") ?? "";
+    producer.AppliedGamePreset = mode == "unexpected-game" ? "outer-wilds-v1" :
+        Environment.GetEnvironmentVariable("UGEVR_GAME_PRESET") ?? "";
+    producer.AppliedRenderPreset = mode switch
+    {
+        "legacy-preset" => "",
+        "wrong-preset" => "slice-flush-tilt-v1",
+        _ => preset
+    };
+    if (mode == "scale-mismatch") scale = "1";
+    if (scale != null && mode != "legacy-scale")
+        producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
+    if (mode == "camera-warning") producer.GameplayInputState = "expired";
     if (mode == "camera-warning") producer.LastError = "camera: no perspective camera found yet";
     if (mode == "tracking-warning") producer.LastError = "tracking: HMD pose is temporarily unavailable";
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
@@ -22,11 +41,14 @@ if (args.FirstOrDefault() == "child")
         if (command is not null && mode != "noack")
         {
             enabled = command.Enabled;
+            producer.ApplyTracking(command, ref units, ref tilt);
+            if (command.Camera != null) producer.AppliedCamera = command.Camera;
+            if (command.Recenter != null) File.WriteAllText(Path.Combine(directory, "last-recenter.txt"), command.Recenter);
             producer.Acknowledge(command);
         }
         if (mode != "missing")
         {
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode != "legacy-error", 8, true);
+            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), mode=="zero-pairs"?0UL:8UL, true);
             if (mode is "stale" or "initialization-failure-stale") File.SetLastWriteTimeUtc(Path.Combine(directory, "injector-status.yaml"), DateTime.UtcNow.AddSeconds(-20));
         }
         await Task.Delay(50);
@@ -68,8 +90,50 @@ try
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.
     var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    var heartbeat = launchReadyMethod.DeclaringType!.Assembly.GetType("UGEVR.Controller.FlatYaml")!.GetMethod("ReadHeartbeat");
+    if (heartbeat != null)
+    {
+        // The real producer uses File.Replace. Alternate the age as well as the
+        // contents so that a timestamp read from a second snapshot is detectable.
+        var path = Path.Combine(root, "heartbeat.yaml");
+        var fresh = DateTime.UtcNow.Date;
+        var stale = fresh.AddDays(-1);
+        void PublishSample(int sequence)
+        {
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, $"sequence: {sequence}\n");
+            File.SetLastWriteTimeUtc(temp, sequence % 2 == 0 ? stale : fresh);
+            if (sequence == 0) File.Move(temp, path);
+            else File.Replace(temp, path, null);
+        }
+        int samples = 0;
+        void CheckSample()
+        {
+            object[] parameters = { path, default(DateTime) };
+            var snapshot = (Dictionary<string,string>)heartbeat.Invoke(null, parameters);
+            var expected = int.Parse(snapshot["sequence"]) % 2 == 0 ? stale : fresh;
+            samples++;
+            if ((DateTime)parameters[1] != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
+        }
+        PublishSample(0);
+        CheckSample();
+        var writer = Task.Run(() => { for (int i = 1; i <= 127; i++) PublishSample(i); });
+        try { do { CheckSample(); } while (!writer.IsCompleted); }
+        finally { await writer; }
+        CheckSample();
+        Require(samples >= 3, "heartbeat data and timestamp stay paired across atomic replacements");
+    }
     bool LaunchReady(Dictionary<string,string> view) => (bool)launchReadyMethod.Invoke(null,new object[]{view})!;
     var observedRace = new Dictionary<string,string> { ["state"]="waiting_for_injector", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true", ["injector_status"]="fresh", ["process_alive"]="true", ["submitted_pairs"]="51", ["initialization_error"]="", ["injector_error"]="", ["last_error"]="", ["stream_ready"]="false" };
+    var awaitMethod = launchReadyMethod.DeclaringType!.GetMethod("AwaitSupervisor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+    if (awaitMethod != null)
+    {
+        bool WaitForState(Dictionary<string,string> view) => (bool)awaitMethod.Invoke(null,new object[]{view})!;
+        var off = new Dictionary<string,string>(observedRace) { ["rendering_active"]="false" };
+        Require(WaitForState(off) && off["state"]=="waiting_for_injector", "disabled acknowledgement waits for supervisor without promoting state");
+        foreach (var (key,value) in new[]{("state","active"),("state","stopping"),("state","failed"),("runtime_ready","false"),("engine_ready","false"),("injector_status","stale"),("failure_kind","initialization")})
+            Require(!WaitForState(new Dictionary<string,string>(off) { [key]=value }), $"skip acknowledgement wait for {key}={value}");
+    }
     Require(!LaunchReady(observedRace) && observedRace["state"]=="waiting_for_injector", "fresh native-ready v6 snapshot cannot complete launch before durable active acknowledgment");
     foreach(string state in new[]{"preparing","failed","stopping","stopped","unknown"})
     {
@@ -83,7 +147,135 @@ try
         var snapshot=new Dictionary<string,string>(active) { ["engine_ready"]=flags[0], ["runtime_ready"]=flags[1] };
         Require(!LaunchReady(snapshot), "durable active cannot substitute for missing engine/runtime readiness "+flags[0]+"/"+flags[1]);
     }
-    var good = await Launch("good", "--steam-app-id", "753640");
+    Environment.SetEnvironmentVariable("UGEVR_GAME_PRESET", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_RENDER_PRESET", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_CAMERA_OFFSET", "inherited-invalid");
+    var overlay = Path.Combine(root, "session.txt");
+    File.WriteAllText(overlay, "[Tracking]\nUnitsPerMeter=1.25\n");
+    foreach (var (gameId, number, flag) in new[] { ("steam:100", "2", "true"), ("steam:200", "3", "false") })
+    {
+        var store = Path.Combine(root, "store-" + number);
+        foreach (var (scope, key, value, revision) in new[] {
+            ("global","UnitsPerMeter","4","0"), ("personal","UnitsPerMeter",number,"0"),
+            ("personal","RetainGamePitchAndRoll",flag,"1") })
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope",scope,
+                "--setting","Tracking."+key,"--value",value,"--expected-revision",revision)).Code == 0,
+                $"save {gameId} {scope} {key}");
+        var options = new List<string> { "--storage-root",store,"--game-id",gameId,"--render-preset","slice-copy-tilt-v1" };
+        var presets = new[] { "100,0,0", "0,150,0", "0,0,-200" };
+        for (int i=0; i<4; ++i)
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+                "--setting",i==3 ? "Tracking.CameraSlot" : "Tracking.CameraPreset"+(i+1),
+                "--value",i==3 ? "2" : presets[i],"--expected-revision",(i+2).ToString())).Code==0,"save camera setting "+i);
+        if (number == "2") options.AddRange(new[] { "--session-config",overlay });
+        var result = await Launch("profile", options.ToArray());
+        if (result.Code != 0) Console.WriteLine(result.Output);
+        string expected = number == "2" ? "1.25" : number;
+        Require(result.Code == 0 && Field(result.Output,"Tracking_UnitsPerMeter",expected)
+            && Field(result.Output,"Tracking_UnitsPerMeter_source",number=="2" ? "session" : "personal")
+            && Field(result.Output,"Tracking_RetainGamePitchAndRoll",flag)
+            && File.ReadAllText(Path.Combine(result.Directory,"first-tracking.txt")) == expected + "/" + bool.Parse(flag),
+            $"startup applies resolved {gameId} settings before first publish");
+        Require(Field(result.Output,"camera_offset","2:0,150,0"),"startup camera from persisted slot");
+        foreach (var slot in new[] { 3,1,2,0 })
+        {
+            var changed = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-preset",slot.ToString());
+            Require(changed.Code==0 && Field(changed.Output,"camera_offset",slot+":"+(slot==0 ? "0,0,0" : presets[slot-1])),"switch slot "+slot);
+        }
+        var custom = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-offset-mm","-10,25,0");
+        Require(custom.Code==0 && Field(custom.Output,"camera_offset","custom:-10,25,0"),"adjust live camera");
+        foreach (var invalidOffset in new[] { "1,2", "10001,0,0", "0,x,1", "2,3,4,5" })
+            Require((await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-offset-mm",invalidOffset)).Code==2,
+                "reject invalid live offset "+invalidOffset);
+        var preserved = await Cli("status","--session-dir",result.Directory);
+        if (!Field(preserved.Output,"camera_offset","custom:-10,25,0"))
+            Console.Error.WriteLine($"Unexpected viewpoint status (exit {preserved.Code}): {preserved.Output}");
+        Require(preserved.Code == 0 && Field(preserved.Output,"injector_status","fresh") &&
+            Field(preserved.Output,"camera_offset","custom:-10,25,0"),"failed adjustments preserve viewpoint");
+        var live = await Cli("configure","--session-dir",result.Directory,"--enabled","true",
+            "--units-per-meter","1.50","--retain-game-tilt","false","--camera-preset","1");
+        Require(live.Code==0 && Field(live.Output,"Tracking_UnitsPerMeter",expected)
+            && Field(live.Output,"live_Tracking_UnitsPerMeter","1.5") && Field(live.Output,"live_Tracking_RetainGamePitchAndRoll","false")
+            && Field(live.Output,"camera_offset","1:100,0,0"),"live tracking and camera preserve startup snapshot");
+        var editPath = Path.Combine(result.Directory,"command.txt");
+        var priorEdit = File.ReadAllText(editPath);
+        foreach (var bad in new[] { "NaN", "Infinity", "-1", "0", "1,5" })
+            Require((await Cli("configure","--session-dir",result.Directory,"--enabled","true","--units-per-meter",bad,
+                "--retain-game-tilt","true")).Code==2 && File.ReadAllText(editPath)==priorEdit,"invalid scale leaves command intact "+bad);
+        var tiltEdit = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--retain-game-tilt","true");
+        Require(tiltEdit.Code==0 && Field(tiltEdit.Output,"live_Tracking_UnitsPerMeter","1.5")
+            && Field(tiltEdit.Output,"live_Tracking_RetainGamePitchAndRoll","true"),"tilt edit preserves live scale");
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop profile child");
+    }
+    foreach (var malformed in new[] { "UnitsPerMeter=NaN", "Unknown=1", "RetainGamePitchAndRoll=maybe" })
+    {
+        File.WriteAllText(overlay, "[Tracking]\n"+malformed);
+        var result = await Launch("invalid-profile","--storage-root",root,"--game-id","steam:200","--session-config",overlay);
+        Require(result.Code == 2 && !Directory.Exists(result.Directory),"reject before launch " + malformed);
+        owned.Remove(result.Directory);
+    }
+    foreach (var mode in new[] { "wrong-tracking","legacy-tracking" })
+    {
+        var result = await Launch(mode,"--storage-root",root,"--game-id","steam:200");
+        Require(result.Code == 4 && Field(result.Output,"injector_status","invalid"),"reject " + mode);
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop " + mode);
+    }
+    var badWait = await Launch("invalid-wait", "--wait-for-render", "maybe");
+    Require(badWait.Code == 2 && !Directory.Exists(badWait.Directory), "reject invalid render wait before creating session");
+    owned.Remove(badWait.Directory);
+    foreach (var (mode, wait, expected) in new[] { ("zero-pairs", true, 4), ("render-paused", true, 4), ("zero-pairs", false, 0), ("good", true, 0) })
+    {
+        var result = await Launch(mode, "--wait-for-render", wait ? "true" : "false");
+        Require(result.Code == expected && Field(result.Output, "state", "active") &&
+            (expected != 4 || Field(result.Output, "operation_result", "readiness_timeout")),
+            $"wait-for-render={wait} {mode} uses current rendering and submitted pairs");
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,
+            $"render wait leaves {mode} stoppable");
+    }
+    foreach (var (name, options) in new[]
+    {
+        ("unknown-game", new[] { "--game-preset", "unknown" }),
+        ("wrong-build", new[] { "--game-preset", "firewatch-v1", "--steam-app-id", "383870" }),
+        ("mixed-game", new[] { "--game-preset", "outer-wilds-v1", "--render-scale", "1" })
+    })
+    {
+        var rejected = await Launch(name, options);
+        Require(rejected.Code == 2 && !Directory.Exists(rejected.Directory), name + " rejected before deployment");
+        owned.Remove(rejected.Directory);
+    }
+    var rejectedPreset = await Launch("invalid-preset", "--render-preset", "slice-copy-tilt-v2");
+    Require(rejectedPreset.Code == 2 && !Directory.Exists(rejectedPreset.Directory), "unknown preset rejected before session creation");
+    owned.Remove(rejectedPreset.Directory);
+    foreach (var mode in new[] { "legacy-preset", "wrong-preset", "unexpected-game" })
+    {
+        var refusedPreset = await Launch(mode, "--render-preset", "slice-copy-tilt-v1");
+        Require(refusedPreset.Code == 4 && Field(refusedPreset.Output, "injector_status", "invalid") &&
+            Field(refusedPreset.Output, "runtime_ready", "false"), mode + " cannot satisfy explicit preset readiness");
+        Require((await Cli("stop", "--session-dir", refusedPreset.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "stop remains available after " + mode);
+    }
+    foreach (var badScale in new[] { "0", "-1", "NaN", "Infinity", "2.01", "0.24999", "1,25", "1e1" })
+    {
+        var rejected = await Launch("invalid-scale", "--render-scale", badScale);
+        Require(rejected.Code == 2 && !Directory.Exists(rejected.Directory), "invalid scale rejected before session creation: " + badScale);
+        owned.Remove(rejected.Directory);
+    }
+    foreach (var mode in new[] { "legacy-scale", "scale-mismatch" })
+    {
+        var refusedScale = await Launch(mode, "--render-scale", "0.75");
+        Require(refusedScale.Code == 4 && Field(refusedScale.Output, "runtime_ready", "false") &&
+            Field(refusedScale.Output, "injector_status", "invalid"), mode + " cannot satisfy explicit scale readiness");
+        Require((await Cli("stop", "--session-dir", refusedScale.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "stop remains available after " + mode);
+    }
+    var good = await Launch("good", "--steam-app-id", "753640", "--render-scale", "0.750", "--render-preset", "slice-copy-tilt-v1");
+    Require(Field(good.Output,"render_preset","slice-copy-tilt-v1") && Field(good.Output,"requested_render_preset","slice-copy-tilt-v1"),
+        "controller reports matching requested and applied presets");
+    Require(Field(good.Output,"render_scale","0.75") && Field(good.Output,"recommended_width","2101") &&
+        Field(good.Output,"recommended_height","1602") && Field(good.Output,"eye_width","1576") && Field(good.Output,"eye_height","1202"),
+        "launch reports uncapped runtime-relative dimensions rounded independently at a half pixel");
     Require(good.Code == 0 && Field(good.Output, "state", "active") && Field(good.Output, "engine_ready", "true") && Field(good.Output, "runtime_ready", "true"), "launch requires correct live handshake and durable active state in its returned receipt");
     Require(Field(good.Output, "stream_ready", "false"), "runtime readiness does not imply stream readiness");
     Require(File.ReadAllText(Path.Combine(good.Directory, "child-environment.txt")) == "753640\n753640", "Steam application identity is scoped to the child environment");
@@ -100,6 +292,13 @@ try
     Require(configure.Code == 0 && Field(configure.Output, "operation_result", "acknowledged") && Field(configure.Output, "rendering_active", "false"), "configuration waits for producer acknowledgment");
     var enable = await Cli("configure", "--session-dir", good.Directory, "--enabled", "true", "--recenter", "true", "--timeout-seconds", "2");
     Require(enable.Code == 0 && Field(enable.Output, "acknowledged_revision", "2"), "commands advance revisions and preserve recenter request");
+    int calibrationRevision = 2;
+    foreach (var operation in new[] { "horizontal", "horizon", "rotation", "reset-horizon", "height", "yaw" })
+    {
+        var applied = await Cli("configure", "--session-dir", good.Directory, "--enabled", "true", "--recenter", operation, "--timeout-seconds", "3");
+        Require(applied.Code == 0 && Field(applied.Output,"acknowledged_revision",(++calibrationRevision).ToString())
+            && File.ReadAllText(Path.Combine(good.Directory,"last-recenter.txt")) == operation, "received " + operation);
+    }
     var graceful = await Cli("stop", "--session-dir", good.Directory, "--timeout-seconds", "1");
     Require(graceful.Code == 4 && Field(graceful.Output, "process_alive", "true"), "graceful stop never silently kills a console child");
     var force = await Cli("stop", "--session-dir", good.Directory, "--force", "true", "--timeout-seconds", "3");
@@ -128,7 +327,11 @@ try
     foreach (var warning in new[] { "camera-warning", "tracking-warning", "command-warning" })
     {
         var warned = await Launch(warning);
-        Require(warned.Code == 0 && !Field(warned.Output, "state", "failed") && !Field(warned.Output, "operation_result", "initialization_failed"), warning + " never implies terminal initialization failure");
+        bool accepted = warned.Code == 0 && !Field(warned.Output, "state", "failed") && !Field(warned.Output, "operation_result", "initialization_failed");
+        if (!accepted) Console.Error.WriteLine($"Unexpected {warning} launch exit {warned.Code}: {warned.Output}");
+        if (warning == "camera-warning")
+            Require(Field(warned.Output, "gameplay_input_state", "expired"), "expired input is visible independently of rendering");
+        Require(accepted, warning + " never implies terminal initialization failure");
         await Cli("stop", "--session-dir", warned.Directory, "--force", "true", "--timeout-seconds", "3");
     }
     var legacy = await Launch("legacy-error");
@@ -137,7 +340,9 @@ try
     foreach (var rejected in new[] { "initialization-failure-wrong", "initialization-failure-stale" })
     {
         var failure = await Launch(rejected);
-        Require(failure.Code == 4 && Field(failure.Output, "injector_status", rejected.EndsWith("wrong") ? "identity_mismatch" : "stale") && !Field(failure.Output, "operation_result", "initialization_failed"), rejected + " cannot classify a terminal failure without valid fresh identity");
+        bool refusedIdentity = failure.Code == 4 && Field(failure.Output, "injector_status", rejected.EndsWith("wrong") ? "identity_mismatch" : "stale") && !Field(failure.Output, "operation_result", "initialization_failed");
+        if (!refusedIdentity) Console.Error.WriteLine($"Unexpected {rejected} launch exit {failure.Code}: {failure.Output}");
+        Require(refusedIdentity, rejected + " cannot classify a terminal failure without valid fresh identity");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
     var brokenMonitor = await Launch("good");

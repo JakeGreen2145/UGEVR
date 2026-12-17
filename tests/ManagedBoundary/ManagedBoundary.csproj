@@ -6,10 +6,20 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
+    <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
+    <Compile Include="../../src/EyeCaptureWriter.cs" Link="EyeCaptureWriter.cs" />
+    <Compile Include="../../src/EyeShadowDistance.cs" Link="EyeShadowDistance.cs" />
+    <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
+    <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />
+    <Compile Include="../../src/EyePositionRefinement.cs" Link="EyePositionRefinement.cs" />
     <Compile Include="../../src/TrackingMath.cs" Link="TrackingMath.cs" />
+    <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
+    <Compile Include="../../src/CameraShortcuts.cs" Link="CameraShortcuts.cs" />
     <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
     <Compile Include="../../src/TrackingReacquisition.cs" Link="TrackingReacquisition.cs" />
     <Compile Include="../../src/InjectorSession.cs" Link="InjectorSession.cs" />
+    <Compile Include="../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />
     <Compile Include="../../src/KeyboardEProbe.cs" Link="KeyboardEProbe.cs" />
     <Compile Include="../../src/EngineEInputExperiment.cs" Link="EngineEInputExperiment.cs" />
     <Compile Include="../../src/PublicEngineEKeyboard.cs" Link="PublicEngineEKeyboard.cs" />
@@ -38,6 +48,8 @@
     <Compile Include="../../src/CameraRestorationComparison.cs" Link="CameraRestorationComparison.cs" />
     <Compile Include="../../src/CameraLocalRestoration.cs" Link="CameraLocalRestoration.cs" />
     <Compile Include="../../src/CameraState.cs" Link="CameraState.cs" />
+    <Compile Include="../../src/CameraFieldOfViewScope.cs" Link="CameraFieldOfViewScope.cs" />
+    <Compile Include="../../src/EyeNearClipScope.cs" Link="EyeNearClipScope.cs" />
     <Compile Include="../../src/GuardedCameraFailureDiagnostics.cs" Link="GuardedCameraFailureDiagnostics.cs" />
     <Compile Include="../../src/CameraPoseCaptureRequests.cs" Link="CameraPoseCaptureRequests.cs" />
     <Compile Include="../../src/CameraRestorationPoseDiagnostics.cs" Link="CameraRestorationPoseDiagnostics.cs" />

@@ -5,7 +5,7 @@ namespace Ugevr
 {
     public static class OverlayCameraPass
     {
-        public static void Prepare(Camera scene,Camera ui,int isolatedMask)
+        public static void Prepare(Camera scene,Camera ui,int isolatedMask,bool lightweight=false)
         {
             if(scene==null || ui==null || scene==ui || scene.targetTexture==null) throw new InvalidOperationException("UI pass requires separate scene/UI cameras and a live eye target.");
             ui.CopyFrom(scene);
@@ -18,6 +18,15 @@ namespace Ugevr
             ui.backgroundColor=Color.clear;
             ui.renderingPath=RenderingPath.Forward;
             ui.useOcclusionCulling=false;
+            if(lightweight)
+            {
+                // CopyFrom also brings scene post-processing requirements to
+                // this effect-free camera. Keep the target's depth attachment
+                // for UI depth testing, but skip generating shader textures.
+                ui.depthTextureMode=DepthTextureMode.None;
+                ui.allowHDR=false;
+                ui.allowMSAA=false;
+            }
         }
         public static void Render(Camera ui)
         {

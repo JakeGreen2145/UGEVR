@@ -12,6 +12,14 @@ static class CaptureRequestChecks
         string request=Path.Combine(directory,"capture-request");
         try
         {
+            var lateScene=CaptureRequestAdmission.BeforePair(false,true,true,request,true);
+            File.WriteAllText(request,"");
+            assert(!lateScene.CaptureBeforeUi && !lateScene.TryConsume(request),"Late request cannot reuse a prior scene copy");
+            var scene=CaptureRequestAdmission.BeforePair(false,true,true,request,true);
+            assert(scene.CaptureBeforeUi && !scene.CaptureNativeUiState && scene.TryConsume(request),"Scene copy can be admitted without native UI instrumentation");
+            File.WriteAllText(request,"");
+            var combined=CaptureRequestAdmission.BeforePair(true,true,true,request,true);
+            assert(combined.CaptureBeforeUi && combined.CaptureNativeUiState && combined.TryConsume(request),"Both early observations share one capture request");
             var late=CaptureRequestAdmission.BeforePair(true,true,true,request);
             File.WriteAllText(request,"");
             assert(!late.CaptureNativeUiState && !late.TryConsume(request) && File.Exists(request),"Combined request arriving during a pair remains on disk instead of capturing images with missing native observations");

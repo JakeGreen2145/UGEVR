@@ -23,9 +23,25 @@ namespace Ugevr
     }
     public interface IRewiredRuntimeMonitor {void CheckRuntime();}
     // One explicitly selected window. A source sample is permission to feed only until its expiry.
+    // Only retry before a device or subscription exists. Every retry still
+    // requires fresh, focused, neutral input and repeats compatibility checks.
+    internal sealed class RewiredManagerWait
+    {
+        int attempts;
+        double next;
+        public bool Waiting(double now) {return now<next && attempts!=0;}
+        public bool Defer(string reason,bool needsCleanup,double now)
+        {
+            if(needsCleanup || (reason!="manager_not_active" && reason!="manager_not_ready") || ++attempts>=31)
+                return false;
+            next=now+2;
+            return true;
+        }
+    }
     public sealed class RewiredInputDiagnostic
     {
         readonly Func<IOwnedRewiredInput> factory;
+        readonly RewiredManagerWait managerWait=new RewiredManagerWait();
         readonly double duration,deadzone;
         readonly bool captureReadback;
         double nextReadback;
@@ -43,6 +59,7 @@ namespace Ugevr
         public double ReadbackAtSeconds {get;private set;}
         public int AddAttempts {get;private set;}
         public int RemoveAttempts {get;private set;}
+        public bool Started {get {return started && !finished;}}
         public bool Complete {get {return finished;}}
         public int AppliedUpdates {get {return backend==null?0:backend.AppliedUpdates;}}
         public string CleanupStatus {get {return backend==null?"not_created":backend.CleanupStatus;}}
@@ -64,12 +81,17 @@ namespace Ugevr
             {
                 if(!Valid(input)) {Reason=input.UnavailableReason ?? "right_source_unavailable";return;}
                 if(Math.Sqrt(input.X*input.X+input.Y*input.Y)>deadzone || input.Trigger!=0) {Reason="right_source_not_neutral";return;}
-                started=true;startedAt=now;identity=input;generation=runtimeGeneration;
+                if(managerWait.Waiting(now))return;
                 string creationStage="factory";
                 try
                 {
                     backend=factory();
+                    if(backend!=null && managerWait.Defer(backend.UnavailableReason,backend.NeedsCleanup,now))
+                    {
+                        Reason=backend.UnavailableReason;backend=null;return;
+                    }
                     if(backend==null || !String.IsNullOrEmpty(backend.UnavailableReason)) {CaptureFailure(null,creationStage,"backend_unavailable");Cancel(backend==null?"backend_unavailable":backend.UnavailableReason,now);return;}
+                    started=true;startedAt=now;identity=input;generation=runtimeGeneration;
                     creationStage="add";++AddAttempts;backend.Add();Status="active";Reason="";
                     creationStage="initial_desired_state";
                     backend.SetDesired(0,0,0,now+.5);

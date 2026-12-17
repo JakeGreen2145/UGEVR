@@ -12,6 +12,10 @@ namespace Ugevr
         public const string ButtonOnlyWakeName="outer-1.4.1-deckardmp-right-a-west-button-only-v1";
         public const string ObservedAxis0Name="outer-1.4.1-deckardmp-right-a-west-observed-axis0-leftstick-v1";
         public const string DualName="outer-1.4.1-dual-hand-a-west-sticks-v1";
+        public const string RightConfirmName="outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1";
+        public const string AnalogName="outer-1.4.1-dual-hand-left-a-south-right-trigger-analog-v1";
+        public const string DualTriggersName="outer-1.4.1-dual-hand-a-west-triggers-south-east-sticks-v1";
+        public const string DualConfirmName="outer-1.4.1-dual-hand-a-west-trigger-south-sticks-v1";
         public const string DualCancelName="outer-1.4.1-dual-hand-a-west-b-east-sticks-v1";
         public static bool SupportsDualCancel(string profile) {return profile==DualCancelName;}
         public static LegacyCancelPairSample ReadDualCancelSafely(CVRSystem system,string profile)
@@ -41,16 +45,19 @@ namespace Ugevr
             return new LegacyRightSample {UnavailableReason="game_profile_unavailable"};
         }
         public static bool Supports(string profile) {return profile==Name || profile==WakeName || profile==ButtonOnlyWakeName || profile==ObservedAxis0Name;}
-        public static bool SupportsDual(string profile) {return profile==DualName;}
+        internal static bool UsesAnalog(string profile) {return profile==AnalogName || profile==RightConfirmName;}
+        internal static bool UsesCancel(string profile) {return profile==DualTriggersName || UsesAnalog(profile);}
+        internal static bool UsesConfirm(string profile) {return profile==DualConfirmName || UsesCancel(profile);}
+        public static bool SupportsDual(string profile) {return profile==DualName || UsesConfirm(profile);}
         public static LegacyPairSample ReadDualSafely(CVRSystem system,string profile)
-        {return SupportsDual(profile)?OpenVrLegacyPairReader.ReadSafely(system):new LegacyPairSample {UnavailableReason="game_profile_unavailable"};}
+        {return SupportsDual(profile)?OpenVrLegacyPairReader.ReadSafely(system,UsesConfirm(profile),UsesCancel(profile)):new LegacyPairSample {UnavailableReason="game_profile_unavailable"};}
         public static IOwnedDualGamepad CreateDual(string profile)
         {
             if(!SupportsDual(profile)) return (IOwnedDualGamepad)PublicOwnedGamepad.Unavailable("game_profile_unavailable");
             foreach(Assembly a in AppDomain.CurrentDomain.GetAssemblies()) if(a.GetName().Name=="Assembly-CSharp")
             {
                 if(a.ManifestModule.ModuleVersionId!=ExpectedGameModule) return (IOwnedDualGamepad)PublicOwnedGamepad.Unavailable("game_compatibility_identity_mismatch");
-                return PublicOwnedGamepad.CreateDual(LayoutPrefix,OwnedGamepadButton.West);
+                return PublicOwnedGamepad.CreateDual(LayoutPrefix,OwnedGamepadButton.West,UsesConfirm(profile),UsesCancel(profile),UsesAnalog(profile),profile==RightConfirmName);
             }
             return (IOwnedDualGamepad)PublicOwnedGamepad.Unavailable("game_compatibility_not_loaded");
         }

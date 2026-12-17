@@ -99,9 +99,12 @@ namespace UnityEngine
     public struct Vector3 {
         public float x,y,z; public Vector3(float x,float y,float z) {this.x=x;this.y=y;this.z=z;}
         public float sqrMagnitude {get {return x*x+y*y+z*z;}}
+        public static Vector3 operator +(Vector3 a,Vector3 b) {return new Vector3(a.x+b.x,a.y+b.y,a.z+b.z);}
+        public static Vector3 operator -(Vector3 a,Vector3 b) {return new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);}
+        public static Vector3 operator *(Vector3 a,float b) {return new Vector3(a.x*b,a.y*b,a.z*b);}
         public static bool operator ==(Vector3 a,Vector3 b) {var d=new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);return d.sqrMagnitude<9.9999994E-11f;}
         public static bool operator !=(Vector3 a,Vector3 b) {return !(a==b);}
-        public override bool Equals(object other) {return other is Vector3 && this==(Vector3)other;}
+        public override bool Equals(object other) {return other is Vector3 v && x==v.x && y==v.y && z==v.z;}
         public override int GetHashCode() {return x.GetHashCode()^y.GetHashCode()^z.GetHashCode();}
     }
     public struct Quaternion {
@@ -109,10 +112,25 @@ namespace UnityEngine
         public static float Dot(Quaternion a,Quaternion b) {return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
         public static bool operator ==(Quaternion a,Quaternion b) {return Dot(a,b)>.999999f;}
         public static bool operator !=(Quaternion a,Quaternion b) {return !(a==b);}
-        public override bool Equals(object other) {return other is Quaternion && this==(Quaternion)other;}
+        public override bool Equals(object other) {return other is Quaternion q && x==q.x && y==q.y && z==q.z && w==q.w;}
         public override int GetHashCode() {return x.GetHashCode()^y.GetHashCode()^z.GetHashCode()^w.GetHashCode();}
     }
-    public struct Matrix4x4 { public float Marker;public float[] Elements; public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } } }
+    public struct Matrix4x4
+    {
+        public float Marker;
+        public float[] Elements;
+        public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } }
+        public float this[int row,int column]
+        {
+            get { return this[row+4*column]; }
+            set
+            {
+                // A write to a Unity matrix copy cannot mutate the saved matrix.
+                Elements=Elements==null?new float[16]:(float[])Elements.Clone();
+                Elements[row+4*column]=value;
+            }
+        }
+    }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
     public class Shader : Object {}
     public class Texture : Object {}
@@ -138,10 +156,20 @@ namespace UnityEngine
         public System.Func<Quaternion,Quaternion> LocalRotationSetter;
         public virtual Quaternion localRotation {get {return savedLocalRotation;} set {savedLocalRotation=LocalRotationSetter==null?value:LocalRotationSetter(value);} }
         public Transform parent;
+        int sibling;
+        public int GetSiblingIndex() { return sibling; }
+        public void SetSiblingIndex(int index) { sibling=index; }
+        public virtual void SetParent(Transform next, bool keepWorld)
+        {
+            if(parent!=null) --parent.childCount;
+            parent=next;
+            sibling=parent==null?0:parent.childCount++;
+        }
         public virtual Vector3 lossyScale {get;set;}=new Vector3(1,1,1);
         public virtual Matrix4x4 localToWorldMatrix {get;set;}
         public virtual Matrix4x4 worldToLocalMatrix {get;set;}
         public System.Func<Vector3,Vector3> InversePoint;
+        public virtual Vector3 InverseTransformVector(Vector3 value) {return value;}
         public Vector3 InverseTransformPoint(Vector3 value) {if(InversePoint!=null)return InversePoint(value);return new Vector3(value.x-position.x,value.y-position.y,value.z-position.z);}
     }
     public class RectTransform : Transform
@@ -151,7 +179,8 @@ namespace UnityEngine
         public Vector3 AnchorReference;
         public Vector3 WorldParentOffset;
         public Vector3 DerivedLocalReadOffset;
-        public Vector3 anchoredPosition3D {get {return anchored;} set {anchored=value;local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,value.z+AnchorReference.z);} }
+        public int AnchoredWrites;
+        public Vector3 anchoredPosition3D {get {return anchored;} set {++AnchoredWrites;anchored=value;local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,value.z+AnchorReference.z);} }
         public override Vector3 localPosition {get {return new Vector3(local.x+DerivedLocalReadOffset.x,local.y+DerivedLocalReadOffset.y,local.z+DerivedLocalReadOffset.z);} set {local=value;anchored=new Vector3(value.x-AnchorReference.x,value.y-AnchorReference.y,value.z-AnchorReference.z);} }
         public override Vector3 position
         {
@@ -214,6 +243,9 @@ namespace UnityEngine
     }
     public class Camera : Component
     {
+        public static System.Action<Camera> onPreRender;
+        public float fieldOfView=55;
+        public bool usePhysicalProperties {get;set;}
         static Camera savedCurrent;
         public static int CurrentQueries;
         public static System.Action CurrentGetterAction;
@@ -241,10 +273,13 @@ namespace UnityEngine
         public float nearClipPlane=1,farClipPlane=2500;
         public bool enabled;
         public RenderingPath renderingPath;
+        public DepthTextureMode depthTextureMode;
+        public bool allowHDR,allowMSAA;
         public System.Action RenderAction;
         public void Render() {if(RenderAction!=null) RenderAction();}
-        public void CopyFrom(Camera source) {targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;}
+        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;}
     }
+    public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}
     public enum RenderingPath {Forward,DeferredShading}
 }
 namespace UnityEngine.SceneManagement

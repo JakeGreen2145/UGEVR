@@ -4,7 +4,7 @@ using System.Text.Json;
 using UnityEngine;
 namespace UnityEngine.InputSystem.Controls
 {
-    public class ButtonControl {public bool isPressed {get;set;}}
+    public class ButtonControl {public float Value;public float ReadUnprocessedValue() {return Value;}public bool isPressed {get;set;}}
     public class StickControl {public Vector2 Value;public Vector2 ReadUnprocessedValue() {return Value;}}
 }
 namespace UnityEngine.InputSystem.Layouts
@@ -18,8 +18,8 @@ namespace UnityEngine.InputSystem.Layouts
 }
 namespace UnityEngine.InputSystem.LowLevel
 {
-    public enum GamepadButton {East=5,South=6,West=11}
-    public struct GamepadState {public uint buttons;public Vector2 leftStick;public Vector2 rightStick;}
+    public enum GamepadButton {East=5,South=6,West=11,Start=12}
+    public struct GamepadState {public uint buttons;public Vector2 leftStick;public Vector2 rightStick;public float rightTrigger;}
 }
 namespace UnityEngine.InputSystem
 {
@@ -32,8 +32,10 @@ namespace UnityEngine.InputSystem
     public class Gamepad : InputDevice
     {
         public static Gamepad current {get;set;}
+        public Controls.ButtonControl rightTrigger {get;private set;}=new Controls.ButtonControl();
         public Controls.ButtonControl buttonSouth {get;private set;}=new Controls.ButtonControl();
         public Controls.ButtonControl buttonWest {get;private set;}=new Controls.ButtonControl();
+        public Controls.ButtonControl startButton {get;private set;}=new Controls.ButtonControl();
         public bool ThrowEastRead;
         Controls.ButtonControl east=new Controls.ButtonControl();
         public Controls.ButtonControl buttonEast {get {if(ThrowEastRead)throw new InvalidOperationException("Controlled East read fault.");return east;}}
@@ -50,13 +52,14 @@ namespace UnityEngine.InputSystem
         public static InputDevice[] devices {get {return Devices.ToArray();}}
         public static readonly List<Tuple<InputDevice,LowLevel.GamepadState>> Pending=new List<Tuple<InputDevice,LowLevel.GamepadState>>();
         public static int Registers,Adds,Removes,LayoutRemoves,Queues;
-        public static bool AddThenThrow,RemoveThenThrow,RemoveAlwaysThrow,QueueThenThrow,DisableAdded,Collision,RegisterThenThrow;
+        public static bool ThrowBeforeAdd,AddThenThrow,RemoveThenThrow,RemoveAlwaysThrow,QueueThenThrow,DisableAdded,Collision,RegisterThenThrow;
         public static Gamepad CurrentOnRemoval;
         public static InputDevice Keyboard;
         public static int DeviceObservers {get {return onDeviceChange==null?0:onDeviceChange.GetInvocationList().Length;}}
         public static int LayoutObservers {get {return onLayoutChange==null?0:onLayoutChange.GetInvocationList().Length;}}
         public static void Reset()
         {
+            ThrowBeforeAdd=false;
             Layouts.Clear();Devices.Clear();Pending.Clear();Gamepad.current=null;onDeviceChange=null;onLayoutChange=null;
             Registers=Adds=Removes=LayoutRemoves=Queues=0;AddThenThrow=RemoveThenThrow=RemoveAlwaysThrow=QueueThenThrow=DisableAdded=Collision=RegisterThenThrow=false;CurrentOnRemoval=null;
             Keyboard=new InputDevice {added=true,enabled=true,layout="Keyboard"};Devices.Add(Keyboard);
@@ -72,7 +75,7 @@ namespace UnityEngine.InputSystem
         }
         public static InputDevice AddDevice(Layouts.InputDeviceDescription description)
         {
-            ++Adds;string found=null;
+            ++Adds;if(ThrowBeforeAdd) throw new Exception("Controlled pre-device fault.");string found=null;
             foreach(var pair in Layouts)
             {
                 using var json=JsonDocument.Parse(pair.Value.Json);
@@ -91,7 +94,7 @@ namespace UnityEngine.InputSystem
         {
             foreach(var entry in Pending) if(entry.Item1.added && entry.Item1.enabled)
             {
-                var d=(Gamepad)entry.Item1;d.buttonSouth.isPressed=(entry.Item2.buttons&(1u<<6))!=0;d.buttonWest.isPressed=(entry.Item2.buttons&(1u<<11))!=0;d.buttonEast.isPressed=(entry.Item2.buttons&(1u<<5))!=0;d.leftStick.Value=entry.Item2.leftStick;d.rightStick.Value=entry.Item2.rightStick;d.MakeCurrent();
+                var d=(Gamepad)entry.Item1;d.startButton.isPressed=(entry.Item2.buttons&(1u<<12))!=0;d.buttonSouth.isPressed=(entry.Item2.buttons&(1u<<6))!=0;d.buttonWest.isPressed=(entry.Item2.buttons&(1u<<11))!=0;d.buttonEast.isPressed=(entry.Item2.buttons&(1u<<5))!=0;d.leftStick.Value=entry.Item2.leftStick;d.rightStick.Value=entry.Item2.rightStick;d.rightTrigger.Value=entry.Item2.rightTrigger;d.MakeCurrent();
             }
             Pending.Clear();
         }

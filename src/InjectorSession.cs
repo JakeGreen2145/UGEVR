@@ -12,6 +12,11 @@ namespace Ugevr
         public long Revision;
         public bool Enabled;
         public string Recenter;
+        public CameraOffset Camera;
+        public float? Units;
+        public bool? Tilt;
+        public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
+        public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
 
     // Flat protocol only. No YAML library, dynamic code, file inclusion or object binding.
@@ -22,6 +27,40 @@ namespace Ugevr
         readonly int processId;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
+        public EyeTargetSize EyeTarget;
+        public string AppliedGamePreset = "";
+        public string AppliedRenderPreset = "";
+        public ulong? CameraShortcutCount;
+        public string GameplayInputState;
+        readonly CameraOffset startupCamera = CameraOffset.Default;
+        public CameraOffset AppliedCamera = CameraOffset.Default;
+        string trackingStatus = "";
+        string liveTrackingStatus = "";
+        public void ApplyTracking(SessionCommand command, ref double units, ref bool tilt)
+        {
+            if (!command.ChangesTracking) return;
+            if (command.Units.HasValue) units=command.Units.Value;
+            if (command.Tilt.HasValue) tilt=command.Tilt.Value;
+            liveTrackingStatus="tracking_revision: "+command.Revision.ToString(CultureInfo.InvariantCulture)+
+                "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
+                "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
+        }
+        public bool ApplyStartupTracking(ref double unitsPerMeter, ref bool retainTilt)
+        {
+            if (!Available) return false;
+            string units = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
+            string tilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+            if (units == null && tilt == null) return false;
+            float scale;
+            if (!Single.TryParse(units, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
+                || Single.IsInfinity(scale) || !(scale > 0) || (tilt != "true" && tilt != "false"))
+                throw new ArgumentException("Invalid or incomplete startup tracking profile.");
+            unitsPerMeter = scale;
+            retainTilt = tilt == "true";
+            trackingStatus = "Tracking_UnitsPerMeter: " + Scalar(scale.ToString("R", CultureInfo.InvariantCulture)) +
+                "\nTracking_RetainGamePitchAndRoll: " + tilt + "\n";
+            return true;
+        }
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
@@ -36,6 +75,9 @@ namespace Ugevr
             this.directory = Path.GetFullPath(directory);
             this.processId = processId;
             Directory.CreateDirectory(this.directory);
+            timeline=new SessionTimeline(this.directory,this.runId,processId);
+            string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
+            if (camera != null) startupCamera = AppliedCamera = CameraOffset.Parse(camera);
         }
 
         public SessionCommand Poll(DateTime now)
@@ -60,7 +102,8 @@ namespace Ugevr
                 if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
                 string content=new UTF8Encoding(false,true).GetString(bytes,0,count);
                 string[] lines=content.Split('\n');
-                string id = null, revision = null, enabled = null, recenter = null;
+                string id = null, revision = null, enabled = null, recenter = null, camera = null;
+                string units=null, tilt=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -73,6 +116,9 @@ namespace Ugevr
                         case "revision": if (revision != null) throw new FormatException("Duplicate revision."); revision=value; break;
                         case "enabled": if (enabled != null) throw new FormatException("Duplicate enabled."); enabled=value; break;
                         case "recenter": if (recenter != null) throw new FormatException("Duplicate recenter."); recenter=value; break;
+                        case "camera": if (camera != null) throw new FormatException("Duplicate camera."); camera=value; break;
+                        case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
+                        case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
                         default: throw new FormatException("Unsupported command key: " + key);
                     }
                 }
@@ -84,9 +130,29 @@ namespace Ugevr
                 if (number <= AcknowledgedRevision) return null;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
-                if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false")
+                if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
+                    && recenter != "horizontal" && recenter != "horizon" && recenter != "rotation" && recenter != "reset-horizon")
                     throw new FormatException("Unsupported recenter operation.");
-                return new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter };
+                if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
+                var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
+                    Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (units!=null || tilt!=null)
+                {
+                    if (!active || trackingStatus.Length==0) throw new FormatException("Tracking changes require enabled VR and a launch profile.");
+                    if (units!=null)
+                    {
+                        float scale;
+                        if (!Single.TryParse(units,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)
+                            || !(scale>0) || Single.IsInfinity(scale)) throw new FormatException("Invalid units_per_meter.");
+                        command.Units=scale;
+                    }
+                    if (tilt!=null)
+                    {
+                        if (tilt!="true" && tilt!="false") throw new FormatException("Invalid retain_game_tilt.");
+                        command.Tilt=tilt=="true";
+                    }
+                }
+                return command;
             }
             catch (Exception ex) { LastError="command: " + ex.Message; return null; }
         }
@@ -98,9 +164,25 @@ namespace Ugevr
         }
         public void Acknowledge(SessionCommand command) { AcknowledgedRevision=command.Revision; LastError=""; }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
-        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force)
+        readonly SessionTimeline timeline;
+        internal void CameraSelected(int id,ulong generation,ulong frame,ulong pairs)
         {
-            if (!Available || (!force && now < nextStatus)) return;
+            if(Available) timeline.Record("camera",id.ToString(CultureInfo.InvariantCulture),generation,frame,pairs,AcknowledgedRevision);
+        }
+        internal void UnityException(string message,ulong generation,ulong frame,ulong pairs)
+        {
+            if(!Available) return;
+            string category="other";
+            if(message!=null && message.StartsWith("NullReferenceException",StringComparison.Ordinal)) category="NullReferenceException";
+            else if(message!=null && message.StartsWith("MissingReferenceException",StringComparison.Ordinal)) category="MissingReferenceException";
+            timeline.Record("exception",category,generation,frame,pairs,AcknowledgedRevision);
+        }
+        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force, ulong generation=0, ulong frame=0)
+        {
+            if (!Available) return;
+            timeline.Observe(engineReady,runtimeReady,renderingActive,GameplayInputState,generation,frame,submittedPairs,AcknowledgedRevision);
+            if (!force && now < nextStatus) return;
+            timeline.Flush();
             nextStatus=now.AddSeconds(1);
             if (LastError.StartsWith("status: ")) LastError="";
             string body = "schema_version: 1\nrun_id: " + Scalar(runId) + "\nprocess_id: " + processId.ToString(CultureInfo.InvariantCulture) +
@@ -111,6 +193,20 @@ namespace Ugevr
                 "\nacknowledged_revision: " + AcknowledgedRevision.ToString(CultureInfo.InvariantCulture) +
                 "\nlast_error: " + Scalar(LastError) +
                 "\ninitialization_error: " + Scalar(InitializationError) + "\n";
+            body+=String.Format(CultureInfo.InvariantCulture,
+                "timeline_total: {0}\ntimeline_written: {1}\ntimeline_dropped: {2}\ntimeline_write_failures: {3}\n",
+                timeline.Total,timeline.Written,timeline.Dropped,timeline.Failures);
+            if (GameplayInputState!=null) body+="gameplay_input_state: "+Scalar(GameplayInputState)+"\n";
+            if (CameraShortcutCount.HasValue)
+                body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
+                    "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
+            body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
+            if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
+            if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
+            if (EyeTarget!=null)
+                body+=String.Format(CultureInfo.InvariantCulture,
+                    "render_scale: '{0}'\nrecommended_width: {1}\nrecommended_height: {2}\neye_width: {3}\neye_height: {4}\n",
+                    EyeTarget.Scale,EyeTarget.RecommendedWidth,EyeTarget.RecommendedHeight,EyeTarget.Width,EyeTarget.Height);
             string destination=Path.Combine(directory,"injector-status.yaml"), temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {

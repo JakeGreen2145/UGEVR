@@ -15,12 +15,12 @@ static class GamepadBindingChecks
         public LegacyPairSample Pair=new LegacyPairSample {Available=true,
             Left=new LegacyHandSample {Available=true,Index=1,Role=ETrackedControllerRole.LeftHand,Identity="invented-left",Axis0Type=2,Packet=17},
             Right=new LegacyHandSample {Available=true,Index=2,Role=ETrackedControllerRole.RightHand,Identity="invented-right",Axis0Type=2,Packet=17}};
-        public GamepadDiagnosticBinding Binding(string profile=OuterGamepadCompatibilityProfile.DualName,int neutral=3,bool activation=true,bool session=true,bool rewired=false,bool engine=false)
+        public GamepadDiagnosticBinding Binding(string profile=OuterGamepadCompatibilityProfile.DualName,int neutral=3,bool activation=true,bool session=true,bool rewired=false,bool engine=false,bool sessionInput=false)
         {
             return new GamepadDiagnosticBinding(activation,session,rewired,engine,profile,5,.2,"refuse",neutral,
                 delegate {++SingleFactories;return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,false);},
                 delegate {++DualFactories;return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true);},
-                delegate {++SingleReads;return Single;},delegate {++DualReads;if(ThrowPair)throw new InvalidOperationException("No private identity in reason.");return Pair;});
+                delegate {++SingleReads;return Single;},delegate {++DualReads;if(ThrowPair)throw new InvalidOperationException("No private identity in reason.");return Pair;},sessionInput:sessionInput);
         }
     }
     public static void Run(Action<bool,string> check)
@@ -55,6 +55,157 @@ static class GamepadBindingChecks
         check(binding.Complete && binding.Dual.ReleaseObserved && binding.Dual.RemoveAttempts==1 && f.DualReads==reads && Hub.Devices.Count==1,"Disabled dual route drains and observes both-stick neutral release without any source read");
         binding.Tick(true,true,2,1.2);binding.Pause("later",1.3);binding.Cancel("lifecycle",1.4);
         check(f.DualFactories==1 && f.SingleFactories==0 && f.DualReads==reads && Hub.Adds==1,"Ended selected dual window cannot restart or fall through to a single-hand backend on retry");
+        foreach(string finish in new[]{"processed","timeout","teardown"})
+        {
+            Hub.Reset();f=new Fixture();binding=f.Binding();
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            f.Pair.Left.X=.6;f.Pair.Right.Y=-.6;f.Pair.Right.Pressed=128;
+            binding.Tick(true,true,1,.3);Hub.NormalUpdate();
+            int polls=f.DualReads;
+            binding.Pause("session_disabled",.4);
+            check(binding.Releasing && !binding.Dual.ReleaseObserved && Hub.Pending.Count==1 && Hub.Removes==0,
+                "Explicit disable retains the device for a processed release: "+finish);
+            binding.Tick(true,true,2,.5);
+            check(binding.Releasing && f.DualReads==polls && Hub.Removes==0,
+                "Rapid enable cannot poll or falsely acknowledge held controls: "+finish);
+            if(finish=="processed") Hub.NormalUpdate();
+            if(finish=="teardown") binding.Cancel("component_disabled",.6);
+            else binding.Tick(true,true,2,finish=="timeout"?2.5:.6);
+            check(binding.Complete && binding.Dual.ReleaseObserved==(finish=="processed") &&
+                f.DualReads==polls && Hub.Removes==1 && Hub.Devices.Count==1,
+                "Disable distinguishes observed neutral from forced cleanup: "+finish);
+        }
+        check(GameplayInput.Select("none",true,true,false,false)==GameplayRoute.None,"Timed input remains independent");
+        foreach(var profile in new[]{OuterGamepadCompatibilityProfile.RightConfirmName,OuterGamepadCompatibilityProfile.AnalogName,OuterGamepadCompatibilityProfile.DualTriggersName,OuterGamepadCompatibilityProfile.DualConfirmName,OuterGamepadCompatibilityProfile.DualName,
+            PublicOwnedRewiredInput.FiveChannelProfile,PublicOwnedRewiredInput.DeclaredPairProfile,
+            PublicOwnedRewiredInput.ConfirmPairProfile,PublicOwnedRewiredInput.ObservedConfirmPairProfile})
+        {
+            check(GameplayInput.Select(profile,true,false,false,false)==(PublicOwnedRewiredInput.IsPairProfile(profile)?GameplayRoute.Rewired:GameplayRoute.Gamepad),"Explicit paired session route "+profile);
+            check(GameplayInput.Select(profile,false,false,false,false)==GameplayRoute.Refused &&
+                GameplayInput.Select(profile,true,true,false,false)==GameplayRoute.Refused &&
+                GameplayInput.Select(profile,true,false,true,false)==GameplayRoute.Refused &&
+                GameplayInput.Select(profile,true,false,false,true)==GameplayRoute.Refused,"No ambiguous or standalone session input "+profile);
+        }
+        check(GameplayInput.Select("unsupported",true,false,false,false)==GameplayRoute.Refused,"Unknown gameplay profile refused");
+        Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:true);
+        for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+        f.Pair.Left.Y=.8;binding.Tick(true,true,1,301);Hub.NormalUpdate();
+        check(binding.Dual.Status=="active" && binding.Dual.Queues==1,"Session gamepad accepts fresh input past 300 seconds");
+        binding.Pause("session_disabled",302);Hub.NormalUpdate();binding.Tick(false,true,1,302.1);
+        check(binding.DualFeedState=="stopped","Released gamepad has no pending replacement");
+        binding.RequestDualResume();f.Pair.Left.Y=0;
+        check(binding.DualFeedState=="waiting","Enable acknowledgment waits for the next binding tick");
+        for(int i=0;i<3;i++) binding.Tick(true,true,2,303+i*.1);
+        binding.Tick(true,true,2,650);
+        check(binding.DualFeedState=="active","Admitted replacement reports active");
+        check(binding.Dual.Resumed && binding.Dual.Status=="active" && Hub.Adds==2,"Recovered session gamepad retains lifetime");
+        binding.Tick(true,false,2,651);Hub.NormalUpdate();binding.Tick(true,false,2,651.1);
+        check(binding.Complete && binding.Dual.ReleaseObserved && binding.Dual.Reason=="focus_lost","Session gamepad releases on focus loss");
+        foreach(string mode in new[]{"restart","draining","changed","lost_packet","timeout","unconfirmed","disabled","timed","cancelled","fault"})
+        {
+            Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:mode!="timed");
+            binding.Dual.RepeatResume=mode!="disabled";
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            f.Pair.Left.Y=.8;binding.Tick(true,true,1,.3);Hub.NormalUpdate();
+            var previous=binding.Dual;
+            binding.Tick(true,false,1,.4);
+            if(mode=="draining")binding.Pause("session_disabled",.45);
+            if(mode=="unconfirmed")Hub.RemoveAlwaysThrow=true;
+            if(mode!="timeout")Hub.NormalUpdate();
+            binding.Tick(true,false,1,mode=="timeout"?2.5:.5);
+            check(previous.Complete && previous.Reason=="focus_lost" && (mode=="draining" || previous.ResumeOnce(2.6)==null),
+                "Focus loss cannot rearm on its own "+mode);
+            if(mode!="draining")
+            {
+                binding.RequestDualResume();
+                binding.Tick(true,true,1,2.6);
+                check(binding.Dual==previous && Hub.Adds==1,"Regaining focus alone cannot re-admit "+mode);
+                if(mode=="cancelled")binding.Cancel("component_disabled",2.7);
+                if(mode=="fault")binding.Pause("vr_failure",2.7);
+                binding.Pause("session_disabled",2.8);
+            }
+            binding.RequestDualResume();
+            binding.Tick(true,true,2,3);
+            check(Hub.Adds==1 && previous.ReleaseAttempts>=1,"Held movement blocks focus recovery "+mode);
+            f.Pair.Left.Y=0;
+            if(mode=="changed") f.Pair.Right.Identity="changed";
+            if(mode=="lost_packet") f.Pair.Left.Packet=1;
+            binding.Tick(true,false,2,3.1);
+            binding.Tick(true,true,2,3.2);binding.Tick(true,true,2,3.3);
+            check(Hub.Adds==1,"Need three fresh focused samples "+mode);
+            binding.Tick(true,true,2,3.4);
+            if(mode=="restart" || mode=="draining")
+                check(Hub.Adds==2 && binding.DualFeedState=="active" && binding.Dual.ResumeCount==1 && binding.Dual.Queues==0,
+                    "Explicit restart restores a released session without replay "+mode);
+            else check(Hub.Adds==1 && binding.DualFeedState!="active","Unsafe focus recovery refused "+mode);
+            binding.Cancel("test_end",3.5);
+        }
+        Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:true);
+        binding.Dual.RepeatResume=true;
+        for(int i=0;i<3;i++)binding.Tick(true,true,1,i*.1);
+        for(int cycle=1;cycle<=3;cycle++)
+        {
+            var priorPad=binding.Dual;
+            f.Pair.Left.Y=1;
+            binding.Tick(true,true,(ulong)cycle,cycle);Hub.NormalUpdate();
+            binding.Pause("session_disabled",cycle+.1);
+            binding.RequestDualResume();
+            check(binding.DualFeedState=="releasing","Pending resume must not hide gamepad release");
+            Hub.NormalUpdate();binding.Tick(false,true,(ulong)cycle,cycle+.2);
+            check(binding.DualFeedState=="waiting","Drained gamepad waits for re-admission");
+            binding.Tick(true,true,(ulong)cycle+1,cycle+.3);
+            check(priorPad.ReleaseObserved && priorPad.ResumeOnce(cycle+.31)==null && Hub.Removes==cycle &&
+                Hub.Adds==cycle && binding.Dual.NeutralReads==0,"Each pause drains once and rejects a held replacement "+cycle);
+            f.Pair.Left.Y=0;
+            for(int i=4;i<=6;i++)binding.Tick(true,true,(ulong)cycle+1,cycle+i*.1);
+            check(binding.Dual.ResumeCount==cycle && binding.Dual.Status=="active" && Hub.Adds==cycle+1,
+                "Fresh gamepad session admission "+cycle);
+        }
+        binding.Cancel("test_end",4);
+        check(Hub.Removes==4 && Hub.LayoutRemoves==4,"Every session gamepad and layout was removed");
+        foreach(string scenario in new[]{"resume","rapid","timeout","changed","regressed","expired","cancel"})
+        {
+            Hub.Reset();f=new Fixture();binding=f.Binding();
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            f.Pair.Left.Y=.8;binding.Tick(true,true,1,.3);Hub.NormalUpdate();
+            binding.Pause("session_disabled",.4);
+            if(scenario=="rapid") binding.RequestDualResume();
+            if(scenario!="timeout") Hub.NormalUpdate();
+            binding.Tick(false,true,1,scenario=="timeout"?2.5:.5);
+            if(scenario!="rapid") binding.RequestDualResume();
+            if(scenario=="cancel") binding.Cancel("component_disabled",.55);
+            binding.Tick(true,true,2,scenario=="timeout"?2.6:.6);
+            if(scenario=="cancel" || scenario=="timeout")
+            {
+                check(binding.Complete && !binding.Dual.Resumed && Hub.Adds==1,"No resume after "+scenario);
+                continue;
+            }
+            check(binding.Dual.Resumed && binding.Dual.NeutralReads==0 && Hub.Adds==1,"Held stick blocks resume: "+scenario);
+            f.Pair.Left.Y=0;
+            if(scenario=="changed") f.Pair.Right.Identity="replacement";
+            if(scenario=="regressed") f.Pair.Left.Packet=1;
+            binding.Tick(true,true,2,.7);binding.Tick(true,true,2,.8);
+            check(Hub.Adds==1,"Two neutral reads cannot resume: "+scenario);
+            binding.Tick(true,true,2,scenario=="expired"?5.3:.9);
+            if(scenario=="resume" || scenario=="rapid")
+            {
+                check(binding.Dual.Status=="active" && Hub.Adds==2 && binding.Dual.Queues==0,"Fresh neutral admission without replay: "+scenario);
+                f.Pair.Right.X=.7;binding.Tick(true,true,2,1);Hub.NormalUpdate();
+                check(binding.Dual.Queues==1,"New input reaches resumed pad");
+                if(scenario=="resume")
+                {
+                    binding.Pause("session_disabled",1.1);Hub.NormalUpdate();binding.Tick(false,true,2,1.2);
+                    binding.RequestDualResume();binding.Tick(true,true,3,1.3);
+                    check(binding.Complete && Hub.Adds==2 && binding.DualFeedState=="stopped","Second resume refused");
+                }
+                else
+                {
+                    binding.Tick(true,true,2,5.3);Hub.NormalUpdate();binding.Tick(true,true,2,5.4);
+                    check(binding.Complete && binding.Dual.Reason=="window_deadline","Resume retains first admission deadline");
+                }
+            }
+            else check(binding.Complete && Hub.Adds==1,"Resume rejected: "+scenario);
+        }
         foreach(string operation in new[]{"tick","pause","cancel"})
         {
             Hub.Reset();f=new Fixture();binding=f.Binding();binding.Tick(true,true,1,0);binding.Tick(true,true,1,.1);binding.Tick(true,true,1,.2);int prior=f.DualReads;

@@ -71,8 +71,18 @@ try {
     }
     Assert (@($files | Where-Object Name -eq 'UnityVRInjector.dll').Count -eq 1) 'Distribution must contain one managed injector.'
     Assert (@($files | Where-Object Name -eq 'UnityVRRenderBridge.dll').Count -eq 1) 'Distribution must contain one native bridge.'
-    $config=[IO.File]::ReadAllText((Join-Path $extracted 'payload/BepInEx/config/BepInEx.cfg'))
-    Assert ($config -match '(?m)^HideManagerGameObject = true$') 'HideManagerGameObject default missing.'
+    $config=Join-Path $extracted 'payload/BepInEx/config/BepInEx.cfg'
+    if($manifest.ContainsKey('bepinex_disk_log_disabled')) {
+        Assert ($manifest.bepinex_disk_log_disabled -is [bool]) 'Invalid BepInEx disk logging flag.'
+        $expectedHash=if($manifest.bepinex_disk_log_disabled) {
+            '569d3594bb9bda402e6f0ff6a936cf8bdc24640cee040d0502c5af7170be0b50'
+        } else {
+            '3242f51c5393320a62629921512da863e47bfd837528b635c253f390c9a01c96'
+        }
+        Assert ((Get-FileHash -LiteralPath $config).Hash -eq $expectedHash) 'Loader configuration differs from the declared package settings.'
+    } else {
+        Assert ([IO.File]::ReadAllText($config) -ceq "[Chainloader]`nHideManagerGameObject = true`n") 'Invalid legacy loader configuration.'
+    }
     foreach($required in @('controller/UGEVR.Controller.exe','controller/UGEVR.Controller.dll','controller/UGEVR.Controller.runtimeconfig.json','controller/UGEVR.Controller.deps.json','scripts/Deploy-Session.ps1','scripts/UGEVR.ps1','payload/winhttp.dll','payload/.doorstop_version','vendor/BepInEx-LICENSE','vendor/Valve-OpenVR-LICENSE','vendor/DotNetHost-LICENSE.txt','vendor/DotNetHost-ThirdPartyNotices.txt')) { Assert (Test-Path -LiteralPath (Join-Path $extracted $required)) ('Required package file missing: '+$required) }
     $runtime=Get-Content -Raw -LiteralPath (Join-Path $extracted 'controller/UGEVR.Controller.runtimeconfig.json') | ConvertFrom-Json
     Assert ($runtime.runtimeOptions.framework.name -eq 'Microsoft.NETCore.App' -and $runtime.runtimeOptions.framework.version -match '^10\.') 'Unexpected controller runtime requirement.'

@@ -11,6 +11,7 @@ static class RewiredFiveChecks
         public string Fault="";
         public int States,Properties,Metadata;
         public bool Primed;
+        public bool Declared;
         public double Clock;
         public float LX,LY,RX,RY,Trigger;
         public uint LeftPacket=1,RightPacket=1;
@@ -28,6 +29,7 @@ static class RewiredFiveChecks
                 ++Properties;bool model=property==ETrackedDeviceProperty.Prop_ModelNumber_String;
                 error=Fault=="property_error" || Fault=="bootstrap" && !Primed?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;
                 string text=model?index==2?OpenVrRewiredPairReader.LeftModel:OpenVrRewiredPairReader.RightModel:Fault=="duplicate_serial"?"same":"private-hand-"+index;
+                if(Declared && model)text="Test controller "+index;
                 if(Fault=="wrong_left_model" && index==2 && model) text=OpenVrRewiredPairReader.RightModel;
                 if(Fault=="serial_changed" && States>0 && !model || Fault=="model_changed" && States>0 && model || Fault=="left_changes_during_right_post" && Properties>8 && index==2 && !model) text="replacement";
                 if(Fault=="bootstrap_model" && !Primed && model) text="Deckard MP";
@@ -38,7 +40,7 @@ static class RewiredFiveChecks
                 ++Metadata;error=Fault=="metadata_unknown" || Fault=="bootstrap" && !Primed?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;
                 int axis=(int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32;
                 if(axis<0 || axis>4) throw new Exception("Unexpected metadata.");
-                return Fault=="post_metadata" && States>0 || Fault=="left_metadata" && index==2?0:axis==0?2:axis<3?3:0;
+                return Fault=="post_metadata" && States>0 || Fault=="left_metadata" && index==2?0:axis==0?2:axis<(Declared?2:3)?3:0;
             };
             t.GetControllerStateWithPose=delegate(ETrackingUniverseOrigin origin,uint index,ref VRControllerState_t state,uint size,ref TrackedDevicePose_t pose)
             {
@@ -51,10 +53,10 @@ static class RewiredFiveChecks
             };return t;
         }
     }
-    static RewiredPairSample Read(Runtime r)
+    static RewiredPairSample Read(Runtime r,string profile=PublicOwnedRewiredInput.FiveChannelProfile)
     {
         r.States=r.Properties=r.Metadata=0;var table=r.Table();IntPtr pointer=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(IVRSystem)));
-        try {Marshal.StructureToPtr(table,pointer,false);var value=OpenVrRewiredPairReader.ReadSafely(new CVRSystem(pointer),()=>r.Clock);GC.KeepAlive(table);return value;}finally {Marshal.FreeHGlobal(pointer);}
+        try {Marshal.StructureToPtr(table,pointer,false);var value=OpenVrRewiredPairReader.ReadSafely(new CVRSystem(pointer),()=>r.Clock,profile);GC.KeepAlive(table);return value;}finally {Marshal.FreeHGlobal(pointer);}
     }
     sealed class Backend : IOwnedFiveRewiredInput,IRewiredActionReadback
     {
@@ -81,8 +83,352 @@ static class RewiredFiveChecks
     }
     static void Admit(RewiredFiveInputDiagnostic d)
     {d.Tick(true,true,1,Sample(0),0);d.Tick(true,true,1,Sample(.01),.01);d.Tick(true,true,1,Sample(.02),.02);}
+    static void CheckExpiredSourceRecovery(Action<bool,string> check)
+    {
+        foreach(var scenario in new[]{"expired","before_tick","clock","lifecycle","timed","single","held","changed"})
+        {
+            Rewired.ReInput.Reset();
+            double time=.02;
+            var feed=new RewiredFiveInputDiagnostic(()=>Adapter(()=>time),5,.2,"refuse",sessionInput:scenario!="timed")
+                {RepeatResume=scenario!="single"};
+            Admit(feed);
+            var pull=Sample(.03,2);pull.Right.Trigger=1;
+            time=.03;feed.Tick(true,true,1,pull,time);Rewired.ReInput.Pulse();
+            var originalDevice=Rewired.ReInput.controllers.CustomControllers[0];
+            check(originalDevice.Values[4]==1,"Active before callback gap: "+scenario);
+            time=scenario=="clock"?.025:.6;Rewired.ReInput.Pulse();
+            check(Array.TrueForAll(originalDevice.Values,v=>v==0),"Callback neutralizes before recovery: "+scenario);
+            time=.61;
+            if(scenario!="before_tick") feed.Tick(true,true,1,Sample(time,3),time);
+            if(scenario=="lifecycle") feed.Cancel("component_disabled",.62);
+            check(feed.ResumeOnce(.63)==null,"No recovery without explicit disable: "+scenario);
+            feed.DisableForResume(.64);
+            var replacement=feed.ResumeOnce(.65);
+            check(!Rewired.ReInput.controllers.CustomControllers.Contains(originalDevice) && feed.ResumeOnce(.66)==null,
+                "Removed original and consumed request once: "+scenario);
+            if(scenario=="clock" || scenario=="lifecycle" || scenario=="timed" || scenario=="single")
+            {
+                check(replacement==null,"Only opted-in session callback expiry can recover: "+scenario);
+                continue;
+            }
+            check(replacement!=null && replacement.ResumeCount==1,"Explicit recovery after source expiry: "+scenario);
+            var firstSample=Sample(.7,4);
+            if(scenario=="held") firstSample.Right.Trigger=1;
+            if(scenario=="changed") firstSample.Left.Identity="replacement";
+            replacement.Tick(true,true,2,firstSample,.7);
+            replacement.Tick(true,true,2,Sample(.8,5),.8);
+            check(replacement.AddAttempts==0,"Still waiting for three fresh neutral samples: "+scenario);
+            time=.9;replacement.Tick(true,true,2,Sample(time,6),time);
+            if(scenario=="held")
+            {
+                check(replacement.AddAttempts==0,"Held trigger did not contribute to neutral count");
+                time=1;replacement.Tick(true,true,2,Sample(time,7),time);
+            }
+            if(scenario=="changed") check(replacement.Complete && replacement.AddAttempts==0,"Changed source cannot resume");
+            else check(replacement.Started && replacement.AddAttempts==1,"Fresh owned controller admitted: "+scenario);
+            replacement.Cancel("test_end",1.1);
+        }
+        Rewired.ReInput.Reset();
+    }
+
+    static void CheckSameGenerationRecovery(Action<bool,string> check)
+    {
+        foreach(var scenario in new[]{"recover","restart","clock","timed","single","focus","generation",
+                                      "replacement","regression","unavailable","cancel","late_clock"})
+        {
+            Rewired.ReInput.Reset();
+            double time=.02;
+            var feed=new RewiredFiveInputDiagnostic(()=>Adapter(()=>time),5,.2,"refuse",sessionInput:scenario!="timed")
+                {RepeatResume=scenario!="single"};
+            Admit(feed);
+            var pull=Sample(.03,2);pull.Right.Trigger=1;
+            time=.03;feed.Tick(true,true,1,pull,time);Rewired.ReInput.Pulse();
+            var device=Rewired.ReInput.controllers.CustomControllers[0];
+            time=scenario=="clock"?.025:.6;
+            Rewired.ReInput.Pulse();
+            check(Array.TrueForAll(device.Values,v=>v==0),"No stale trigger during expiry: "+scenario);
+            var sample=Sample(.61,3);
+            if(scenario=="unavailable") sample.Available=false;
+            time=.61;feed.Tick(true,true,1,sample,time);
+            if(scenario=="cancel") feed.Cancel("component_disabled",.62);
+            if(scenario=="recover") check(feed.FeedState=="expired","Clean timeout is visible before recovery");
+            var next=feed.TakeExpiryRecovery(scenario=="late_clock"?.5:.63);
+            check(feed.TakeExpiryRecovery(.64)==null && !Rewired.ReInput.controllers.CustomControllers.Contains(device),
+                "One claim after confirmed removal: "+scenario);
+            if(scenario=="clock" || scenario=="timed" || scenario=="single" || scenario=="unavailable" ||
+               scenario=="cancel" || scenario=="late_clock")
+            {
+                check(next==null,"Reject unsafe recovery: "+scenario);
+                continue;
+            }
+            check(next!=null && next.ExpiryRecovery && next.FeedState=="recovering" && next.ResumeCount==0,"Keep explicit revision count: "+scenario);
+            var first=Sample(.7,4);
+            first.Right.Trigger=1;
+            if(scenario=="replacement") first.Right.Identity="other";
+            if(scenario=="regression") first.Right.Packet=1;
+            next.Tick(true,scenario!="focus",scenario=="generation"?2UL:1UL,first,.7);
+            if(scenario=="restart")
+            {
+                next.DisableForResume(.71);
+                next=next.ResumeOnce(.72);
+                check(next!=null && !next.ExpiryRecovery && next.ResumeCount==1,"Disable during recovery allows explicit restart");
+            }
+            ulong generation=scenario=="restart"?2UL:1UL;
+            next.Tick(true,true,generation,Sample(.8,5),.8);
+            next.Tick(true,true,generation,Sample(.9,6),.9);
+            check(next.AddAttempts==0,"Held input cannot contribute to recovery: "+scenario);
+            time=1;next.Tick(true,true,generation,Sample(time,7),time);
+            if(scenario!="recover" && scenario!="restart")
+            {
+                check(next.Complete && next.AddAttempts==0,"Recovery must fail closed: "+scenario);
+                continue;
+            }
+            check(next.Started && next.NeutralReads==3 && next.AddAttempts==1,"Recovered with three neutral samples");
+            check(next.FeedState==(scenario=="recover"?"recovered":"active"),"Separate automatic recovery from explicit resume");
+            Rewired.ReInput.Pulse();
+            var fresh=Rewired.ReInput.controllers.CustomControllers[0];
+            check(fresh!=device && Array.TrueForAll(fresh.Values,v=>v==0),"Recreated device starts neutral");
+            var motion=Sample(1.1,8);motion.Right.Trigger=.5;
+            time=1.1;next.Tick(true,true,generation,motion,time);Rewired.ReInput.Pulse();
+            check(fresh.Values[4]==.5f,"Only new trigger state reaches the replacement");
+            time=1.7;Rewired.ReInput.Pulse();
+            time=1.71;next.Tick(true,true,generation,Sample(time,9),time);
+            if(scenario=="recover")
+            {
+                check(next.TakeExpiryRecovery(1.72)==null,"Only one automatic recovery per activation");
+                next.DisableForResume(1.73);
+                check(next.ResumeOnce(1.74)!=null,"A second expiry still permits explicit recovery");
+            }
+        }
+        Rewired.ReInput.Reset();
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        CheckExpiredSourceRecovery(check);
+        CheckSameGenerationRecovery(check);
+        var chordBackend=new Backend();
+        int selected=-1,actions=0;
+        var chord=new RewiredFiveInputDiagnostic(()=>chordBackend,5,.2,"refuse",sessionInput:true);
+        int centers=0;
+        chord.Shortcuts=new CameraShortcuts((slot,dx,dy)=>{selected=slot;++actions;},()=>++centers);
+        Admit(chord);
+        var gesture=Sample(.1,2);gesture.Right.Pressed=2;gesture.Right.Y=-1;gesture.Right.Trigger=1;
+        chord.Tick(true,true,1,gesture,.1);
+        check(actions==1 && selected==3 && chordBackend.Values.Trigger==0 && chordBackend.Values.LookY==0,
+            "Rewired chord consumes trigger and look before public feed");
+        gesture=Sample(.2,3);gesture.Right.Trigger=1;gesture.Left.X=.9;
+        chord.Tick(true,true,1,gesture,.2);
+        check(chordBackend.Values.Trigger==0 && chordBackend.Values.MoveX==0,"Rewired release tail remains neutral");
+        chord.Tick(true,true,1,Sample(.3,4),.3);
+        gesture=Sample(.4,5);gesture.Right.Trigger=1;
+        chord.Tick(true,true,1,gesture,.4);
+        check(chordBackend.Values.Trigger==1,"Rewired rearmed for gameplay");
+        for(uint i=5;i<27;i++)
+        {
+            gesture=Sample(i*.1,i+1);gesture.Right.Pressed=2|128;
+            gesture.Right.Trigger=i<16?1:0;
+            chord.Tick(true,true,1,gesture,i*.1);
+            check(chordBackend.Values.Trigger==0 && centers==(i<24?0:1),"Rewired hold requires released trigger and fires once");
+        }
+        chord.Tick(true,true,1,Sample(2.7,28),2.7);
+        gesture=Sample(2.8,29);gesture.Right.Pressed=2;gesture.Right.X=1;
+        chord.Tick(true,false,1,gesture,2.8);
+        check(actions==1 && chordBackend.Values.Trigger==0,"Focus loss cannot invoke a shortcut");
+        var longBackend=new Backend();
+        var longRun=new RewiredFiveInputDiagnostic(()=>longBackend,5,.2,"refuse",sessionInput:true);
+        Admit(longRun);
+        var pressed=Sample(301,2);pressed.Right.Trigger=1;
+        longRun.Tick(true,true,1,pressed,301);
+        check(longRun.Status=="active" && longBackend.Values.Trigger==1 && longBackend.Expires==301.5,"Session Rewired extends only lifetime, retains sample expiry");
+        longRun.DisableForResume(302);
+        check(longBackend.Values.Trigger==0 && longBackend.Removes==1,"Long Rewired session disables neutral");
+        var recovered=longRun.ResumeOnce(310);
+        for(int i=0;i<3;++i) recovered.Tick(true,true,2,Sample(311+i,3),311+i);
+        recovered.Tick(true,true,2,Sample(640,4),640);
+        check(recovered.Status=="active" && longBackend.Expires==640.5,"Recovered Rewired session accepts later fresh samples");
+        recovered.Tick(true,false,2,Sample(641,5),641);
+        check(recovered.Complete && recovered.Reason=="focus_lost" && longBackend.Removes==2,"Long Rewired session releases on focus loss");
+        int admissions=0;
+        Backend currentDevice=null;
+        var repeated=new RewiredFiveInputDiagnostic(()=>{admissions++;return currentDevice=new Backend();},5,.2,"refuse",sessionInput:true)
+            {RepeatResume=true};
+        repeated.DisableForResume(0);
+        Admit(repeated);
+        for(int cycle=1;cycle<=3;cycle++)
+        {
+            var previous=repeated;
+            var previousDevice=currentDevice;
+            var down=Sample(cycle,(uint)cycle+1);down.Right.Trigger=1;
+            repeated.Tick(true,true,(ulong)cycle,down,cycle);
+            repeated.DisableForResume(cycle+.1);
+            repeated=previous.ResumeOnce(cycle+.2);
+            check(previousDevice.Removes==1 && previousDevice.Values.Trigger==0 && previous.ResumeOnce(cycle+.21)==null,
+                "Rewired release before repeated resume "+cycle);
+            down=Sample(cycle+.3,(uint)cycle+1);down.Right.Trigger=1;
+            repeated.Tick(true,true,(ulong)cycle+1,down,cycle+.3);
+            check(repeated.NeutralReads==0 && admissions==cycle,"Rewired held controls block replacement "+cycle);
+            for(int i=4;i<=6;i++)
+            {
+                double now=cycle+i*.1;
+                repeated.Tick(true,true,(ulong)cycle+1,Sample(now,(uint)cycle+1),now);
+            }
+            check(repeated.ResumeCount==cycle && repeated.Status=="active" && admissions==cycle+1,
+                "Fresh Rewired session admission "+cycle);
+        }
+        currentDevice.Preserve=true;
+        repeated.DisableForResume(4);
+        check(repeated.ResumeOnce(4.1)==null,"Unconfirmed cleanup blocks even a repeated session resume");
+        foreach(string scenario in new[]{"normal","expired","changed","packet","cleanup","release","cancel","clock"})
+        {
+            var oldPad=new Backend();
+            var fresh=new Backend();
+            int created=0;
+            var original=new RewiredFiveInputDiagnostic(()=>++created==1?oldPad:fresh,5,.2,"refuse");
+            Admit(original);
+            var held=Sample(.03,3);held.Right.Trigger=1;
+            original.Tick(true,true,1,held,.03);
+            oldPad.Preserve=scenario=="cleanup";oldPad.ThrowSet=scenario=="release";
+            original.DisableForResume(.04);
+            if(scenario=="cancel") original.Cancel("component_disabled",.05);
+            var next=original.ResumeOnce(scenario=="clock"?.035:.06);
+            check(original.ResumeOnce(.07)==null,"One recovery per explicit pause: "+scenario);
+            if(scenario=="cleanup" || scenario=="release" || scenario=="cancel" || scenario=="clock")
+            {
+                check(next==null && created==1,"No recovery after "+scenario);
+                continue;
+            }
+            held.StartedAt=held.CompletedAt=.08;
+            next.Tick(true,true,2,held,.08);
+            check(next.Resumed && next.NeutralReads==0 && created==1,"No held trigger replay");
+            for(int i=0;i<3;i++)
+            {
+                double at=.1+i*.01;
+                var reading=Sample(at,scenario=="packet"?1u:4u);
+                if(scenario=="changed")reading.Left.Identity="other";
+                next.Tick(true,true,2,reading,at);
+                if(i<2)check(created==1,"Fresh neutral pair required");
+            }
+            if(scenario=="changed" || scenario=="packet")
+            {
+                check(next.Complete && created==1,"No controller substitution on recovery: "+scenario);
+                continue;
+            }
+            check(next.Started && fresh.Adds==1 && fresh.Values.Trigger==0,"Recovered controller starts neutral");
+            next.Tick(true,true,2,Sample(5.01,5),5.01);
+            check(fresh.Expires<=5.02,"Recovered callback respects original deadline");
+            if(scenario=="expired")
+            {
+                next.Tick(true,true,2,Sample(5.03,6),5.03);
+                check(next.Complete && next.Reason=="window_deadline","Recovery does not renew the diagnostic window");
+            }
+            else
+            {
+                next.DisableForResume(5.011);
+                check(next.ResumeOnce(5.012)==null && fresh.Removes==1,"No second recovery");
+            }
+        }
+        foreach(string scenario in new[]{"clean","preserved","fault","clock","generation","held","replacement"})
+        {
+            var original=new Backend {Preserve=scenario=="preserved"};
+            var resumedDevice=new Backend();
+            int calls=0;
+            var initial=new RewiredFiveInputDiagnostic(()=>calls++==0?original:resumedDevice,15,.2,"refuse",sessionInput:true){RepeatResume=true};
+            Admit(initial);
+            if(scenario=="fault") original.FaultReason="runtime_not_ready";
+            var resumed=initial.PauseForLoading(scenario=="clock"?.01:.03,scenario=="generation"?2UL:1UL);
+            check(initial.Complete && original.Removes>=1 && original.Values.Trigger==0,"Remove and neutralize before unloading");
+            if(scenario=="clean" || scenario=="held" || scenario=="replacement")
+            {
+                check(resumed!=null && resumed.ResumeCount==1 && !resumed.Started,"Loading pauses through clean removal");
+                foreach(double now in new[]{1,1.01,1.02})
+                {
+                    var pair=Sample(now);
+                    if(scenario=="held")pair.Right.Trigger=1;
+                    if(scenario=="replacement")pair.Left.Identity="foreign";
+                    resumed.Tick(true,true,1,pair,now);
+                }
+                check(resumedDevice.Adds==(scenario=="clean"?1:0),"Only the same neutral pair can resume after loading");
+            }
+            else check(resumed==null,"Refuse loading restart after "+scenario);
+        }
+        var descriptor=RewiredChannelDescriptor.WithConfirm;
+        check(descriptor.Count==6 && descriptor.ActionId(5)==23 && descriptor.ActionName(5)=="ConfirmButton",
+            "Confirm profile requires a separate named action");
+        for(int i=0;i<5;++i)check(descriptor.ActionId(i)==RewiredChannelDescriptor.Five.ActionId(i),"Preserve paired channels");
+        const string observedConfirm=PublicOwnedRewiredInput.ObservedConfirmPairProfile;
+        check(!Read(new Runtime {Declared=true},observedConfirm).Available &&
+            !Read(new Runtime(),PublicOwnedRewiredInput.ConfirmPairProfile).Available,
+            "Confirm profiles refuse the other axis declaration");
+        foreach(string fault in new[]{"duplicate_serial","wrong_left_model","model_changed","left_metadata","post_metadata","metadata_unknown","invalid_pose"})
+            check(!Read(new Runtime {Fault=fault},observedConfirm).Available,"Observed Confirm rejects "+fault);
+        const string menuProfile=PublicOwnedRewiredInput.ObservedMenuPairProfile;
+        check(!Read(new Runtime {Declared=true},menuProfile).Available,"Menu requires observed hands");
+        Rewired.ReInput.Reset();
+        var menuAdapter=new PublicOwnedRewiredInput(typeof(Rewired.ReInput).Assembly,new Rewired.InputManager_Base(),
+            ()=>.1,()=>true,false,PublicOwnedRewiredInput.PairChannels(menuProfile));
+        menuAdapter.Add();
+        var menuDevice=Rewired.ReInput.controllers.CustomControllers[0];
+        menuAdapter.SetDesired(new RewiredFiveValues {MoveX=.5,MoveY=-.75,Pause=true},1);
+        Rewired.ReInput.Pulse();
+        var menuState=menuAdapter.CaptureReadback();
+        check(menuState.ChannelCount==9 && menuState.FailedFields==0 && menuState.PlayerAction17==.5 &&
+              menuState.PlayerAction18==-.75 && menuState.PlayerAction29==.5 && menuState.PlayerAction30==-.75 &&
+              menuState.PlayerAction33==1 && menuState.PlayerAction23==0,"Signed menu axes share movement without sending Confirm");
+        menuAdapter.SetDesired(new RewiredFiveValues {Confirm=true},1);
+        Rewired.ReInput.Pulse();
+        menuState=menuAdapter.CaptureReadback();
+        check(menuState.PlayerAction17==0 && menuState.PlayerAction18==0 && menuState.PlayerAction33==0 &&
+              menuState.PlayerAction23==1,"Confirm after releasing navigation and pause");
+        menuAdapter.Remove();
+        check(menuAdapter.CleanupStatus=="owned_resources_removed" && Rewired.ReInput.Subscribers==0 &&
+              Array.TrueForAll(menuDevice.Values,v=>v==0),"Menu removal neutralizes every channel and detaches callback");
+        Rewired.ReInput.Reset();
+        const string pauseProfile=PublicOwnedRewiredInput.ObservedPausePairProfile;
+        var pauseDescriptor=RewiredChannelDescriptor.WithPause;
+        check(pauseDescriptor.Count==7 && pauseDescriptor.ActionId(6)==33 && pauseDescriptor.ActionName(6)=="PauseButton",
+            "Pause maps to the reviewed seventh channel");
+        for(int i=0;i<6;i++) check(pauseDescriptor.ActionId(i)==RewiredChannelDescriptor.WithConfirm.ActionId(i),"Preserve Confirm profile channels");
+        check(!Read(new Runtime {Declared=true},pauseProfile).Available,"Pause refuses declared hands");
+        foreach(string confirmProfile in new[]{PublicOwnedRewiredInput.ConfirmPairProfile,observedConfirm,pauseProfile})
+        {
+            var confirmRuntime=new Runtime {Declared=confirmProfile==PublicOwnedRewiredInput.ConfirmPairProfile};
+            var confirmDevice=new Backend();
+            var confirmPair=new RewiredFiveInputDiagnostic(()=>confirmDevice,15,.2,"refuse",false,confirmProfile,true);
+            foreach(double t in new[]{0,.01,.02,.03,.04,.05,.06,.07})
+            {
+                confirmRuntime.Clock=t;
+                var input=Read(confirmRuntime,confirmProfile);
+                if((t==0 && confirmProfile!=pauseProfile) || t==.04 || t==.05)input.Right.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+                if((t==0 && confirmProfile==pauseProfile) || t==.06)input.Left.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+                confirmPair.Tick(true,true,1,input,t);
+                if(t>=.03)check(confirmDevice.Values.Pause==(confirmProfile==pauseProfile && t==.06),
+                    "Pause only follows left A on the opted-in profile and releases");
+                if(t>=.03)check(confirmPair.ConfirmDelivered==(t==.04 || t==.05),"Confirm delivery only follows a non-neutral update");
+                if(t==.02)check(confirmDevice.Adds==0,"Held confirm blocks neutral admission");
+                if(t>=.04)check(confirmDevice.Adds==1 && confirmDevice.Values.Confirm==(t==.04 || t==.05) && confirmDevice.Values.Trigger==0,
+                    "Only right A confirms and release is neutral");
+            }
+        }
+        const string declared=PublicOwnedRewiredInput.DeclaredPairProfile;
+        var runtime=new Runtime {Declared=true};
+        check(!Read(runtime).Available && !Read(new Runtime(),declared).Available,"Pair profiles never substitute for each other");
+        foreach(string fault in new[]{"duplicate_serial","model_changed","left_metadata","post_metadata","metadata_unknown","invalid_pose"})
+            check(!Read(new Runtime {Declared=true,Fault=fault},declared).Available,"Declared profile rejects "+fault);
+        var declaredDevice=new Backend();
+        var paired=new RewiredFiveInputDiagnostic(()=>declaredDevice,15,.2,"refuse",false,declared);
+        foreach(double t in new[]{0,.01,.02,.03})
+        {
+            runtime.Clock=t;
+            if(t==.03){runtime.LY=.8f;runtime.RX=-.6f;runtime.Trigger=1;}
+            paired.Tick(true,true,1,Read(runtime,declared),t);
+        }
+        check(declaredDevice.Adds==1 && declaredDevice.Values.MoveY>0 && declaredDevice.Values.LookX<0 && declaredDevice.Values.Trigger==1,"Declared controllers feed both sticks and right trigger");
+        runtime.Clock=.04;
+        var replacement=Read(runtime,declared);
+        replacement.Left.Model="Replacement";
+        paired.Tick(true,true,1,replacement,.04);
+        check(paired.Complete && declaredDevice.Removes==1,"Changing a declared controller model ends the window");
         var r=new Runtime {LX=.35f,LY=.6f,RX=-.6f,RY=.1f,Trigger=.5984252f};var sample=Read(r);
         check(sample.Available && sample.Left.X==r.LX && sample.Right.Trigger==r.Trigger && r.States==2 && r.Properties==12 && r.Metadata==30,"Both joint reads publish only after independent initial/post/final complete property brackets and exact repeated signatures");
         foreach(string fault in new[]{"invalid_index","duplicate_index","initial_class","initial_role","property_error","empty_identity","oversized_identity","zero_identity","wrong_left_model","duplicate_serial","serial_changed","model_changed","left_changes_during_right_post","metadata_unknown","post_metadata","left_metadata","post_class","post_role","disconnected","invalid_pose","nonfinite_pose","joint_false","right_joint_false","throw_joint","throw_property","query_long","query_regressed"})
@@ -98,6 +444,45 @@ static class RewiredFiveChecks
         var b=new Backend();var d=new RewiredFiveInputDiagnostic(()=>b,15,.2,"refuse");d.Tick(false,true,1,Sample(0),0);d.Tick(true,true,1,Sample(.01),.01);d.Tick(true,true,1,Sample(.02),.02);check(b.Adds==0,"Disabled state does not count toward three neutral owner updates");d.Tick(true,true,1,Sample(.03),.03);check(b.Adds==1,"Three fresh neutral pair reads admit one compiled five-channel backend");
         var moving=Sample(.1,2);moving.Left.X=.6;moving.Left.Y=-.4;moving.Right.X=-.6;moving.Right.Y=.4;moving.Right.Trigger=.7;d.Tick(true,true,1,moving,.1);
         check(b.Values.MoveX>0 && b.Values.MoveY<0 && b.Values.LookX<0 && b.Values.LookY>0 && b.Values.Trigger==.7 && Math.Abs(b.Expires-.6)<1e-9 && b.Readbacks==0,"Independent radial sticks and raw trigger retain signs with500ms expiry and no default readback queries");
+        var activity=new RenderActivity();
+        var camera=new RenderActivity();
+        for(int i=0;i<16;i++) camera.Submitted(i*.125,11);
+        check(!camera.CameraReady(11,2),"Wall time alone cannot complete start camera admission");
+        camera.Submitted(2,11);
+        check(camera.CameraReady(11,2) && !camera.CameraReady(12,2),"Only the acknowledged camera can open input");
+        check(!camera.CameraReady(11,2.25) && !camera.CameraReady(11,1.99),"Stale and regressed clocks block start camera admission");
+        camera.Submitted(2.25,11);
+        check(!camera.CameraReady(11,2.25),"A quarter-second submission gap restarts camera settling");
+        for(int i=1;i<=16;i++) camera.Submitted(2.25+i*.125,11);
+        camera.Submitted(4.375,12);
+        check(!camera.CameraReady(12,4.375),"A replacement camera cannot inherit another camera's submission history");
+        for(int i=1;i<=16;i++) camera.Submitted(4.375+i*.125,12);
+        camera.SkipPanelPair();
+        camera.Submitted(6.5,12);
+        check(!camera.CameraReady(12,6.5),"Skipped UI pair resets pending admission");
+        for(int i=1;i<=16;i++) camera.Submitted(6.5+i*.125,12);
+        camera.Interrupt();
+        camera.Submitted(8.625,12);
+        check(!camera.CameraReady(12,8.625),"Disable and camera loss reset pending admission");
+        activity.SkipPanelPair();
+        check(!activity.AllowsInput(true,.1),"A skip before first submit cannot authorize input");
+        activity.Submitted(.125);
+        activity.SkipPanelPair();
+        check(!activity.Active && !activity.AllowsInput(false,.15),"A discarded pair reports inactive and cannot admit new input");
+        check(!activity.AllowsInput(true,.12) && !activity.AllowsInput(true,double.NaN),"Invalid retry clocks refuse input");
+        d.Tick(activity.AllowsInput(d.Started,.15),true,1,Sample(.15,3),.15);
+        check(d.Started && b.Removes==0 && b.Values.Trigger==0 && b.Values.MoveX==0,"Existing pair processes neutral release during panel retry");
+        activity.SkipPanelPair();
+        activity.SkipPanelPair();
+        check(activity.AllowsInput(true,.374) && !activity.AllowsInput(true,.375),"Retries cannot extend the last submit by 250ms or more");
+        activity.Submitted(.2);
+        d.Tick(activity.AllowsInput(d.Started,.21),true,1,Sample(.21,4),.21);
+        check(activity.Active && d.Started && b.Adds==1,"Submission resumes with the same admitted controller");
+        activity.SkipPanelPair();
+        activity.Interrupt();
+        activity.SkipPanelPair();
+        d.Tick(activity.AllowsInput(d.Started,.22),true,1,Sample(.22,5),.22);
+        check(d.Complete && b.Removes==1 && d.Reason=="session_disabled","Interruption clears retry permission and removes input immediately");
         foreach(string fault in new[]{"left_identity","right_identity","left_role","left_model","right_signature","left_packet","right_packet","missing","old_query","generation","focus","clock"})
         {
             b=new Backend();d=new RewiredFiveInputDiagnostic(()=>b,15,.2,"refuse");Admit(d);moving=Sample(.1);ulong generation=1;bool focus=true;double now=.1;
@@ -121,7 +506,42 @@ static class RewiredFiveChecks
         Rewired.ReInput.Reset();double clock=0;var adapter=Adapter(()=>clock);adapter.Add();var device=Rewired.ReInput.controllers.CustomControllers[0];var values=new RewiredFiveValues {MoveX=.3,MoveY=-.4,LookX=-.5,LookY=.6,Trigger=.7};adapter.SetDesired(values,1);values.MoveX=.99;clock=.1;Rewired.ReInput.Pulse();var rb=adapter.CaptureReadback();
         check(device.Values.Length==5 && device.Values[0]==.3f && device.Values[4]==.7f && rb.PlayerAction29==device.Values[0] && rb.PlayerAction30==device.Values[1] && rb.PlayerAction31==device.Values[2] && rb.PlayerAction32==device.Values[3] && rb.PlayerAction36==device.Values[4] && rb.FailedFields==0,"Actual public fixture aggregates exactly ordered actions29/30/31/32/36 and copies desired struct");
         check(Rewired.ReInput.players.SystemPlayer.controllers.maps.Content[0].enabled && Rewired.ReInput.Subscribers==1,"Five-channel map uses the admitted owned enabled-child transition and one ordinary public callback");
+        if(Environment.GetEnvironmentVariable("UGEVR_BENCH_REWIRED")=="1")
+        {
+            for(int round=0;round<4;++round)
+            {
+                var timer=new System.Diagnostics.Stopwatch();
+                long allocated=GC.GetAllocatedBytesForCurrentThread();
+                int initial=adapter.AppliedUpdates;
+                timer.Start();
+                for(int pulse=0;pulse<1000;++pulse) Rewired.ReInput.Pulse();
+                timer.Stop();
+                long bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
+                check(adapter.AppliedUpdates==initial+1000,"Benchmark feeds every update");
+                Console.WriteLine("Rewired callback {0:F1} us, {1} bytes per update",timer.Elapsed.TotalMilliseconds,bytes/1000);
+            }
+        }
         clock=1;Rewired.ReInput.Pulse();check(Array.TrueForAll(device.Values,v=>v==0) && adapter.FaultReason=="source_expired_or_clock_invalid","Callback expiry releases every intact owned channel");adapter.Remove();check(!adapter.NeedsCleanup && Rewired.ReInput.Data.Deletes==1,"Intact five-channel resources remove through exact owned public lifecycle");
+        foreach(double delayed in new[]{1.0,1.25,.05,double.NaN,double.PositiveInfinity})
+        {
+            Rewired.ReInput.Reset();
+            int reads=0;
+            bool stall=false;
+            adapter=Adapter(()=>!stall ? 0 : ++reads==1 ? .1 : delayed);
+            adapter.Add();
+            device=Rewired.ReInput.controllers.CustomControllers[0];
+            adapter.SetDesired(new RewiredFiveValues {MoveX=.7,Trigger=.8},1);
+            Rewired.ReInput.Pulse();
+            stall=true;
+            Rewired.ReInput.Pulse();
+            stall=false;
+            check(adapter.AppliedUpdates==1 && Array.TrueForAll(device.Values,v=>v==0) &&
+                adapter.LastFailure.Category==(delayed==1 || delayed==1.25 ? "source_refresh_expired" : "backend_clock_invalid"),
+                "Reject stale or invalid time after callback ownership validation");
+            if(delayed==1.25) check(adapter.CallbackTiming().Contains("expiryOverrunMs=250.000"),"Record source overrun");
+            adapter.Remove();
+            check(!adapter.NeedsCleanup,"Late callback keeps owned cleanup available");
+        }
         foreach(int channel in new[]{0,1,2,3,4}) foreach(string change in new[]{"definition_axis","runtime_axis","calibration","curve","identifier","map"})
         {
             Rewired.ReInput.Reset();clock=0;adapter=Adapter(()=>clock);adapter.Add();device=Rewired.ReInput.controllers.CustomControllers[0];adapter.SetDesired(new RewiredFiveValues {MoveX=.3,MoveY=.4,LookX=.5,LookY=.6,Trigger=.7},1);clock=.1;Rewired.ReInput.Pulse();

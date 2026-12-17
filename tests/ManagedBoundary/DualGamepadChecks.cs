@@ -24,14 +24,19 @@ static class DualGamepadChecks
             t.GetControllerStateWithPose=delegate(ETrackingUniverseOrigin origin,uint index,ref VRControllerState_t state,uint size,ref TrackedDevicePose_t pose)
             {
                 if(origin!=ETrackingUniverseOrigin.TrackingUniverseStanding || size!=(uint)Marshal.SizeOf(typeof(VRControllerState_t))) throw new Exception("Wrong ABI.");
-                ++StateCalls;Polled[index]=true;state=new VRControllerState_t {unPacketNum=17,rAxis0=new VRControllerAxis_t {x=index==1?.3f:-.4f,y=index==1?.5f:.6f}};
+                ++StateCalls;Polled[index]=true;state=new VRControllerState_t {unPacketNum=17,rAxis1=new VRControllerAxis_t {x=.43f},rAxis0=new VRControllerAxis_t {x=index==1?.3f:-.4f,y=index==1?.5f:.6f}};
                 if(Fault=="bad_axis" && index==2) state.rAxis0.x=float.NaN;
                 pose=new TrackedDevicePose_t {bDeviceIsConnected=!(Fault=="disconnected" && index==2),bPoseIsValid=!(Fault=="pose_invalid" && index==1),mDeviceToAbsoluteTracking=new HmdMatrix34_t {m0=1,m5=1,m10=1}};
                 if(Fault=="nonfinite_pose" && index==2) pose.mDeviceToAbsoluteTracking.m11=float.PositiveInfinity;
                 return !(Fault=="state_false" && index==2);
             };
             t.GetInt32TrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,ref ETrackedPropertyError error)
-            {if(!Polled[index]) PropertyBeforeJoint=true;error=Fault=="metadata_unknown" && index==2?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;return (Fault=="metadata_trigger" && index==1) || (Fault=="left_metadata_during_right" && index==1 && StateCalls==2)?3:2;};
+            {
+                if(!Polled[index]) PropertyBeforeJoint=true;
+                error=Fault=="metadata_unknown" && index==2?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;
+                if(property==ETrackedDeviceProperty.Prop_Axis1Type_Int32)return (index==2?Fault!="wrong_trigger":Fault!="missing_left_trigger")?3:0;
+                return (Fault=="metadata_trigger" && index==1) || (Fault=="left_metadata_during_right" && index==1 && StateCalls==2)?3:2;
+            };
             t.GetStringTrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,StringBuilder value,uint size,ref ETrackedPropertyError error)
             {
                 if(!Polled[index]) PropertyBeforeJoint=true;if(size!=257 || property!=ETrackedDeviceProperty.Prop_SerialNumber_String) throw new Exception("Wrong identity property/bound.");
@@ -43,10 +48,10 @@ static class DualGamepadChecks
             return t;
         }
     }
-    static LegacyPairSample Read(Runtime runtime)
+    static LegacyPairSample Read(Runtime runtime,bool confirm=false,bool cancel=false)
     {
         var table=runtime.Table();var pointer=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(IVRSystem)));
-        try {Marshal.StructureToPtr(table,pointer,false);var result=OpenVrLegacyPairReader.ReadSafely(new CVRSystem(pointer));GC.KeepAlive(table);return result;}
+        try {Marshal.StructureToPtr(table,pointer,false);var result=OpenVrLegacyPairReader.ReadSafely(new CVRSystem(pointer),confirm,cancel);GC.KeepAlive(table);return result;}
         finally {Marshal.FreeHGlobal(pointer);}
     }
     static PublicOwnedGamepad Backend(bool dual=true) {return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,dual);}
@@ -56,6 +61,216 @@ static class DualGamepadChecks
     static void Admit(OpenVrDualGamepadDiagnostic d,LegacyPairSample p) {d.Tick(true,true,1,p,0);d.Tick(true,true,1,p,.1);d.Tick(true,true,1,p,.2);}
     public static void Run(Action<bool,string> check)
     {
+        Hub.Reset();
+        OpenVrDualGamepadDiagnostic SessionPad() => new OpenVrDualGamepadDiagnostic(()=>Backend(),5,.2,"prefer-owned",true,true);
+        var retry=SessionPad();Hub.ThrowBeforeAdd=true;
+        Admit(retry,Pair());
+        check(!retry.Complete && retry.Status=="waiting_neutral" && Hub.LayoutRemoves==1 &&
+            Hub.LayoutObservers==0 && Hub.Adds==1,"Clean pre-device failure permits fresh admission");
+        Hub.ThrowBeforeAdd=false;
+        for(int i=3;i<=8;i++)retry.Tick(true,true,1,Pair(),i*.1);
+        check(Hub.Adds==1,"Retry requires a pause and three new neutral samples");
+        retry.Tick(true,true,1,Pair(),.9);
+        check(retry.Status=="active" && Hub.Adds==2 && retry.CleanupStatus.Contains("firstAddCleanup="),
+            "Single retry creates a new pad and preserves first failure");
+        retry.Cancel("test_end",1);
+        check(Hub.LayoutRemoves==2 && Hub.Removes==1 && Hub.LayoutObservers==0,"Retried pad removed exactly once");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=SessionPad();Admit(retry,Pair());
+        for(int i=7;i<=20;i++)retry.Tick(true,true,1,Pair(),i*.1);
+        check(retry.Complete && Hub.Adds==2 && Hub.LayoutRemoves==2,"Repeated failure ends after one retry");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=SessionPad();Admit(retry,Pair());
+        retry.Tick(true,false,1,Pair(),.4);
+        check(retry.Complete && Hub.Adds==1,"Focus loss cancels pending retry");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=SessionPad();Admit(retry,Pair());
+        retry.Tick(true,true,2,Pair(),.4);
+        check(retry.Complete && Hub.Adds==1,"Runtime generation change cancels pending retry");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=SessionPad();Admit(retry,Pair());
+        var otherHands=Pair();otherHands.Right.Identity="replacement";
+        retry.Tick(true,true,1,otherHands,.4);
+        check(retry.Complete && Hub.Adds==1,"Changed hand identity prevents retry");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=SessionPad();Admit(retry,Pair());
+        var newPhysical=new Pad {added=true,enabled=true,layout="physical"};
+        Hub.Devices.Add(newPhysical);newPhysical.MakeCurrent();Hub.ThrowBeforeAdd=false;
+        for(int i=7;i<=10;i++) retry.Tick(true,true,1,Pair(),i*.1);
+        check(retry.Complete && Hub.Adds==1 && Pad.current==newPhysical && Hub.Removes==0,
+            "Retry never replaces a newly current device even when initial policy preferred owned");
+        Hub.Reset();Hub.AddThenThrow=true;retry=SessionPad();Admit(retry,Pair());
+        check(retry.Complete && Hub.Adds==1 && Hub.Removes==1,"An observed device never permits automatic retry");
+        Hub.Reset();Hub.ThrowBeforeAdd=true;retry=Policy();Admit(retry,Pair());
+        check(retry.Complete && Hub.Adds==1,"Timed diagnostics keep single-attempt behavior");
+        Hub.Reset();
+        int gestures=0, selected=-1, delta=0;
+        var chord=new OpenVrDualGamepadDiagnostic(()=>Backend(),5,.2,"refuse",true,true);
+        int centers=0;
+        chord.Shortcuts=new CameraShortcuts((slot,dx,dy)=>{++gestures;selected=slot;delta=dy;},()=>++centers);
+        var shortcutPair=Pair();Admit(chord,shortcutPair);
+        shortcutPair.Right.Pressed=2|128|(1UL<<33);shortcutPair.Right.X=1;
+        chord.Tick(true,true,1,shortcutPair,.3);chord.Tick(true,true,1,shortcutPair,.4);
+        check(gestures==1 && selected==2 && chord.Queues==0,"Held camera chord consumes stick, A and trigger once");
+        shortcutPair.Right.Pressed=0;chord.Tick(true,true,1,shortcutPair,.5);
+        check(chord.Queues==0,"Modifier-first release does not leak held look");
+        shortcutPair=Pair();chord.Tick(true,true,1,shortcutPair,.6);
+        shortcutPair.Left.Y=1;shortcutPair.Right.Pressed=2;chord.Tick(true,true,1,shortcutPair,.7);
+        check(gestures==2 && delta==10 && chord.Queues==0,"Rearmed adjustment consumes movement");
+        shortcutPair=Pair();chord.Tick(true,true,1,shortcutPair,.8);
+        shortcutPair.Left.Y=1;chord.Tick(true,true,1,shortcutPair,.9);
+        check(chord.Queues==1,"Normal movement resumes after neutral");
+        Hub.NormalUpdate();shortcutPair.Right.Pressed=2;chord.Tick(true,true,1,shortcutPair,1);
+        check(chord.Queues==2 && Hub.Pending[0].Item2.leftStick.y==0,"New chord clears existing movement");
+        Hub.NormalUpdate();
+        shortcutPair=Pair();chord.Tick(true,true,1,shortcutPair,1.1);
+        shortcutPair.Right.Pressed=2|128;
+        for(int i=12;i<=18;i++)chord.Tick(true,true,1,shortcutPair,i*.1);
+        check(centers==0 && chord.Queues==2,"Short hold suppresses interact without recentering");
+        for(int i=23;i<=29;i++)chord.Tick(true,true,1,shortcutPair,i*.1);
+        check(centers==0,"Sample gap restarts recenter hold");
+        for(int i=30;i<=43;i++)chord.Tick(true,true,1,shortcutPair,i*.1);
+        shortcutPair.Right.Pressed=128;chord.Tick(true,true,1,shortcutPair,4.4);
+        check(centers==1 && chord.Queues==2,"Long hold recenters once and consumes A through modifier release");
+        chord.Cancel("test_end",4.5);
+        check(Read(new Runtime(),true).Available && !Read(new Runtime {Fault="wrong_trigger"},true).Available &&
+            Read(new Runtime {Fault="wrong_trigger"}).Available,"Only trigger confirm requires declared right axis1 trigger metadata");
+        Hub.Reset();
+        check(Read(new Runtime(),true,true).Available && !Read(new Runtime {Fault="missing_left_trigger"},true,true).Available &&
+            !Read(new Runtime {Fault="wrong_trigger"},true,true).Available && Read(new Runtime {Fault="missing_left_trigger"},true).Available,
+            "Only paired triggers require both trigger declarations");
+        check(Math.Abs(Read(new Runtime(),true,true).Right.Trigger-.43)<.001,"Read right trigger pressure from axis1");
+        var rightMenu=new OpenVrDualGamepadDiagnostic(()=>new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,
+            OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true,true,true,true,true),5,.2,"refuse",true,true,true,true,true);
+        int slots=0;
+        rightMenu.Shortcuts=new CameraShortcuts((slot,dx,dy)=>++slots,()=>++slots);
+        var modified=Pair();modified.Right.Pressed=2;
+        Admit(rightMenu,modified);
+        check(Hub.Adds==0,"Held menu blocks right confirm admission");
+        for(int i=3;i<6;i++)rightMenu.Tick(true,true,1,Pair(),i*.1);
+        double stamp=.6;
+        void Feed(ulong pressed,double pull,double x=0,ulong left=0)
+        {
+            var sample=Pair();sample.Right.Pressed=pressed;sample.Right.Trigger=pull;
+            sample.Right.X=x;sample.Left.Pressed=left;
+            rightMenu.Tick(true,true,1,sample,stamp);stamp+=.05;Hub.NormalUpdate();
+        }
+        const ulong menuPull=2UL|(1UL<<33);
+        Feed(2,0);Feed(menuPull,.45);
+        check(!Pad.current.buttonSouth.isPressed && Pad.current.rightTrigger.Value==0,"Modified partial pull is reserved");
+        Feed(menuPull,.85);Feed(menuPull,.7);
+        check(Pad.current.buttonSouth.isPressed && Pad.current.rightTrigger.Value==0,"Right confirm has pressure hysteresis");
+        Feed(menuPull,.5);Feed(menuPull,1);Feed(menuPull,1,1);
+        check(!Pad.current.buttonSouth.isPressed && slots==0,"Release requires neutral before another action");
+        Feed(0,0);Feed(menuPull,1);
+        check(Pad.current.buttonSouth.isPressed,"Simultaneous menu and trigger confirms");
+        Feed(1UL<<33,1);Feed(0,.4);
+        check(!Pad.current.buttonSouth.isPressed && Pad.current.rightTrigger.Value==0,"Menu-first release cannot leak pressure");
+        Feed(0,0);Feed(0,.8);
+        check(Math.Abs(Pad.current.rightTrigger.Value-.8)<.001,"Ordinary trigger stays analog");
+        Feed(menuPull,1);
+        check(!Pad.current.buttonSouth.isPressed,"An existing pull cannot become confirm");
+        Feed(0,0);Feed(2,0,1);Feed(menuPull,1);
+        check(slots==1 && !Pad.current.buttonSouth.isPressed,"Slot selection cannot become confirm");
+        Feed(0,0);Feed(0,0,0,128);
+        check(!Pad.current.buttonSouth.isPressed,"Alternate profile does not require or use left A");
+        const ulong leftClick=1UL<<33;
+        void Hold(int samples) {for(int i=0;i<samples;i++)Feed(2,0,0,leftClick);}
+        Feed(0,0);Feed(2,0);Hold(15);
+        check(!Pad.current.startButton.isPressed && !Pad.current.buttonEast.isPressed,"Short modified cancel stays suppressed");
+        Hold(8);int pauseQueues=rightMenu.Queues;Hold(6);
+        check(Pad.current.startButton.isPressed && !Pad.current.buttonSouth.isPressed && !Pad.current.buttonEast.isPressed &&
+            rightMenu.Queues==pauseQueues,"Long modified left click holds Start once");
+        Feed(0,0,0,leftClick);Feed(2,0,1);Hold(22);
+        check(!Pad.current.startButton.isPressed && !Pad.current.buttonEast.isPressed && slots==1,"Pause release suppresses cancel, camera and repeat until neutral");
+        Feed(0,0);Hold(12);stamp+=.3;Hold(24);
+        check(!Pad.current.startButton.isPressed,"A sample gap cancels the hold until neutral");
+        Feed(0,0);Feed(0,0,0,leftClick);Hold(25);
+        check(!Pad.current.startButton.isPressed,"Back cannot become Pause midway");
+        Feed(0,0);Feed(menuPull,1);rightMenu.Pause("session_disabled",stamp);Hub.NormalUpdate();
+        rightMenu.Tick(false,true,1,Pair(),stamp+.1);
+        check(rightMenu.ReleaseObserved,"Disabling while confirming releases South");
+        rightMenu=rightMenu.ResumeOnce(stamp+.2);
+        for(int i=3;i<=5;i++)rightMenu.Tick(true,true,2,Pair(),stamp+i*.1);
+        modified.Right.Trigger=1;rightMenu.Tick(true,true,2,modified,stamp+.6);Hub.NormalUpdate();
+        check(Pad.current.buttonSouth.isPressed,"Fresh admission preserves right confirm mapping");
+        rightMenu.Tick(true,true,2,Pair(),stamp+.7);Hub.NormalUpdate();
+        modified.Right.Trigger=0;modified.Left.Pressed=leftClick;
+        for(int i=8;i<=20;i++) {rightMenu.Tick(true,true,2,modified,stamp+i*.1);Hub.NormalUpdate();}
+        check(Pad.current.startButton.isPressed,"Pause survives neutral re-admission");
+        rightMenu.Pause("session_disabled",stamp+2.1);
+        rightMenu.Tick(false,true,2,Pair(),stamp+2.15);
+        check(!rightMenu.ReleaseObserved && Pad.current.startButton.isPressed,"Start readback blocks early removal");
+        Hub.NormalUpdate();rightMenu.Tick(false,true,2,Pair(),stamp+2.2);
+        check(rightMenu.ReleaseObserved && Hub.Removes==2,"Disable releases Start before removing the pad");
+        Hub.Reset();
+        var analog=new OpenVrDualGamepadDiagnostic(()=>new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,
+            OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true,true,true,true),5,.2,"refuse",true,true,true,true);
+        var pressure=Pair();
+        pressure.Right.Trigger=.35f;
+        Admit(analog,pressure);
+        check(Hub.Adds==0,"Partial pull blocks admission");
+        for(int i=3;i<6;i++)analog.Tick(true,true,1,Pair(),i*.1);
+        analog.Tick(true,true,1,pressure,.6);Hub.NormalUpdate();
+        check(Math.Abs(Pad.current.rightTrigger.Value-.35)<.001 && !Pad.current.buttonSouth.isPressed,"Partial pressure without confirm");
+        pressure.Right.Trigger=1;pressure.Right.Pressed=1UL<<33;
+        analog.Tick(true,true,1,pressure,.7);Hub.NormalUpdate();
+        check(Pad.current.rightTrigger.Value==1 && !Pad.current.buttonSouth.isPressed,"Full pull does not confirm");
+        pressure=Pair();pressure.Left.Pressed=128;
+        analog.Tick(true,true,1,pressure,.8);Hub.NormalUpdate();
+        check(Pad.current.buttonSouth.isPressed && Pad.current.rightTrigger.Value==0,"Left A confirms independently");
+        pressure=Pair();pressure.Right.Trigger=.4f;
+        analog.Tick(true,true,1,pressure,.9);Hub.NormalUpdate();
+        analog.Pause("session_disabled",1);
+        analog.Tick(false,true,1,pressure,1.01);
+        check(!analog.ReleaseObserved && Hub.Removes==0,"Await pressure release readback");
+        Hub.NormalUpdate();analog.Tick(false,true,1,pressure,1.1);
+        check(analog.ReleaseObserved && Hub.Removes==1,"Remove after pressure released");
+        analog=analog.ResumeOnce(1.2);
+        for(int i=13;i<16;i++)analog.Tick(true,true,2,Pair(),i*.1);
+        analog.Tick(true,true,2,pressure,1.6);Hub.NormalUpdate();
+        check(Math.Abs(Pad.current.rightTrigger.Value-.4)<.001,"Resume preserves analog mapping");
+        pressure.Right.Trigger=float.NaN;
+        analog.Tick(true,true,2,pressure,1.7);
+        check(analog.Reason.StartsWith("pair_unavailable"),"Nonfinite trigger stops sampling");
+        Hub.Reset();
+        var paired=new OpenVrDualGamepadDiagnostic(()=>new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,
+            OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true,true,true),5,.2,"refuse",true,true,true);
+        var triggers=Pair();
+        triggers.Left.Pressed=1UL<<33;
+        Admit(paired,triggers);
+        check(Hub.Adds==0,"Held cancel prevents device admission");
+        for(int i=3;i<6;i++)paired.Tick(true,true,1,Pair(),i*.1);
+        paired.Tick(true,true,1,triggers,.6);Hub.NormalUpdate();
+        check(Pad.current.buttonEast.isPressed && !Pad.current.buttonSouth.isPressed && !Pad.current.buttonWest.isPressed,
+            "Left trigger alone sends cancel");
+        paired.Pause("session_disabled",.7);
+        paired.Tick(false,true,1,triggers,.71);
+        check(!paired.ReleaseObserved && Hub.Removes==0,"East must release before removal");
+        Hub.NormalUpdate();paired.Tick(false,true,1,triggers,.8);
+        check(paired.ReleaseObserved && Hub.Removes==1,"Neutral cancel release removes device");
+        paired=paired.ResumeOnce(.9);
+        for(int i=10;i<13;i++)paired.Tick(true,true,2,Pair(),i*.1);
+        paired.Tick(true,true,2,triggers,1.3);Hub.NormalUpdate();
+        check(Pad.current.buttonEast.isPressed,"Resume preserves cancel mapping");
+        triggers.Left.Pressed=0;triggers.Right.Pressed=1UL<<33;
+        paired.Tick(true,true,2,triggers,1.4);Hub.NormalUpdate();
+        check(!Pad.current.buttonEast.isPressed && Pad.current.buttonSouth.isPressed,"Confirm releases cancel");
+        paired.Cancel("test_end",1.5);Hub.Reset();
+        var confirm=new OpenVrDualGamepadDiagnostic(()=>new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,
+            OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true,false,true),5,.2,"refuse",true);
+        var hands=Pair();
+        hands.Right.Pressed=1UL<<33;
+        Admit(confirm,hands);
+        check(Hub.Adds==0,"Held trigger prevents device admission");
+        hands.Right.Pressed=0;
+        for(int i=3;i<6;i++)confirm.Tick(true,true,1,hands,i*.1);
+        hands.Right.Pressed=1UL<<33;
+        confirm.Tick(true,true,1,hands,.6);Hub.NormalUpdate();
+        check(Pad.current.buttonSouth.isPressed && !Pad.current.buttonWest.isPressed,"Trigger click confirms without interacting");
+        hands.Right.Pressed=128;
+        confirm.Tick(true,true,1,hands,.7);Hub.NormalUpdate();
+        check(!Pad.current.buttonSouth.isPressed && Pad.current.buttonWest.isPressed,"A interacts independently after confirm");
+        hands.Right.Pressed|=1UL<<33;
+        confirm.Tick(true,true,1,hands,.8);Hub.NormalUpdate();
+        check(Pad.current.buttonSouth.isPressed && Pad.current.buttonWest.isPressed,"One state event carries both held buttons");
+        confirm.Tick(false,true,1,hands,.9);Hub.NormalUpdate();confirm.Tick(false,true,1,hands,1);
+        check(confirm.ReleaseObserved && confirm.RemoveAttempts==1,"Disable releases both buttons before removal");
         var r=new Runtime();var sample=Read(r);
         check(sample.Available && sample.Left.Index==1 && sample.Right.Index==2 && sample.Left.Role==ETrackedControllerRole.LeftHand && sample.Right.Role==ETrackedControllerRole.RightHand && r.StateCalls==2 && r.LeftSerialCalls==3 && r.RightSerialCalls==3 && !r.PropertyBeforeJoint,"Pair reader uses two distinct role-checked joint samples, declared joystick metadata and bounded serial checks around the entire pair");
         check(Math.Abs(sample.Left.X-.3)<1e-6 && Math.Abs(sample.Right.Y-.6)<1e-6,"Pair reader preserves independent physical left and right axis values");

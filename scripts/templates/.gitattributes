@@ -1,0 +1,2 @@
+# Preserve the mixed line endings and comment spacing emitted by the pinned loader.
+BepInEx-5.4.23.5.cfg -text whitespace=-trailing-space

@@ -8,5 +8,9 @@ New-Item -ItemType Directory -Force -Path "$package\BepInEx\plugins\UnityVRInjec
 Copy-Item -LiteralPath "$repo\src\bin\Release\net35\UnityVRInjector.dll" -Destination "$package\BepInEx\plugins\UnityVRInjector"
 Copy-Item -LiteralPath "$repo\build\UnityVRRenderBridge.dll","$repo\vendor\openvr_api.dll","$repo\README.md","$repo\THIRD_PARTY_NOTICES.md","$repo\vendor\Valve-OpenVR-LICENSE","$repo\vendor\BepInEx-LICENSE" -Destination $package
 "[Chainloader]`r`nHideManagerGameObject = true`r`n" | Set-Content -LiteralPath "$package\BepInEx\config\BepInEx.cfg" -Encoding utf8
+# Keep game-specific examples outside BepInEx/config so they remain opt-in.
+New-Item -ItemType Directory -Path "$package\docs" | Out-Null
+Copy-Item -LiteralPath "$repo\docs\examples" -Destination "$package\docs" -Recurse
+Copy-Item -LiteralPath "$repo\docs\simulated-openvr-regression.md","$repo\docs\camera-local-restoration-experiment.md" -Destination "$package\docs"
 Compress-Archive -Path "$package\*" -DestinationPath "$repo\dist\UnityVRInjector-poc.zip"
 Write-Output "Packaged $repo\dist\UnityVRInjector-poc.zip"

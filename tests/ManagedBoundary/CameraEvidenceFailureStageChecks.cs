@@ -69,6 +69,13 @@ static class CameraEvidenceFailureStageChecks
             string deep=Path.Combine(root,new string('d',padding));Directory.CreateDirectory(deep);var deepOwner=new GuardedCameraFailureDiagnostics(deep,run);var record=deepOwner.Begin(1,1,1);record.Failed(null,"owned_eye_position_changed");record.PublishAfterPairUnwind();string target=Path.Combine(deep,name);
             check(target.Length==254 && deepOwner.LastError=="" && File.Exists(target) && Directory.GetFiles(deep,"*.tmp").Length==0,"Actual 254-character destination publishes and removes short same-directory temporary path");
             string temp=Path.Combine(deep,fixedName);check(temp.Length<target.Length && Path.GetDirectoryName(temp)==Path.GetDirectoryName(target),"New temporary basename stays shorter than guarded destination in its same directory");
+            var ownedRun=Guid.NewGuid().ToString("D");
+            var failuresOnly=GuardedCameraFailureDiagnostics.Create(true,false,true,deep,ownedRun,true);
+            check(failuresOnly!=null && failuresOnly.Begin(1,1,1)!=null && failuresOnly.Attempts==0,
+                "Failure-only evidence arms without routine pose admission or publication");
+            check(GuardedCameraFailureDiagnostics.Create(false,false,true,"invalid","invalid",true)==null &&
+                  GuardedCameraFailureDiagnostics.Create(true,false,false,"invalid","invalid",true)==null,
+                "Failure-only evidence still needs image consent and session ownership");
             check(GuardedCameraFailureDiagnostics.Create(false,true,true,"invalid","invalid")==null && GuardedCameraFailureDiagnostics.Create(true,false,true,"invalid","invalid")==null,"Default-off diagnostics still ignore invalid paths and ownership data");
         }
         finally

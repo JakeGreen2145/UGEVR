@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
@@ -14,9 +14,15 @@ public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue>
 
 public static class ProfileModel
 {
+    static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
+        ProfileValueType.Millimeters, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
+            ["Tracking.CameraPreset1"] = CameraPreset(1),
+            ["Tracking.CameraPreset2"] = CameraPreset(2),
+            ["Tracking.CameraPreset3"] = CameraPreset(3),
+            ["Tracking.CameraSlot"] = new("Tracking.CameraSlot", ProfileValueType.CameraSlot, "0", Ugevr.CameraOffset.ValidateSlot),
             ["Tracking.UnitsPerMeter"] = new("Tracking.UnitsPerMeter", ProfileValueType.Single, "1", value =>
                 float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && float.IsFinite(number) && number > 0
                     ? number.ToString("R", CultureInfo.InvariantCulture) : throw new FormatException("Tracking.UnitsPerMeter must be finite and positive.")),

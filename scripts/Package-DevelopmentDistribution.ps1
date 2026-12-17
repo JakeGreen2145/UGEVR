@@ -6,6 +6,7 @@ param(
     [string]$ReferenceBuild='unspecified',
     [string]$Version,
     [string]$BepInExArchive,
+    [switch]$DisableBepInExDiskLog,
     [string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion
 )
 $ErrorActionPreference='Stop'
@@ -27,7 +28,7 @@ if($LASTEXITCODE -ne 0) { throw 'Cannot record source revision.' }
 if(-not $Version) { $Version='0.1.0-dev.'+$revision.Substring(0,12) }
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$') { throw 'Version must be a simple package version.' }
 $dirty=[bool](& git -C $repo status --porcelain --untracked-files=normal)
-$sourceFiles=@('src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','scripts/Build-Prototype.ps1','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
+$sourceFiles=@('src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','scripts/templates/BepInEx-5.4.23.5.cfg','scripts/Build-Prototype.ps1','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
 $sourceEntries=@($sourceFiles | ForEach-Object { Get-ChildItem -Path (Join-Path $repo $_) -File } | Sort-Object FullName -Unique | ForEach-Object {
     [pscustomobject]@{ Path=[IO.Path]::GetRelativePath($repo,$_.FullName).Replace('\','/'); Hash=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
@@ -60,12 +61,20 @@ $config=Join-Path $payload 'BepInEx/config'
 $null=New-Item -ItemType Directory -Path $plugins,$config
 Copy-Item -LiteralPath (Join-Path $repo 'src/bin/Release/net35/UnityVRInjector.dll') -Destination $plugins
 Copy-Item -LiteralPath (Join-Path $repo 'build/UnityVRRenderBridge.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $payload
-[IO.File]::WriteAllText((Join-Path $config 'BepInEx.cfg'),"[Chainloader]`nHideManagerGameObject = true`n",[Text.UTF8Encoding]::new($false))
+# The loader rewrites partial configs, which would invalidate the deployment receipt.
+$template=Join-Path $PSScriptRoot 'templates/BepInEx-5.4.23.5.cfg'
+if((Get-FileHash -LiteralPath $template).Hash -ne '3242f51c5393320a62629921512da863e47bfd837528b635c253f390c9a01c96') {
+    throw 'Pinned loader configuration changed. Preserve its original bytes.'
+}
+$loaderConfig=[IO.File]::ReadAllText($template)
+if($DisableBepInExDiskLog) { $loaderConfig=$loaderConfig.Replace('Enabled = true','Enabled = false') }
+[IO.File]::WriteAllText((Join-Path $config 'BepInEx.cfg'),$loaderConfig,[Text.UTF8Encoding]::new($false))
 foreach($item in Get-ChildItem -LiteralPath $published -File) {
     if($item.Extension -in '.exe','.dll','.json') { Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $package 'controller') }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-Session.ps1'),(Join-Path $repo 'scripts/UGEVR.ps1') -Destination (Join-Path $package 'scripts')
-foreach($name in @('development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','session-controller.md','profiles.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
+Copy-Item -LiteralPath (Join-Path $repo 'docs/examples') -Destination (Join-Path $package 'docs') -Recurse
+foreach($name in @('simulated-openvr-regression.md','camera-local-restoration-experiment.md','development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','session-controller.md','gameplay-input.md','profiles.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
     $source=Join-Path $repo ('docs/'+$name)
     if(Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $package 'docs') }
 }
@@ -86,6 +95,9 @@ $instructions=@(
     'Game assemblies, PDBs, local evidence and Frame Testbench are excluded.',
     'Do not treat this development package as a passed physical compatibility gate.'
 ) -join "`n"
+if($DisableBepInExDiskLog) {
+    $instructions+="`n`nBepInEx disk logging is disabled in this package. Collect the Unity player log for diagnostics."
+}
 [IO.File]::WriteAllText((Join-Path $package 'README.txt'),$instructions+"`n",[Text.UTF8Encoding]::new($false))
 function Scalar($value) {
     if($value -is [bool]) { return $value.ToString().ToLowerInvariant() }
@@ -102,6 +114,7 @@ $headers=[ordered]@{
     dotnet_sdk=(& dotnet --version).Trim(); msvc_compiler_version=(Get-Item -LiteralPath $tools.Compiler).VersionInfo.FileVersion;
     windows_sdk_version=($tools.Include -split ';' | Where-Object { $_ -match '\\Include\\([^\\]+)\\ucrt$' } | ForEach-Object { $Matches[1] });
     bepinex_version='5.4.23.5'; bepinex_archive_sha256=$loaderHash;
+    bepinex_disk_log_disabled=[bool]$DisableBepInExDiskLog;
     bepinex_archive_url='https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip';
     openvr_revision=(Get-Content -LiteralPath (Join-Path $repo 'vendor/OpenVR-commit.txt')).Trim();
     ugevr_license='not-declared'; manifest_self_hash='excluded'

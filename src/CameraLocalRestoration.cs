@@ -36,6 +36,8 @@ namespace Ugevr
         public bool RestoreReturned {get;private set;}
         public bool Guarded {get {return guarded;}}
         public bool AlreadyRestoredNoWrite {get;private set;}
+        public bool LocalRotationNormalized {get;private set;}
+        public bool LocalRotationRounded {get;private set;}
         internal Transform CachedTransform {get {return saved.Transform;}}
         internal Transform CachedParent {get {return saved.Parent;}}
         internal int? CachedTransformId {get {return saved.TransformId;}}
@@ -167,11 +169,88 @@ namespace Ugevr
             // Never make a second corrective write, including on mid-restore context change.
         }
         public void Completed() {RestoreReturned=true;}
+        // A Unity localRotation setter can normalize its input. Only recognize
+        // this after our own write, never when deciding whether we own a pose.
+        static bool IsNormalizedReadback(float[] original,float[] actual)
+        {
+            // Older Mono JITs can keep float locals at higher precision. Array
+            // stores force each operation to round to binary32 before reuse.
+            var rounded=new float[4];
+            for(int i=0;i<4;i++) rounded[i]=original[i]*original[i];
+            for(int i=1;i<4;i++) rounded[0]+=rounded[i];
+            if(Math.Abs(rounded[0]-1)>0.000002) return false;
+            rounded[0]=(float)Math.Sqrt(rounded[0]);
+            for(int i=0;i<4;i++)
+            {
+                rounded[1]=original[i]/rounded[0];
+                if(rounded[1]!=actual[i]) return false;
+            }
+            return true;
+        }
+        // The local setter can round individual components, and composing
+        // with a rotated parent can propagate that rounding to world space.
+        // Post-write evidence only. Never use it to establish ownership.
+        static bool RoundedLocalReadback(Snapshot original,Snapshot actual)
+        {
+            if(!original.HasParent || !Exact(original.WorldPosition,actual.WorldPosition))return false;
+            bool adjacent=RoundedUnitRotation(original.LocalRotation,actual.LocalRotation,1);
+            bool sameWorld=Exact(original.WorldRotation,actual.WorldRotation);
+            if(sameWorld && adjacent)return true;
+            var parent=original.ParentContext[1];
+            if(parent[0]==0 && parent[1]==0 && parent[2]==0)return false;
+            if(adjacent && RoundedUnitRotation(original.WorldRotation,actual.WorldRotation,1))return true;
+            if(!RoundedUnitRotation(original.LocalRotation,actual.LocalRotation,2) ||
+                !RoundedUnitRotation(original.WorldRotation,actual.WorldRotation,2))return false;
+            var savedProduct=ComposeRotation(original);
+            var actualProduct=ComposeRotation(actual);
+            // Native multiply order may differ by one step. For an unchanged
+            // world rotation require an unchanged managed product as well.
+            if(sameWorld)return Exact(savedProduct,actualProduct) &&
+                RoundedUnitRotation(original.WorldRotation,savedProduct,1);
+            return Exact(savedProduct,original.WorldRotation) && Exact(actualProduct,actual.WorldRotation);
+        }
+        static float[] ComposeRotation(Snapshot state)
+        {
+            var a=state.ParentContext[1];
+            var b=state.LocalRotation;
+            // Force binary32 products and sums on Unity's older Mono JIT.
+            // A single expression can retain excess precision until the end.
+            var terms=new float[] {
+                a[3]*b[0], a[0]*b[3], a[1]*b[2],-a[2]*b[1],
+                a[3]*b[1],-a[0]*b[2], a[1]*b[3], a[2]*b[0],
+                a[3]*b[2], a[0]*b[1],-a[1]*b[0], a[2]*b[3],
+                a[3]*b[3],-a[0]*b[0],-a[1]*b[1],-a[2]*b[2]};
+            var product=new float[4];
+            for(int i=0;i<4;i++)
+                for(int j=0;j<4;j++)product[i]+=terms[i*4+j];
+            return product;
+        }
+        static bool RoundedUnitRotation(float[] original,float[] actual,int steps)
+        {
+            double norm=0;
+            for(int i=0;i<4;i++)
+            {
+                float a=original[i],b=actual[i];
+                norm+=(double)a*a;
+                if(a==b)continue;
+                if(a==0 || b==0 || Math.Sign(a)!=Math.Sign(b))return false;
+                int left=BitConverter.ToInt32(BitConverter.GetBytes(a),0);
+                int right=BitConverter.ToInt32(BitConverter.GetBytes(b),0);
+                if(Math.Abs((long)left-right)>steps)return false;
+            }
+            return Math.Abs(norm-1)<=0.000002;
+        }
         public string GuardedResultRefusal()
         {
             if(PostContext!="unchanged")return "post_context_"+PostContext;
             if(AlreadyRestoredNoWrite)return ExactSavedState(saved,after)?null:"already_restored_state_changed";
-            if(!Exact(saved.LocalPosition,after.LocalPosition)||!Exact(saved.LocalRotation,after.LocalRotation))return "saved_local_pose_not_retained";
+            if(!Exact(saved.LocalPosition,after.LocalPosition))return "saved_local_pose_not_retained";
+            if(!Exact(saved.LocalRotation,after.LocalRotation))
+            {
+                if(IsNormalizedReadback(saved.LocalRotation,after.LocalRotation))LocalRotationNormalized=true;
+                else if(RoundedLocalReadback(saved,after))LocalRotationRounded=true;
+                else return "saved_local_pose_not_retained";
+            }
             var p=new Vector3(after.WorldPosition[0],after.WorldPosition[1],after.WorldPosition[2]);
             var original=new Vector3(saved.WorldPosition[0],saved.WorldPosition[1],saved.WorldPosition[2]);
             if(!(p==original))return "saved_world_position_not_restored";
@@ -205,6 +284,8 @@ namespace Ugevr
             var b=new StringBuilder((guarded?"guarded_local_restoration:":"local_restoration_experiment:")+"\n  applied_space: "+AppliedSpace+"\n  refusal_or_fallback_reason: "+Refusal+"\n  post_context: "+PostContext+"\n  restoration_returned: "+RestoreReturned.ToString().ToLowerInvariant()+"\n  failure_category: "+Failure+"\n  aba_changes_excluded: false\n  owned_pose_available: "+hasOwnedPose.ToString().ToLowerInvariant()+"\n  owned_position_equal: "+Bool(ownedPositionEqual)+"\n  owned_rotation_equal: "+Bool(ownedRotationEqual)+"\n");
             Array(b,"owned_world_position",ownedPositionRead?V(ownedPosition):null,2);Array(b,"owned_world_rotation_xyzw",ownedRotationRead?Q(ownedRotation):null,2);
             if(guarded) {Array(b,"owned_local_position",ownedLocalRead?V(ownedLocalPosition):null,2);Array(b,"owned_local_rotation_xyzw",ownedLocalRead?Q(ownedLocalRotation):null,2);}
+            if(guarded)b.Append("  local_rotation_normalized: ").Append(LocalRotationNormalized?"true":"false").Append('\n');
+            if(guarded)b.Append("  local_rotation_rounded: ").Append(LocalRotationRounded?"true":"false").Append('\n');
             return b.ToString();
         }
     }

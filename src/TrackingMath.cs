@@ -51,13 +51,38 @@ namespace Ugevr
     public sealed class TrackingOrigin
     {
         public Position Center;
+        public CameraOffset Offset = CameraOffset.Default;
         public Orientation Yaw = Orientation.Identity;
+        public Orientation Horizon { get; private set; }
+        public TrackingOrigin() { Horizon = Orientation.Identity; }
+        public Orientation Rotation { get { return Horizon * Yaw; } }
         public bool Initialized;
         // Full position and yaw are explicit independent operations. The default first
         // sample captures both, but changing the game camera never recenters tracking.
         public void RecenterPosition(Position head) { Center = head; Initialized = true; }
-        public void RecenterYaw(Orientation head) { Yaw = TrackingMath.Upright(head); }
+        public void RecenterYaw(Orientation head) { Yaw = TrackingMath.Upright(Horizon.Inverse() * head); }
         public void RecenterHeight(Position head) { Center.Y = head.Y; Initialized = true; }
+        public void Recenter(string operation, RigidPose head)
+        {
+            switch (operation)
+            {
+                case "true": RecenterPosition(head.Position); RecenterYaw(head.Rotation); break;
+                case "position": RecenterPosition(head.Position); break;
+                case "horizontal": Center.X = head.Position.X; Center.Z = head.Position.Z; break;
+                case "height": RecenterHeight(head.Position); break;
+                case "yaw": RecenterYaw(head.Rotation); break;
+                case "horizon":
+                case "rotation":
+                    // Left factor in tracking space. Removing it levels this sample
+                    // without changing the stored heading or translation.
+                    Orientation heading = TrackingMath.Upright(head.Rotation);
+                    Horizon = head.Rotation * heading.Inverse();
+                    if (operation == "rotation") Yaw = heading;
+                    break;
+                case "reset-horizon": Horizon = Orientation.Identity; break;
+                default: throw new ArgumentException("Unsupported recenter operation.");
+            }
+        }
     }
 
     public static class TrackingMath
@@ -81,9 +106,11 @@ namespace Ugevr
             if (Double.IsNaN(unitsPerMeter) || Double.IsInfinity(unitsPerMeter) || unitsPerMeter <= 0)
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             Orientation game = retainGameTilt ? anchor.Rotation : Upright(anchor.Rotation);
-            Orientation reference = game * origin.Yaw.Inverse();
+            Orientation reference = game * origin.Rotation.Inverse();
             Position tracked = head.Position - origin.Center + head.Rotation.Rotate(eyeToHead.Position);
-            return new RigidPose(anchor.Position + reference.Rotate(tracked * unitsPerMeter),
+            CameraOffset offset = origin.Offset;
+            Position local = new Position(offset.X, offset.Y, offset.Z) * (unitsPerMeter / 1000);
+            return new RigidPose(anchor.Position + game.Rotate(local) + reference.Rotate(tracked * unitsPerMeter),
                 reference * head.Rotation * eyeToHead.Rotation);
         }
 

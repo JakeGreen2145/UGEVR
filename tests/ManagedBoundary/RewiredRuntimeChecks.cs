@@ -43,6 +43,7 @@ static class RewiredRuntimeChecks
         Rewired.ReInput.Reset();clock=0;healthy=new PublicOwnedRewiredInput(typeof(Rewired.ReInput).Assembly,new Rewired.InputManager_Base(),()=>clock,()=>true,false);active=new RewiredInputDiagnostic(()=>healthy,15,.2,"refuse");active.Tick(true,true,1,Sample(),0);
         clock=.1;active.Tick(true,true,1,Sample(.7),clock);Rewired.ReInput.Pulse();var delayed=Rewired.ReInput.controllers.CustomControllers[0];int priorFeeds=active.AppliedUpdates;
         clock=.61;Rewired.ReInput.Pulse();
+        check(healthy.LastFailure!=null && healthy.LastFailure.Category=="source_refresh_expired","A monotonic late callback reports source expiry separately from a clock regression");
         check(healthy.FaultReason=="source_expired_or_clock_invalid" && delayed.Values[0]==0 && delayed.Values[2]==0 && active.AppliedUpdates==priorFeeds,"An ordinary callback after an elapsed 500ms source-refresh gap neutralizes intact channels without counting another input feed");
         active.Tick(true,true,1,Sample(),clock);
         check(active.Complete && active.Reason=="source_expired_or_clock_invalid" && !healthy.NeedsCleanup && active.AddAttempts==1 && active.RemoveAttempts==1,"A resumed policy preserves expiry and removes only its owned resources without extending the deadline or creating another window");

@@ -4,7 +4,11 @@
 #include <thread>
 #include <stdexcept>
 #include <cstdio>
+#include <vector>
+#include <string>
+#include <chrono>
 #include "../../src/NativeFrameContract.h"
+#pragma comment(lib, "ole32.lib")
 
 static void Check(bool valid,const char* message) { if(!valid) throw std::runtime_error(message); }
 template<class T> T Load(HMODULE dll,const char* name) { auto value=GetProcAddress(dll,name); Check(value!=nullptr,name); return reinterpret_cast<T>(value); }
@@ -24,9 +28,78 @@ static ID3D11Texture2D* Texture(ID3D11Device* device,UINT size=16) {
     const GUID id={0x6587dcaa,0x5c9a,0x4e66,{0x95,0xe6,0x82,0x67,0x31,0x94,0xb2,0x88}};
     Check(SUCCEEDED(result->SetPrivateDataInterface(id,marker)),"set lifetime marker"); marker->Release(); return result;
 }
+static void CheckCaptureEncoder(HMODULE dll) {
+    auto write = Load<HRESULT (*)(const wchar_t*, const BYTE*, UINT, UINT, UINT)>(dll, "WriteEyePng");
+    BYTE pixels[] = {255,0,0, 0,255,0, 0,0,255, 255,255,255};
+    wchar_t dir[MAX_PATH]{}, path[MAX_PATH]{};
+    DWORD size = GetTempPathW(MAX_PATH, dir);
+    Check(size && size < MAX_PATH && GetTempFileNameW(dir, L"vrp", 0, path), "temporary PNG");
+    struct Temp { wchar_t* path; ~Temp() { DeleteFileW(path); } } temp{path};
+    Check(write(path, pixels, 11, 2, 2) == E_INVALIDARG, "reject short RGB buffer");
+    Check(write(path, pixels, 12, 2, 2) == S_OK, "encode on fresh thread");
+    Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED) == S_OK, "encoder released its apartment");
+    HRESULT result = write(path, pixels, 12, 2, 2);
+    HRESULT changed = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    CoUninitialize();
+    Check(result == S_OK && changed == RPC_E_CHANGED_MODE, "encode without disturbing existing STA");
+    FILE* file = nullptr;
+    Check(_wfopen_s(&file, path, L"rb") == 0, "open PNG");
+    BYTE signature[8]{};
+    size_t read = fread(signature, 1, sizeof(signature), file);
+    fclose(file);
+    Check(read == 8 && memcmp(signature, "\x89PNG\r\n\x1a\n", 8) == 0, "expected PNG signature");
+}
+
+static void CheckBitmap(HMODULE dll, ID3D11Device* device, DXGI_FORMAT format) {
+    auto save = Load<int (*)(ID3D11Device*, ID3D11Texture2D*, const char*)>(dll, "TestSaveTexture");
+    char dir[MAX_PATH]{}, path[MAX_PATH]{};
+    DWORD size = GetTempPathA(MAX_PATH,dir);
+    Check(size && size < MAX_PATH && GetTempFileNameA(dir,"vrb",0,path), "temporary bitmap");
+    std::string metadata = std::string(path)+".txt";
+    struct Temp {
+        const char *path, *metadata;
+        ~Temp() { DeleteFileA(path); DeleteFileA(metadata); }
+    } temp{path,metadata.c_str()};
+    // Odd dimensions exercise staging pitch padding and a partial last batch.
+    const bool benchmark = GetEnvironmentVariableA("UGEVR_BENCH_BITMAP",nullptr,0)!=0;
+    const UINT width = benchmark ? 2504 : 513, height = benchmark ? 2504 : 527;
+    std::vector<DWORD> pixels(width*height);
+    for (UINT i=0; i<pixels.size(); ++i) pixels[i]=i*2654435761u;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=width; desc.Height=height; desc.Format=format;
+    desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    D3D11_SUBRESOURCE_DATA data{pixels.data(),width*4,0};
+    ID3D11Texture2D* texture=nullptr;
+    Check(SUCCEEDED(device->CreateTexture2D(&desc,&data,&texture)), "bitmap source");
+    for(int i=0;i<(benchmark ? 7 : 1);++i) {
+        auto start=std::chrono::steady_clock::now();
+        Check(save(device,texture,path)==0, "save bitmap");
+        if(benchmark) printf("BMP %u %.2f ms\n",unsigned(format),
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    }
+    texture->Release();
+    FILE* file=nullptr;
+    Check(fopen_s(&file,path,"rb")==0,"read bitmap");
+    BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+    std::vector<DWORD> result(pixels.size());
+    bool valid=fread(&fh,sizeof(fh),1,file)==1 && fread(&ih,sizeof(ih),1,file)==1 &&
+        fread(result.data(),4,result.size(),file)==result.size() && fgetc(file)==EOF;
+    fclose(file);
+    Check(valid && fh.bfType==0x4d42 && fh.bfOffBits==sizeof(fh)+sizeof(ih) &&
+        fh.bfSize==fh.bfOffBits+width*height*4 && ih.biWidth==LONG(width) &&
+        ih.biHeight==-LONG(height) && ih.biBitCount==32, "top-down bitmap header and size");
+    for(size_t i=0;i<pixels.size();++i) {
+        DWORD value=pixels[i];
+        if(format==DXGI_FORMAT_R8G8B8A8_UNORM)
+            value=RGB(GetBValue(value),GetGValue(value),GetRValue(value));
+        Check(result[i]==(value|0xff000000u), "bitmap channel order, alpha and row pitch");
+    }
+}
+
 int main(int argc,char** argv) {
     try {
         Check(argc==2,"pass test DLL path"); HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
+        CheckCaptureEncoder(dll);
         auto event=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetRenderEventFunc")());
         auto set=Load<void (*)(void*,void*)>(dll,"SetEyeTextures");
         auto frame=Load<void (*)(uint64_t,uint64_t)>(dll,"SetFrameState");
@@ -45,6 +118,8 @@ int main(int argc,char** argv) {
         frame(2,1); event(0); Check(status()==BridgeInvalidTextures && calls(0)==0,"null textures rejected before runtime wait");
         ID3D11Device* device=nullptr; ID3D11DeviceContext* context=nullptr;
         Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)),"create D3D11 WARP device");
+        CheckBitmap(dll,device,DXGI_FORMAT_R8G8B8A8_UNORM);
+        CheckBitmap(dll,device,DXGI_FORMAT_B8G8R8A8_UNORM);
         auto* left=Texture(device); auto* right=Texture(device); set(left,right);
         frame(2,2); event(1); Check(calls(1)==0 && status()==BridgeStaleFrame,"submit without wait rejected");
         configure(1,101,1,0,0); frame(2,3); event(0); event(1);

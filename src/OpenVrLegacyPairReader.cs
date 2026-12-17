@@ -13,7 +13,7 @@ namespace Ugevr
         public ETrackedControllerRole Role;
         public string Identity;
         public int Axis0Type;
-        public double X,Y;
+        public double X,Y,Trigger;
     }
     public struct LegacyPairSample
     {
@@ -25,9 +25,27 @@ namespace Ugevr
     // and a final pair context check; these sequential queries are not an atomic snapshot.
     public static class OpenVrLegacyPairReader
     {
-        public static LegacyPairSample ReadSafely(CVRSystem system)
+        public static LegacyPairSample ReadSafely(CVRSystem system,bool requireTrigger=false,bool requireLeftTrigger=false)
         {
-            try {return Read(system);}
+            try {
+                var pair=Read(system);
+                if(requireLeftTrigger && pair.Available)
+                {
+                    var error=ETrackedPropertyError.TrackedProp_Success;
+                    int kind=system.GetInt32TrackedDeviceProperty(pair.Left.Index,ETrackedDeviceProperty.Prop_Axis1Type_Int32,ref error);
+                    if(!requireTrigger || error!=ETrackedPropertyError.TrackedProp_Success || kind!=(int)EVRControllerAxisType.k_eControllerAxis_Trigger)
+                        return new LegacyPairSample {UnavailableReason="left_axis1_trigger_context_unavailable"};
+                }
+                if(requireTrigger && pair.Available)
+                {
+                    var error=ETrackedPropertyError.TrackedProp_Success;
+                    int kind=system.GetInt32TrackedDeviceProperty(pair.Right.Index,ETrackedDeviceProperty.Prop_Axis1Type_Int32,ref error);
+                    if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=(int)EVRControllerAxisType.k_eControllerAxis_Trigger ||
+                        !Context(system,pair.Right) || !Context(system,pair.Left))
+                        return new LegacyPairSample {UnavailableReason="right_axis1_trigger_context_unavailable"};
+                }
+                return pair;
+            }
             catch(Exception error) {return new LegacyPairSample {UnavailableReason="reader_exception:"+error.GetType().FullName};}
         }
         public static LegacyPairSample Read(CVRSystem system)
@@ -58,7 +76,7 @@ namespace Ugevr
             sample=new LegacyHandSample {Index=index,Role=role,Identity=serial,Axis0Type=kind};reason="context_changed";
             if(!Context(system,sample)) return false;
             if(!FiniteAxis(state.rAxis0.x) || !FiniteAxis(state.rAxis0.y)) {reason="axis0_invalid";return false;}
-            sample.Available=true;sample.Packet=state.unPacketNum;sample.Pressed=state.ulButtonPressed;sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;return true;
+            sample.Available=true;sample.Packet=state.unPacketNum;sample.Pressed=state.ulButtonPressed;sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;sample.Trigger=state.rAxis1.x;return true;
         }
         static bool Context(CVRSystem system,LegacyHandSample sample)
         {

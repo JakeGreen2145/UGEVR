@@ -13,7 +13,7 @@ namespace Ugevr
     {
         const int Limit=64;
         static string Number(float value) { return Single.IsNaN(value) || Single.IsInfinity(value)?"null":value.ToString("R",CultureInfo.InvariantCulture); }
-        static string Text(string value)
+        internal static string Text(string value)
         {
             if (value==null) return "null";
             if (value.Length>256) value=value.Substring(0,256);
@@ -26,6 +26,40 @@ namespace Ugevr
             }
             return text.Append('"').ToString();
         }
+        // Only the local TRS chain is needed to investigate translation cancellation.
+        // Do not collect game object names or enumerate siblings.
+        public static string EyeHierarchy(Transform eye,bool atTranslationLimit,Vector3? beforeAxis,Vector3? beforeFinish)
+        {
+            var text=new StringBuilder("{\"localTrs\":[");
+            int count=0;
+            while(eye!=null && count<32)
+            {
+                if(count++!=0) text.Append(',');
+                var p=eye.localPosition;
+                var q=eye.localRotation;
+                var s=eye.localScale;
+                text.Append('[').Append(Number(p.x)).Append(',').Append(Number(p.y)).Append(',').Append(Number(p.z))
+                    .Append(',').Append(Number(q.x)).Append(',').Append(Number(q.y)).Append(',').Append(Number(q.z)).Append(',').Append(Number(q.w))
+                    .Append(',').Append(Number(s.x)).Append(',').Append(Number(s.y)).Append(',').Append(Number(s.z)).Append(']');
+                eye=eye.parent;
+            }
+            text.Append(']');
+            if(beforeAxis.HasValue)
+            {
+                var v=beforeAxis.Value;
+                text.Append(",\"beforeAxis\":[").Append(Number(v.x)).Append(',').Append(Number(v.y))
+                    .Append(',').Append(Number(v.z)).Append(']');
+            }
+            if(beforeFinish.HasValue)
+            {
+                var v=beforeFinish.Value;
+                text.Append(",\"beforeFinish\":[").Append(Number(v.x)).Append(',').Append(Number(v.y))
+                    .Append(',').Append(Number(v.z)).Append(']');
+            }
+            return text.Append(",\"complete\":").Append(eye==null?"true":"false")
+                .Append(",\"atTranslationLimit\":").Append(atTranslationLimit?"true":"false").Append('}').ToString();
+        }
+
         public static string Matrix(Matrix4x4 matrix)
         {
             var text=new StringBuilder("[");
@@ -51,7 +85,28 @@ namespace Ugevr
         {
             object value=Property(instance,name); return value==null?"null":Text(Convert.ToString(value,CultureInfo.InvariantCulture));
         }
-        public static void Write(string directory,int frame,CVRSystem runtime,Camera selected,Matrix4x4[] beforeRender,string overlayState)
+        static void NearbyRenderers(StringBuilder body,Camera camera,float radius)
+        {
+            var renderers=UnityEngine.Object.FindObjectsOfType(typeof(Renderer));
+            int count=0;
+            var point=camera.transform.position;
+            body.Append(",\"nearbyRenderers\":[");
+            foreach(Renderer renderer in renderers)
+            {
+                if(renderer==null || !renderer.enabled || (camera.cullingMask & (1<<renderer.gameObject.layer))==0) continue;
+                var bounds=renderer.bounds;
+                if(bounds.SqrDistance(point)>radius*radius) continue;
+                if(++count>Limit) continue;
+                if(count>1) body.Append(',');
+                var parent=renderer.transform.parent;
+                body.Append("{\"name\":").Append(Text(renderer.name)).Append(",\"parent\":").Append(Text(parent==null?null:parent.name))
+                    .Append(",\"type\":").Append(Text(renderer.GetType().Name)).Append(",\"layer\":").Append(renderer.gameObject.layer)
+                    .Append(",\"layerName\":").Append(Text(LayerMask.LayerToName(renderer.gameObject.layer)))
+                    .Append(",\"distanceSquared\":").Append(Number(bounds.SqrDistance(point))).Append('}');
+            }
+            body.Append("],\"nearbyRendererCount\":").Append(count);
+        }
+        public static void Write(string directory,int frame,CVRSystem runtime,Camera selected,Matrix4x4[] beforeRender,string overlayState,float nearbyRadius=0)
         {
             Camera[] cameras=Camera.allCameras;
             var body=new StringBuilder("{\"diagnosticVersion\":1,\"gameFrame\":").Append(Time.frameCount)
@@ -67,6 +122,8 @@ namespace Ugevr
                 body.Append("{\"name\":").Append(Text(camera.name)).Append(",\"instanceId\":").Append(camera.GetInstanceID())
                     .Append(",\"enabled\":").Append(camera.enabled?"true":"false").Append(",\"orthographic\":").Append(camera.orthographic?"true":"false")
                     .Append(",\"depth\":").Append(Number(camera.depth)).Append(",\"cullingMask\":").Append(camera.cullingMask)
+                    .Append(",\"renderingPath\":").Append(Text(camera.renderingPath.ToString())).Append(",\"actualRenderingPath\":").Append(Text(camera.actualRenderingPath.ToString()))
+                    .Append(",\"fieldOfView\":").Append(Number(camera.fieldOfView))
                     .Append(",\"clearFlags\":").Append(Text(camera.clearFlags.ToString())).Append(",\"target\":").Append(Target(camera.targetTexture))
                     .Append(",\"rect\":").Append(RectValue(camera.rect)).Append(",\"pixelRect\":").Append(RectValue(camera.pixelRect))
                     .Append(",\"near\":").Append(Number(camera.nearClipPlane)).Append(",\"far\":").Append(Number(camera.farClipPlane))
@@ -103,7 +160,9 @@ namespace Ugevr
                         .Append(",\"planeDistance\":").Append(PropertyText(canvas,"planeDistance")).Append('}');
                 }
             }
-            body.Append("],\"canvasTypeAvailable\":").Append(canvasType==null?"false":"true").Append(",\"canvasCount\":").Append(canvasCount)
+            body.Append(']');
+            if(nearbyRadius>0) NearbyRenderers(body,selected,nearbyRadius);
+            body.Append(",\"canvasTypeAvailable\":").Append(canvasType==null?"false":"true").Append(",\"canvasCount\":").Append(canvasCount)
                 .Append(",\"rootCanvasCount\":").Append(rootCount).Append(",\"overlayCapture\":").Append(overlayState ?? "null")
                 .Append(",\"scope\":\"Enabled cameras and active root canvases after eye restoration. Projection matrices were sampled before game render callbacks. Snapshot queries do not execute game getters or mutate game state.\"}");
             File.WriteAllText(Path.Combine(directory,"capture-diagnostics-"+frame+".json"),body.ToString());

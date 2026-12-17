@@ -43,9 +43,77 @@ static class OverlayPairPreparationChecks
             RenderChecks(check,false,false);RenderChecks(check,true,false);
             RenderChecks(check,false,true);RenderChecks(check,true,true);
             LazyFirstEyeShowsRisk(check);
+            SnapshotReuse(check);
             FailureChecks(check,false);FailureChecks(check,true);ZeroAndAdmissionChecks(check);ClipChecks(check);
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();LayerMask.Name=null;}
+    }
+    static void SnapshotReuse(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+        var buffer=new OverlayCanvasScope.RectBuffer();
+        var roots=new RectTransform[2711];
+        for(int i=0;i<roots.Length;i++) roots[i]=Root();
+        var canvas=new Canvas {Rects=roots,renderMode=RenderMode.ScreenSpaceOverlay};
+        Canvas.Instances.Add(canvas);
+        long Measure(OverlayCanvasScope.RectBuffer storage)
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=storage?.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease)) {}
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        Measure(null);Measure(buffer);
+        long baseline=Measure(null),reused=Measure(buffer);
+        Console.WriteLine("Overlay snapshot allocation for 2711 rectangles, fresh="+baseline+" reused="+reused);
+        check(baseline-reused>2711*100,"Warm snapshots avoid per-rectangle allocation");
+        long MeasureRestore()
+        {
+            using(buffer.Begin())
+            {
+                var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer);
+                overlay.UseDepthSlice(new Camera());
+                overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                overlay.PrepareForPair();
+                long start=GC.GetAllocatedBytesForCurrentThread();
+                overlay.Dispose();
+                overlay.RebuildRestoredGeometry();
+                long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+                check(overlay.RestorationConflicts==0,"Unchanged descendants verify after rebuild");
+                return bytes;
+            }
+        }
+        MeasureRestore();
+        long large=MeasureRestore();
+        canvas.Rects=new[]{roots[0]};
+        long single=MeasureRestore();
+        Console.WriteLine("Overlay restoration and rebuild bytes, 1 rectangle="+single+" 2711 rectangles="+large);
+        check(large<=single+1024,"Restoring unchanged descendants avoids per-rectangle allocations");
+        var replacement=Root();replacement.name="new";replacement.localPosition=new Vector3(8,9,10);
+        canvas.Rects=new[]{replacement,replacement};
+        OverlayCanvasScope.RectState saved;
+        using(buffer.Begin())
+        {
+            bool rejected=false;
+            try { buffer.Begin(); } catch(InvalidOperationException){rejected=true;}
+            check(rejected,"Nested borrowing cannot overwrite live snapshots");
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer))
+            {
+                overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                overlay.PrepareForPair();
+            }
+            saved=buffer.Active[0];
+            check(buffer.Active.Count==1&&saved.Rect==replacement&&saved.Name=="new"&&Exact(replacement.localPosition,new Vector3(8,9,10)),"Replacement root restored from this pair only");
+        }
+        check(saved.Rect==null&&saved.Name==null&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Release drops scene references");
+        canvas.Rects=new RectTransform[8193];
+        for(int i=0;i<canvas.Rects.Length;i++)canvas.Rects[i]=Root();
+        bool failed=false;
+        try { Measure(buffer); } catch(InvalidOperationException e){failed=e.Message.Contains("8192");}
+        check(failed&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Failed admission releases partial inventory");
+        canvas.Rects=roots;Measure(buffer);
+        Canvas.Instances.Clear();
     }
     static void RenderChecks(Action<bool,string> check,bool cameraIsRoot,bool guarded)
     {
