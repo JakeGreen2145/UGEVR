@@ -291,7 +291,8 @@ def verdict(sessions, check_timing):
 
 def verify_gameplay(archive, folders, outer_world=False, canted_sessions=(), check_ui=False,
                     check_timing=False, require_recenter=False, require_outer_history=False,
-                    require_firewatch_history=False, check_desktop=False):
+                    require_firewatch_history=False, check_desktop=False, *, outer_render_scale=.75):
+    require(outer_world or outer_render_scale == .75, "Outer scale override requires world checks")
     if require_firewatch_history:
         require(check_timing, "Firewatch history requires timing checks")
     if require_outer_history:
@@ -333,7 +334,7 @@ def verify_gameplay(archive, folders, outer_world=False, canted_sessions=(), che
         elif outer_world:
             row["position_failures"] = []
             world = verify_world(archive, folder, analog=True, canted=canted, report_failures=True,
-                                 position_failures=row["position_failures"])
+                                 position_failures=row["position_failures"], render_scale=outer_render_scale)
             require(world["session"]["run"] == row["run"],
                     "Session changed during gameplay verification")
             if check_ui:
@@ -397,6 +398,8 @@ if __name__ == "__main__":
     parser.add_argument("sessions", nargs="+", type=Path)
     parser.add_argument("--outer-world", action="store_true",
                         help="Require analog campfire interaction and platform tracking in all Outer Wilds runs")
+    parser.add_argument("--outer-render-scale", type=float, choices=(.75, .625), default=.75,
+                        help="Expected resolution multiplier for Outer Wilds world checks")
     parser.add_argument("--canted-session", action="append", default=[],
                         help="Session directory name with five degrees outward per eye. Repeat for each canted run.")
     parser.add_argument("--check-desktop", action="store_true",
@@ -414,6 +417,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     result = verify_gameplay(args.archive, args.sessions, args.outer_world, args.canted_session, args.check_ui,
                              args.check_timing, args.require_firewatch_recenter, args.require_outer_history,
-                             args.require_firewatch_history, args.check_desktop)
+                             args.require_firewatch_history, args.check_desktop, outer_render_scale=args.outer_render_scale)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["passed"] else 1)

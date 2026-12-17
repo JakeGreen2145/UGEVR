@@ -86,6 +86,16 @@ class PressureChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside eye"):
             sample_region(image, 0, True, 469, 470, 938, 939)
 
+    def test_lower_scale_uses_the_same_rays_on_the_reference_grid(self):
+        image = np.zeros((783, 783, 3), np.uint8)
+        image[391, [425, 357, 391], 0] = [1, 2, 3]
+        for index, canted, expected in ((0, True, 1), (1, True, 2), (0, False, 3)):
+            self.assertEqual(sample_region(image, index, canted, 469, 470, 469, 470)[0, 0, 0], expected)
+        with self.assertRaisesRegex(ValueError, "outside eye"):
+            sample_region(image, 0, True, 469, 470, 938, 939)
+        with self.assertRaisesRegex(ValueError, "view size"):
+            sample_region(image[:-1], 0, True, 469, 470, 469, 470)
+
     def test_vertical_motion_keeps_complete_tips_and_rejects_clipping(self):
         for y in (229, 413):
             self.assertEqual(tip_measurement(self.eye(650, 58, y), self.eye(630, 58, y))["areas_px"],

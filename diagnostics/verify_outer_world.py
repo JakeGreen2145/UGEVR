@@ -24,12 +24,12 @@ else:
     from verify_simulated_launches import payload_hashes, require, verify_session
 
 
-def verify_sweep(folder, name, first, last, pid, check_views=False, report_failures=False):
+def verify_sweep(folder, name, first, last, pid, check_views=False, report_failures=False, *, render_scale=.75):
     run = folder.with_name(folder.name + "-" + name)
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "result.json"
         process = subprocess.run([sys.executable, str(Path(__file__).with_name("verify_captures.py")), str(run.resolve()),
-                        "--render-scale", ".75", "--tracking-profile", ".875", "true",
+                        "--render-scale", str(render_scale), "--tracking-profile", ".875", "true",
                         "--camera-offset-mm", "40", "0", "-80", "--require-application-focus",
                         "--check-stereo-submission", "--check-depth-slice", "--check-early-pose",
                         *(["--session-dir", str(folder), "--check-render-view"] if check_views else []),
@@ -114,19 +114,21 @@ def tip_pixels(mask):
 
 def sample_region(eye, index, canted, top, bottom, left, right):
     """Sample the original parallel simulator rays from the same eye center."""
-    require(eye.shape == (939, 939, 3), "Unexpected gameplay view size")
-    if not canted:
+    require(eye.shape in ((939, 939, 3), (783, 783, 3)), "Unexpected gameplay view size")
+    if not canted and eye.shape[0] == 939:
         return eye[top:bottom, left:right]
     # Both fixtures use +/-1 tangents. Rotate each pixel-center ray into
     # the canted eye, then sample the recorded pixel without interpolation.
     y, x = np.mgrid[top:bottom, left:right]
-    half = eye.shape[0] / 2
+    # Prompt regions, masks and disparities use the 939-pixel reference grid.
+    half = 939 / 2
     rays = np.stack(((x+.5)/half - 1, 1 - (y+.5)/half, np.ones_like(x)), axis=-1)
-    local = rays @ fixture_rotation(index, True)
+    local = rays @ fixture_rotation(index, True) if canted else rays
     require((local[:, :, 2] > 0).all(), "Region behind eye")
     u, v = (local[:, :, :2] / local[:, :, 2:]).transpose(2, 0, 1)
-    cols = np.floor((1 + u) * half).astype(int)
-    rows = np.floor((1 - v) * half).astype(int)
+    target_half = eye.shape[0] / 2
+    cols = np.floor((1 + u) * target_half).astype(int)
+    rows = np.floor((1 - v) * target_half).astype(int)
     # Require the actual measurement region to be visible. No padded evidence.
     require((cols >= 0).all() and (rows >= 0).all() and
             (cols < eye.shape[1]).all() and (rows < eye.shape[0]).all(), "Region outside eye")
@@ -180,7 +182,7 @@ def check_extension(images, frames, canted=False, failures=None):
     return results
 
 
-def check_title_return(images, frames):
+def check_title_return(images, frames, eye_size=939):
     """Only allow title-camera frames after a complete, ordered exit from gameplay."""
     labels = ("pausedAgain", "options", "quitChoice", "quitPrompt", "titleRequest", "titleReturned")
     if not any(label in frames for label in labels):
@@ -194,9 +196,10 @@ def check_title_return(images, frames):
         counts[label] = []
         for eye in (0, 1):
             with Image.open(images / f"eye-{eye}-{frames[label]}.png") as image:
-                require(image.size == (939, 939), "Expected Outer Wilds simulator dimensions")
+                require(image.size == (eye_size, eye_size), "Expected Outer Wilds simulator dimensions")
                 rgb = np.asarray(image.convert("RGB"))
-            region = rgb[390:427, 340:599] if label == "pausedAgain" else rgb[80:320]
+            bounds = (390, 427, 340, 599) if label == "pausedAgain" else (80, 320, 0, 939)
+            region = sample_region(rgb, eye, False, *bounds)
             red, green, blue = region.transpose(2, 0, 1)
             mask = (red > 220) & (green > 90) & (green < 170) & (blue < 90)
             pixels = int(mask.sum())
@@ -247,11 +250,14 @@ def check_platform_prompt(images, frames, canted=False, check_ui=False):
     return counts
 
 
-def verify_world(archive, folder, analog=False, canted=False, report_failures=False, *, position_failures=None):
+def verify_world(archive, folder, analog=False, canted=False, report_failures=False, *, position_failures=None,
+                 render_scale=.75):
     require(not canted or analog, "Canted checks require analog session evidence")
     session = verify_session(folder, payload_hashes(archive))
-    require(session["executable"].lower() == "outerwilds.exe" and float(session["scale"]) == .75
+    require(render_scale in (.75, .625) and session["executable"].lower() == "outerwilds.exe"
+            and float(session["scale"]) == render_scale
             and float(session["tracking"]["Tracking_UnitsPerMeter"]) == .875, "Wrong game or profile")
+    eye_size = int(1252 * render_scale + .5)
     images = folder / "UnityVR-evidence"
     frames = {p.stem: int(p.read_text(encoding="ascii")) for p in folder.glob("*.frame")}
     order = ("expedition arrival wake look fire aim walk baseline short held returned reset roast resumed "
@@ -265,7 +271,7 @@ def verify_world(archive, folder, analog=False, canted=False, report_failures=Fa
         index = order.index("resumed")
         order[index:index+1] = ["partialBefore", "fullBefore", "resumed", "partial", "full"]
     require(all(frames[a] < frames[b] for a, b in zip(order, order[1:])), "Out-of-order interaction")
-    title_return = check_title_return(images, frames)
+    title_return = check_title_return(images, frames, eye_size)
     recenter = check_recenter_frames(folder, session, canted=canted)
     for label, frame in frames.items():
         if frame not in recenter["frames"]:
@@ -304,7 +310,8 @@ def verify_world(archive, folder, analog=False, canted=False, report_failures=Fa
             require((side > 250 and center < 80) if roasting else (side < 80 and center > 120),
                     f"Unexpected campfire prompt at {label}, eye {index}")
             prompts[label].append([side, center])
-    reports = {name: verify_sweep(folder, name, frames[a], frames[b], session["pid"], analog, report_failures)
+    reports = {name: verify_sweep(folder, name, frames[a], frames[b], session["pid"], analog, report_failures,
+                                  render_scale=render_scale)
               for name, a, b in (("camp", "roast", "resumed"), ("platform", "panel", "shifted"))}
     # Optional additional seven-pose runs taken after the pressure samples.
     # Verify the same probe, camera and file evidence as the main sweeps.
@@ -316,13 +323,20 @@ def verify_world(archive, folder, analog=False, canted=False, report_failures=Fa
             name = f"extra{index}"
             require(folder.with_name(folder.name + "-" + name) in extras, "Nonconsecutive extra sweeps")
             reports[name] = verify_sweep(folder, name, prior, frames["moveStick"], session["pid"],
-                                         True, report_failures)
+                                         True, report_failures, render_scale=render_scale)
             prior = max(reports[name][0])
     sweeps = {name: pair[0] for name, pair in reports.items()}
     sweep_failures = {name: pair[1] for name, pair in reports.items() if pair[1]}
     all_frames = list(frames.values()) + [frame for sweep in sweeps.values() for frame in sweep]
     recorded = {int(p.stem[8:]) for p in images.glob("capture-*.json") if p.stem[8:].isdigit()}
     require(len(all_frames) == len(recorded) and set(all_frames) == recorded, "Unmatched or reused captures")
+    for frame in all_frames:
+        capture = json.loads((images / f"capture-{frame}.json").read_bytes())
+        require(float(capture["renderScale"]) == render_scale and
+                capture["eyeWidth"] == capture["eyeHeight"] == eye_size, "Unexpected capture dimensions")
+        for index in (0, 1):
+            with Image.open(images / f"eye-{index}-{frame}.png") as image:
+                require(image.size == (eye_size, eye_size), "Unexpected eye dimensions")
     log = (folder / "test.log").read_text(encoding="utf-8-sig")
     for i in (0, 1):
         require(re.search(rf"INPUT_DIAGNOSTIC profile=.* status=complete resumed={bool(i)} resumeCount={i} "
@@ -360,6 +374,8 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("session", type=Path)
     parser.add_argument("--analog", action="store_true", help="Verify partial and full pulls before and after resume")
+    parser.add_argument("--render-scale", type=float, choices=(.75, .625), default=.75)
     parser.add_argument("--canted", action="store_true", help="Require five-degree outward eyes with --analog")
     args = parser.parse_args()
-    print(json.dumps(verify_world(args.archive, args.session, args.analog, args.canted), indent=2))
+    print(json.dumps(verify_world(args.archive, args.session, args.analog, args.canted,
+                                  render_scale=args.render_scale), indent=2))
