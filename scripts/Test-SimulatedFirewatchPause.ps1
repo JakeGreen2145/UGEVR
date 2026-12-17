@@ -15,7 +15,16 @@ if ($Checkpoint -notin 'pause','unpause' -and $preset -ne 'firewatch-observed-me
 }
 if ($record -notmatch '(?m)^process_id: "([0-9]+)"\s*$') { throw 'Missing process ID.' }
 $game=Get-Process -Id $Matches[1]
-$status=Get-Content -LiteralPath "$session/injector-status.yaml" -Raw
+# The game replaces this file while rendering. Only retry the read, never a pulse.
+for ($attempt=0; ; $attempt++) {
+    try {
+        $status=[IO.File]::ReadAllText("$session/injector-status.yaml")
+        break
+    } catch [System.IO.IOException] {
+        if ($attempt -ge 5 -or ($_.Exception.HResult -band 0xffff) -notin 2,32,33) { throw }
+        Start-Sleep -Milliseconds 40
+    }
+}
 if ($game.ProcessName -ne 'Firewatch' -or $status -notmatch "(?m)^process_id: $($game.Id)\s*$" -or
     $status -notmatch "(?m)^gameplay_input_state: 'active'\s*$" -or
     $status -notmatch "(?m)^game_preset: '$preset'\s*$") { throw 'Input is not ready.' }

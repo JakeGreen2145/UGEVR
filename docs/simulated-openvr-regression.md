@@ -4,6 +4,17 @@ Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external
 
 ## Experimental Firewatch menu navigation, 2026-12-17
 
+**Continuous receiver verified, gameplay reliability still failed.** In `fwmenu109/fw-fwmenu109a` (PID 51388), the clean `5c8a2ee` archive had SHA-256 `315be02694c57f45eeb0bc3e5b381cd5b0bdff29c2238d8e06d7132f5baba1eb`. The first priming frame (185) was still loading. The first Confirm after the title appeared did not advance. After a second prime and visual selection check, Continue reached the elevator. The first Pause registered on the left controller and in Rewired but left gameplay visible. After restarting VR and turning, Pause opened the menu.
+
+| Action | Held OpenVR samples | Stereo frame | Observed result |
+|---|---:|---:|---|
+| Pause after turn | Separate manual pulse | 12391 | Resume selected |
+| Down | 3 | 13231 | Save Game selected |
+| Up | 3 | 15297 | Resume selected |
+| Confirm | 4 | 16246 | Elevator visible again |
+
+All three continuous windows passed neutral baseline and release checks on replay. Up initially stopped before sending input because the status file was temporarily missing. The reader now retries missing or locked files for up to five 40 ms delays. After input recovery, VR was restarted and Save Game was visually rechecked before Up. Confirm was sent only after both eyes showed Resume. Three source expiries occurred with maximum callback gaps of 633.126, 516.226 and 656.443 ms. Recenter captures completed but the active desktop checkpoint rejected recovered input. No uninterrupted gameplay pass or full sweep is claimed. Deployment hashes and nine save hashes matched after shutdown.
+
 **Input reliability failed.** One disposable Firewatch run (PID 45788, `fw-fwmenu108a`) used the observed simulated hands and canted headset with `firewatch-observed-menu-v1`. Archive `UGEVR-fwmenu108.zip` had SHA-256 `1e1085be0c78690a6849ddf7fa0602c6d7145ace8bbc66a154ee7080e75043be`. Continue, recenter, VR restart, turn and walk completed. Left A opened Pause. A 220 ms downward pulse moved the selection from Resume to Load Game. Upward inputs did not consistently move one row. After shorter taps, both eyes showed Save Game and then Resume. The Rewired callback gap reached 556.83 ms, exceeding the 500 ms expiry. Input recovered after neutral admission. The ordinary active-state probe refused Confirm in that recovered state. After visually checking Resume again, a separate right A pulse returned to gameplay. No save or load command was selected for confirmation.
 
 Treat this as an exploratory run. The short stick probes showed neutral by sample time, so the images establish selection changes without independent held-axis confirmation. No full tracking sweep or strict gameplay pass is claimed. The controller restored deployment, save hashes matched and the isolated runtime exited gracefully. The earlier six-launch results below used a different archive.
