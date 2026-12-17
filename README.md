@@ -8,7 +8,7 @@ See [gameplay input](docs/gameplay-input.md) for optional paired controller mapp
 
 ## Validation
 
-The [December 2026 simulated OpenVR regression](docs/simulated-openvr-regression.md#six-simulated-launches-on-restore104-2026-12-17) covers three fresh launches per game with the same development archive, both native eye textures and controller-driven interactions in Firewatch and Outer Wilds. The optional [simulated hands](docs/simulated-openvr-regression.md#simulated-hands) use SteamVR with a local test driver. Outer Wilds needs the [full-view fade setting](docs/session-controller.md#experimental-rendering-presets) to cover both eyes during loading. Two of the three Outer Wilds launches recorded an exception on return to title. Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts also remain open. Physical gameplay remains unverified.
+The [December 2026 simulated OpenVR regression](docs/simulated-openvr-regression.md#overlay-position-reads-2026-12-17) verified 220 stereo pairs across three fresh launches each of Firewatch and Outer Wilds on the same development archive. The [simulated hands](docs/simulated-openvr-regression.md#simulated-hands) use SteamVR with a local test driver. Outer Wilds used the [full-view fade setting](docs/session-controller.md#experimental-rendering-presets) and an [opt-in workaround](docs/session-controller.md#test-game-presets) for a game exception on return to title. Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts remain open. Neither game sustained 90 Hz. Physical gameplay remains unverified.
 
 The same plugin binary rendered the 3D title scenes of two originally non-VR games:
 
