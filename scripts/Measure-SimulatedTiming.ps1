@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$SessionDirectory,
-    [Parameter(Mandatory)][ValidateSet('camp','platform','continue','walk')][string]$Checkpoint
+    [Parameter(Mandatory)][ValidateSet('camp','platform','continue','walk')][string]$Checkpoint,
+    [string]$EyeTimingLog
 )
 # Sample separately from pose changes and stereo dump requests. VRProbe is
 # still an observer, so these numbers do not represent uninstrumented play.
@@ -23,6 +24,11 @@ $expectedGame = if ($Checkpoint -in 'continue','walk') { 'Firewatch' } else { 'O
 if ($game.ProcessName -ne $expectedGame) { throw "Expected $expectedGame for $Checkpoint" }
 $output = Join-Path $SessionDirectory "timing-$Checkpoint.json"
 if (Test-Path -LiteralPath $output) { throw 'Existing timing samples.' }
+if ($EyeTimingLog) {
+    $eyeOutput = Join-Path $SessionDirectory "eye-timing-$Checkpoint.txt"
+    if (Test-Path -LiteralPath $eyeOutput) { throw 'Existing GPU samples.' }
+    $eyeCount = @(Select-String -LiteralPath $EyeTimingLog -SimpleMatch 'EYE_GPU generation=').Count
+}
 $captures = Join-Path $SessionDirectory 'UnityVR-evidence'
 function Get-CaptureCount {
     if (!(Test-Path -LiteralPath $captures)) { return 0 }
@@ -31,6 +37,12 @@ function Get-CaptureCount {
 $prior = Get-CaptureCount
 $samples = @(& $probe --timing-window)
 if ($LASTEXITCODE -ne 0 -or $samples.Count -ne 15) { throw 'Incomplete timing window.' }
+if ($EyeTimingLog) {
+    # The first result may have been queued before the window opened.
+    $eyeSamples = @(Select-String -LiteralPath $EyeTimingLog -SimpleMatch 'EYE_GPU generation=' |
+        Select-Object -Skip ($eyeCount + 1) -ExpandProperty Line)
+    if (!$eyeSamples.Count) { throw 'No eye GPU samples. Check Diagnostics.MeasureEyeGpuTime and the log path.' }
+}
 $i = 0
 foreach ($raw in $samples) {
     $i++
@@ -45,4 +57,5 @@ if ((Get-CaptureCount) -ne $prior) {
     throw 'Capture activity during measurement.'
 }
 Set-Content -LiteralPath $output -Encoding utf8 -Value ('[' + ($samples -join ',') + ']')
+if ($EyeTimingLog) { Set-Content -LiteralPath $eyeOutput -Encoding ascii -Value $eyeSamples }
 Write-Output "Recorded 15 compositor samples at $Checkpoint"

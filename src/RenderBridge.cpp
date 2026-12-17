@@ -13,6 +13,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
+#include "EyeGpuTiming.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
 
@@ -72,6 +73,30 @@ static uint64_t waitedGeneration{}, waitedFrame{}, waitedRevision{};
 static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static bool requestedValid{}, poseReady{};
 static DWORD renderThread{};
+static EyeGpuTiming eyeTiming;
+
+static void __stdcall TimingEvent(int stage) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(stage<0 || stage>=6 || renderThread!=GetCurrentThreadId() || !poseReady ||
+       !requestedValid || !textures[0] || waitedGeneration!=diag.generation ||
+       waitedFrame!=diag.frame || waitedRevision!=diag.textureRevision) return;
+    ID3D11Device* device=nullptr;
+    textures[0]->GetDevice(&device);
+    if(device) {
+        eyeTiming.Mark(unsigned(stage),device,diag);
+        device->Release();
+    }
+}
+EXPORT void* GetEyeTimingEventFunc() { return (void*)&TimingEvent; }
+EXPORT uint64_t ReadEyeGpuTiming(uint64_t generation,double* ms,unsigned length) {
+    if(!ms || length!=4) return 0;
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(!eyeTiming.resultFrame || eyeTiming.resultGeneration!=generation) return 0;
+    for(int i=0;i<4;++i) ms[i]=eyeTiming.milliseconds[i];
+    uint64_t frame=eyeTiming.resultFrame;
+    eyeTiming.resultFrame=0;
+    return frame;
+}
 
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
 // The test DLL uses the real exported bridge and WARP textures. Only the runtime
@@ -358,6 +383,7 @@ static void __stdcall RenderEvent(int eventId) {
     renderThread=thread;
     ReleaseRetired();
     if(eventId==3) {
+        eyeTiming.Drain();
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
@@ -373,6 +399,7 @@ static void __stdcall RenderEvent(int eventId) {
     } completion{eventId,diag.generation,diag.frame};
     if(eventId==1) diag.leftSubmitError=diag.rightSubmitError=BridgeNotReady;
     if(eventId==0) {
+        if(eyeTiming.next) eyeTiming.Collect();
         // Legacy callers retain their original signatures but must set frame
         // identity through the additive API to receive verified transport.
         diag.poseWaitError=BridgeNotReady;
@@ -439,5 +466,7 @@ static void __stdcall RenderEvent(int eventId) {
     if(diag.status==BridgeOk) ++diag.submittedPairs;
     else ++diag.rejectedEvents;
     if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) Reject(BridgeStaleFrame);
+    if(eyeTiming.next==6 && eyeTiming.generation==generation && eyeTiming.frame==frame &&
+       eyeTiming.revision==revision && diag.status==BridgeOk) eyeTiming.submitted=true;
 }
 EXPORT void* GetRenderEventFunc() { return (void*)&RenderEvent; }

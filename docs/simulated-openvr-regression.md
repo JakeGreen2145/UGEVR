@@ -2,6 +2,26 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds eye timing, 2026-12-17
+
+**The eye intervals exceeded the 90 Hz budget in 26 of 28 samples.** Session `evidence/gpu115/ow-gpu115a` used the simulated canted headset, right-hand confirm and 0.75 render scale. Development archive `UGEVR-gpu115.zip` (SHA-256 `ff7f2163ede595132f11fbbc5efd8388cd8fe1272ed4faff23da45d54dab8b2f`) added the timing probe to `c455ecc`. Both windows used the same stationary campfire view at the marshmallow prompt. The second filename used the available `platform` label after disabling and re-enabling VR.
+
+| Window | Stereo scene | Stereo UI | Combined | Over 11.11 ms | SteamVR pre-submit GPU | Client interval |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before restart, generation 1 | 7.87 ms | 3.96 ms | 12.07 ms | 12/14 | 23.41 ms | 32.45 ms |
+| After restart, generation 3 | 7.86 ms | 5.79 ms | 13.45 ms | 14/14 | 24.79 ms | 33.79 ms |
+
+Times are medians. Combined time sums all four intervals per sample before taking the median. D3D11 timestamps include engine work and possible GPU idle time between markers within each eye. They exclude the gap between eyes. SteamVR samples cover the same window without frame alignment, so subtracting these medians cannot isolate desktop or compositor costs. Neither window missed an internal sampling slot.
+
+All 18 captured pairs passed stereo and submission checks. The camera restored at all seven tracking checkpoints after restart. Deployment restored and all nine save hashes matched. This run stopped in gameplay and did not exercise return to title.
+
+To repeat, set `MeasureEyeGpuTime = true` under `[Diagnostics]` in the injector config before launch. The default is off. While stationary in an active isolated session, point `$root` at the game directory containing the live Unity log. The optional log argument automates the collection steps used here, discarding the first delayed result.
+
+```powershell
+./scripts/Measure-SimulatedTiming.ps1 -SessionDirectory $session -Checkpoint camp -EyeTimingLog "$root/test.log"
+python diagnostics/measure_eye_gpu.py "$session/eye-timing-camp.txt"
+```
+
 ## Outer Wilds with background session I/O, 2026-12-17
 
 **Strict gameplay and 90 Hz timing failed.** Clean build `0dfb0cf`, archive `UGEVR-ow114.zip` (SHA-256 `d08b25879c95a83d28da487509e457d28ee13dafee9f25ccf558e55ae533c66c`), was tested with canted simulated hands and headset, right-hand confirm and 0.75 render scale. Local session `evidence/ow114/ow-ow114a` used PID 38292. The report is `evidence/ow-ow114-report.json`.

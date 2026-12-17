@@ -183,7 +183,33 @@ int main(int argc,char** argv) {
         Check(diag.status==BridgeOk && diag.poseWaitError==0 && diag.completedPoseFrame==3,"fresh valid pose reacquired within the same generation");
         event(1); diagnostics(&diag,sizeof(diag));
         Check(calls(1)==before+2 && diag.submittedPairs==pairsBeforeRecovery+1 && diag.completedSubmitGeneration==9 && diag.completedSubmitFrame==3,"only the valid reacquired sample submits one complete pair");
+        auto mark=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetEyeTimingEventFunc")());
+        auto read=Load<uint64_t (*)(uint64_t,double*,unsigned)>(dll,"ReadEyeGpuTiming");
+        double ms[4]{};
+        frame(9,4); event(0); mark(0); mark(2); event(1);
+        frame(9,5); event(0);
+        Check(!read(9,ms,4),"incomplete eye timing discarded");
+        for(int i=0;i<6;++i) mark(i);
+        event(1);
+        context->Flush();
+        uint64_t measured=0;
+        for(uint64_t n=6;!measured && n<106;++n) {
+            Sleep(1);
+            frame(9,n); event(0);
+            Check(!read(8,ms,4) && !read(9,ms,3),"GPU sample requires correct generation and buffer");
+            measured=read(9,ms,4);
+            event(1);
+        }
+        Check(measured==5 && !read(9,ms,4),"GPU timing belongs to a single submitted pair");
+        for(double value:ms) Check(value>=0 && value<10000,"finite GPU timing");
+        configure(1,0,1,0,104); frame(9,106); event(0);
+        for(int i=0;i<6;++i) mark(i);
+        event(1);
+        configure(1,0,1,0,0); frame(9,107); event(0);
+        Check(!read(9,ms,4),"failed submission cannot publish timing");
+        mark(0);
         left->Release(); right->Release(); event(3);
+        Check(!read(9,ms,4),"drain cancels incomplete query set");
         std::thread wrongThread([&] { event(0); }); wrongThread.join(); Check(status()==BridgeWrongRenderThread,"wrong render thread rejected");
         context->ClearState(); context->Flush(); context->Release(); device->Release();
         FreeLibrary(dll); std::puts("PASS native external ABI: pose errors, invalid-to-valid reacquisition, invalid/null/replaced textures, generation/frame association, duplicate/partial pairs, concurrent update, COM ownership, empty/repeated drain, render thread, versioned diagnostics"); return 0;

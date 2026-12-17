@@ -16,6 +16,8 @@ public class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetEyeTextures(IntPtr left, IntPtr right);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetFrameState(ulong generation, ulong frameId);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern IntPtr GetRenderEventFunc();
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern IntPtr GetEyeTimingEventFunc();
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong ReadEyeGpuTiming(ulong generation,[Out] double[] ms,uint length);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetSubmittedFrames();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetSubmitError(int eye);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetPoseWaitError();
@@ -89,6 +91,8 @@ public class Injector : BaseUnityPlugin
     SessionCommand pending;
     MethodInfo getKeyDown;
     IntPtr renderEvent;
+    IntPtr timingEvent;
+    double[] gpuTimes;
     ulong generation=1, frameId;
     // 0 idle, 1 waiting for render-thread pose, 2 waiting for submit callback.
     int phase, updateCount, rendered;
@@ -152,6 +156,9 @@ public class Injector : BaseUnityPlugin
             if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
                 throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
+            if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
+                "Sample D3D11 timestamp intervals around scene and UI rendering every 15th pose. May affect timing.").Value)
+                gpuTimes=new double[4];
             captureBeforeUi=Config.Bind("Diagnostics","CaptureBeforeUi",false,"Capture the same eyes before the isolated UI pass. Requires CaptureImages, controller session and isolated after-effects UI.").Value && capturesEnabled && session.Available;
             captureNearbyRenderers=Config.Bind("Diagnostics","CaptureNearbyRenderers",false,"Scan active renderer bounds on image capture and record up to 64 candidates within one meter of the restored camera. May stall the frame.").Value && capturesEnabled;
             captureEyeHierarchy=Config.Bind("Diagnostics","CaptureEyeHierarchy",false,"Record up to 32 camera-to-root local transforms per eye on requested captures. Requires CaptureImages and a controller session.").Value && capturesEnabled && session.Available;
@@ -511,6 +518,7 @@ public class Injector : BaseUnityPlugin
                     if(!opaqueLeft.Create()) throw new InvalidOperationException("Opaque capture allocation failed.");
                 }
                 renderEvent=GetRenderEventFunc();
+                if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
                 if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
             }
             catch
@@ -989,6 +997,14 @@ public class Injector : BaseUnityPlugin
         if((refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
         string[] hierarchy=captureEyeHierarchy && pairCaptureEnabled?new string[2]:null;
         CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureOverlayCanvases,admittedRequest,captureBeforeUi);
+        bool measurePair=timingEvent!=IntPtr.Zero && frameId%15==0 && !captureAdmission.CaptureBeforeUi;
+        if(measurePair)
+        {
+            ulong measured=ReadEyeGpuTiming(generation,gpuTimes,4);
+            if(measured!=0) Logger.LogInfo("EYE_GPU generation="+generation+" frame="+measured+
+                " leftSceneMs="+Number(gpuTimes[0])+" leftUiMs="+Number(gpuTimes[1])+
+                " rightSceneMs="+Number(gpuTimes[2])+" rightUiMs="+Number(gpuTimes[3]));
+        }
         int copiedEyes=0;
         cameraPoseDetails=poseRequest==null?null:poseDiagnostics.Begin(true,admittedRequest,camera,frameId,basePosition,baseRotation,generation,rendered+1);
         if(poseRequests!=null && poseRequests.LastError!=cameraPoseAdmissionError)
@@ -1121,6 +1137,7 @@ public class Injector : BaseUnityPlugin
                 }
                 if(eyeView!=null) eyeView.Eye=i;
                 currentContext.MarkRender(camera);
+                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i);
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
                 {
@@ -1128,6 +1145,7 @@ public class Injector : BaseUnityPlugin
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                 }
+                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i+1);
                 if(shadows!=null && shadows.Overridden)
                     Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
                 if(captureAdmission.CaptureBeforeUi)
@@ -1150,6 +1168,7 @@ public class Injector : BaseUnityPlugin
                     if(eyeView!=null) eyeView.SliceEye=-1;
                     overlays.ValidateLayerExclusive(i==0?"after UI left":"after UI right");
                 }
+                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i+2);
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after UI render");
                 if (overlays!=null) overlays.RecordAfterRender(i);
                 }
