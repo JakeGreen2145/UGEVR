@@ -11,19 +11,22 @@ import yaml
 from PIL import Image
 
 if __package__:
+    from .verify_firewatch_pulse import check_pulse
     from .verify_outer_menu import simulated_hands
     from .measure_simulated_eyes import audit, view_center
     from .verify_live_tracking import check_recenter_frames
     from .verify_simulated_launches import payload_hashes, require, verify_session
 else:
+    from verify_firewatch_pulse import check_pulse
     from verify_outer_menu import simulated_hands
     from measure_simulated_eyes import audit, view_center
     from verify_live_tracking import check_recenter_frames
     from verify_simulated_launches import payload_hashes, require, verify_session
 
 
-def check_handoff(log, *, observed=False, pause=False):
-    expected = ("firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1" if pause
+def check_handoff(log, *, observed=False, pause=False, menu=False):
+    expected = ("firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-menu-v1" if menu
+                else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1" if pause
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1" if observed
                 else "firewatch-2017-rewired-dual-sticks-declared-trigger-confirm-v1")
     events = []
@@ -36,7 +39,7 @@ def check_handoff(log, *, observed=False, pause=False):
         fields = dict(re.findall(r"(\w+)=(\S*)", line))
         state = fields["status"]
         require(fields["profile"] == expected
-                and fields["channelCount"] == ("7" if pause else "6") and fields["failureStage"] == "none"
+                and fields["channelCount"] == ("9" if menu else "7" if pause else "6") and fields["failureStage"] == "none"
                 and fields["requiredNeutralReads"] == "3",
                 f"Unexpected controller diagnostic {line}")
         count = int(fields["resumeCount"])
@@ -95,16 +98,39 @@ def check_recenter_log(log):
             "Expected exactly two position and yaw recenters")
 
 
-def check_pause(folder, pid, walk, log):
+def check_menu_row(bright, label):
+    # Interior bands omit the shared edge between adjacent selection boxes.
+    resume = int(bright[195:240].sum())
+    save = int(bright[242:282].sum())
+    if label == "menuDown":
+        require(resume < 40 and save > 150, "Expected Save Game after one downward tap")
+    else:
+        require(resume > 150 and save < 40, f"Expected Resume at {label}")
+
+
+def check_pause(folder, pid, walk, log, *, menu_start=None):
     """Check left A, Rewired readback and the fixed elevator scene in both eyes."""
     images = folder / "UnityVR-evidence"
     readings = re.findall(r"REWIRED_READBACK .*?readbackFailedFields=0 .*?ownedRawAxis6=([01]) systemRawPause=([01]) ", log)
-    require([state for state, _ in groupby(readings)] == [("0", "0"), ("1", "1"), ("0", "0"),
-                                                          ("1", "1"), ("0", "0")],
-            "Expected two isolated Pause holds with neutral release")
+    menu = menu_start is not None
+    expected = [("0", "0")] + [("1", "1"), ("0", "0")] * (1 if menu else 2)
+    require([state for state, _ in groupby(readings)] == expected, "Unexpected Pause holds or release")
     frames = [walk["frame"]]
     previous = None
-    for label in ("pause", "unpause"):
+    labels = ("pause", "menuDown", "menuUp", "confirmResume") if menu else ("pause", "unpause")
+    held_samples = {}
+    for label in labels:
+        frame = int((folder / f"{label}.frame").read_text())
+        capture = json.loads((images / f"capture-{frame}.json").read_bytes())
+        require(frame > frames[-1] and frame == capture["frame"] and capture["generation"] == walk["generation"],
+                "Pause sequence changed generation or frame order")
+        frames.append(frame)
+        if menu and label != "pause":
+            stamp = datetime.fromisoformat((folder / f"{label}-origin.txt").read_text().strip().replace("Z", "+00:00"))
+            require(stamp > previous, "Unordered menu input")
+            previous = stamp
+            held_samples[label] = check_pulse(folder, label, pid, int(menu_start))
+            continue
         command = (folder / f"{label}-input.txt").read_text().split()
         require(command[1:] == ["1500"] + ["0"] * 8 + ["1"], f"Unexpected {label} input")
         for phase, mask in (("held", 128), ("neutral", 0)):
@@ -116,23 +142,21 @@ def check_pause(folder, pid, walk, log):
             require(int(hands["LeftHand"]["pressed"]) == mask and int(hands["RightHand"]["pressed"]) == 0
                     and all(axis == [0, 0] for hand in hands.values() for axis in hand["axes"]),
                     f"Unexpected hands at {label}-{phase}")
-        frame = int((folder / f"{label}.frame").read_text())
-        capture = json.loads((images / f"capture-{frame}.json").read_bytes())
-        require(frame > frames[-1] and frame == capture["frame"] and capture["generation"] == walk["generation"],
-                "Pause sequence changed generation or frame order")
-        frames.append(frame)
     counts = []
     for eye in (0, 1):
         pixels = []
-        for frame in frames:
+        for label, frame in zip(("walk", *labels), frames):
             with Image.open(images / f"eye-{eye}-{frame}.png") as image:
                 require(image.size == (1565, 1565), "Unexpected Firewatch pause resolution")
                 rgb = np.asarray(image.convert("RGB"))[425:1075, 500:1070]
-            pixels.append(int(((rgb[:, :, 0] > 225) & (rgb[:, :, 1] > 125) & (rgb[:, :, 2] < 50)).sum()))
-        require(max(pixels[0], pixels[2]) < 100 and 3500 < pixels[1] < 5800,
+            bright = (rgb[:, :, 0] > 225) & (rgb[:, :, 1] > 125) & (rgb[:, :, 2] < 50)
+            pixels.append(int(bright.sum()))
+            if menu and label in labels[:-1]:
+                check_menu_row(bright, label)
+        require(max(pixels[0], pixels[-1]) < 100 and all(3500 < count < 5800 for count in pixels[1:-1]),
                 f"Expected menu highlights only during pause in eye {eye}")
         counts.append(pixels)
-    return dict(frames=frames[1:], highlight_pixels=counts)
+    return dict(frames=frames[1:], highlight_pixels=counts, held_samples=held_samples)
 
 
 def check_continue(folder, payload, canted=False, require_recenter=False):
@@ -140,7 +164,8 @@ def check_continue(folder, payload, canted=False, require_recenter=False):
     require(row["executable"].lower() == "firewatch.exe" and row["resumed_camera"] == "2:40,0,-80",
             "Expected the Firewatch slot 2 experiment")
     log = (folder / "test.log").read_text(encoding="utf-8-sig")
-    check_handoff(log, observed=row["game_preset"] == "firewatch-observed-v1",
+    menu = row["game_preset"] == "firewatch-observed-menu-v1"
+    check_handoff(log, menu=menu, observed=row["game_preset"] == "firewatch-observed-v1",
                   pause=row["game_preset"] == "firewatch-observed-pause-v1")
     states = [yaml.safe_load((folder / f"{name}.txt").read_bytes()).get("gameplay_input_state")
               for name in ("disabled", "enabled", "resumed")]
@@ -166,8 +191,8 @@ def check_continue(folder, payload, canted=False, require_recenter=False):
             "Expected a VR restart before movement")
     np.testing.assert_allclose(confirm["basePosition"], resumed["basePosition"], atol=.05)
     result = movement(resumed, turn, walk)
-    if row["game_preset"] == "firewatch-observed-pause-v1":
-        result["pause"] = check_pause(folder, row["pid"], walk, log)
+    if menu or row["game_preset"] == "firewatch-observed-pause-v1":
+        result["pause"] = check_pause(folder, row["pid"], walk, log, menu_start=row["start"] if menu else None)
     eyes = audit(folder, canted=canted)
     require(eyes["render_view"] and eyes["render_view"]["passed"], "Failed eye render views")
     recenter = None

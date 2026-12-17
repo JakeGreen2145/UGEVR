@@ -2,6 +2,17 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds with background session I/O, 2026-12-17
+
+**Strict gameplay and 90 Hz timing failed.** Clean build `0dfb0cf`, archive `UGEVR-ow114.zip` (SHA-256 `d08b25879c95a83d28da487509e457d28ee13dafee9f25ccf558e55ae533c66c`), was tested with canted simulated hands and headset, right-hand confirm and 0.75 render scale. Local session `evidence/ow114/ow-ow114a` used PID 38292. The report is `evidence/ow-ow114-report.json`.
+
+* All 54 stereo pairs passed placement, render-view, submission and UI checks. Both seven-pose sweeps restored the camera. The campfire interaction showed partial and full trigger extension before and after VR restart. The keypad prompt appeared at the platform and the game returned to title.
+* The session recorded a `NullReferenceException` in `QuantumMoon.OnDisable` after references cleared and before the title camera was selected. The timeline recorded it at 9,147 submitted pairs. The earlier baseline reproduction does not exempt this run from the exception check.
+* Median client intervals were 36.41 ms at camp and 36.77 ms at the platform. Median pre-submit GPU times were 26.58 and 27.01 ms. Neither stationary history had a client interval within the 11.11 ms budget. The histories contained 192 and 178 revisited frames respectively.
+* All 216 raw bitmaps were stored on X:. No raw BMPs were copied into the C: session or either sweep. The controller restored the deployment and the nine save hashes matched after testing.
+
+The Firewatch menu verifier now checks the nine-channel controller handoff, a single left-A Pause hold, three continuous pulse windows and the sequence Resume, Save Game, Resume, gameplay in both eyes. It accepted the `fwmenu113` recording and rejected the two-row downward move from `fwmenu112`. Those recordings use different archives from the Outer Wilds run and cannot count toward a same-build matrix.
+
 ## Raw stereo storage
 
 This workstation has a persistent per-user setting in `%LOCALAPPDATA%\UGEVR\raw-bmp-root.txt` containing `X:\UGEVR\RawStereo`. New injector builds put the two submitted bitmaps, two compositor bitmaps and bitmap format sidecars for each frame in a run-ID subdirectory. The original evidence directory retains PNGs, logs, JSON and a `raw-bmp-directory.txt` pointer. Tracking sweeps copy the pointer instead of duplicating the raw images. Unconfigured installations retain the legacy layout. Older binaries ignore this setting.

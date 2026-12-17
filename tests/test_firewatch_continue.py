@@ -1,9 +1,10 @@
 import math
 import unittest
+import numpy as np
 
 from diagnostics.verify_root_eyes import check_root
 
-from diagnostics.verify_firewatch_continue import check_handoff, check_recenter_log, movement
+from diagnostics.verify_firewatch_continue import check_handoff, check_menu_row, check_recenter_log, movement
 
 
 def sample(yaw, x=0, z=0):
@@ -21,6 +22,19 @@ def diagnostic(count, reason=""):
 
 
 class FirewatchContinueTests(unittest.TestCase):
+    def test_menu_requires_exactly_one_row_in_each_direction(self):
+        resume = np.zeros((650, 570), dtype=bool)
+        resume[202:204, 210:350] = True
+        save = np.roll(resume, 41, axis=0)
+        load = np.roll(save, 41, axis=0)
+        check_menu_row(resume, "pause")
+        check_menu_row(save, "menuDown")
+        check_menu_row(resume, "menuUp")
+        for mask, label in ((load, "menuDown"), (resume, "menuDown"), (save, "menuUp"),
+                            (save | resume, "pause"), (load, "menuUp")):
+            with self.assertRaises(ValueError):
+                check_menu_row(mask, label)
+
     def test_root_eye_restoration_requires_each_eye_in_order(self):
         pair = "ROOT_EYE_RESTORED eye=0\nROOT_EYE_RESTORED eye=1\n"
         check_root(pair * 2, 2)
@@ -58,6 +72,11 @@ class FirewatchContinueTests(unittest.TestCase):
         check_handoff(observed, observed=True)
         seven = observed.replace("confirm-v1", "confirm-pause-v1").replace("channelCount=6", "channelCount=7")
         check_handoff(seven, pause=True)
+        nine = seven.replace("pause-v1", "pause-menu-v1").replace("channelCount=7", "channelCount=9")
+        check_handoff(nine, menu=True)
+        for wrong in (seven, nine.replace("channelCount=9", "channelCount=7"), observed):
+            with self.assertRaises(ValueError):
+                check_handoff(wrong, menu=True)
         with self.assertRaises(ValueError):
             check_handoff(observed, pause=True)
         with self.assertRaises(ValueError):
