@@ -2,6 +2,24 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Raw stereo storage
+
+This workstation has a persistent per-user setting in `%LOCALAPPDATA%\UGEVR\raw-bmp-root.txt` containing `X:\UGEVR\RawStereo`. New injector builds put the two submitted bitmaps, two compositor bitmaps and bitmap format sidecars for each frame in a run-ID subdirectory. The original evidence directory retains PNGs, logs, JSON and a `raw-bmp-directory.txt` pointer. Tracking sweeps copy the pointer instead of duplicating the raw images. Unconfigured installations retain the legacy layout. Older binaries ignore this setting.
+
+When the configured destination cannot be created at startup, the injector warns and continues with PNG capture only. Loss of access during capture can fail a capture. Neither case redirects bitmaps to C:. Stereo submission verification requires the original raw data and will fail after pruning.
+
+**To retain raw evidence, create a file named `KEEP_RAW` in the session directory before it ages out.** The isolated simulator start and stop scripts and the tracking sweep invoke background housekeeping at most once per 30 minutes on this configured machine. No scheduled task is required. Run `python diagnostics/prune_bitmaps.py` to preview and add `--apply` to prune immediately. The latest applied report is in `%LOCALAPPDATA%\UGEVR\raw-bmp-prune.json`.
+
+* The two session roots are the repository's `evidence` directory and `X:\Projects\UnityVRInjector\evidence`. Each root keeps at least the newest six eligible completed runs with raw files and all runs from the past three hours. The age check uses the most recent session, stop or raw file modification time.
+* Only matching controller session and stop records with confirmed process exit, cleanup and deployment restoration are eligible. Active, unknown, pinned and incomplete sessions remain untouched. Keep markers can also be placed in the batch, image, sweep or raw directory.
+* Cleanup checks generated filenames, format sidecars, matching frame receipts and eye PNGs, BMP headers and sizes. It skips links and never takes a deletion path from a pointer. It removes only raw BMPs, including legacy sweep duplicates. The policy limits completed runs by count and age, without a byte cap on active or protected evidence.
+
+## Routed Firewatch session, 2026-12-17
+
+Session `fwmenu113/fw-fwmenu113a` (PID 53044, archive SHA-256 `192192e9fd1849982a2675d24723fc099e5aacaa6f8cc805b8dd43ad824cccb1`) generated 126 PNGs on C: and 84 BMPs on X:. No BMP was present in the C: session or sweep. All 21 submitted stereo pairs matched the PNG eyes. The seven tracking checkpoints passed with camera restoration, depth slice, early pose and render-view checks. The timeline retained 25 events with zero exceptions, drops or write failures. Maximum callback gap was 121.806 ms with zero input expiries.
+
+After Continue, recenter, VR restart, turn and walk, Pause displayed Resume at frame 6009. The 140 ms Down and Up pulses each registered in two continuous OpenVR samples with neutral baseline and release. Both eyes showed Save Game at 7035 and Resume at 8040. Right A registered six samples and returned to gameplay at 9051. These simulator checks do not verify physical headset operation or sustained performance.
+
 ## Background session I/O, 2026-12-17
 
 An independent file probe on the evidence drive measured command reads up to 374.77 ms and status replacements up to 305.07 ms. The injector now reads command contents and replaces heartbeat files on background workers. Parsing, revision checks, command application and timeline transitions remain on the Unity thread.

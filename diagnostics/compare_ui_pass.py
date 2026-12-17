@@ -6,6 +6,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+if __package__:
+    from .bitmap_storage import bitmap_root
+else:
+    from bitmap_storage import bitmap_root
+
 
 def read_rgb(path, size):
     with Image.open(path) as image:
@@ -101,7 +106,7 @@ def compare(folder, frame, require_panel=False):
     for index, side in enumerate(("left", "right")):
         scene = read_rgb(folder / f"before-ui-{index}-{frame}.png", size)
         final = read_rgb(folder / f"eye-{index}-{frame}.png", size)
-        submitted = read_rgb(folder / f"compositor-{side}-{frame}.bmp-submitted.bmp", size)
+        submitted = read_rgb(bitmap_root(folder) / f"compositor-{side}-{frame}.bmp-submitted.bmp", size)
         if not np.array_equal(final, submitted[::-1]):
             raise ValueError(f"{side} eye submission mismatch")
         if not np.any(scene != scene[0, 0]):

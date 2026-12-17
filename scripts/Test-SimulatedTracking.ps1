@@ -1,8 +1,11 @@
 param([Parameter(Mandatory=$true)][string]$GameRoot,[string]$OutputName='firewatch-6dof',[string]$SessionDirectory,[switch]$RequireStereoDumps,[switch]$BesideSession)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
 $gameEvidence = Join-Path $(if ($SessionDirectory) { $SessionDirectory } else { $GameRoot }) 'UnityVR-evidence'
 if (-not (Test-Path -LiteralPath $gameEvidence -PathType Container)) { throw 'Enable Diagnostics.CaptureImages in the plugin and pass -SessionDirectory when using the controller.' }
+$bitmapPointer = Join-Path $gameEvidence 'raw-bmp-directory.txt'
+$bitmapRoot = if (Test-Path -LiteralPath $bitmapPointer) { [IO.File]::ReadAllText($bitmapPointer).Trim() } else { $gameEvidence }
 $outputRoot = Join-Path $repo 'evidence'
 if ($BesideSession) {
     if (!$SessionDirectory) { throw 'BesideSession requires a controller session.' }
@@ -72,7 +75,7 @@ try {
         $record = Get-Content -LiteralPath $capture.FullName -Raw | ConvertFrom-Json
         if ($RequireStereoDumps) {
             # Event 2 closes the right mirror last, after both submission dumps.
-            $mirror = Join-Path $gameEvidence "compositor-right-$($record.frame).bmp"
+            $mirror = Join-Path $bitmapRoot "compositor-right-$($record.frame).bmp"
             $deadline = (Get-Date).AddSeconds(15)
             while ($true) {
                 try {
@@ -84,7 +87,13 @@ try {
                 Start-Sleep -Milliseconds 50
             }
         } else { Start-Sleep -Milliseconds 500 }
-        Get-ChildItem -LiteralPath $gameEvidence -Filter "*-$($record.frame).*" | Copy-Item -Destination $outDir -Force
+        if ($bitmapRoot -ne $gameEvidence) { Copy-Item -LiteralPath $bitmapPointer -Destination $outDir -Force }
+        Get-ChildItem -LiteralPath $gameEvidence -Filter "*-$($record.frame).*" |
+            Where-Object { $_.Extension -ne '.bmp' } | Copy-Item -Destination $outDir -Force
+        if ($bitmapRoot -eq $gameEvidence) {
+            # Legacy captures stay in place, even if the sweep is on another drive.
+            [IO.File]::WriteAllText((Join-Path $outDir 'raw-bmp-directory.txt'),[IO.Path]::GetFullPath($gameEvidence))
+        }
         $record.frame | Set-Content -LiteralPath (Join-Path $outDir 'current-frame.txt') -Encoding ascii
         Write-Output "Captured $($case.Key) at frame $($record.frame), head=$($record.headPosition), restored=$($record.gameCameraRestored)"
     }

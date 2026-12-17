@@ -6,6 +6,11 @@ import json
 import numpy as np
 from PIL import Image
 
+if __package__:
+    from .bitmap_storage import bitmap_root
+else:
+    from bitmap_storage import bitmap_root
+
 
 def measure(left, right, rect, search):
     """Find the strongest normalized correlation in either horizontal direction."""
@@ -37,7 +42,7 @@ def measure(left, right, rect, search):
 
 def eyes(folder, frame):
     for side in ('left','right'):
-        with Image.open(folder/f'compositor-{side}-{frame}.bmp-submitted.bmp') as image:
+        with Image.open(bitmap_root(folder) / f'compositor-{side}-{frame}.bmp-submitted.bmp') as image:
             yield np.asarray(image.convert('L'))[::-1]
 
 def verify(folder, frame, rect):

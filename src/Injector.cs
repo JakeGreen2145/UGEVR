@@ -129,6 +129,7 @@ public class Injector : BaseUnityPlugin
     RootEyeCamera rootEye;
     string fullViewCanvas;
     double unitsPerMeter;
+    string bitmapDir;
     string evidenceDir, pendingRecenter, trackingDiagnostic;
     double? shortcutRecenterUntil;
     float phaseStarted, nextReport, lastSubmittedAt;
@@ -402,7 +403,19 @@ public class Injector : BaseUnityPlugin
             if(restoreBorrowedCameraCurrent) Logger.LogWarning("EXPLICIT_CAMERA_CONTEXT_EXPERIMENT RestoreBorrowedCameraCurrent=true; conditional current-camera restoration, desktop fidelity unknown.");
             string directory=Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
             evidenceDir=Path.Combine(String.IsNullOrEmpty(directory)?Paths.GameRootPath:directory,"UnityVR-evidence");
-            if (capturesEnabled) Directory.CreateDirectory(evidenceDir);
+            if (capturesEnabled)
+            {
+                Directory.CreateDirectory(evidenceDir);
+                try
+                {
+                    string local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                    if(String.IsNullOrEmpty(local)) local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if(String.IsNullOrEmpty(local)) throw new IOException("Cannot locate local bitmap settings.");
+                    bitmapDir=RawBitmapStorage.Configure(evidenceDir,Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
+                        Path.Combine(Path.Combine(local,"UGEVR"),"raw-bmp-root.txt"));
+                }
+                catch(Exception ex) { Logger.LogWarning("RAW_BMP_DISABLED "+ex.Message); }
+            }
             if(captureInputIdentityDetails && gamepadBinding!=null && gamepadBinding.SupportsIdentityCapture && session.Available) inputIdentityCapture=new ControllerIdentityCapture(evidenceDir);
             if(captureCameraRestorationPose && session.Available)
             {
@@ -1248,9 +1261,11 @@ public class Injector : BaseUnityPlugin
             try { CameraDiagnostics.Write(evidenceDir,rendered,system,camera,beforeRenderProjection,overlays==null?null:overlays.DiagnosticJson(),captureNearbyRenderers?(float)unitsPerMeter:0); }
             catch (Exception diagnosticError) { Logger.LogWarning("Capture diagnostics unavailable: "+diagnosticError.Message); }
             long diagnosticEndTicks=Stopwatch.GetTimestamp();
-            ulong ticket=BeginDeferredMirrorCapture(Path.Combine(evidenceDir,"compositor-left-"+rendered+".bmp"),
-                Path.Combine(evidenceDir,"compositor-right-"+rendered+".bmp"),generation,frameId);
-            if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
+            ulong ticket=bitmapDir==null ? 0 : BeginDeferredMirrorCapture(Path.Combine(bitmapDir,"compositor-left-"+rendered+".bmp"),
+                Path.Combine(bitmapDir,"compositor-right-"+rendered+".bmp"),generation,frameId);
+            if(bitmapDir==null)
+                captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt);
+            else if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
             else
             {
                 mirrorQueued=true;

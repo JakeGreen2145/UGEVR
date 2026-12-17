@@ -6,6 +6,11 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+if __package__:
+    from .bitmap_storage import bitmap_root
+else:
+    from bitmap_storage import bitmap_root
 import yaml
 
 if __package__:
@@ -72,7 +77,7 @@ def check_pair(folder, frame, scale, tilt, slot, offset, *, head_moved=False, or
         np.testing.assert_allclose(rotation(data[f"eye{index}Rotation"]), eye_basis, atol=2e-5)
         errors.append(float(np.max(np.abs(expected - actual))))
         with Image.open(folder / f"eye-{index}-{frame}.png") as unity, Image.open(
-                folder / f"compositor-{side}-{frame}.bmp-submitted.bmp") as submitted:
+                bitmap_root(folder) / f"compositor-{side}-{frame}.bmp-submitted.bmp") as submitted:
             require(np.array_equal(np.asarray(unity.convert("RGB")), np.asarray(submitted.convert("RGB"))[::-1]),
                     f"Submission mismatch at {side} frame {frame}")
     return max(errors)

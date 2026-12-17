@@ -5,6 +5,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+if __package__:
+    from .bitmap_storage import bitmap_root
+else:
+    from bitmap_storage import bitmap_root
+
 if not __debug__:
     raise SystemExit("Verification requires Python assertions. Remove -O or PYTHONOPTIMIZE.")
 
@@ -197,7 +202,7 @@ for path in paths:
             if not (arguments.check_stereo_submission or (side == 'left' and arguments.check_left_submission)):
                 continue
             # Native BMP rows run in the opposite direction from Unity ReadPixels.
-            mirror_path = folder/f"compositor-{side}-{captured['frame']}.bmp"
+            mirror_path = bitmap_root(folder) / f"compositor-{side}-{captured['frame']}.bmp"
             with Image.open(str(mirror_path)+'-submitted.bmp') as submitted:
                 assert np.array_equal(eye, np.asarray(submitted.convert('RGB'))[::-1]), (case, side+' submission mismatch')
             if arguments.check_stereo_submission:

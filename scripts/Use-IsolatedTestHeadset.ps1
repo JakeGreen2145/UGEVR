@@ -9,6 +9,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
     $ErrorActionPreference = 'Stop'
     if ($ObservedLayout -and !$SimulateHands) { throw 'ObservedLayout requires SimulateHands.' }
     $repo = Split-Path $PSScriptRoot -Parent
+    if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
     $driver = Join-Path $repo 'diagnostics\test-hmd-driver\driver'
     $runtimePath = (Resolve-Path -LiteralPath $Runtime).ProviderPath
     if ($SimulateHands) {

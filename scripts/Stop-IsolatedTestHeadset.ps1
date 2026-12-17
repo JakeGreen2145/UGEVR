@@ -63,6 +63,7 @@ while (Get-Process vrserver,vrmonitor,vrcompositor,vrwebhelper -ErrorAction Sile
     if ($drain.Elapsed.TotalSeconds -ge 5) { throw 'SteamVR processes still running after shutdown.' }
     Start-Sleep -Milliseconds 100
 }
+if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
 [pscustomobject]@{
     GracefulExit = !$recovered
     RecoveredMonitor = $recovered

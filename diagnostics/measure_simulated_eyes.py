@@ -11,6 +11,11 @@ import yaml
 from PIL import Image
 
 if __package__:
+    from .bitmap_storage import bitmap_root
+else:
+    from bitmap_storage import bitmap_root
+
+if __package__:
     from .verify_live_tracking import fixture_rotation, require, rotation
 else:
     from verify_live_tracking import fixture_rotation, require, rotation
@@ -149,8 +154,9 @@ def completed_captures(images):
     frames = {path.stem.removeprefix("capture-") for path in receipts}
     for template in ("capture-diagnostics-{}.json", "eye-0-{}.png", "eye-1-{}.png",
                      "compositor-left-{}.bmp-submitted.bmp", "compositor-right-{}.bmp-submitted.bmp"):
+        root = bitmap_root(images) if template.endswith(".bmp") else images
         prefix, suffix = template.split("{}")
-        found = {path.name[len(prefix):-len(suffix)] for path in images.glob(template.format("[0-9]*"))}
+        found = {path.name[len(prefix):-len(suffix)] for path in root.glob(template.format("[0-9]*"))}
         require(found == frames, f"Incomplete capture set for {template} at frames {sorted(found ^ frames)}")
     require(receipts, "Missing captures")
     return receipts
@@ -175,7 +181,7 @@ def audit(folder, canted=False):
                 and details["applicationFocused"] is True, f"Invalid checkpoint {frame}")
         for index, side in enumerate(("left", "right")):
             with Image.open(images / f"eye-{index}-{frame}.png") as source, Image.open(
-                    images / f"compositor-{side}-{frame}.bmp-submitted.bmp") as submitted:
+                    bitmap_root(images) / f"compositor-{side}-{frame}.bmp-submitted.bmp") as submitted:
                 require(np.array_equal(np.asarray(source.convert("RGB")), np.asarray(submitted.convert("RGB"))[::-1]),
                         f"Submission mismatch at {side} frame {frame}")
         records = bounds.setdefault(frame, []) if "eyeHierarchy" in data else None
