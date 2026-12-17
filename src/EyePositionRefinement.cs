@@ -147,12 +147,16 @@ namespace Ugevr
                     if (TryStep(eye, target, local, step * 1.25f, before)) return;
                     // A rotated parent can round the dominant coordinate closer
                     // when only the other coordinates move. Cross their rounding
-                    // boundary once, retaining the same world and local bounds.
+                    // boundary, retaining the same world and local bounds.
                     Vector3 remaining = (error - axis) * 2f;
                     if (remaining.sqrMagnitude > maxError * maxError) return;
                     step = parent.InverseTransformVector(remaining);
-                    if (step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)
-                        TryStep(eye, target, local, step, before);
+                    if (!(step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)) return;
+                    if (TryStep(eye, target, local, step, before)) return;
+                    // Doubling can skip a closer rounding cell. Retry at the
+                    // original scale only above the same noise floor as ProbeSides.
+                    if (remaining.sqrMagnitude * .25f > 1e-10f * units * units)
+                        TryStep(eye, target, local, step * .5f, before);
                 }
                 return;
             }

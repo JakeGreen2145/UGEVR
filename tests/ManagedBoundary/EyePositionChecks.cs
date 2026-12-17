@@ -163,6 +163,15 @@ static class EyePositionChecks
         double dx = result.x - desiredRight.X, dy = result.y - desiredRight.Y, dz = result.z - desiredRight.Z;
         check(rightStart.HasValue && rightStart.Value.Equals(missed) && dx*dx + dy*dy + dz*dz < 1.44e-10,
               "Correct frame 6279 when every dominant axis step worsens the total error");
+        var camp = OuterEyeReplay.Right6332();
+        var campRecorded = new Vector3(-4.0142059326171875f, -.5724411010742188f, .2961578369140625f);
+        check(camp.position.Equals(campRecorded), "Reproduce the right eye of frame 6332 exactly");
+        var campTarget = new Position(-4.014215622552612, -.5724428490970155, .2961792101973921);
+        EyePositionRefinement.Apply(camp, campTarget, .875f, out _, out var campStart);
+        var correctedCamp = camp.position;
+        check(campStart.HasValue && campStart.Value.Equals(campRecorded) &&
+              Math.Abs(correctedCamp.x - campTarget.X) < 1e-5 && Math.Abs(correctedCamp.y - campTarget.Y) < 1e-5 &&
+              Math.Abs(correctedCamp.z - campTarget.Z) < 1e-5, "Avoid overshooting the residual in frame 6332");
         var joint = new RoundedEye {parent = new Transform(), Phase = 8e-6f};
         EyePositionRefinement.Apply(joint, new Vector3(21e-6f, 5e-6f, 0), 1);
         check(joint.Writes == 3 && joint.position.x > 0 && joint.position.y == 0,
@@ -190,6 +199,10 @@ static class EyePositionChecks
         EyePositionRefinement.Apply(unreachable, new Vector3(0, 1e-6f, 23e-6f), 1);
         check(unreachable.Writes == 16 && unreachable.localPosition.sqrMagnitude == 0,
             "A failed secondary correction restores the pose and ends the search");
+        var residual = new RoundedEye {parent = new Transform()};
+        EyePositionRefinement.Apply(residual, new Vector3(11e-6f, 0, 23e-6f), 1);
+        check(residual.Writes == 18 && residual.localPosition.sqrMagnitude == 0,
+            "Bound the residual retry and restore the pose when neither scale improves it");
         var root = new Transform {localPosition=new Vector3(0,500,0), localRotation=new Quaternion(0,0,0,1), localScale=new Vector3(1,1,1)};
         var shift = new Transform {parent=root, localPosition=new Vector3(855.4876f,169.0653f,1202.25525f),
             localRotation=root.localRotation, localScale=root.localScale};

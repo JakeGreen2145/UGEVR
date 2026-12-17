@@ -18,6 +18,27 @@ sealed class OuterEyeReplay : Transform
         }
     }
 
+    // ow-matrix128d frame 6332. Inverse of the recorded parent linear transform.
+    sealed class CampBasis : Transform
+    {
+        public override Vector3 InverseTransformVector(Vector3 v)
+        {
+            return new Vector3(
+                .35355875f*v.x - .69944264f*v.y + .62110865f*v.z,
+                .71248519f*v.x - .22887208f*v.y - .66331099f*v.z,
+                .6061024f*v.x + .67705037f*v.y + .4174227f*v.z);
+        }
+    }
+
+    public static OuterEyeReplay Right6332()
+    {
+        return new OuterEyeReplay(new CampBasis(), new float[][] {
+            new float[] { 1.84657621f, 1.000001f, .7682188f, -.00126157131f, -.83184576f, -.00309226429f, .5549969f, .9999996f, 1.00000024f, .99999994f },
+            Coupled[1], Coupled[2], Coupled[3],
+            new float[] { -141.4896f, 43.4791031f, 127.976288f, 0f, .894075453f, 0f, .4479164f, 1.00000024f, 1f, 1.00000024f }
+        }) { localPosition = new Vector3(.06299488f, .885723054f, .0900272354f) };
+    }
+
     public static OuterEyeReplay Right6279()
     {
         return new OuterEyeReplay(new RightBasis(), new float[][] {
