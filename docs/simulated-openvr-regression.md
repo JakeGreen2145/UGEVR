@@ -2,6 +2,23 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds preset with saved resolution, 2026-12-17
+
+**One complete expedition and one title test passed.** Revision `56ae8ce` produced `UGEVR-matrix128.zip` (SHA-256 `fe9de251c54c67fba60c7aa4b26aa3fc978df653460e9b10b4e952e99b5cec12`). Both launches used simulated hands, canted eyes, `outer-wilds-right-confirm-v1`, the opt-in cloud guard and personal revision 1 with only `Rendering.RenderScale=0.625`. A mismatched Firewatch profile was rejected before session creation.
+
+* `evidence/matrix128/ow-matrix128c` (PID 28368) allocated 783 × 783 per eye with preset tracking at 0.875 units per meter, retained tilt and camera slot 2. All 55 pairs passed placement, render-view and submitted-pixel comparisons. Trigger pressure across VR restart, recentering, both tracking sweeps, desktop checks, elevator prompt and title return passed. The guard intervened once.
+* `evidence/matrix128/ow-matrix128a` (PID 17248) used `--render-scale 0.75` to override the saved value. A session file supplied 1 unit per meter, slot 1 and offset (15, 25, −50) mm. The preset supplied tilt and slots 2 and 3. All eight title pairs passed submission checks at 939 × 939. All seven tracking poses passed transform, render-view and camera restoration checks.
+
+At the lower resolution, median client frame intervals were 30.76 ms at camp and 30.11 ms at the elevator. Combined eye GPU medians were 12.27 and 13.18 ms. All 31 samples exceeded 11.11 ms. One run at different viewpoints cannot establish a speedup over the 0.75 runs below.
+
+The world verifier samples the same 939-pixel reference grid of rays at both resolutions. Pixel counts and disparities refer to this grid. The original eye dimensions, render scale and submitted textures are checked separately. To repeat the expedition audit while raw captures are available, run
+
+```powershell
+python diagnostics/verify_outer_world.py dist/UGEVR-matrix128.zip evidence/matrix128/ow-matrix128c --analog --canted --render-scale 0.625
+```
+
+Both deployments restored, all nine save hashes matched after each exit and the isolated runtimes closed gracefully. The revised verifier also passed the previous 220-pair matrix125 report. Matrix128 still needs a six-launch regression and physical gameplay tests.
+
 ## Firewatch startup render scale, 2026-12-17
 
 **Two Firewatch title launches applied [saved render scale](profiles.md#saved-render-scale).** Revision `6037b0e` produced `UGEVR-profile127.zip` (SHA-256 `c0feac6dcedc0cdc6e4295e39dcfed349abf57bf8bab30c30170e7d909c72870`). Both used a disposable personal profile for `steam:383870`, the `slice-copy-tilt-fov-v1` render preset, simulated canted eyes, retained game tilt and 1.25 tracking units per meter. Neither launch supplied a game preset or command-line render scale.
