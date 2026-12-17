@@ -2,11 +2,19 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Matrix129 full regression, 2026-12-17
+
+**Gameplay passed. Timing failed.** The corrected archive below ran three processes per game (`fw-matrix129{a,b,c}` and `ow-matrix129{a,b,c}`). All 222 pairs passed placement, view and stereo submission checks. No Unity exceptions, timeline drops or capture write failures were recorded. All nine save hashes matched after each exit. All 888 raw files went to X:. Disposable copies were removed after restoration.
+
+Eleven of twelve stationary windows passed timing validation. Outer Wilds b at the platform had zero client intervals at frames 10920, 10922 and 10986–10988 and zero total render GPU time at 10985. Keep this as a failed timing window. Median client intervals were 19.41–20.04 ms for Firewatch and 31.04–41.53 ms for Outer Wilds. 77 of 80 Outer Wilds eye GPU samples exceeded 11.11 ms.
+
+From process start to the stop receipt, Firewatch took 186.49, 180.76 and 179.23 seconds and Outer Wilds took 320.85, 333.15 and 324.19 seconds. Total process time was 25.41 minutes excluding staging, runtime setup and audit. Physical validation remains outstanding.
+
 ## Outer Wilds eye placement follow-up, 2026-12-17
 
 **One fresh expedition passed** on revision `e2b45d4` in `ow-matrix129a` (PID 60264). The development archive SHA-256 was `928d4b284ec5f1eff4709ed64ef03f6e9d93cd0c2874ee218754947e4beb1cc4`. It passed 181 CLI checks and distribution verification. The same saved 0.625 scale, canted eyes, simulated hands and opt-in cloud guard were used.
 
-All 53 stereo pairs passed, including trigger extension before and after restart. Maximum absolute errors were 0.00001308 on X, 0.00000443 on Y and 0.00001568 on Z. Both tracking sweeps and the return to title passed. All 212 raw images went to X:. Deployment hashes and all nine save hashes matched after exit. This is a single-session result for the corrected archive. A fresh six-launch test and physical gameplay remain open.
+All 53 stereo pairs passed, including trigger extension before and after restart. Maximum absolute errors were 0.00001308 on X, 0.00000443 on Y and 0.00001568 on Z. Both tracking sweeps and the return to title passed. All 212 raw images went to X:. Deployment hashes and all nine save hashes matched after exit. This is the first Outer Wilds run included in the six-launch result above.
 
 ```powershell
 python diagnostics/verify_outer_world.py dist/UGEVR-matrix129.zip evidence/matrix129/ow-matrix129a --analog --canted --render-scale 0.625
