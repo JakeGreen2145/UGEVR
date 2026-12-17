@@ -4,16 +4,36 @@ Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external
 
 ## Overlay position reads, 2026-12-17
 
-**One assisted Outer Wilds expedition passed all 52 stereo pairs.** Revision `28d42fe` produced `UGEVR-matrix125.zip` (SHA-256 `be59e1c889f99ced73fea2db34c2b54539918232b70978768c2ff0e97744f7a4`). Session `evidence/matrix125/ow-matrix125c` used PID 54368. Its parsed post-test configuration matched all three Outer Wilds sessions below. The cloud guard intervened once. Tracking, recentering, pressure, restart, desktop, title return and restoration passed. All nine save hashes matched. The timeline recorded no exceptions, drops or write failures.
+**All six launches passed simulated gameplay checks on the same archive.** Revision `28d42fe` produced `UGEVR-matrix125.zip` (SHA-256 `be59e1c889f99ced73fea2db34c2b54539918232b70978768c2ff0e97744f7a4`). The verifier checked 26 payload files. Parsed post-test configurations matched matrix124 for each game. Both games used canted eyes and simulated hands.
+
+| Game | PIDs in suffix order a, b, c | Pairs | Median client intervals |
+| --- | --- | ---: | ---: |
+| Firewatch | 44856, 28096, 56884 | 21 + 21 + 21 | 19.61–19.85 ms |
+| Outer Wilds | 50860, 53228, 54368 | 53 + 52 + 52 | 30.49–32.02 ms |
+
+Firewatch used `firewatch-observed-menu-v1` at 1.25 scale. All three runs loaded Continue, turned, walked, navigated the pause menu and resumed gameplay. Outer Wilds used `outer-wilds-right-confirm-v1` at 0.75 scale. Run c was the first expedition. The opt-in cloud guard skipped one destroyed cloud each in b and c and none in a. Trigger pressure across restart, elevator prompts and title return passed in all three.
+
+All 220 pairs passed placement, render-view and submitted-pixel checks. All 63 tracking checkpoints restored the camera. Recenter, desktop and VR restart checks passed. Timelines recorded zero exceptions, drops or write failures. Each deployment restored and all nine save hashes matched after each run. The 880 raw BMPs went to X: with none in local sessions. Isolated runtimes exited gracefully and disposable copies were removed.
 
 In both test games, the Unity CoreModule getter for `anchoredPosition3D` reads anchored XY and local Z. The overlay now shares that local position read within each observation. It still reads fresh values at admission, before restoration and after the desktop rebuild. The managed fixture checks three local reads per unchanged descendant across 2,710 descendants, avoiding 8,130 redundant reads per pair.
 
-| Checkpoint | Baseline preparation (ms) | Revised (ms) | Baseline restoration (ms) | Revised (ms) | Revised client interval (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Camp | 5.59–5.97 | 5.34 | 6.21–6.45 | 6.42 | 31.64 |
-| Elevator | 5.49–5.99 | 5.26 | 5.95–6.30 | 5.76 | 31.48 |
+| Checkpoint | Baseline preparation (ms) | Revised (ms) | Baseline restoration (ms) | Revised (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Firewatch Continue | 1.98–2.17 | 2.02–2.13 | 0.53–0.57 | 0.55–0.58 |
+| Firewatch walk | 1.99–2.20 | 2.04–2.06 | 0.55–0.58 | 0.56–0.57 |
+| Outer Wilds camp | 5.59–5.97 | 5.34–5.39 | 6.21–6.45 | 5.92–6.42 |
+| Outer Wilds elevator | 5.49–5.99 | 4.99–5.64 | 5.95–6.30 | 5.76–6.09 |
 
-The ranges span three matrix124 run medians. Each revised window had 15 matched samples from `diagnostics.measure_eye_gpu.summarize` using the checkpoint eye timing file and game log. Preparation was lower at both locations. Restoration overlapped the baseline at camp. Viewpoints vary and a single run cannot establish an overall speedup. Median combined eye GPU intervals were 12.95 and 13.38 ms respectively, both above the 90 Hz budget. This archive still needs Firewatch and physical tests.
+Ranges span three run medians per build from `diagnostics.measure_eye_gpu.summarize` using each checkpoint eye timing file and game log. Camp preparation was lower across all three runs. Other ranges overlap and viewpoints vary. All 90 Outer Wilds combined eye GPU samples exceeded 11.11 ms. Timing histories passed validation. Sustained 90 Hz and physical gameplay remain open.
+
+Reproduce `evidence/matrix125-six.json` while the raw captures are retained.
+
+```powershell
+$names = 'fw-matrix125a','fw-matrix125b','fw-matrix125c','ow-matrix125a','ow-matrix125b','ow-matrix125c'
+$folders = @($names | ForEach-Object { "evidence/matrix125/$_" })
+$canted = @($names | ForEach-Object { '--canted-session'; $_ })
+python diagnostics/verify_simulated_gameplay.py dist/UGEVR-matrix125.zip @folders --outer-world @canted --check-desktop --check-ui --check-timing --require-firewatch-recenter --require-outer-history --require-firewatch-history
+```
 
 ## Six simulated launches after position refinement, 2026-12-17
 
