@@ -2,6 +2,19 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch startup render scale, 2026-12-17
+
+**Two Firewatch title launches applied [saved render scale](profiles.md#saved-render-scale).** Revision `6037b0e` produced `UGEVR-profile127.zip` (SHA-256 `c0feac6dcedc0cdc6e4295e39dcfed349abf57bf8bab30c30170e7d909c72870`). Both used a disposable personal profile for `steam:383870`, the `slice-copy-tilt-fov-v1` render preset, simulated canted eyes, retained game tilt and 1.25 tracking units per meter. Neither launch supplied a game preset or command-line render scale.
+
+| Session under `evidence/profile127` | PID | Personal revision | Scale | Recommended per eye | Allocated per eye | Captured pairs |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| fw-profile127a | 33544 | 3 | 0.75 | 1252 × 1252 | 939 × 939 | 9 |
+| fw-profile127b | 54092 | 4 | 1.25 | 1252 × 1252 | 1565 × 1565 | 8 |
+
+Saving revision 4 while the first game was active left its status and subsequent captures at revision 3 dimensions. The second launch applied revision 4. Both receipts identified the personal layer. All 26 deployed payload hashes matched the archive in each run. All 17 captures matched the expected eye dimensions and passed panel copy, camera restoration and submitted-pixel checks. Both tracking sweeps restored the camera at all seven checkpoints. Deployment and nine save hashes matched after each exit. The isolated runtime exited gracefully.
+
+The packaged controller passed 180 CLI checks. The live test covers startup resolution and title rendering. The six gameplay runs below used the earlier archive.
+
 ## Overlay position reads, 2026-12-17
 
 **All six launches passed simulated gameplay checks on the same archive.** Revision `28d42fe` produced `UGEVR-matrix125.zip` (SHA-256 `be59e1c889f99ced73fea2db34c2b54539918232b70978768c2ff0e97744f7a4`). The verifier checked 26 payload files. Parsed post-test configurations matched matrix124 for each game. Both games used canted eyes and simulated hands.
