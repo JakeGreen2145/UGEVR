@@ -13,11 +13,11 @@ class FirewatchPulseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
 
-    def verify(self, label="menuDown", change=None):
+    def verify(self, label="menuDown", change=None, tap=220):
         def stamp(ms):
             return datetime.fromtimestamp(10 + ms / 1000, timezone.utc).isoformat()
 
-        duration, y, a = {"menuDown": (220, -.95, 0), "menuUp": (220, .95, 0),
+        duration, y, a = {"menuDown": (tap, -.95, 0), "menuUp": (tap, .95, 0),
                           "confirmResume": (400, 0, 1)}[label]
         (self.folder / f"{label}-origin.txt").write_text(stamp(0))
         (self.folder / f"{label}-input.txt").write_text(f"111 {duration} 0 {y} 0 0 0 {a} 0 0")
@@ -45,6 +45,9 @@ class FirewatchPulseTests(unittest.TestCase):
     def test_receipt(self):
         for label, count in (("menuDown", 4), ("menuUp", 4), ("confirmResume", 8)):
             self.assertEqual(self.verify(label), count)
+        self.assertEqual(self.verify(tap=140), 3)
+        with self.assertRaises(ValueError):
+            self.verify(tap=180)
 
     def test_reject_invalid_windows(self):
         for case in ("missed", "late", "wrong", "stale", "focus", "stuck"):

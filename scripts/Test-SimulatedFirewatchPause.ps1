@@ -33,8 +33,8 @@ foreach ($file in "$Checkpoint-window.jsonl","$Checkpoint-origin.txt","$Checkpoi
 }
 $probe=Join-Path (Split-Path $PSScriptRoot -Parent) 'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe'
 $pulse=switch ($Checkpoint) {
-    'menuDown' { @{LeftY=-0.95;Milliseconds=220} }
-    'menuUp' { @{LeftY=0.95;Milliseconds=220} }
+    'menuDown' { @{LeftY=-0.95;Milliseconds=140} }
+    'menuUp' { @{LeftY=0.95;Milliseconds=140} }
     'confirmResume' { @{A=$true;Milliseconds=400} }
     default { @{LeftA=$true;Milliseconds=1500} }
 }

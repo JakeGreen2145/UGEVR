@@ -11,7 +11,8 @@ else:
     from verify_simulated_launches import require
 
 
-PULSES = {"menuDown": (220, -0.95, 0), "menuUp": (220, 0.95, 0), "confirmResume": (400, 0, 1)}
+# Keep the original 220 ms recordings replayable.
+PULSES = {"menuDown": ((140, 220), -0.95, 0), "menuUp": ((140, 220), 0.95, 0), "confirmResume": ((400,), 0, 1)}
 
 
 def timestamp(value):
@@ -19,8 +20,10 @@ def timestamp(value):
 
 
 def check_pulse(folder, label, pid, start):
-    duration, y, a = PULSES[label]
+    durations, y, a = PULSES[label]
     command = (folder / f"{label}-input.txt").read_text().split()
+    require(len(command) == 10 and command[1].isdigit() and int(command[1]) in durations, "Unexpected duration")
+    duration = int(command[1])
     require(command[0].isdigit() and list(map(float, command[1:])) ==
             [duration, 0, y, 0, 0, 0, a, 0, 0], "Unexpected simulator command")
     origin = timestamp((folder / f"{label}-origin.txt").read_text())
