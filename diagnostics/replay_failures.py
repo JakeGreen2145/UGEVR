@@ -25,12 +25,23 @@ def replay(timing=None):
             from .verify_simulated_gameplay import history_summary
         else:
             from verify_simulated_gameplay import history_summary
-        window = history_summary(json.loads(timing.read_text(encoding="utf-8-sig")))
+        probes = json.loads(timing.read_text(encoding="utf-8-sig"))
+        window = history_summary(probes)
         if not window or not window["complete"] or window["passed"] or (
                 window["zero_intervals"] != [10920, 10922, 10986, 10987, 10988]
                 or window["zero_gpu"] != [10985]):
             raise ValueError("Expected matrix129b platform timing failure was not reproduced")
         report["timing"] = {k: window[k] for k in ("passed", "zero_intervals", "zero_gpu")}
+        counts = {}
+        for key, field in (("zero_intervals", "m_flClientFrameIntervalMs"),
+                           ("zero_gpu", "m_flTotalRenderGpuMs")):
+            for n in window[key]:
+                values = [frame[field] for probe in probes for frame in probe["timingHistory"]
+                          if frame["m_nFrameIndex"] == n < probe["timing"]["m_nFrameIndex"]]
+                if len(values) < 2 or any(values):
+                    raise ValueError(f"Expected persistent zero at {n}")
+                counts[n] = len(values)
+        report["timing"]["zeroObservations"] = counts
     return dict(report, passed=True, elapsedMs=round((time.perf_counter()-start)*1000))
 
 
