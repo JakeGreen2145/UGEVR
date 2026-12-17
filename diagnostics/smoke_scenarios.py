@@ -1,0 +1,124 @@
+"""Short routes for the two pinned simulator builds. No deployment or runtime ownership."""
+import hashlib
+import json
+import time
+
+import numpy as np
+from PIL import Image
+
+if __package__:
+    from .verify_firewatch_continue import movement
+    from .verify_outer_world import check_pressure, sample_region, tip_measurement
+    from .verify_simulated_launches import require
+else:
+    from verify_firewatch_continue import movement
+    from verify_outer_world import check_pressure, sample_region, tip_measurement
+    from verify_simulated_launches import require
+
+
+def selected(pixels, eye, fire):
+    # Canted simulator only. Calibrated from manually checked matrix129 a/b/c.
+    w = 1565 if fire else 783
+    require(pixels.shape == (w, w, 3), "Unexpected title resolution")
+    r, g, b = pixels[int(.498*w)+1:int(.55*w)].astype(int).transpose(2, 0, 1)
+    if fire:
+        gold = (r > 205) & (g > 140) & (b < 150) & (r-b > 95)
+        digest = hashlib.sha256(np.packbits(gold)).hexdigest()
+        require(digest.startswith(("13670c068ae1007e", "65540877779c4177")[eye]),
+                "Continue selection not recognized")
+    else:
+        # White selection arrows and text against a moving star field.
+        _, x = np.where((r > 195) & (g > 170) & (b > 145))
+        counts = np.histogram(x, bins=10, range=(0, w))[0]
+        expected = ([0, 33, 251, 233], [197, 274, 193, 0])[eye]
+        require(np.max(np.abs(counts[:4]-expected)) <= 8 and counts[4:].sum() <= 8,
+                "New Expedition selection not recognized")
+
+
+def pair(folder, label):
+    frames = folder / "UnityVR-evidence"
+    number = int((folder / (label+".frame")).read_text())
+    result = []
+    for eye in (0, 1):
+        with Image.open(frames / f"eye-{eye}-{number}.png") as image:
+            result.append(np.asarray(image.convert("RGB")))
+    return result
+
+
+def check_title(folder, fire):
+    label, camera = ("prime", "Main Camera") if fire else ("expedition", "Camera")
+    frame = int((folder / (label+".frame")).read_text())
+    path = folder / "UnityVR-evidence" / f"capture-diagnostics-{frame}.json"
+    details = json.loads(path.read_bytes())
+    require(details["applicationFocused"] is True and details["selectedCamera"] == camera,
+            "Expected focused title camera")
+    for eye, pixels in enumerate(pair(folder, label)):
+        selected(pixels, eye, fire)
+    return frame
+
+
+def capture(folder, label):
+    images = folder / "UnityVR-evidence"
+    old = set(images.glob("capture-[0-9]*.json"))
+    (images / "capture-request").touch(exist_ok=False)
+    end = time.monotonic()+12
+    while time.monotonic() < end:
+        time.sleep(.2)
+        fresh = set(images.glob("capture-[0-9]*.json"))-old
+        if fresh:
+            path, = fresh
+            n = int(path.stem.split("-")[1])
+            require(json.loads(path.read_bytes())["frame"] == n, "Capture mismatch")
+            (folder / (label+".frame")).write_text(str(n))
+            return
+    raise TimeoutError(label)
+
+
+def firewatch(run):
+    args = ["-Controller", run.controller, "-GameLog", run.log]
+    script = "Test-SimulatedFirewatchContinue"
+    run.script(script, *args)
+    n = check_title(run.folder, True)
+    run.ready()
+    run.script(script, *args, "-HighlightedContinueFrame", n, timeout=95)
+    def pose(label):
+        frame = int((run.folder / (label+".frame")).read_text())
+        return json.loads((run.folder / "UnityVR-evidence" / f"capture-{frame}.json").read_bytes())
+    return movement(*(pose(k) for k in ("resumed", "turn", "walk")))
+
+
+def outer_wilds(run):
+    folder = run.folder
+    capture(folder, "expedition")
+    check_title(folder, False)
+    run.ready()
+    run.script("Test-SimulatedOuterConfirm")
+    end = time.monotonic()+90
+    while "CAMERA selected=PlayerCamera" not in run.log.read_text(errors="replace"):
+        if time.monotonic() >= end:
+            raise TimeoutError("PlayerCamera")
+        time.sleep(1)
+    time.sleep(7)
+    run.ready()
+    def pulse(ms, *args):
+        run.script("Send-SimulatedHands", "-Milliseconds", ms, *args)
+        time.sleep(ms/1000 + 1.15)
+    pulse(450, "-A")
+    time.sleep(3.5)
+    pulse(740, "-RightY", "-0.85")
+    pulse(485, "-RightX", "-0.85", "-RightY", "-0.32")
+    pulse(245, "-LeftY", "0.65", "-RightX", "0.42", "-RightY", "-0.58")
+    pulse(310, "-LeftY", "0.75", "-RightY", "-0.45")
+    pulse(115, "-RightX", "0.47")
+    capture(folder, "walk")
+    for i, pixels in enumerate(pair(folder, "walk")):
+        region = sample_region(pixels, i, True, 450, 490, 415-15*i, 540-15*i)
+        require(np.all(region > 190, axis=2).sum() > 120, "No campfire prompt")
+    pulse(280, "-A")
+    capture(folder, "roast")
+    run.script("Test-SimulatedOuterPressure", "-Restart", "Before")
+    check_pressure(folder, run.pid, [("loading", 1), ("partialBefore", .4), ("fullBefore", 1)])
+    near, far = [tip_measurement(*pair(folder, k+"Before"), canted=True) for k in ("partial", "full")]
+    delta = near["disparity_px"] - far["disparity_px"]
+    require(delta >= 4 and min(near["areas_px"]) > 1.5*max(far["areas_px"]), "No visible extension")
+    return {"disparityChangePx": float(delta)}

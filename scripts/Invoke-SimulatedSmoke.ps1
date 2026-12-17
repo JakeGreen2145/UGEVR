@@ -1,0 +1,89 @@
+# Run from a dedicated Windows PowerShell process with the disposable test profiles active.
+param(
+    [Parameter(Mandatory)][ValidateSet('Firewatch','OuterWilds')][string]$Game,
+    [Parameter(Mandatory)][string]$Fixtures,
+    [Parameter(Mandatory)][string]$Package,
+    [Parameter(Mandatory)][string]$Store
+)
+$ErrorActionPreference='Stop'
+$repo=Split-Path $PSScriptRoot -Parent
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
+$owned=$false
+$started=$false
+$result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false}
+$base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
+$root=Join-Path $base $Game
+try {
+    try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
+    if (!$owned -or (Get-Process Firewatch,OuterWilds,vrmonitor,vrserver,vrcompositor -ErrorAction SilentlyContinue)) {
+        throw 'A game, SteamVR or another scenario is active.'
+    }
+    $src=(Resolve-Path -LiteralPath "$Fixtures/$Game").ProviderPath
+    $Package=(Resolve-Path -LiteralPath $Package).ProviderPath
+    $Store=(Resolve-Path -LiteralPath $Store).ProviderPath
+    $env:PATH="$repo\.local-tools\pwsh;$env:PATH"
+    foreach($file in "$src/$Game.exe","$Package/controller/UGEVR.Controller.exe","$repo/diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"){
+        if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing $file"}
+    }
+    $setting=Get-Content -LiteralPath "$env:LOCALAPPDATA/UGEVR/raw-bmp-root.txt" -Raw
+    if(!$setting.Trim().StartsWith('X:\UGEVR\') -or !(Test-Path -LiteralPath $setting.Trim()) -or (Get-PSDrive X).Free -lt 4GB){
+        throw 'External capture storage unavailable or low.'
+    }
+    $saves=if($Game -eq 'Firewatch'){'CampoSanto/Firewatch/saves'}else{'Mobius Digital/Outer Wilds/SteamSaves'}
+    $before=@(Get-ChildItem -LiteralPath "$env:USERPROFILE/AppData/LocalLow/$saves" -File -Recurse | Get-FileHash)
+    if(!$before.Count){throw 'Missing test save baseline'}
+    if((Get-PSDrive -Name ([IO.Path]::GetPathRoot($repo).Substring(0,1))).Free -lt 24GB){throw 'Insufficient staging space'}
+    $null=New-Item -ItemType Directory -Path $base
+    $result.evidence=$base
+    $copy=Start-Process robocopy.exe -ArgumentList @('"' + $src + '" "' + $root + '" /E /MT:8 /XJ /NDL /NFL /NP /R:1 /W:1 /XF dev.codex.unityvrinjector.cfg /XD UnityVR-evidence') -RedirectStandardOutput "$base/copy.log" -WindowStyle Hidden -PassThru
+    if(!$copy.WaitForExit(300000)){ $copy.Kill(); $copy.WaitForExit(); throw 'Staging timeout' }
+    $copy.Refresh()
+    if($copy.ExitCode -ge 8 -or !(Test-Path -LiteralPath "$root/$Game.exe")){throw 'Staging failed'}
+    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -StartMonitorWithSlowShutdown *> "$base/start.log"
+    $started=$true
+    & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store *> "$base/python.log"
+    $exitCode=$LASTEXITCODE
+    $result.worker=Get-Content -LiteralPath "$base/result.json" -Raw | ConvertFrom-Json
+    if($exitCode -or !$result.worker.passed){throw 'Scenario failed'}
+    $result.passed=$true
+} catch {
+    $result.failure=$_.Exception.Message
+} finally {
+    if($started){
+        try {
+            if(Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue){throw 'Game still running'}
+            $stop=& "$PSScriptRoot/Stop-IsolatedTestHeadset.ps1" -ServerTimeoutSeconds 110
+            $result.runtimeStopped=$stop.GracefulExit
+            if(!$result.runtimeStopped){throw 'Runtime shutdown incomplete'}
+        } catch { $result.shutdownFailure=$_.Exception.Message; $result.passed=$false }
+    }
+    if($result.evidence){
+        try {
+            foreach($file in $before){
+                if((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash){throw 'Original save changed'}
+            }
+            $result.saveHashes=$before.Count
+            if(Test-Path -LiteralPath $root){
+                $dir=Get-Item -LiteralPath $root
+                if($dir.FullName -ne [IO.Path]::GetFullPath($root) -or
+                   $dir.Parent.FullName -ne $base -or $dir.Name -ne $Game -or
+                   $dir.Parent.Name -notmatch '^smoke-[a-f0-9]{32}$' -or
+                   ($dir.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                   ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                   (Get-ChildItem -LiteralPath $root -Force -Recurse -Attributes ReparsePoint) -or
+                   (Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue) -or
+                   ($started -and !$result.worker.restored)){throw 'Preserving staged copy for inspection'}
+                Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+                $result.copyRemoved=$true
+            }
+        } catch { $result.cleanupFailure=$_.Exception.Message; $result.passed=$false }
+    }
+    if($owned){$lock.ReleaseMutex()}
+    $lock.Dispose()
+}
+$result.totalMs=$clock.ElapsedMilliseconds
+$json=$result|ConvertTo-Json -Depth 5 -Compress
+if($result.evidence){$json|Set-Content -LiteralPath "$base/report.json" -Encoding utf8}
+$json
+if(!$result.passed){exit 1}

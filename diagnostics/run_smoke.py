@@ -1,0 +1,148 @@
+"""Worker for Invoke-SimulatedSmoke.ps1. Requires a disposable fixture and isolated SteamVR."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+import yaml
+
+if __package__:
+    from .smoke_scenarios import firewatch, outer_wilds, require
+else:
+    from smoke_scenarios import firewatch, outer_wilds, require
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBE = ROOT / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
+FILES = ("BepInEx/config/BepInEx.cfg", "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll",
+         "UnityVRRenderBridge.dll")
+GAMES = {"Firewatch": ("383870", "firewatch-observed-menu-v1", "1.25", 24, firewatch),
+         "OuterWilds": ("753640", "outer-wilds-right-confirm-v1", "0.625", 42, outer_wilds)}
+
+
+def hashes(paths):
+    return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
+class Smoke:
+    def __init__(self, game, base, package, store):
+        self.game = game
+        self.base = base
+        self.folder = base / "session"
+        self.root = base / game
+        self.log = self.root / "test.log"
+        self.package = package
+        self.controller = package / "controller/UGEVR.Controller.exe"
+        self.store = store
+        self.app, self.preset, self.scale, self.delay, self.route = GAMES[game]
+        self.details = {"scenario": game, "passed": False, "restored": False}
+
+    def command(self, *args, timeout=20):
+        with (self.base/"worker.log").open("ab") as log:
+            result = subprocess.run(list(map(str, args)), stdout=subprocess.PIPE, stderr=log,
+                                    cwd=ROOT, timeout=timeout)
+            log.write(result.stdout)
+        require(result.returncode == 0, f"{Path(args[0]).name} exited {result.returncode}")
+        return result.stdout.decode("utf-8-sig")
+
+    def script(self, name, *args, timeout=35):
+        self.details["stage"] = name
+        self.command("powershell.exe", "-NoProfile", "-File", ROOT/"scripts"/(name+".ps1"),
+                     "-SessionDirectory", self.folder, *args, timeout=timeout)
+
+    def ready(self):
+        self.details["stage"] = "focus"
+        deadline = time.monotonic()+45
+        previous = 0
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                status = yaml.safe_load((self.folder/"injector-status.yaml").read_bytes())
+            except (FileNotFoundError, PermissionError):
+                continue
+            require(int(status["process_id"]) == self.pid, "Wrong status owner")
+            count = int(status["submitted_pairs"])
+            if count <= previous or not status["rendering_active"]:
+                continue
+            probe = json.loads(self.command(PROBE, timeout=6))
+            if (probe.get("valid") and probe.get("serial") == "unityvr-diagnostic-simulated-hmd-001"
+                    and probe.get("focusProcess") == probe.get("lastRenderer") == self.pid):
+                if previous:
+                    return
+                previous = count
+        raise TimeoutError("Expected advancing stereo frames and simulated focus")
+
+    def launch(self):
+        self.details["stage"] = "launch"
+        args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
+                "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
+                "--game-root", self.root, "--distribution-root", self.package/"payload",
+                "--deployment-script", self.package/"scripts/Deploy-Session.ps1",
+                "--session-dir", self.folder, "--steam-app-id", self.app, "--timeout-seconds", "120"]
+        for path in FILES:
+            args.extend(["--replace-path", path.replace("/", "\\")])
+        for value in ["-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "1280",
+                      "-screen-height", "720", "-logFile", self.log]:
+            args.extend(["--game-arg", value])
+        receipt = self.command(self.controller, *args, timeout=155)
+        (self.folder/"receipt.yaml").write_text(receipt, encoding="utf8")
+        record = yaml.safe_load(receipt)
+        require(record["state"] == "active" and str(record["render_scale"]) == self.scale
+                and record["render_scale_source"] == "personal", "Unexpected session or profile")
+        self.pid = int(record["process_id"])
+        self.ready()
+        time.sleep(self.delay)
+        self.ready()
+        self.details["metrics"] = self.route(self)
+
+    def stop(self, baseline):
+        if (self.folder/"session.yaml").exists():
+            receipt = self.command(self.controller, "stop", "--session-dir", self.folder,
+                                   "--timeout-seconds", "80", timeout=100)
+            (self.folder/"stop.txt").write_text(receipt, encoding="utf8")
+            record = yaml.safe_load(receipt)
+            require(record["state"] == "stopped" and record["process_alive"] == "false"
+                    and record["deployment_restored"] == record["cleanup_complete"] == "true",
+                    "Controller shutdown incomplete")
+        else:
+            raise RuntimeError("Missing session ownership receipt")
+        require(hashes(baseline) == baseline, "Deployment hash mismatch")
+        self.details["restored"] = True
+
+    def run(self):
+        started = time.monotonic()
+        try:
+            self.details["stage"] = "preflight"
+            require(self.base.parent == ROOT/"evidence" and self.base.name.startswith("smoke-")
+                    and not self.folder.exists() and not self.root.is_symlink()
+                    and not self.root.is_junction(), "Expected fresh staged fixture")
+            settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
+            require(settings["steamvr"]["forcedDriver"] == "unityvrtest"
+                    and settings["driver_unityvrtest"]["simulateHands"], "Simulator required")
+            baseline = hashes(self.root / p for p in FILES)
+            config = self.root/"BepInEx/config/dev.codex.unityvrinjector.cfg"
+            with config.open("x") as stream:
+                if self.game == "OuterWilds":
+                    stream.write("[Compatibility]\nOuterWildsDestroyedCloudGuard = true\n")
+                stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
+                if self.game == "Firewatch":
+                    stream.write("[Input]\nCaptureRewiredActionReadback = true\n")
+            try:
+                self.launch()
+            finally:
+                self.stop(baseline)
+            self.details.update(passed=True, stage="done")
+        except Exception as exc:
+            self.details["failure"] = str(exc)[:400]
+        self.details["elapsedMs"] = round((time.monotonic()-started)*1000)
+        (self.base/"result.json").write_text(json.dumps(self.details), encoding="utf8")
+        return self.details["passed"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", choices=GAMES)
+    for key in ("base", "package", "store"):
+        parser.add_argument(key, type=Path)
+    raise SystemExit(0 if Smoke(**vars(parser.parse_args())).run() else 1)

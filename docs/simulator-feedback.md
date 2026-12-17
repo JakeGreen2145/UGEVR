@@ -1,0 +1,49 @@
+# Simulator feedback
+
+Use the cheapest check that exercises the change. A passed smoke test covers its route only. Physical sign-off remains [#30](https://github.com/JakeGreen2145/UGEVR/issues/30).
+
+## Incremental edits
+
+Restore once with `dotnet restore tests/ManagedBoundary`. Then run
+
+```powershell
+python diagnostics/replay_failures.py
+```
+
+This compiles linked production eye refinement and replays the captured binary32 parent chains for Outer Wilds frames 7078, 6391, 6279 and 6332. It checks original positions and correction outcomes. Frame 7078 also uses two perturbed starting points. No Unity process, GPU, SteamVR or saved game is required. For the recorded negative timing control, append `--matrix129b-timing evidence/matrix129/ow-matrix129b/timing-platform.json`. A passing replay requires the original timing rejection to recur. It never changes the result of that window.
+
+Use `dotnet run --project tests/ManagedBoundary -c Release` for wider managed changes. The full suite includes replay and the six explicit input and scene policies. The controller and injector share the preset identity. Only the injector uses `GameCompatibility` to resolve scene selectors, input backend and eligibility for the optional cloud guard. Scenario navigation belongs to diagnostics.
+
+## Affected-game integration
+
+Use a dedicated Windows PowerShell process. Close other VR clients first. Use the existing pinned test builds, isolated game profiles and saved personal render scales. This command copies a game into a new evidence directory. **Copying the executable does not isolate game saves.** The active account must already have the disposable New Expedition profile or the verified Firewatch Continue save. The command checks existing save hashes after exit. It never restores or overwrites a save backup.
+
+Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with the verifier dependencies, PowerShell 7 for deployment, SteamVR, an extracted development distribution and this workstation's configured external bitmap root. The fixtures directory contains Firewatch and OuterWilds subdirectories. Use the same populated controller storage root as the verified launch. Run only the affected game.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store
+```
+
+Use `-Game OuterWilds` for the second fixture. The runner serializes access, refuses existing games or VR sessions and uses a fresh isolated runtime. It checks increasing stereo submissions and the game's compositor focus twice. Both eyes must match the expected title selection at the pinned resolution before confirmation. A changed menu or fixture should fail closed. Inspect the failed checkpoint before recalibrating.
+
+- Firewatch at 1.25 checks Continue, controller readmission across restart, turn and forward movement.
+- Outer Wilds at 0.625 checks New Expedition, player camera, campfire interaction, held and released pressure and stereo stick extension.
+
+The final JSON includes overall success, worker time, total wall time, restoration and cleanup. A nonzero exit requires inspection. Logs stay in the reported directory. If shutdown or ownership is uncertain, inspect the controller receipt and live processes before removing any preserved copy. The runner never force-kills a game or SteamVR.
+
+## Release or significant shared runtime changes
+
+Use the [six-launch regression](simulated-openvr-regression.md) for three independent launches per game from one package. Keep stereo, UI, timing data quality, performance budget and hardware verdicts separate. The short routes omit the full axis sweeps, pause menu, elevator and timing windows.
+
+## Measurements on 2026-12-17
+
+Three paired runs on this workstation used Release builds without restore. The full 3,622-check suite took 13.22, 7.62 and 7.16 seconds. The replay with the negative timing control took 1.84, 1.81 and 1.78 seconds including the managed invocation. Median feedback fell by 76% for this subset. All 26 subsequent observations of the six invalid fields were still zero. [Issue 59](https://github.com/JakeGreen2145/UGEVR/issues/59) records the investigation.
+
+The short routes used the clean `f8433d1` package (SHA-256 `be021bd316889e4c3e511c4590c0d92e9b227d7e56e49f401ee78a3ad819bcb1`). Compare one successful smoke per game against the median of three matrix129 launches on `e2b45d4`. The timings below measure process start through stop receipt. These are different test scopes and builds. They measure developer wait time, not rendering speed.
+
+| Game | Full route | Smoke | Reduction | Smoke with staging and shutdown |
+| --- | ---: | ---: | ---: | ---: |
+| Firewatch | 180.76 s | 72.48 s | 60% | 175.67 s |
+| Outer Wilds | 324.19 s | 127.45 s | 61% | 285.67 s |
+
+Firewatch turned 9.27 degrees and moved 0.97 world units. Outer Wilds showed an 8-pixel disparity change on the reference grid. Each route retained 20 raw files on X:. Deployment hashes and nine original save hashes matched. The first Firewatch attempt failed before gameplay on probe command formatting and exercised cleanup. A regression test covers that error. The additional focused camera check was verified offline against all eight recorded title pairs.
