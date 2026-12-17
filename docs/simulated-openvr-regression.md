@@ -2,6 +2,16 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Six simulated launches with saved settings, 2026-12-17
+
+**Matrix128 failed strict eye placement in one of six runs.** The archive identified below produced 226 stereo pairs in Firewatch runs `fw-matrix128{a,b,e}` and Outer Wilds runs `ow-matrix128{d,b,c}`. Every pair matched the submitted textures. Render-view checks passed throughout. There were no Unity exceptions, timeline drops or write failures. All deployments restored and all nine save hashes matched.
+
+In `ow-matrix128d` frame 6332 the right eye landed at Z 0.296157837 instead of 0.296179210. The absolute error exceeded the 0.000020 per-axis limit. The managed replay reproduces the captured position. Revision `e2b45d4` retries the undoubled residual when the doubled step fails and the residual exceeds the noise floor. It reduces all three errors below 0.000010 in the replay. The original run remains a failure.
+
+Firewatch median client intervals ranged from 19.28 to 19.63 ms and Outer Wilds from 30.11 to 32.07 ms. All 89 Outer Wilds combined eye GPU samples exceeded the 11.11 ms budget. Timing data passed the completeness checks. Physical play and 90 Hz remain unverified.
+
+Two additional Firewatch attempts were excluded. Run c recorded just one held sample for a 160 ms tap. Run d captured an extra pair when a status read hit a sharing violation before input. The script now checks the underlying Windows error and retries only the read. For menu taps it uses `VRProbe --controller-window --short-pulse` with the expected PID and start ticks. This allows up to 50 Hz for six seconds instead of 20 Hz for fifteen seconds. Both modes cap samples at 300. Run e recorded five samples each for Down and Up and thirteen for Resume, with neutral baseline and release.
+
 ## Outer Wilds preset with saved resolution, 2026-12-17
 
 **One complete expedition and one title test passed.** Revision `56ae8ce` produced `UGEVR-matrix128.zip` (SHA-256 `fe9de251c54c67fba60c7aa4b26aa3fc978df653460e9b10b4e952e99b5cec12`). Both launches used simulated hands, canted eyes, `outer-wilds-right-confirm-v1`, the opt-in cloud guard and personal revision 1 with only `Rendering.RenderScale=0.625`. A mismatched Firewatch profile was rejected before session creation.
@@ -17,7 +27,7 @@ The world verifier samples the same 939-pixel reference grid of rays at both res
 python diagnostics/verify_outer_world.py dist/UGEVR-matrix128.zip evidence/matrix128/ow-matrix128c --analog --canted --render-scale 0.625
 ```
 
-Both deployments restored, all nine save hashes matched after each exit and the isolated runtimes closed gracefully. The revised verifier also passed the previous 220-pair matrix125 report. Matrix128 still needs a six-launch regression and physical gameplay tests.
+Both deployments restored, all nine save hashes matched after each exit and the isolated runtimes closed gracefully. The revised verifier also passed the previous 220-pair matrix125 report.
 
 ## Firewatch startup render scale, 2026-12-17
 
