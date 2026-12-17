@@ -2,6 +2,31 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Six-launch matrix119 audit, 2026-12-17
+
+**Gameplay and timing failed separately.** Clean `12f0db5` archive `UGEVR-matrix119.zip` (SHA-256 `0a1a74f72ad9f48755b17e06c1cbb0a4c0d2517e66ddd03d929feac1c67d768e`) ran with canted simulated eyes and two simulated hands. The three passing Firewatch runs below used the observed menu preset at 1.25 scale. Outer Wilds used right-hand confirm, 0.75 scale and 0.875 units per metre. These were separate launches with the same 26 payload files. No physical gameplay was tested.
+
+All 227 stereo pairs passed placement, render-view and submitted-pixel comparisons. Desktop checks and all 63 tracking checkpoints passed. The three Outer Wilds expeditions included partial and full stick extension before and after restarting VR, recenter, cancel, elevator keypad prompt, camera changes, Pause and return to title. Steering adjustments varied by approach and are included in the counts.
+
+| Outer Wilds session | PID | Pairs | Median client ms at camp / elevator | Failure |
+| --- | ---: | ---: | ---: | --- |
+| ow-matrix119a | 32048 | 57 | 32.86 / 31.38 | Camp history contains zero GPU time at 9222 and zero client intervals at 9223–9226 |
+| ow-matrix119b | 54756 | 55 | 32.24 / 30.79 | QuantumMoon.OnDisable after reference cleanup |
+| ow-matrix119c | 58180 | 52 | 31.54 / 32.35 | QuantumMoon.OnDisable before reference cleanup |
+
+Both exceptions show UnityEngine.Component.get_gameObject. Run b logged reference cleanup at line 2351, the exception at 2354 and the title camera at 2371. Run c logged the exception at 2130, cleanup at 2139 and the title camera at 2152. The verifier now records the first cleanup after an exception as well as the last one before it, bounded by the surrounding camera selections. This ordering does not establish causation. The earlier control without UGEVR reproduced the stack. Both failures remain in the verdict.
+
+Of 85 matched Outer Wilds eye GPU samples, 83 exceeded 11.11 ms. A valid timing history is a data quality check and does not imply 90 Hz playback. All six timelines had zero drops and write failures. The three Outer Wilds sessions stored 656 raw BMPs on X: and none inside their session directories. Deployments restored, the nine original save hashes matched and the isolated SteamVR runtime exited gracefully.
+
+Reproduce from the local captures with the following PowerShell command. Exit code 1 is expected for these recordings.
+
+```powershell
+$names = 'fw-matrix119a','fw-matrix119c','fw-matrix119d','ow-matrix119a','ow-matrix119b','ow-matrix119c'
+$folders = @($names | ForEach-Object { "evidence/matrix119/$_" })
+$canted = @($names | ForEach-Object { '--canted-session'; $_ })
+python diagnostics/verify_simulated_gameplay.py dist/UGEVR-matrix119.zip @folders --outer-world @canted --check-desktop --check-ui --check-timing --require-firewatch-recenter --require-outer-history --require-firewatch-history | Set-Content evidence/matrix119-final.json -Encoding utf8
+```
+
 ## Firewatch repeat launches on matrix119, 2026-12-17
 
 **Three of four simulated launches passed the Firewatch gameplay checks.** All used the clean archive and settings below. The local sessions are under `evidence/matrix119`. The passing records in `evidence/firewatch119-summary.json` have distinct processes, start times, deployments and run IDs, with matching payload, game executable hash, Unity version, game preset, render preset and scale.

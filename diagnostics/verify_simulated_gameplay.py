@@ -42,6 +42,11 @@ def exception_context(log):
             cleared = None
         if line.strip() == "LOCATOR: References Cleared":
             cleared = index + 1
+            # Scene teardown can log a failure on either side of cleanup.
+            # Limit the following marker to this camera interval.
+            for event in pending:
+                if event["next_references_cleared_line"] is None:
+                    event["next_references_cleared_line"] = cleared
         match = EXCEPTION_LINE.match(line)
         if match:
             stack = []
@@ -51,7 +56,7 @@ def exception_context(log):
                     break
                 stack.append(method[1])
             event = dict(line=index + 1, exception=match[1], stack=stack, previous_camera=camera,
-                         references_cleared_line=cleared, next_camera=None)
+                         references_cleared_line=cleared, next_references_cleared_line=None, next_camera=None)
             events.append(event)
             pending.append(event)
     return events

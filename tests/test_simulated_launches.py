@@ -13,6 +13,14 @@ from diagnostics.verify_simulated_gameplay import audit_timeline, client_budget,
 
 
 class GameplayLogs(unittest.TestCase):
+    def test_cleanup_after_exception_stays_within_camera_interval(self):
+        log = "\n".join(["[Info] CAMERA selected=PlayerCamera depth=0", "NullReferenceException",
+                         "Exception: second fault", "LOCATOR: References Cleared", "LOCATOR: References Cleared",
+                         "NullReferenceException", "[Info] CAMERA selected=Camera depth=0", "LOCATOR: References Cleared"])
+        events = exception_context(log)
+        self.assertEqual([e["references_cleared_line"] for e in events], [None, None, 5])
+        self.assertEqual([e["next_references_cleared_line"] for e in events], [4, 4, None])
+
     def test_scene_exception_preserves_order_and_excludes_paths(self):
         log = "\r\n".join(["[Info] CAMERA selected=PlayerCamera depth=0", "LOCATOR: References Cleared ",
                            "NullReferenceException", "  at (wrapper managed-to-native) UnityEngine.Component.get_gameObject(Component)",
