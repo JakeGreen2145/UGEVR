@@ -2,6 +2,19 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds with deferred canvas reporting, 2026-12-17
+
+Session `evidence/ui116/ow-ui116a` used PID 51640 and development archive `UGEVR-ui116.zip` (SHA-256 `f8830047edf55f31fdf95a4b7970cdba3861b09d0a7d98c4330d25e4311cf496`). The build added deferred canvas geometry serialization to `4b4f56e`. Geometry is compared directly before and after rendering, with numeric JSON formatting deferred until a report is requested. Scaler and raycaster context is still collected and compared during rendering.
+
+The canted simulator at 0.75 scale repeated the campfire experiment below using `-EyeTimingLog` in both windows. Both views showed the marshmallow prompt. The second window again used the `platform` filename at camp. No consistent client timing improvement was observed.
+
+| Window | Median stereo scene | Median stereo UI | Median combined | Over 11.11 ms | Median client interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before restart | 8.04 ms | 4.41 ms | 12.65 ms | 13/14 | 32.29 ms |
+| After restart | 8.28 ms | 4.26 ms | 12.52 ms | 13/13 | 34.08 ms |
+
+All 17 stereo pairs passed placement, submission and render-view checks. All 286 per-eye canvas observations matched after rendering and retained the previous report fields. The seven tracking checkpoints passed with camera restoration. The timeline recorded zero exceptions, drops or write failures. The run ended in gameplay. All 68 raw BMPs went to X:, the deployment restored, nine save hashes matched and SteamVR exited gracefully.
+
 ## Outer Wilds eye timing, 2026-12-17
 
 **The eye intervals exceeded the 90 Hz budget in 26 of 28 samples.** Session `evidence/gpu115/ow-gpu115a` used the simulated canted headset, right-hand confirm and 0.75 render scale. Development archive `UGEVR-gpu115.zip` (SHA-256 `ff7f2163ede595132f11fbbc5efd8388cd8fe1272ed4faff23da45d54dab8b2f`) added the timing probe to `c455ecc`. Both windows used the same stationary campfire view at the marshmallow prompt. The second filename used the available `platform` label after disabling and re-enabling VR.

@@ -87,8 +87,8 @@ namespace Ugevr
         CameraCurrentScope currentCameraRestoration;
         readonly List<int> layoutContextIds=new List<int>();
         string layoutDiagnosticError;
-        readonly string[] appliedEyes=new string[2];
-        readonly string[] afterRenderEyes=new string[2];
+        readonly CanvasSample[][] appliedEyes=new CanvasSample[2][];
+        readonly CanvasSample[][] afterRenderEyes=new CanvasSample[2][];
         readonly List<string> geometryChanges=new List<string>();
         readonly List<GameObject> isolatedObjects=new List<GameObject>();
         readonly Camera camera;
@@ -352,7 +352,7 @@ namespace Ugevr
             if (canvases.Count==0) return;
             if(panelClip!=null)panelClip.RecordPanelPlacement();
             if(eye>=0 && eye<2) CaptureLayoutPhase(eye==0?1:3);
-            if (eye>=0 && eye<2) appliedEyes[eye]=AppliedCanvasJson();
+            if (eye>=0 && eye<2) appliedEyes[eye]=SampleCanvases();
         }
         public void SetDesktopLayoutFlush(DesktopLayoutFlush evidence) {desktopLayoutFlush=evidence;}
         public void SetCommonHead(RigidPose head) {if (applied) throw new InvalidOperationException("Common panel pose cannot change between eyes.");commonHead=head;commonHeadSet=true;}
@@ -385,8 +385,8 @@ namespace Ugevr
         {
             if (eye<0 || eye>1 || !applied) return;
             CaptureLayoutPhase(eye==0?2:4);
-            afterRenderEyes[eye]=AppliedCanvasJson();
-            if (afterRenderEyes[eye]!=appliedEyes[eye])
+            afterRenderEyes[eye]=SampleCanvases();
+            if (!SameSamples(afterRenderEyes[eye],appliedEyes[eye]))
             {
                 ++UnexpectedGeometryChanges;
                 if (geometryChanges.Count<2) geometryChanges.Add("eye "+eye+" canvas state changed during Camera.Render; compare appliedEyes and afterRenderEyes.");
@@ -737,25 +737,84 @@ namespace Ugevr
                 ",\"acceptedTolerance\":"+tolerance.ToString("R",CultureInfo.InvariantCulture)+",\"acceptedRotationRoundoff\":"+(accepted?"true":"false")+"}");
         }
         static string Vector(Vector3 v) { return "["+Number(v.x)+","+Number(v.y)+","+Number(v.z)+"]"; }
-        string AppliedCanvasJson()
+        // Freeze Unity values at each observation. Avoid formatting every float
+        // on frames that never request a report, and never reread restored roots.
+        struct CanvasSample
         {
-            var text=new StringBuilder("[");
-            for (int i=0;i<canvases.Count;++i)
+            public bool Present,HasRoot;
+            public RenderMode Mode;
+            public string CameraName,Context;
+            public float Distance,Scale;
+            public Rect Pixel,Bounds;
+            public Vector3 Position,LocalScale,WorldScale;
+            public Quaternion Rotation;
+            public Vector2 Size;
+
+            public bool Same(CanvasSample other)
             {
-                if (i>0) text.Append(','); Canvas canvas=canvases[i].Canvas;
-                if (canvas==null) {text.Append("null");continue;}
+                if(Present!=other.Present || HasRoot!=other.HasRoot || Mode!=other.Mode ||
+                    CameraName!=other.CameraName || Context!=other.Context ||
+                    Distance!=other.Distance || Scale!=other.Scale ||
+                    Pixel.x!=other.Pixel.x || Pixel.y!=other.Pixel.y ||
+                    Pixel.width!=other.Pixel.width || Pixel.height!=other.Pixel.height) return false;
+                return !HasRoot || (Exact(Position,other.Position) && Exact(LocalScale,other.LocalScale) &&
+                    Exact(WorldScale,other.WorldScale) && Exact(Size,other.Size) &&
+                    Rotation.x==other.Rotation.x && Rotation.y==other.Rotation.y &&
+                    Rotation.z==other.Rotation.z && Rotation.w==other.Rotation.w &&
+                    Bounds.width==other.Bounds.width && Bounds.height==other.Bounds.height);
+            }
+        }
+        static bool SameSamples(CanvasSample[] a,CanvasSample[] b)
+        {
+            if(a==null || b==null || a.Length!=b.Length) return false;
+            for(int i=0;i<a.Length;++i) if(!a[i].Same(b[i])) return false;
+            return true;
+        }
+        CanvasSample[] SampleCanvases()
+        {
+            var samples=new CanvasSample[canvases.Count];
+            for(int i=0;i<samples.Length;++i)
+            {
+                Canvas canvas=canvases[i].Canvas;
+                if(canvas==null) continue;
                 RectTransform root=canvas.transform as RectTransform;
-                text.Append("{\"name\":").Append(Quote(canvases[i].Name)).Append(",\"mode\":").Append(Quote(canvas.renderMode.ToString()))
-                    .Append(",\"worldCamera\":").Append(canvas.worldCamera==null?"null":Quote(canvas.worldCamera.name))
-                    .Append(",\"planeDistance\":").Append(Number(canvas.planeDistance)).Append(",\"scaleFactor\":").Append(Number(canvas.scaleFactor))
-                    .Append(",\"engineUiContext\":").Append(UiContext(canvas))
-                    .Append(",\"pixelRect\":[").Append(Number(canvas.pixelRect.x)).Append(',').Append(Number(canvas.pixelRect.y)).Append(',')
-                    .Append(Number(canvas.pixelRect.width)).Append(',').Append(Number(canvas.pixelRect.height)).Append(']');
-                if (root!=null) text.Append(",\"rootPosition\":").Append(Vector(root.position)).Append(",\"rootRotation\":[")
-                    .Append(Number(root.rotation.x)).Append(',').Append(Number(root.rotation.y)).Append(',').Append(Number(root.rotation.z)).Append(',').Append(Number(root.rotation.w))
-                    .Append("],\"rootLocalScale\":").Append(Vector(root.localScale)).Append(",\"rootWorldScale\":").Append(Vector(root.lossyScale))
-                    .Append(",\"rootSize\":[").Append(Number(root.sizeDelta.x)).Append(',').Append(Number(root.sizeDelta.y)).Append(']')
-                    .Append(",\"rootRectSize\":[").Append(Number(root.rect.width)).Append(',').Append(Number(root.rect.height)).Append(']');
+                Camera world=canvas.worldCamera;
+                var sample=new CanvasSample {Present=true,Mode=canvas.renderMode,CameraName=world==null?null:world.name,
+                    Distance=canvas.planeDistance,Scale=canvas.scaleFactor,Context=UiContext(canvas),Pixel=canvas.pixelRect};
+                if(root!=null)
+                {
+                    sample.HasRoot=true;
+                    sample.Position=root.position;
+                    sample.Rotation=root.rotation;
+                    sample.LocalScale=root.localScale;
+                    sample.WorldScale=root.lossyScale;
+                    sample.Size=root.sizeDelta;
+                    sample.Bounds=root.rect;
+                }
+                samples[i]=sample;
+            }
+            return samples;
+        }
+        string AppliedCanvasJson(CanvasSample[] samples)
+        {
+            if(samples==null) return "null";
+            var text=new StringBuilder("[");
+            for(int i=0;i<samples.Length;++i)
+            {
+                if(i>0) text.Append(',');
+                var sample=samples[i];
+                if(!sample.Present) {text.Append("null");continue;}
+                text.Append("{\"name\":").Append(Quote(canvases[i].Name)).Append(",\"mode\":").Append(Quote(sample.Mode.ToString()))
+                    .Append(",\"worldCamera\":").Append(sample.CameraName==null?"null":Quote(sample.CameraName))
+                    .Append(",\"planeDistance\":").Append(Number(sample.Distance)).Append(",\"scaleFactor\":").Append(Number(sample.Scale))
+                    .Append(",\"engineUiContext\":").Append(sample.Context)
+                    .Append(",\"pixelRect\":[").Append(Number(sample.Pixel.x)).Append(',').Append(Number(sample.Pixel.y)).Append(',')
+                    .Append(Number(sample.Pixel.width)).Append(',').Append(Number(sample.Pixel.height)).Append(']');
+                if (sample.HasRoot) text.Append(",\"rootPosition\":").Append(Vector(sample.Position)).Append(",\"rootRotation\":[")
+                    .Append(Number(sample.Rotation.x)).Append(',').Append(Number(sample.Rotation.y)).Append(',').Append(Number(sample.Rotation.z)).Append(',').Append(Number(sample.Rotation.w))
+                    .Append("],\"rootLocalScale\":").Append(Vector(sample.LocalScale)).Append(",\"rootWorldScale\":").Append(Vector(sample.WorldScale))
+                    .Append(",\"rootSize\":[").Append(Number(sample.Size.x)).Append(',').Append(Number(sample.Size.y)).Append(']')
+                    .Append(",\"rootRectSize\":[").Append(Number(sample.Bounds.width)).Append(',').Append(Number(sample.Bounds.height)).Append(']');
                 text.Append('}');
             }
             return text.Append(']').ToString();
@@ -816,8 +875,8 @@ namespace Ugevr
                     .Append(",\"activeAfterRestore\":").Append(canvas!=null && canvas.isActiveAndEnabled?"true":"false")
                     .Append(",\"settingsRetained\":").Append(canvas==null?"null":CanvasSettingsEqual(state)?"true":"false").Append('}');
             }
-            return text.Append("],\"appliedEyes\":[").Append(appliedEyes[0] ?? "null").Append(',').Append(appliedEyes[1] ?? "null")
-                .Append("],\"afterRenderEyes\":[").Append(afterRenderEyes[0] ?? "null").Append(',').Append(afterRenderEyes[1] ?? "null").Append("]}").ToString();
+            return text.Append("],\"appliedEyes\":[").Append(AppliedCanvasJson(appliedEyes[0])).Append(',').Append(AppliedCanvasJson(appliedEyes[1]))
+                .Append("],\"afterRenderEyes\":[").Append(AppliedCanvasJson(afterRenderEyes[0])).Append(',').Append(AppliedCanvasJson(afterRenderEyes[1])).Append("]}").ToString();
         }
     }
 }

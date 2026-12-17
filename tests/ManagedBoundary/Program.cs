@@ -732,6 +732,14 @@ class Program
             rect.sizeDelta=new Vector2(1,1);scope.RecordAfterRender(1);
             Assert(scope.UnexpectedGeometryChanges==1 && scope.DiagnosticJson().Contains("\"afterRenderEyes\""),"Changed root geometry during rendering is observable");
             rect.sizeDelta=firstSize;
+            using(var report=System.Text.Json.JsonDocument.Parse(scope.DiagnosticJson()))
+            {
+                var before=report.RootElement.GetProperty("appliedEyes")[1][0];
+                var after=report.RootElement.GetProperty("afterRenderEyes")[1][0];
+                Assert(before.GetProperty("rootSize")[0].GetSingle()==firstSize.x &&
+                    after.GetProperty("rootSize")[0].GetSingle()==1,
+                    "Delayed reporting preserves both observations even after the live root changes");
+            }
             Assert(rect.position.Equals(first) && rect.sizeDelta.Equals(firstSize) && rect.localScale.Equals(firstScale),"Both eyes observe identical root geometry");
             Assert(rect.sizeDelta.x==3840 && rect.sizeDelta.y==2160,"Common panel preserves desktop layout aspect");
         }
