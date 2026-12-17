@@ -90,7 +90,7 @@ namespace Ugevr
         readonly CanvasSample[][] appliedEyes=new CanvasSample[2][];
         readonly CanvasSample[][] afterRenderEyes=new CanvasSample[2][];
         readonly List<string> geometryChanges=new List<string>();
-        readonly List<GameObject> isolatedObjects=new List<GameObject>();
+        readonly List<GameObject> isolatedObjects;
         readonly Camera camera;
         readonly bool includeLayers;
         OverlayLayerLease layerLease;
@@ -230,6 +230,12 @@ namespace Ugevr
         {
             public RectTransform Rect;
             public string Name;
+            public string DiagnosticName()
+            {
+                if(Name!=null) return Name;
+                try {return Rect==null?"":Rect.name ?? "";}
+                catch {return "";}
+            }
             public int Id;
             public Vector2 AnchorMin,AnchorMax,Pivot,Size;
             public Vector3 AnchoredPosition,LocalPosition,LocalScale;
@@ -238,8 +244,10 @@ namespace Ugevr
 
         public OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters=1.8,bool captureLayoutInputs=false,string layoutInputRootRectIds=null,bool captureNativeUiState=false,int nativeUiRendererLimit=NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping panelClipping=UiPanelClipping.None,bool captureUiGraphicDetails=false)
             : this(camera,unitsPerMeter,planeDistanceMeters,includeLayers,panelWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails) {}
-        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null)
+        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false)
         {
+            // A depth slice needs the renderer mask, but never borrows object layers.
+            if(!depthSliceOnly) isolatedObjects=new List<GameObject>();
             rects=buffer==null?new List<RectState>():buffer.Active;
             if(captureLayoutInputs) layoutInputs=new UiLayoutDiagnostics(layoutInputRootRectIds);
             if(captureNativeUiState) nativeUiState=new NativeUiStateDiagnostics(camera,nativeUiRendererLimit,captureUiGraphicDetails);
@@ -275,12 +283,12 @@ namespace Ugevr
                     OverrideSorting=canvas.overrideSorting,PixelPerfect=canvas.pixelPerfect,OverridePixelPerfect=canvas.overridePixelPerfect,ShaderChannels=canvas.additionalShaderChannels,
                     Root=root,Width=root.rect.width,Height=root.rect.height,Pivot=root.pivot,ParentScale=parentScale,OriginalUiContext=UiContext(canvas)});
                 OverlayLayerMask|=1<<canvas.gameObject.layer;
-                isolatedObjects.Add(canvas.gameObject);
+                isolatedObjects?.Add(canvas.gameObject);
                 if(nativeUiState!=null)nativeUiState.RegisterGraphicRoot(canvases[canvases.Count-1].Id,root);
                 foreach (CanvasRenderer renderer in canvas.GetComponentsInChildren<CanvasRenderer>(true))
                     if (renderer!=null)
                     {
-                        OverlayLayerMask|=1<<renderer.gameObject.layer;isolatedObjects.Add(renderer.gameObject);
+                        OverlayLayerMask|=1<<renderer.gameObject.layer;isolatedObjects?.Add(renderer.gameObject);
                         if(nativeUiState!=null) nativeUiState.Admit(renderer,canvases[canvases.Count-1].Id);
                     }
                 foreach(Canvas nested in canvas.GetComponentsInChildren<Canvas>(true))
@@ -305,15 +313,21 @@ namespace Ugevr
                                 "; an explicit UI adapter is required before borrowing its hierarchy.");
                         }
                     }
-                    isolatedObjects.Add(nested.gameObject);
+                    isolatedObjects?.Add(nested.gameObject);
                 }
                 foreach (RectTransform rect in canvas.GetComponentsInChildren<RectTransform>(true))
                 {
-                    if (rect==null || !seen.Add(rect.GetInstanceID())) continue;
+                    if (rect==null) continue;
+                    int id=rect.GetInstanceID();
+                    if(!seen.Add(id)) continue;
                     if (rects.Count==RectLimit) throw new InvalidOperationException("Overlay UI exceeds 8192 RectTransforms; an explicit profile selection is required.");
                     var saved=buffer==null?new RectState():buffer.Rent();
                     if(buffer==null) rects.Add(saved);
-                    saved.Rect=rect;saved.Name=rect.name;saved.Id=rect.GetInstanceID();
+                    saved.Rect=rect;saved.Id=id;
+                    // Component.name copies a managed string for every descendant.
+                    // Layout diagnostics need the admission name, ordinary failures
+                    // can resolve the live label by reference and retain the saved ID.
+                    saved.Name=depthSliceOnly && layoutInputs==null && !System.Object.ReferenceEquals(rect,root)?null:rect.name;
                     saved.AnchorMin=rect.anchorMin;saved.AnchorMax=rect.anchorMax;saved.Pivot=rect.pivot;saved.Size=rect.sizeDelta;
                     saved.AnchoredPosition=rect.anchoredPosition3D;saved.LocalPosition=rect.localPosition;
                     saved.LocalScale=rect.localScale;saved.LocalRotation=rect.localRotation;
@@ -360,6 +374,7 @@ namespace Ugevr
         {
             if(applied) throw new InvalidOperationException("UI pass selection cannot change between eyes.");
             if(canvases.Count==0) return;
+            if(isolatedObjects==null) throw new InvalidOperationException("Depth-only inventory cannot borrow UI layers.");
             layerLease=new OverlayLayerLease(isolatedObjects,isolationLayer,sceneScanLimit,wallTiming);uiCamera=ui;
         }
         public void ValidateLayerExclusive(string stage="validation") {if(layerLease!=null) layerLease.ValidateExclusive(stage);}
@@ -512,7 +527,7 @@ namespace Ugevr
             Attempt(delegate {NoteGuardedWrite(state,false);rect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,false);},"rect anchored position");
             Attempt(delegate {
                 VerifyRect(state,rect);
-            },"verify rect restoration "+state.Name);
+            },"verify rect restoration "+state.DiagnosticName());
         }
         void RestoreCameraRect(RectState state,RectTransform cameraRect)
         {
@@ -520,8 +535,8 @@ namespace Ugevr
             // restored local UI values. World-to-local float cancellation
             // can lose a small anchored offset. Restore its saved canonical
             // local pose last; no changed local value is accepted as roundoff.
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.Name);
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.Name);
+            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.DiagnosticName());
+            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.DiagnosticName());
             ++SelectedCameraRectRestorations;
         }
         void CaptureLayoutPhase(int phase)
@@ -580,7 +595,7 @@ namespace Ugevr
             {
                 if(state.Rect==null) continue;
                 try { VerifyRect(state,state.Rect); }
-                catch(Exception error) { Conflict("verify final desktop rectangle "+state.Name+": "+error.Message); }
+                catch(Exception error) { Conflict("verify final desktop rectangle "+state.DiagnosticName()+": "+error.Message); }
             }
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
         }
@@ -696,7 +711,8 @@ namespace Ugevr
             if (!mismatch) return;
             NoteLayoutContext(state.Id);
             string delta=finite?maximum.ToString("R",CultureInfo.InvariantCulture):"null";
-            string name=state.Name==null?"":state.Name.Substring(0,Math.Min(64,state.Name.Length));
+            string name=state.DiagnosticName();
+            if(name.Length>64) name=name.Substring(0,64);
             accepted&=finite;
             if (accepted) ++DerivedPositionRoundoff;
             else Conflict("Rect "+name+" id="+state.Id+" "+field+" expected="+Numbers(expected)+" observed="+Numbers(observed)+" maxDelta="+delta);
@@ -725,7 +741,8 @@ namespace Ugevr
                 maximum=Math.Max(maximum,componentDelta);tolerance=Math.Max(tolerance,componentTolerance);
                 accepted&=componentDelta<=componentTolerance;
             }
-            string name=state.Name==null?"":state.Name.Substring(0,Math.Min(64,state.Name.Length));
+            string name=state.DiagnosticName();
+            if(name.Length>64) name=name.Substring(0,64);
             string delta=finite?maximum.ToString("R",CultureInfo.InvariantCulture):"null";
             if (accepted) ++RotationRoundoff;
             else Conflict("Rect "+name+" id="+state.Id+" localRotation expected="+Numbers(expected)+" observed="+Numbers(observed)+" unit="+unit+" maxDelta="+delta);

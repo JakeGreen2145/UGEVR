@@ -107,6 +107,31 @@ static class OverlayPairPreparationChecks
             check(buffer.Active.Count==1&&saved.Rect==replacement&&saved.Name=="new"&&Exact(replacement.localPosition,new Vector3(8,9,10)),"Replacement root restored from this pair only");
         }
         check(saved.Rect==null&&saved.Name==null&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Release drops scene references");
+        var child=Root();
+        child.name="status";
+        canvas.Rects=new[]{replacement,child};
+        var renderer=new CanvasRenderer();
+        renderer.gameObject.layer=7;
+        canvas.Renderers=new[]{renderer};
+        using(buffer.Begin())
+        {
+            var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer,depthSliceOnly:true);
+            check(buffer.Active[1].Name==null && child.InstanceIdQueries==1,"Depth slice saves child identity once without copying its name");
+            bool rejected=false;
+            try {overlay.UseAfterEffectsCamera(new Camera());} catch(InvalidOperationException) {rejected=true;}
+            check(rejected,"A depth-only inventory cannot switch to layer borrowing");
+            overlay.UseDepthSlice(new Camera());
+            check((overlay.UiMask & (1<<7))!=0,"Depth-only inventory retains descendant renderer layers");
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            overlay.PrepareForPair();
+            overlay.Dispose();
+            child.name="renamed";
+            child.sizeDelta=new Vector2(11,12);
+            overlay.RebuildRestoredGeometry();
+            check(overlay.RestorationConflicts>0 && overlay.RestorationError.Contains("renamed id="+child.GetInstanceID()),
+                "Final mismatch reports the current descendant label and saved identity");
+        }
+        canvas.Renderers=new CanvasRenderer[0];
         canvas.Rects=new RectTransform[8193];
         for(int i=0;i<canvas.Rects.Length;i++)canvas.Rects[i]=Root();
         bool failed=false;

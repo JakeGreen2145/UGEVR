@@ -2,6 +2,22 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds depth-slice inventory, 2026-12-17
+
+Development archive `UGEVR-rect118.zip` (SHA-256 `de436b836ea68f3dd653b4b09e81c2ea4d5a8097f302de6c35fb7a04aa1f9097`) adds a depth-only canvas inventory to `660cf82`. The injector still collects the renderer layer mask and all rectangle transforms. It skips building the object list for layer borrowing. Unless layout diagnostics are enabled, a descendant mismatch uses its name at verification time and the instance ID saved at admission. Root names remain snapshots.
+
+Session `evidence/rect118/ow-rect118a` (PID 57332) repeated the two stationary campfire windows below with the simulated canted headset and right-hand confirm at 0.75 scale. The second window again used the `platform` filename. The table compares medians against the previous launch. Viewpoints differed slightly and one launch per build cannot establish a repeatable improvement.
+
+| Median ms | Previous before VR restart | New before | Previous after VR restart | New after |
+| --- | ---: | ---: | ---: | ---: |
+| Pair preparation | 6.47 | 5.71 | 7.10 | 5.93 |
+| Desktop restoration | 6.19 | 5.96 | 6.31 | 6.62 |
+| SteamVR client interval | 32.09 | 30.57 | 33.08 | 31.91 |
+
+Combined GPU eye intervals exceeded the 90 Hz budget on 24 of 29 samples. All 27 stereo pairs passed placement, submission and render-view checks. Every captured pair used the depth slice, with 2,705 to 2,827 rectangles and zero reported restoration conflicts or unexpected geometry changes. All seven tracking checkpoints passed after restarting VR.
+
+The partial and full right triggers read 0.4 and 1, with visibly different stick extensions and a neutral reading after each release. Cancel restored the marshmallow prompt. The pause menu returned to title and the timeline showed no exceptions, drops or write failures. This single return does not resolve the intermittent QuantumMoon failure. All 108 raw BMPs went to X:, the deployment restored, nine save hashes matched and SteamVR exited gracefully.
+
 ## Outer Wilds main-thread timing, 2026-12-17
 
 Development archive `UGEVR-phase117.zip` (SHA-256 `bdb6b83887de02ac9d99c65464b5739aff6e50c10c9775ea2e3999c69b124072`) added main-thread observations to `e9f2739`. Session `evidence/phase117/ow-phase117a` used PID 57596, the simulated canted headset, right-hand confirm and 0.75 scale. Both stationary windows used the campfire prompt, with the second recorded under the `platform` filename after restarting VR.
