@@ -7,13 +7,38 @@ import numpy as np
 from PIL import Image
 
 if __package__:
+    from .compare_ui_pass import compare
+    from .measure_simulated_eyes import completed_captures
     from .verify_firewatch_continue import check_pause, movement
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
+    from compare_ui_pass import compare
+    from measure_simulated_eyes import completed_captures
     from verify_firewatch_continue import check_pause, movement
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
+
+
+def verify_submissions(folder, game, pause=False):
+    """Audit recorded frames after shutdown so no probe work affects gameplay."""
+    labels = (("prime", "confirm", "resumed", "turn", "walk") if game == "Firewatch"
+              else ("expedition", "walk", "roast", "partialBefore", "fullBefore"))
+    if pause:
+        labels += ("pause", "unpause")
+    frames = [int((folder / (label+".frame")).read_text()) for label in labels]
+    images = folder / "UnityVR-evidence"
+    actual = sorted(int(path.stem[8:]) for path in completed_captures(images))
+    require(frames == actual, "Unexpected smoke capture sequence")
+    counts = []
+    for frame in frames:
+        report = compare(images, frame)
+        require(all(eye["changed_pixels"] for eye in report["eyes"].values()),
+                f"No visible UI at {frame}")
+        overlay = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())["overlayCapture"]
+        require(not overlay["unexpectedGeometryChanges"], f"UI geometry changed at {frame}")
+        counts.append(overlay["rectCount"])
+    return dict(submittedPairs=len(frames), rectRange=[min(counts), max(counts)])
 
 
 def selected(pixels, eye, fire):
@@ -27,12 +52,20 @@ def selected(pixels, eye, fire):
         require(digest.startswith(("13670c068ae1007e", "65540877779c4177")[eye]),
                 "Continue selection not recognized")
     else:
-        # White selection arrows and text against a moving star field.
-        _, x = np.where((r > 195) & (g > 170) & (b > 145))
-        counts = np.histogram(x, bins=10, range=(0, w))[0]
-        expected = ([0, 33, 251, 233], [197, 274, 193, 0])[eye]
-        require(np.max(np.abs(counts[:4]-expected)) <= 8 and counts[4:].sum() <= 8,
-                "New Expedition selection not recognized")
+        # Both arrows, NEW and both halves of EXPEDITION must be in their
+        # expected places. Broad screen bins split glyphs and mix in stars.
+        regions = (
+            ((151,164,70), (171,198,104), (205,243,140), (246,281,128), (288,302,74)),
+            ((30,47,100), (56,89,142), (98,144,184), (148,189,145), (197,213,96)),
+        )[eye]
+        white = (r > 195) & (g > 170) & (b > 145)
+        row = white[5:16]  # rows 395 through 405 of the 783-pixel title
+        remaining = int(white.sum())
+        for left, right, expected in regions:
+            count = int(row[:, left:right].sum())
+            require(abs(count-expected) <= 8, f"New Expedition selection missing at eye {eye}, x={left}")
+            remaining -= count
+        require(remaining <= 8, "Ambiguous New Expedition selection")
 
 
 def pair(folder, label):

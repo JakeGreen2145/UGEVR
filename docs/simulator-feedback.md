@@ -14,6 +14,8 @@ This compiles linked production eye refinement and replays the captured binary32
 
 Use `dotnet run --project tests/ManagedBoundary -c Release` for wider managed changes. The full suite includes replay and the six explicit input and scene policies. The controller and injector share the preset identity. Only the injector uses `GameCompatibility` to resolve scene selectors, input backend and eligibility for the optional cloud guard. Scenario navigation belongs to diagnostics.
 
+For overlay inventory, pair preparation and restoration edits, append `-- --overlay-pair` to the managed command. It measures allocations on the calling thread after warming the snapshot buffer. The fixture models the storage returned by Unity queries. It does not measure native Unity work or headset cadence.
+
 ## Affected-game integration
 
 Use a dedicated Windows PowerShell process. Close other VR clients first. Use the existing pinned test builds, isolated game profiles and saved personal render scales. This command copies a game into a new evidence directory. **Copying the executable does not isolate game saves.** The active account must already have the disposable New Expedition profile or the verified Firewatch Continue save. The command checks existing save hashes after exit. It never restores or overwrites a save backup.
@@ -29,7 +31,7 @@ Use `-Game OuterWilds` for the second fixture. The runner serializes access, ref
 - Firewatch at 1.25 checks Continue, controller readmission across restart, turn and forward movement.
 - Outer Wilds at 0.625 checks New Expedition, player camera, campfire interaction, held and released pressure and stereo stick extension.
 
-The final JSON includes overall success, worker time, total wall time, restoration and cleanup. A nonzero exit requires inspection. Logs stay in the reported directory. If shutdown or ownership is uncertain, inspect the controller receipt and live processes before removing any preserved copy. The runner never force-kills a game or SteamVR.
+After the game exits, each route checks the exact capture sequence, both submitted RGB images, camera restoration, visible UI changes and overlay geometry. The final JSON includes the number of submitted pairs checked, the range of rectangle counts, overall success, worker time, total wall time, restoration and cleanup. A nonzero exit requires inspection. Logs stay in the reported directory. If shutdown or ownership is uncertain, inspect the controller receipt and live processes before removing any preserved copy. The runner never force-kills a game or SteamVR.
 
 For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
 

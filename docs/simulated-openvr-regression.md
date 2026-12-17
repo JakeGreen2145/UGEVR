@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Overlay child query storage, 2026-12-17
+
+The [focused managed overlay fixture](simulator-feedback.md) measured a warm pair with 2,711 rectangles and 2,710 renderers. Fresh child query arrays cost 44,552 managed bytes for the inventory, versus 1,104 bytes with the reusable lists in `24d637c`. With one rectangle and no renderers the corresponding figures were 1,192 and 1,104 bytes. The fixture models returned storage on .NET 10. These figures do not measure Unity heap traffic, GPU time or frame rate. Each root still gets three fresh searches including inactive children. Temporary references are cleared after every root and on failure.
+
+The injector built against both test games. The Firewatch-reference distribution `UGEVR-overlay132.zip` had SHA-256 `c98c079473a598d8111562bafcb097006b064d69c92fc269a15e819305f14af2`. An initial Outer Wilds launch stopped at the title before confirmation because the right-eye highlight crossed a broad pixel-count threshold. Both eyes showed New Expedition. The runner now checks each arrow and three text regions separately. Offline selection checks accepted twelve captured eyes and refused 36 shifted images.
+
+The same archive then passed the Outer Wilds smoke route in `smoke-c7845685799a47c39340d4adf2d74d3e` at 0.625 scale. Both the earlier `f8433d1` smoke and this run found 9 roots, 2,825 rectangles and 14 protected inactive canvases at the title, then 8 roots, 2,711 rectangles and 11 protected inactive canvases at camp. All five stereo pairs matched the submitted textures with visible UI in both eyes, restored camera state and no geometry conflicts. Trigger extension changed disparity by eight reference pixels. Both attempts restored deployment and the six original save hashes matched. A Firewatch live run and a cadence comparison were outside this focused check.
+
 ## Matrix129 full regression, 2026-12-17
 
 **Gameplay passed. Timing failed.** The corrected archive below ran three processes per game (`fw-matrix129{a,b,c}` and `ow-matrix129{a,b,c}`). All 222 pairs passed placement, view and stereo submission checks. No Unity exceptions, timeline drops or capture write failures were recorded. All nine save hashes matched after each exit. All 888 raw files went to X:. Disposable copies were removed after restoration.

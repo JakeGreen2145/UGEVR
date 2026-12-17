@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
-from diagnostics.smoke_scenarios import check_title, selected
+from diagnostics.smoke_scenarios import check_title, selected, verify_submissions
 
 
 class SmokeChecks(unittest.TestCase):
@@ -27,6 +27,22 @@ class SmokeChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     selected(np.zeros((1, 1, 3), dtype=np.uint8), eye, fire)
 
+    def test_outer_title_requires_arrows_and_text_in_the_selected_row(self):
+        # Synthetic white pixel counts from the rejected right eye. No game assets.
+        title = np.zeros((783, 783, 3), dtype=np.uint8)
+        for x, count in [(30, 96), (56, 143), (98, 185), (148, 151), (197, 96)]:
+            title[395:406, x:x+count//11] = 255
+            title[395:395+count%11, x+count//11] = 255
+        selected(title, 1, False)
+        for shifted in (np.roll(title, 16, axis=0), np.roll(title, 10, axis=1)):
+            with self.assertRaises(ValueError):
+                selected(shifted, 1, False)
+        # Moving an arrow inside the same broad screen bin preserves its count.
+        title[:, 10:27] = title[:, 30:47]
+        title[:, 30:47] = 0
+        with self.assertRaises(ValueError):
+            selected(title, 1, False)
+
     def test_camera_and_focus_before_reading_menu(self):
         folder = self.run_case.folder
         (folder / "expedition.frame").write_text("12")
@@ -43,6 +59,28 @@ class SmokeChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.run_case.stop({})
             call.assert_not_called()
+
+    @patch("diagnostics.smoke_scenarios.completed_captures")
+    @patch("diagnostics.smoke_scenarios.compare")
+    def test_submission_audit(self, compare, completed):
+        folder = self.run_case.folder
+        images = folder / "UnityVR-evidence"
+        images.mkdir()
+        completed.return_value = []
+        for frame, label in enumerate(("expedition", "walk", "roast", "partialBefore", "fullBefore"), 1):
+            (folder / (label+".frame")).write_text(str(frame))
+            completed.return_value.append(images / f"capture-{frame}.json")
+            (images / f"capture-diagnostics-{frame}.json").write_text(json.dumps({
+                "overlayCapture": {"rectCount": frame, "unexpectedGeometryChanges": 0}
+            }))
+        compare.return_value = {"eyes": {"left": {"changed_pixels": 1}, "right": {"changed_pixels": 2}}}
+        self.assertEqual(verify_submissions(folder, "OuterWilds"), {"submittedPairs": 5, "rectRange": [1, 5]})
+        compare.return_value["eyes"]["right"]["changed_pixels"] = 0
+        with self.assertRaisesRegex(ValueError, "No visible UI"):
+            verify_submissions(folder, "OuterWilds")
+        completed.return_value.pop()
+        with self.assertRaisesRegex(ValueError, "capture sequence"):
+            verify_submissions(folder, "OuterWilds")
 
     @patch("diagnostics.run_smoke.subprocess.run")
     def test_probe_without_arguments(self, call):

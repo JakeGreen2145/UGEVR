@@ -9,10 +9,10 @@ import time
 import yaml
 
 if __package__:
-    from .smoke_scenarios import firewatch, outer_wilds, require
+    from .smoke_scenarios import firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
 else:
-    from smoke_scenarios import firewatch, outer_wilds, require
+    from smoke_scenarios import firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,6 +138,8 @@ class Smoke:
                 self.launch()
             finally:
                 self.stop(baseline)
+            self.details["stage"] = "submission audit"
+            self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison))
             if self.pause_comparison:
                 self.details["stage"] = "pause comparison"
                 panel = check_panel(self.folder)
