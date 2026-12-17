@@ -80,27 +80,51 @@ namespace Ugevr
             if (camera != null) startupCamera = AppliedCamera = CameraOffset.Parse(camera);
         }
 
+        // The player uses background I/O. Protocol fixtures can still drive a
+        // synchronous session with a deterministic clock.
+        internal SessionFiles Files;
+        internal void UseBackgroundFiles()
+        {
+            if (Available) Files=new SessionFiles(ReadCommand,WriteStatus);
+        }
+
+        string ReadCommand()
+        {
+            string path=Path.Combine(directory,"command.txt");
+            if (!File.Exists(path)) return null;
+            byte[] bytes=new byte[4097];
+            int count=0;
+            using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+            {
+                while (count<bytes.Length)
+                {
+                    int read=input.Read(bytes,count,bytes.Length-count);
+                    if (read==0) break;
+                    count+=read;
+                }
+            }
+            if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
+            return new UTF8Encoding(false,true).GetString(bytes,0,count);
+        }
+
         public SessionCommand Poll(DateTime now)
         {
-            if (!Available || now < nextPoll) return null;
-            nextPoll = now.AddMilliseconds(250);
-            string path = Path.Combine(directory, "command.txt");
-            if (!File.Exists(path)) return null;
+            if (!Available) return null;
             try
             {
-                byte[] bytes=new byte[4097];
-                int count=0;
-                using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+                string content;
+                if (Files!=null)
                 {
-                    while (count<bytes.Length)
-                    {
-                        int read=input.Read(bytes,count,bytes.Length-count);
-                        if (read==0) break;
-                        count+=read;
-                    }
+                    bool due=now>=nextPoll;
+                    if (Files.Poll(due,out content)) nextPoll=now.AddMilliseconds(250);
                 }
-                if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
-                string content=new UTF8Encoding(false,true).GetString(bytes,0,count);
+                else
+                {
+                    if (now<nextPoll) return null;
+                    nextPoll=now.AddMilliseconds(250);
+                    content=ReadCommand();
+                }
+                if (content==null) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
                 string units=null, tilt=null;
@@ -207,13 +231,25 @@ namespace Ugevr
                 body+=String.Format(CultureInfo.InvariantCulture,
                     "render_scale: '{0}'\nrecommended_width: {1}\nrecommended_height: {2}\neye_width: {3}\neye_height: {4}\n",
                     EyeTarget.Scale,EyeTarget.RecommendedWidth,EyeTarget.RecommendedHeight,EyeTarget.Width,EyeTarget.Height);
+            if (Files!=null)
+            {
+                string error=Files.Publish(body);
+                if (error!=null) LastError="status: "+error;
+            }
+            else
+            {
+                try { WriteStatus(body); }
+                catch (Exception ex) { LastError="status: " + ex.Message; }
+            }
+        }
+        void WriteStatus(string body)
+        {
             string destination=Path.Combine(directory,"injector-status.yaml"), temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
                 File.WriteAllText(temporary,body,new UTF8Encoding(false));
                 ReplaceStatus(temporary,destination);
             }
-            catch (Exception ex) { LastError="status: " + ex.Message; }
             finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
         }
         static void ReplaceStatus(string temporary,string destination)
@@ -230,6 +266,113 @@ namespace Ugevr
                 catch (IOException) { if (attempt>=3) throw; }
                 catch (UnauthorizedAccessException) { if (attempt>=3) throw; }
                 Thread.Sleep(5 << attempt);
+            }
+        }
+    }
+
+    // Only immutable file contents cross threads. Never hold the lock during
+    // disk I/O. One read and one ordered writer bound the work even on a stall.
+    internal sealed class SessionFiles
+    {
+        readonly Func<string> read;
+        readonly Action<string> write;
+        readonly object gate=new object();
+        bool reading,writing;
+        long maxReadTicks,maxWriteTicks;
+        int reads,writes;
+        internal string Timing()
+        {
+            lock(gate) return String.Format(CultureInfo.InvariantCulture,
+                "SESSION_IO reads={0} writes={1} maxReadMs={2:F3} maxWriteMs={3:F3}",
+                reads,writes,maxReadTicks*1000.0/Stopwatch.Frequency,maxWriteTicks*1000.0/Stopwatch.Frequency);
+        }
+        string command,pending,writeError;
+        Exception readError;
+        internal SessionFiles(Func<string> read,Action<string> write)
+        {
+            this.read=read; this.write=write;
+        }
+
+        internal bool Poll(bool due,out string content)
+        {
+            lock(gate)
+            {
+                content=command;
+                command=null;
+                if(readError!=null)
+                {
+                    var error=readError; readError=null;
+                    throw error;
+                }
+                if(!due || reading) return false;
+                reading=ThreadPool.QueueUserWorkItem(Read);
+                return reading;
+            }
+        }
+
+        void Read(object state)
+        {
+            string result=null;
+            Exception failure=null;
+            long start=Stopwatch.GetTimestamp();
+            try { result=read(); }
+            catch(Exception ex) { failure=ex; }
+            long elapsed=Stopwatch.GetTimestamp()-start;
+            lock(gate)
+            {
+                ++reads;
+                maxReadTicks=Math.Max(maxReadTicks,elapsed);
+                command=result; readError=failure; reading=false;
+            }
+        }
+
+        internal string Publish(string body)
+        {
+            lock(gate)
+            {
+                // A newer full heartbeat supersedes an unsent snapshot. Never
+                // let a slow earlier write replace a later acknowledgement.
+                pending=body;
+                if(!writing) writing=ThreadPool.QueueUserWorkItem(Write);
+                if(!writing) return "Cannot queue status writer.";
+                string error=writeError; writeError=null;
+                return error;
+            }
+        }
+
+        void Write(object state)
+        {
+            while(true)
+            {
+                string body;
+                lock(gate)
+                {
+                    body=pending; pending=null;
+                    if(body==null)
+                    {
+                        writing=false;
+                        Monitor.PulseAll(gate);
+                        return;
+                    }
+                }
+                long start=Stopwatch.GetTimestamp();
+                try { write(body); }
+                catch(Exception ex) { lock(gate) writeError=ex.Message; }
+                long elapsed=Stopwatch.GetTimestamp()-start;
+                lock(gate)
+                {
+                    ++writes;
+                    maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                }
+            }
+        }
+
+        internal bool Flush(int timeoutMs)
+        {
+            lock(gate)
+            {
+                if(writing) Monitor.Wait(gate,timeoutMs);
+                return !writing && pending==null && writeError==null;
             }
         }
     }

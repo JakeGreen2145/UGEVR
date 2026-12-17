@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Background session I/O, 2026-12-17
+
+An independent file probe on the evidence drive measured command reads up to 374.77 ms and status replacements up to 305.07 ms. The injector now reads command contents and replaces heartbeat files on background workers. Parsing, revision checks, command application and timeline transitions remain on the Unity thread.
+
+In simulated Firewatch session `fwmenu112/fw-fwmenu112a` (PID 57968, archive SHA-256 `7823b5d686c3ae7aacfdb0ae6f0c3493f1f08ffada0165598a55fe579151927c`), input remained active through Continue, recenter, disable and re-enable, turn, walk, two visits to Pause, the six-axis tracking sweep and reset. All 29 stereo pairs matched the submitted textures and passed the canted-eye audit. There were zero expiries and the largest callback gap was 142.084 ms. The last sampled worker counters showed 1054 reads and 280 writes with maxima of 0.796 and 79.213 ms. This run did not reproduce the worst storage delays.
+
+Both 220 ms vertical pulses registered in three OpenVR samples but moved two rows each way. Three subsequent round trips with 140 ms taps moved one row on all six attempts, verified visually in both eyes without independent held samples for those taps. Right A returned to the elevator after inspecting Resume both times. The run ended with 11649 submitted pairs observed before stop. This is simulator evidence only.
+
 ## Firewatch capture stalls, 2026-12-17
 
 Two simulated canted-eye sessions used the menu preset at scale 1.25, with six PNGs and four bitmaps per request. Both were development builds based on `9d74f1a`. The per-frame `CAPTURE_TIMING` log measures the Unity thread through enqueue. It excludes subsequent render events, background encoding and disk writes. The controller expiry remained 500 ms.

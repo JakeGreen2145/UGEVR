@@ -142,6 +142,7 @@ public class Injector : BaseUnityPlugin
         {
             session=new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
+            session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
             string launchScale=session.Available?Environment.GetEnvironmentVariable(EyeTargetSize.EnvironmentKey):null;
@@ -1541,6 +1542,7 @@ public class Injector : BaseUnityPlugin
             session.GameplayInputState!="releasing") session.GameplayInputState="disabled";
         session.Publish(DateTime.UtcNow,Application.unityVersion,updateCount>=2,runtimeReady,
             active && renderActivity.Active && Time.realtimeSinceStartup-lastSubmittedAt<3,submittedPairs,force,generation,frameId);
+        if(force && session.Files!=null) Logger.LogInfo(session.Files.Timing());
     }
     void OnUnityLog(string condition,string stackTrace,UnityEngine.LogType type)
     {
@@ -1572,6 +1574,8 @@ public class Injector : BaseUnityPlugin
         try { BeginDrain(); } catch (Exception error) { Logger.LogError("Final drain pending: "+error.Message); }
         if (session!=null) session.LastError="Process teardown: queued native work and GPU completion cannot be acknowledged after the final engine callback.";
         Publish(true);
+        if(session!=null && session.Files!=null && !session.Files.Flush(2000))
+            Logger.LogWarning("Final session status write unconfirmed.");
         string captureError;
         if(!captureWriter.Ready(out captureError,2000)) Logger.LogWarning("CAPTURE_WRITE_PENDING at shutdown");
         else if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);

@@ -18,6 +18,7 @@ class Program
     {
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],args[2]); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
+        SessionFilesChecks.Run(Assert);
         EyeCaptureWriterChecks.Run(Assert);
         EyePositionChecks.Run(Assert);
         RootEyeChecks.Run(Assert);
