@@ -7,7 +7,33 @@ import re
 from statistics import median
 
 
-def summarize(lines):
+def wall_times(lines, expected):
+    stages = ("poseTexturesMs", "poseToTickMs", "prepareMs", "eyesMs", "restoreMs", "submitTexturesMs", "ackMs")
+    pattern = re.compile(r".*PAIR_WALL generation=(\d+) frame=(\d+) unityFrames=(\d+)" +
+                         "".join(fr" {stage}=(\S+)" for stage in stages))
+    matched = {}
+    for line in lines:
+        if "PAIR_WALL " not in line:
+            continue
+        match = pattern.fullmatch(line.strip())
+        if not match:
+            raise ValueError("Incomplete main-thread timing record")
+        key = int(match[1]), int(match[2])
+        if key not in expected:
+            continue
+        values = list(map(float, match.groups()[3:]))
+        if key in matched or any(not math.isfinite(v) or v < 0 for v in values):
+            raise ValueError("Duplicate or invalid main-thread timing")
+        matched[key] = int(match[3]), values
+    if matched.keys() != expected:
+        raise ValueError("Missing main-thread observations for GPU samples")
+    frames, rows = zip(*matched.values())
+    return dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
+                median_ms=dict(zip(stages, map(median, zip(*rows)))),
+                median_request_to_ack_ms=median(sum(row) for row in rows))
+
+
+def summarize(lines, log=None):
     samples = []
     for line in lines:
         match = re.fullmatch(r".*EYE_GPU generation=(\d+) frame=(\d+) leftSceneMs=(\S+) leftUiMs=(\S+) "
@@ -24,14 +50,25 @@ def summarize(lines):
     if not samples:
         raise ValueError("Empty GPU timing window")
     totals = [sum(row[2:]) for row in samples]
-    return dict(generation=samples[0][0], first_frame=samples[0][1], last_frame=samples[-1][1],
+    result = dict(generation=samples[0][0], first_frame=samples[0][1], last_frame=samples[-1][1],
                 samples=len(samples), skipped_slots=(samples[-1][1]-samples[0][1])//15+1-len(samples),
                 scene_median_ms=median(row[2]+row[4] for row in samples),
                 ui_median_ms=median(row[3]+row[5] for row in samples),
                 combined_median_ms=median(totals), over_90hz_budget=sum(t > 1000/90 for t in totals))
+    if log is not None:
+        result["main_thread"] = wall_times(log, {row[:2] for row in samples})
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("window", type=Path)
-    print(json.dumps(summarize(parser.parse_args().window.read_text(encoding="ascii").splitlines()), indent=2))
+    parser.add_argument("--log", type=Path, help="Unity log containing PAIR_WALL records for this window")
+    args = parser.parse_args()
+    lines = args.window.read_text(encoding="ascii").splitlines()
+    if args.log:
+        with args.log.open(encoding="utf-8", errors="replace") as log:
+            result = summarize(lines, log)
+    else:
+        result = summarize(lines)
+    print(json.dumps(result, indent=2))

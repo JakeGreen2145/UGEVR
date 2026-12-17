@@ -5,6 +5,21 @@ from diagnostics.measure_eye_gpu import summarize
 
 class EyeGpuTests(unittest.TestCase):
     first = "EYE_GPU generation=1 frame=15 leftSceneMs=3 leftUiMs=1 rightSceneMs=4 rightUiMs=2"
+    wall = ("[Info] PAIR_WALL generation=1 frame=15 unityFrames=0 poseTexturesMs=1 poseToTickMs=2 "
+            "prepareMs=3 eyesMs=4 restoreMs=5 submitTexturesMs=6 ackMs=7")
+
+    def test_log_join_uses_frame_and_generation(self):
+        other = self.wall.replace("generation=1", "generation=3")
+        later = self.wall.replace("frame=15", "frame=45").replace("unityFrames=0", "unityFrames=1")
+        rows = [self.first, self.first.replace("frame=15", "frame=45")]
+        result = summarize(rows, [self.wall, other, later])["main_thread"]
+        self.assertEqual(result["same_unity_frame"], 1)
+        self.assertEqual(result["max_unity_frame_gap"], 1)
+        self.assertEqual(result["median_ms"]["restoreMs"], 5)
+        self.assertEqual(result["median_request_to_ack_ms"], 28)
+        for bad in [[other], [later], [self.wall]*2, [self.wall[:-1]], [self.wall.replace("Ms=4", "Ms=inf")]]:
+            with self.assertRaises(ValueError):
+                summarize([self.first], bad)
 
     def test_paired_intervals_and_skips(self):
         second = self.first.replace("frame=15", "frame=45").replace("leftUiMs=1", "leftUiMs=5")

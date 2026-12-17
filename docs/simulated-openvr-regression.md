@@ -2,6 +2,28 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds main-thread timing, 2026-12-17
+
+Development archive `UGEVR-phase117.zip` (SHA-256 `bdb6b83887de02ac9d99c65464b5739aff6e50c10c9775ea2e3999c69b124072`) added main-thread observations to `e9f2739`. Session `evidence/phase117/ow-phase117a` used PID 57596, the simulated canted headset, right-hand confirm and 0.75 scale. Both stationary windows used the campfire prompt, with the second recorded under the `platform` filename after restarting VR.
+
+With `MeasureEyeGpuTime` enabled, run the eye timing procedure below and retain the complete Unity log. Use `python diagnostics/measure_eye_gpu.py "$session/eye-timing-camp.txt" --log "$session/test.log"` to match each GPU observation to one acknowledged pair by generation and frame. All 29 matched samples requested and consumed their pose within the same Unity frame.
+
+| Median elapsed ms | Before restart (15 pairs) | After restart (14 pairs) |
+| --- | ---: | ---: |
+| Acquire and register textures before pose | 0.026 | 0.025 |
+| Queue pose through observation at end of frame | 6.79 | 6.94 |
+| Read pose, select camera and prepare pair | 6.47 | 7.10 |
+| Both eye loops | 9.30 | 9.35 |
+| Restore and validate desktop state | 6.19 | 6.31 |
+| Acquire and register textures before submission | 0.029 | 0.027 |
+| Queue submission through observed acknowledgement | 3.50 | 3.65 |
+| Total per pair | 31.65 | 33.19 |
+| SteamVR client interval over the window | 32.09 | 33.08 |
+
+The callback intervals include Unity scheduling. They cannot isolate time inside SteamVR. Preparation includes diagnostic logging and restoration includes validation. GPU work overlaps the main thread. Texture retrieval and registration contributed little in these samples, so both texture ownership checks remain in place. Combined GPU eye intervals exceeded the 90 Hz budget on 23 of 29 pairs.
+
+All 17 captured pairs passed stereo placement, render-view and submission checks. Camera restoration passed at all seven tracking checkpoints. There were no timeline exceptions, drops or write failures. This run ended in gameplay. The deployment restored, nine save hashes matched and SteamVR exited gracefully.
+
 ## Outer Wilds with deferred canvas reporting, 2026-12-17
 
 Session `evidence/ui116/ow-ui116a` used PID 51640 and development archive `UGEVR-ui116.zip` (SHA-256 `f8830047edf55f31fdf95a4b7970cdba3861b09d0a7d98c4330d25e4311cf496`). The build added deferred canvas geometry serialization to `4b4f56e`. Geometry is compared directly before and after rendering, with numeric JSON formatting deferred until a report is requested. Scaler and raycaster context is still collected and compared during rendering.

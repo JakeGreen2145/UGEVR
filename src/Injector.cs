@@ -93,6 +93,28 @@ public class Injector : BaseUnityPlugin
     IntPtr renderEvent;
     IntPtr timingEvent;
     double[] gpuTimes;
+    // Main-thread observations, including scheduling between Unity callbacks.
+    // A submit acknowledgement can be observed later than the native return.
+    struct PairTiming
+    {
+        public long Start,PoseQueued,PoseObserved,Prepared,Rendered,Restored,Submitted;
+        public int PoseUnityFrame,RenderUnityFrame;
+        public string Report(ulong generation,ulong frame)
+        {
+            long observed=Stopwatch.GetTimestamp();
+            double ms=1000.0/Stopwatch.Frequency;
+            return "PAIR_WALL generation="+generation+" frame="+frame+
+                " unityFrames="+(RenderUnityFrame-PoseUnityFrame)+
+                " poseTexturesMs="+Number((PoseQueued-Start)*ms)+
+                " poseToTickMs="+Number((PoseObserved-PoseQueued)*ms)+
+                " prepareMs="+Number((Prepared-PoseObserved)*ms)+
+                " eyesMs="+Number((Rendered-Prepared)*ms)+
+                " restoreMs="+Number((Restored-Rendered)*ms)+
+                " submitTexturesMs="+Number((Submitted-Restored)*ms)+
+                " ackMs="+Number((observed-Submitted)*ms);
+        }
+    }
+    PairTiming pairTiming;
     ulong generation=1, frameId;
     // 0 idle, 1 waiting for render-thread pose, 2 waiting for submit callback.
     int phase, updateCount, rendered;
@@ -157,7 +179,7 @@ public class Injector : BaseUnityPlugin
                 throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
             if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
-                "Sample D3D11 timestamp intervals around scene and UI rendering every 15th pose. May affect timing.").Value)
+                "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)
                 gpuTimes=new double[4];
             captureBeforeUi=Config.Bind("Diagnostics","CaptureBeforeUi",false,"Capture the same eyes before the isolated UI pass. Requires CaptureImages, controller session and isolated after-effects UI.").Value && capturesEnabled && session.Available;
             captureNearbyRenderers=Config.Bind("Diagnostics","CaptureNearbyRenderers",false,"Scan active renderer bounds on image capture and record up to 64 candidates within one meter of the restored camera. May stall the frame.").Value && capturesEnabled;
@@ -889,6 +911,7 @@ public class Injector : BaseUnityPlugin
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
             renderActivity.Submitted(InputClock(),pendingStartCameraId); lastSubmittedAt=Time.realtimeSinceStartup; phase=0;
+            if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
         if (phase==0)
         {
@@ -898,7 +921,10 @@ public class Injector : BaseUnityPlugin
             }
             ++frameId;
             SetFrameState(generation,frameId);
+            pairTiming=default(PairTiming);
+            if(timingEvent!=IntPtr.Zero && frameId%15==0) pairTiming.Start=Stopwatch.GetTimestamp();
             SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
+            if(pairTiming.Start!=0) pairTiming.PoseQueued=Stopwatch.GetTimestamp();
             poseRequestFrame=Time.frameCount;
             GL.IssuePluginEvent(renderEvent,0);
             phase=1; phaseStarted=Time.realtimeSinceStartup;
@@ -921,6 +947,12 @@ public class Injector : BaseUnityPlugin
         if (disposition==PoseCallbackDisposition.Fail)
             throw new InvalidOperationException("Native pose callback failed: bridgeStatus="+poseBridgeStatus+", poseWaitError="+waitError+
                 ". A rejected callback may not have called OpenVR WaitGetPoses.");
+        if(pairTiming.Start!=0)
+        {
+            pairTiming.PoseObserved=Stopwatch.GetTimestamp();
+            pairTiming.PoseUnityFrame=poseRequestFrame;
+            pairTiming.RenderUnityFrame=Time.frameCount;
+        }
         var poseResult=compositor.GetLastPoses(poses,gamePoses);
         if (poseResult!=EVRCompositorError.None) throw new InvalidOperationException("OpenVR GetLastPoses failed: "+poseResult);
         var hmd=poses[OpenVR.k_unTrackedDeviceIndex_Hmd];
@@ -997,7 +1029,7 @@ public class Injector : BaseUnityPlugin
         if((refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
         string[] hierarchy=captureEyeHierarchy && pairCaptureEnabled?new string[2]:null;
         CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureOverlayCanvases,admittedRequest,captureBeforeUi);
-        bool measurePair=timingEvent!=IntPtr.Zero && frameId%15==0 && !captureAdmission.CaptureBeforeUi;
+        bool measurePair=pairTiming.Start!=0 && !captureAdmission.CaptureBeforeUi;
         if(measurePair)
         {
             ulong measured=ReadEyeGpuTiming(generation,gpuTimes,4);
@@ -1060,6 +1092,7 @@ public class Injector : BaseUnityPlugin
                 }
             }
             if(overlays!=null) overlays.PrepareForPair();
+            if(measurePair) pairTiming.Prepared=Stopwatch.GetTimestamp();
             for (int i=0;i<2;++i)
             {
                 var eyeToHead=Pose(system.GetEyeToHeadTransform((EVREye)i));
@@ -1175,6 +1208,7 @@ public class Injector : BaseUnityPlugin
                 if(rootScope!=null && pairCaptureEnabled) Logger.LogInfo("ROOT_EYE_RESTORED eye="+i);
                 if(cameraPoseDetails!=null)cameraPoseDetails.Observe(i==0?"after_left_render":"after_right_render");
             }
+            if(measurePair) pairTiming.Rendered=Stopwatch.GetTimestamp();
         }
         }
         catch(PanelSkewException error) {skew=error;}
@@ -1221,7 +1255,9 @@ public class Injector : BaseUnityPlugin
         bool observeCamera=gameplayGamepad || waitForRewiredCamera || !String.IsNullOrEmpty(rewiredStartCamera);
         pendingStartCameraId=observeCamera && camera!=null ? camera.GetInstanceID() : 0;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
+        if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
+        if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
         GL.IssuePluginEvent(renderEvent,1);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
         // A producer may still hold capture-request open. A diagnostic file
