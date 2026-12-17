@@ -2,6 +2,30 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Six simulated launches after position refinement, 2026-12-17
+
+**All six gameplay and timing-data checks passed. Physical gameplay and sustained 90 Hz remain open.** Clean revision `90e9e83` produced `UGEVR-matrix124.zip` (SHA-256 `db8a405bc117e1036a2621c28d9a49d04e1ba17ab81ee7107d77e4a90a85403b`). The same archive supplied all 26 payload files for both games. Tests used an isolated SteamVR runtime with simulated hands and canted eyes.
+
+| Game | Processes in run order | Pairs | Median client frame intervals across checkpoints |
+| --- | --- | ---: | ---: |
+| Firewatch | 19416, 57540, 14824 | 21 + 21 + 21 | 19.17–20.20 ms |
+| Outer Wilds | 57528, 50504, 52140 | 54 + 53 + 52 | 30.47–32.45 ms |
+
+Firewatch used `firewatch-observed-menu-v1` at 1.25 scale for Continue, recentering, turning, walking, pause navigation and Resume. Outer Wilds used `outer-wilds-right-confirm-v1` at 0.75 scale with `OuterWildsDestroyedCloudGuard = true`. Each expedition exercised roasting, partial and full trigger pressure across VR restart, the elevator prompt and return to title. The game-specific guard skipped one destroyed cloud per expedition. The recorded failure below remains the direct replay test for the new position correction.
+
+All 222 pairs passed strict placement, render-view and submitted-pixel comparisons. All 63 tracking checkpoints restored the camera. The desktop checks passed and timelines contained no exceptions, drops or write failures. All six deployments restored, nine save hashes matched after each exit, and both isolated runtimes exited gracefully. All 888 raw BMPs went to X:. The disposable game copies were removed.
+
+The timing verdict checks data integrity. All 87 measured Outer Wilds GPU samples exceeded the 11.11 ms budget for both eyes combined. These diagnostic runs do not establish headset performance, controller ergonomics or compatibility with other games.
+
+Reproduce the local report `evidence/matrix124-six.json` while the raw captures are retained.
+
+```powershell
+$names = 'fw-matrix124a','fw-matrix124b','fw-matrix124c','ow-matrix124a','ow-matrix124b','ow-matrix124c'
+$folders = @($names | ForEach-Object { "evidence/matrix124/$_" })
+$canted = @($names | ForEach-Object { '--canted-session'; $_ })
+python diagnostics/verify_simulated_gameplay.py dist/UGEVR-matrix124.zip @folders --outer-world @canted --check-desktop --check-ui --check-timing --require-firewatch-recenter --require-outer-history --require-firewatch-history
+```
+
 ## Three assisted Outer Wilds launches, 2026-12-17
 
 **Two of three expeditions passed strict gameplay verification.** Clean revision `772e1a4` produced `UGEVR-matrix123.zip` (SHA-256 `0785b5001d2cab1c059131b0864616483e8948c63646fbc1203a0a4b8e7d4c39`). Each fresh process used simulated hands, canted eyes, right-hand confirm, scale 0.75 and the opt-in guard described below. Local reports are `evidence/ow-matrix123{a,b,c}-report.json`.
