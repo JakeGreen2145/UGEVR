@@ -6,11 +6,11 @@ Profile editing and inspection report `runtime_applied: "false"`. To use the sav
 
 ## Apply at startup
 
-**Outer Wilds needs game-relative tilt.** A selected profile with no tilt entry defaults to false, even with a tilt preset. This can leave the campfire scene sideways. When selecting a profile for Outer Wilds, use `--session-config docs/examples/OuterWilds/tracking.txt` from the repository or set `RetainGamePitchAndRoll=true` under `[Tracking]` in your personal profile. The [one-setting example](examples/OuterWilds/tracking.txt) preserves the scale from lower layers. The plugin’s full BepInEx configuration is a separate file and cannot be passed as a tracking profile.
+**Outer Wilds needs game-relative tilt.** Both Outer Wilds `--game-preset` options retain tilt unless a profile explicitly disables it. With only a `--render-preset`, a selected profile that omits tilt defaults to false and can leave the campfire scene sideways. Use `--session-config docs/examples/OuterWilds/tracking.txt` from the repository or set `RetainGamePitchAndRoll=true` under `[Tracking]`. The [one-setting example](examples/OuterWilds/tracking.txt) preserves the scale from lower layers. The plugin’s full BepInEx configuration is a separate file and cannot be passed as a tracking profile.
 
 Append `--game-id steam:753640 --storage-root C:\VR\profiles` to the [launch command](session-controller.md). Both options are required together. Use an existing store directory. A supplied Steam app ID must agree with the Steam profile ID. A profile ID alone does not set Steam's environment. Optionally add `--session-config C:\VR\once.txt` for a final layer.
 
-Launch validates all layers and checks any shared build fingerprint against the executable before creating a session or deploying files. It snapshots all settings, including built-in defaults for missing keys. The snapshot takes precedence over the render preset and local tracking configuration. The child reads these values before initializing VR. The injector never writes the overrides to the game config. Omitting all profile options restores normal preset and plugin behavior on the next launch.
+Launch validates all layers and checks any shared build fingerprint against the executable before creating a session or deploying files. Missing keys use the selected game preset's defaults or, without a game preset, the built-in defaults. The child reads the snapshot before initializing VR. The injector never writes the overrides to the game config. Omitting all profile options restores normal preset and plugin behavior on the next launch.
 
 The receipt records `profile_game_id`, global and personal revisions, each `requested_Tracking_*` value and its `Tracking_*_source`. A fresh runtime-ready status must report matching `Tracking_UnitsPerMeter` and `Tracking_RetainGamePitchAndRoll` for launch to succeed. Use `--wait-for-render true` to also require a submitted pair. If a legacy injector omits the fields, check status and stop the owned session.
 
@@ -43,7 +43,7 @@ Use the current personal revision in place of `0` when editing an existing profi
 scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profiles --scope personal --expected-revision 0 --setting Rendering.RenderScale --value 0.75
 ```
 
-For a single session, add `[Rendering]` and `RenderScale=0.75` on separate lines in the session file. An explicit launch `--render-scale` overrides every profile layer. Test game presets supply their own scale and remain incompatible with profile options.
+For a single session, add `[Rendering]` and `RenderScale=0.75` on separate lines in the session file. An explicit launch `--render-scale` overrides every profile layer. With a [game preset](session-controller.md#test-game-presets), an omitted scale or `plugin` uses the preset scale. Offline resolution does not select a game preset. Check the launch receipt for the effective defaults.
 
 Check `Rendering_RenderScale` and `Rendering_RenderScale_source` in profile resolution. At launch, `render_scale_source` records the winning layer or override. An empty `requested_render_scale` delegates allocation to the plugin. Otherwise the controller requires the injector to report a matching `render_scale`, `eye_width` and `eye_height` based on the reported runtime recommendation. Edits leave running sessions unchanged.
 

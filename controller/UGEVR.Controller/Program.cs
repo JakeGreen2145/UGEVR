@@ -78,12 +78,15 @@ internal static class Program
         if (o.Has("game-preset"))
         {
             var game = Ugevr.GamePreset.Parse(o.Required("game-preset"));
-            if (new[] { "game-id", "storage-root", "session-config", "render-preset", "render-scale" }.Any(o.Has))
-                throw new ArgumentException("--game-preset supplies tracking and rendering. Remove profile and rendering overrides.");
+            if (o.Has("render-preset"))
+                throw new ArgumentException("--game-preset already selects the rendering path. Remove --render-preset.");
             game.CheckTarget(o.Required("steam-app-id"), Path.GetFileName(executable), launch["executable_sha256"]);
             launch["requested_game_preset"] = game.Name;
-            launch["requested_render_scale"] = game.Scale;
-            launch["render_scale_source"] = game.Name;
+            if (renderScale.Length == 0)
+            {
+                launch["requested_render_scale"] = game.Scale;
+                launch["render_scale_source"] = game.Name;
+            }
             launch["requested_render_preset"] = game.Render;
             launch["profile_game_id"] = "steam:" + game.SteamId;
             void SetTracking(string key, string value)
@@ -97,11 +100,12 @@ internal static class Program
             SetTracking("CameraPreset1", "0,50,0");
             SetTracking("CameraPreset2", "40,0,-80");
             SetTracking("CameraPreset3", "-30,25,50");
-            launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
         }
-        else if (o.Has("game-id") || o.Has("storage-root") || o.Has("session-config"))
+        if (o.Has("game-id") || o.Has("storage-root") || o.Has("session-config"))
         {
             var store = new ProfileStore(o.Required("storage-root"), o.Required("game-id"));
+            if (launch.TryGetValue("profile_game_id", out var presetId) && store.GameId != presetId)
+                throw new ArgumentException("Profile game ID must match the selected game preset.");
             if (!Directory.Exists(store.Root)) throw new ArgumentException("Selected profile store must exist.");
             if (store.GameId.StartsWith("steam:", StringComparison.Ordinal) && o.Has("steam-app-id") &&
                 store.GameId != "steam:" + o.Required("steam-app-id"))
@@ -111,10 +115,10 @@ internal static class Program
             launch["profile_global_revision"] = Number(profile.GlobalRevision);
             launch["profile_personal_revision"] = Number(profile.PersonalRevision);
             foreach (var entry in profile.Metadata) launch[entry.Key] = entry.Value;
-            // Resolve once before starting the supervisor. An omitted scale must
-            // leave the existing plugin setting and legacy handshake intact.
+            // The preset replaces built-in defaults only. "plugin" cancels a
+            // lower profile scale and leaves the normal launch baseline intact.
             var scale = profile.Values["Rendering.RenderScale"];
-            if (renderScale.Length == 0)
+            if (renderScale.Length == 0 && (presetId == null || scale.Value != ProfileModel.PluginScale))
             {
                 launch["render_scale_source"] = scale.Source;
                 if (scale.Value != ProfileModel.PluginScale) launch["requested_render_scale"] = scale.Value;
@@ -123,12 +127,14 @@ internal static class Program
                          "Tracking.CameraSlot", "Tracking.CameraPreset1", "Tracking.CameraPreset2", "Tracking.CameraPreset3" })
             {
                 var setting = profile.Values[key];
+                if (presetId != null && setting.Source == "built_in") continue;
                 var field = key.Replace('.', '_');
                 launch["requested_" + field] = setting.Value;
                 launch[field + "_source"] = setting.Source;
             }
-            launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
         }
+        if (launch.ContainsKey("profile_game_id"))
+            launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
         Directory.CreateDirectory(directory);
         // CreateNew gives simultaneous launch callers one owner of this directory.
         using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }

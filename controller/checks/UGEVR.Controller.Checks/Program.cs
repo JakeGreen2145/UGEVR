@@ -275,7 +275,8 @@ try
     {
         ("unknown-game", new[] { "--game-preset", "unknown" }),
         ("wrong-build", new[] { "--game-preset", "firewatch-v1", "--steam-app-id", "383870" }),
-        ("mixed-game", new[] { "--game-preset", "outer-wilds-v1", "--render-scale", "1" })
+        ("mixed-render-preset", new[] { "--game-preset", "outer-wilds-v1", "--render-preset", "slice-copy-tilt-v1" }),
+        ("wrong-build-scale", new[] { "--game-preset", "outer-wilds-v1", "--steam-app-id", "753640", "--render-scale", "1" })
     })
     {
         var rejected = await Launch(name, options);

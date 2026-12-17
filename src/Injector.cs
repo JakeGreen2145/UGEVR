@@ -353,7 +353,9 @@ public class Injector : BaseUnityPlugin
             bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);
             if(game!=null)
             {
-                if(!profileTracking || preset!=game.Render || renderScale!=game.Scale || session.CameraShortcutCount!=0)
+                // A preset requires a controller-supplied, validated eye scale.
+                // The controller checks the applied value and dimensions at startup.
+                if(!profileTracking || preset!=game.Render || launchScale==null || session.CameraShortcutCount!=0)
                     throw new InvalidOperationException("Incomplete game preset launch settings.");
                 lightweightUi=false;
             }

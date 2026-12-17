@@ -32,6 +32,14 @@ def tracking_snapshot(record):
                 "Tracking values without a selected profile")
         return None
     snapshot = {"game_id": record["profile_game_id"]}
+    revision_keys = ("profile_global_revision", "profile_personal_revision")
+    layered = any(k in record for k in revision_keys)
+    if layered:
+        for field in revision_keys:
+            revision = record.get(field)
+            require(isinstance(revision, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", revision)
+                    and int(revision) < 2**63, "Invalid profile revision")
+            snapshot[field] = revision
     for key in keys:
         expected = record.get("requested_" + key)
         actual = record.get(key)
@@ -41,9 +49,11 @@ def tracking_snapshot(record):
                       "firewatch-observed-pause-v1": "steam:383870",
                       "firewatch-observed-menu-v1": "steam:383870",
                       "outer-wilds-v1": "steam:753640", "outer-wilds-right-confirm-v1": "steam:753640"}
-            require(isinstance(source, str) and source in target and
-                    source == record["requested_game_preset"] == record.get("game_preset")
-                    and target[source] == record["profile_game_id"], "Wrong game preset tracking source")
+            preset = record["requested_game_preset"]
+            override = layered and source in ("global", "shared", "personal", "session")
+            require(isinstance(preset, str) and preset in target and preset == record.get("game_preset")
+                    and target[preset] == record["profile_game_id"] and (source == preset or override),
+                    "Wrong game preset tracking source")
         else:
             require(source in ("built_in", "global", "shared", "personal", "session"), "Missing tracking source")
         require(isinstance(actual, str) and isinstance(expected, str), "Missing tracking value")
@@ -145,7 +155,10 @@ def verify_session(folder, payload):
                 and not record["injector_error"] and not record["initialization_error"],
                 f"{folder.name}: runtime unavailable or failed")
         for key in ("render_preset", "render_scale"):
-            require(record[key] == launch["requested_" + key], f"{folder.name}: {key} mismatch")
+            require(record[key] == record["requested_" + key] == launch["requested_" + key],
+                    f"{folder.name}: {key} mismatch")
+        require(record.get("render_scale_source") == launch.get("render_scale_source"),
+                f"{folder.name}: render scale source changed")
     pid = int(launch["process_id"])
     probes = sorted((int(file.stem.split("-")[1]), json.loads(file.read_bytes()))
                     for file in folder.glob("probe-*.json"))

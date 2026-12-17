@@ -306,6 +306,30 @@ class LaunchAudit(unittest.TestCase):
                 finally:
                     path.write_text(original)
 
+    def test_game_preset_with_layered_tracking_and_scale(self):
+        for folder in self.folders[:3]:
+            for name in ("receipt.yaml", "disabled.txt", "enabled.txt", "resumed.txt", "stop.txt"):
+                path = folder / name
+                record = json.loads(path.read_text())
+                record.update(requested_game_preset="outer-wilds-v1", game_preset="outer-wilds-v1",
+                              profile_game_id="steam:753640", profile_global_revision="0",
+                              profile_personal_revision="2", render_scale_source="personal",
+                              requested_Tracking_UnitsPerMeter="1", Tracking_UnitsPerMeter="1",
+                              Tracking_UnitsPerMeter_source="personal",
+                              requested_Tracking_RetainGamePitchAndRoll="true",
+                              Tracking_RetainGamePitchAndRoll="true",
+                              Tracking_RetainGamePitchAndRoll_source="outer-wilds-v1")
+                path.write_text(json.dumps(record))
+        verify(self.archive, self.folders)
+        path = self.folders[0] / "resumed.txt"
+        record = json.loads(path.read_text())
+        for change in (dict(profile_global_revision="-1"), dict(profile_personal_revision="3"),
+                       dict(profile_game_id="steam:383870"), dict(Tracking_UnitsPerMeter_source="built_in"),
+                       dict(render_scale_source="session"), dict(requested_render_scale="0.75")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                path.write_text(json.dumps(dict(record, **change)))
+                verify(self.archive, self.folders)
+
     def test_profile_survives_resume(self):
         profile = dict(profile_game_id="steam:753640", requested_Tracking_UnitsPerMeter="0.1",
                        Tracking_UnitsPerMeter="0.100000001", Tracking_UnitsPerMeter_source="personal",

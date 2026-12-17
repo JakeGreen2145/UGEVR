@@ -53,7 +53,7 @@ Use one of these optional session presets to reproduce the simulated headset con
 | `--game-preset firewatch-v1 --steam-app-id 383870` | 1.25 | 1.25 | Paired Rewired Confirm input, loading camera release and recovery, headset FOV, temporary scene-root camera rendering and wedding ring filter |
 | `--game-preset firewatch-observed-v1 --steam-app-id 383870` | 1.25 | 1.25 | Same behavior with the [observed Firewatch controller layout](gameplay-input.md#firewatch-confirmation-and-loading) including axis 2 |
 | `--game-preset firewatch-observed-pause-v1 --steam-app-id 383870` | 1.25 | 1.25 | Observed Firewatch layout with left A for Pause and right A for Confirm |
-| `--game-preset firewatch-observed-menu-v1 --steam-app-id 383870` | 1.25 | Experimental left-stick UI navigation with the observed pause layout. Selection can skip rows. |
+| `--game-preset firewatch-observed-menu-v1 --steam-app-id 383870` | 1.25 | 1.25 | Experimental left-stick UI navigation with the observed pause layout. Selection can skip rows. |
 | `--game-preset outer-wilds-v1 --steam-app-id 753640` | 0.75 | 0.875 | Paired analog trigger input, permission to make the session gamepad current, desktop layout flush and full-view loading fade |
 | `--game-preset outer-wilds-right-confirm-v1 --steam-app-id 753640` | 0.75 | 0.875 | Right B plus right trigger for Confirm, right B plus left trigger click held one second for Pause |
 
@@ -74,7 +74,9 @@ $session = Join-Path $env:TEMP ("UGEVR-" + [guid]::NewGuid())
 .\controller\UGEVR.Controller.exe stop --session-dir $session --timeout-seconds 80
 ```
 
-All presets enable eye position and view refinement, retained tilt, repeated neutral input admission and camera shortcuts. The initial slot is 2. Slots 1 through 3 are `0,50,0`, `40,0,-80` and `-30,25,50` mm. Omit storage, game ID, session config and separate render options. Keep input experiments off. Presets override runtime fields for this launch only. BepInEx can still create or update its normal config file. Capture settings remain independent.
+All presets enable eye position and view refinement, repeated neutral input admission and camera shortcuts. Defaults include retained tilt and initial slot 2. Slots 1 through 3 are `0,50,0`, `40,0,-80` and `-30,25,50` mm. Keep input experiments off. BepInEx can still create or update its normal config file. Capture settings remain independent.
+
+Use `--render-scale 0.625` to override resolution for one launch. To use [saved settings](profiles.md#saved-render-scale), append `--game-id steam:383870 --storage-root C:\VR\profiles` for Firewatch or substitute `steam:753640` for Outer Wilds. The profile must match the preset's Steam ID. Explicit settings from any profile layer override the corresponding defaults, including tilt, tracking units and individual camera slots. The game preset still selects the input mapping and rendering path. Combining it with `--render-preset` is rejected. Use a controller and injector from the same build.
 
 Check that `game_preset` matches `requested_game_preset` and inspect `gameplay_input_state` for controller admission. Preset acknowledgement confirms configuration only. Physical tracking, controller compatibility and gameplay require separate checks. See [gameplay input](gameplay-input.md) for bindings.
 
