@@ -152,6 +152,26 @@ For two new smoke reports, run `python diagnostics/smoke_evidence.py smoke-REFER
 
 The worker hashes the executable, UnityPlayer.dll, globalgamemanagers, Assembly-CSharp.dll and UnityEngine.CoreModule.dll before launch. It compares the executable hash with the controller receipt. Profile identity covers resolved launch settings, presets and layer revisions. Route identity covers reported Unity version and runtime, requested D3D11 graphics and smoke switches. These fingerprints omit other game assets, driver versions and physical devices. An experimental result describes a successful simulator report with the relevant metrics and cleanup. It cannot establish full build equivalence, graphics API selection, support in another game or physical behavior.
 
+### Firewatch profile acknowledgment
+
+On 2026-12-18 the first run on 993565d stopped before confirmation. Its
+3840x1440 desktop produced a different highlighted Continue mask than
+3840x2160. Both layouts were reviewed in both eyes. The guard now checks
+the complete digest per eye and layout. The first log also contained a
+BepInEx disk listener exception on exit. Package with
+`-DisableBepInExDiskLog` for this route. New smoke runs reject an unhandled
+player exception during shutdown.
+
+Clean build 795ad9e passed `smoke-16d9da1d2fb547e093a306fca74ba267` in
+166.082 s with a disposable personal profile selecting render scale 1.25
+and a 12 ms pose completion budget. Startup reported 1565x1565 from
+1252x1252. All five submitted checkpoints used same-tick poses. Through
+the walk checkpoint 434 of 434 waits matched, costing 1559.938 ms total
+(3.594 ms mean). The route turned 9.80 degrees and moved 0.959 units.
+Deployment restoration, three save hashes, simulator stop and copy removal
+passed. Postflight replay took 2.026 s. This verifies profile application
+on the diagnostic HMD only. The wait remains opt-in.
+
 ### Observe Outer Wilds anti-aliasing
 
 Add `-ObserveOuterAA` to the Outer Wilds smoke command to opt into the build-specific adapter and capture its effect selection. This writes only the staged injector configuration. It never changes the game's anti-aliasing preference. The game's `AntiAliasType` values are NONE, FXAA and SMAA (0, 1 and 2). The inspected post-processing library uses Fxaa, Smaa and Taa (0, 1 and 2). In particular a saved option of 2 cannot establish TAA use.
