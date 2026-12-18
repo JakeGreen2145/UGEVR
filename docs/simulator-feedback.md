@@ -99,7 +99,7 @@ Packaged run `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` used clean revision 
 
 ```powershell
 powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition
-powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-de29b12
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-27516f8
 ```
 
 The disposable player uses Unity 2019.4.31f1, Windows Mono, D3D11, linear color and HDRP 7.7.1. Allow up to 600 seconds for the editor build. Run `unity-stack-723ba1aac84c48d39126493a5fb514a2` with the default volume failed the layer test with 3,189 red, 3,397 green and 642 blue pixels. The probe now disables post-processing and exposure in its own pipeline asset. The injector leaves the game's asset untouched. Pixel thresholds are unchanged.
@@ -118,7 +118,11 @@ Build time was 231.791 s and player time was 4.604 s. Built-in regression `unity
 
 Packaged run `unity-stack-3385a7c8f20e4da0871ba1a7c9757fb2` on `d79022e` failed the horizontal test. The moving marker trailed by up to 1.437 pixels rounded up. The static marker stayed within 0.321 pixels. The player logged one eye pair every two Unity frames. History rotation passed, deployment was restored and the simulator stopped. The follow-up fixture explicitly selects `EarlyPose` to request poses sooner. The injector sets the depth and motion flags on its own TAA cameras before rendering. The one-pixel limit stays unchanged.
 
+Run `unity-stack-9bb62ca33d2645398866b6960c47e06f` on `5f544c4` used `EarlyPose` and still failed the marker check at 1.327 pixels rounded up. The two generations contained 699 two-tick gaps and 34 continuous transitions. All 46 sampled eye motion vectors matched the previous Unity tick within 0.00000118 normalized units. Both earlier runs restored deployment and shut the simulator down. The current packaged fixture explicitly enables `ResetHdrpHistoryOnFrameGap`. Replay checks the observed HDRP reset flags against the actual Unity frame numbers, including uninterrupted transitions.
+
 The probe samples HDRP?s shared motion buffer at both marker centers before the next camera replaces it. It compares signed horizontal and vertical values against the projected movement from the preceding Unity tick and zero for the stationary marker. The packaged route samples pair 8 and every 32 pairs thereafter in each generation. Error must stay below 0.0001 in normalized image coordinates. These checks do not quantify faint trails below threshold or cover lit materials or physical presentation.
+
+Run `unity-stack-39c102e432be44aaa5f160614f6d09d8` on clean `27516f8` passed the original image limit with a maximum error of 0.491 pixels rounded up. The controller restart separated 365 and 401 logged pairs. All 50 sampled eyes stayed within 0.00001471 normalized units of the expected motion. Of 764 transitions within generations, 732 required a reset and 32 retained history. This is a positioning remedy with limited temporal accumulation at this cadence. Exposure, motion blur and lit material quality remain unqualified. The two native reference drains, deployment restoration and isolated shutdown passed. Total time was 287.291 s including a 210.971 s build. Recorded replay took 0.700 s. Archive SHA-256 was `efaa4d2e0130975caeff419efd1cb9b100fe5b4ca96dc3e11fb2d704b8e779a2`.
 
 ## Affected-game integration
 
