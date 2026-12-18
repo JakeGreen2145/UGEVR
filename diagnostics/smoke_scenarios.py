@@ -450,6 +450,12 @@ CONTINUE_MASKS = {
 
 
 PROFILE_CONTINUE_MASKS = {
+    ("frame", (3305, 3305), (3840, 1440)): (
+        "9e546a8ffe7565ec34097822f1fa4fdc38ceb6860f1e9850a0c46dc399a2cac4",
+        "2e2f42def03c9cf3112e41548235e07c93fa089bc5ac7ccedd93c08004a0051c"),
+    ("quest3", (3160, 3380), (3840, 1440)): (
+        "105a3aa7746eda5d3a96229e35866809cd2dbabe0015b00b8157be8f0acf6ec9",
+        "fc75f5acec15d6ff7e4d193b0e77bd83adf401ce8180b9ef73724b2afbf459b5"),
     ("quest3s", (2805, 2940), (3840, 1440)): (
         "2ef009c6ccc42f4725cfbaa0713416c1fe8827be67029ceeae221ed874f76149",
         "3f587719e6bcd9e43274811c9ffa4d8495653623ff0cda0e805ca15e63191465"),

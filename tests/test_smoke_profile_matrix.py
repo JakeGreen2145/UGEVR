@@ -28,11 +28,12 @@ class ProfileMatrix(TestCase):
     def audit(self):
         with patch("diagnostics.replay_smoke.load_report", side_effect=lambda root, run: self.reports[run]), \
              patch("diagnostics.replay_smoke.session_records", return_value=(self.receipt, {})), \
-             patch("diagnostics.replay_smoke.replay", return_value=dict(
-                 replayPassed=True, originalPassed=True, elapsedMs=20)) as replay:
+             patch("diagnostics.replay_smoke.replay", side_effect=lambda run, package: dict(
+                 replayPassed=True, originalPassed=True, saveIsolationVerified=run != "index", elapsedMs=20)) as replay:
             result = replay_matrix(IDS, "distribution")
             self.assertEqual(replay.call_count, 5)
             self.assertEqual(result["elapsedMs"], 100)
+            self.assertEqual(result["saveIsolationVerified"], {key: key != "index" for key in IDS})
 
     def test_complete_and_duplicate(self):
         self.audit()
@@ -67,6 +68,8 @@ class ProfileMatrix(TestCase):
         report = self.reports["index"]
         report["saveHashes"] = 3
         self.assertFalse(save_isolation("run", report))
+        with patch.dict(report, saveFailure="inventory changed"), self.assertRaisesRegex(ValueError, "recovery"):
+            save_isolation("run", report)
         identity = dict(run="run", fixture=FIXTURES["Firewatch"][2])
         report["saveIsolation"] = dict(identity, isolated=True)
         report["saveRecovery"] = dict(identity, restored=True, saveHashes=3)
