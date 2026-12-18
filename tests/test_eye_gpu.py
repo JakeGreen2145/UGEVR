@@ -30,6 +30,7 @@ class EyeGpuTests(unittest.TestCase):
                                 f"prepareMs={prep} eyesMs={render} restoreMs=1 submitTexturesMs=2"))
         result = summarize(eyes, log)["main_thread"]
         self.assertEqual(result["median_tick_to_submit_ms"], 12)
+        self.assertEqual(result["tick_to_submit_p95_ms"], 12)
         self.assertEqual(result["tick_to_submit_over_90hz_budget"], 2)
 
     def test_paired_intervals_and_skips(self):
@@ -39,6 +40,7 @@ class EyeGpuTests(unittest.TestCase):
         self.assertEqual(result["scene_median_ms"], 7)
         self.assertEqual(result["ui_median_ms"], 5)
         self.assertEqual(result["combined_median_ms"], 12)
+        self.assertAlmostEqual(result["combined_p95_ms"], 13.8)
         self.assertEqual(result["over_90hz_budget"], 1)
 
     def test_optional_overlay_intervals_are_nested_and_never_double_counted(self):

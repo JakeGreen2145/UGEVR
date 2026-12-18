@@ -37,6 +37,11 @@ class SmokeTimingTests(unittest.TestCase):
     def test_quality_separate_from_speed_and_full_matrix(self):
         result = measure(self.folder, 42, "camp")
         self.assertTrue(result["valid"])
+        self.assertIs(result["sampledP95WithinBudget"], False)
+        self.assertEqual(result["totalRenderGpuP95Ms"], 14)
+        self.assertEqual(result["totalRenderGpuOverBudget"], 14)
+        self.assertEqual(result["tickToSubmitP95Ms"], 20.02)
+        self.assertEqual(result["eyesGpuP95Ms"], 13)
         self.assertEqual((result["afterCapture"], result["afterFrame"]), ("fullBefore", 45))
         self.assertEqual(result["clientOverBudget"], 14)
         self.assertEqual(result["eyeOverBudget"], 1)
@@ -46,6 +51,43 @@ class SmokeTimingTests(unittest.TestCase):
         self.assertEqual(result["restoreMedianMs"], 6)
         with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
             stationary_timing(self.folder, 42, require_history=True)
+
+    def test_budget_boundary_and_independent_gpu_history(self):
+        for probe in self.records:
+            for frame in probe["timingHistory"]:
+                frame.update(m_flClientFrameIntervalMs=1000/90, m_flTotalRenderGpuMs=10)
+        self.path.write_text(json.dumps(self.records))
+        gpu = self.folder/"eye-timing-camp.txt"
+        gpu.write_text(gpu.read_text().replace("rightSceneMs=5", "rightSceneMs=2"))
+        wall = self.folder/"pair-wall.txt"
+        wall.write_text(wall.read_text().replace("prepareMs=5 eyesMs=9 restoreMs=6", "prepareMs=2 eyesMs=6 restoreMs=2"))
+        self.assertIs(measure(self.folder, 42, "camp")["sampledP95WithinBudget"], True)
+        self.records[3]["timingHistory"][0].update(m_flTotalRenderGpuMs=20, m_nNumDroppedFrames=2,
+                                                   m_nNumFramePresents=0)
+        self.path.write_text(json.dumps(self.records))
+        result = measure(self.folder, 42, "camp")
+        self.assertIs(result["sampledP95WithinBudget"], False)
+        self.assertAlmostEqual(result["totalRenderGpuP95Ms"], 13.5)
+        self.assertEqual((result["historyFrames"], result["framesWithDrops"], result["framesWithoutPresents"]),
+                         (14, 1, 1))
+        self.assertEqual(result["eyeOverBudget"], 0)
+        self.assertEqual(result["totalRenderGpuOverBudget"], 1)
+
+    def test_skipped_gpu_slot_prevents_conclusion(self):
+        for name in ("eye-timing-camp.txt", "pair-wall.txt"):
+            path = self.folder/name
+            row = path.read_text()
+            path.write_text(row+"\n"+row.replace("frame=60", "frame=90"))
+        result = measure(self.folder, 42, "camp")
+        self.assertEqual(result["skippedSlots"], 1)
+        self.assertIsNone(result["sampledP95WithinBudget"])
+
+    def test_zero_eye_duration_is_not_a_fast_sample(self):
+        path = self.folder/"eye-timing-camp.txt"
+        path.write_text("EYE_GPU generation=1 frame=60 leftSceneMs=0 leftUiMs=0 rightSceneMs=0 rightUiMs=0")
+        result = measure(self.folder, 42, "camp")
+        self.assertIsNone(result["eyesGpuP95Ms"])
+        self.assertIsNone(result["sampledP95WithinBudget"])
 
     def test_firewatch_window_follows_last_checkpoint(self):
         for name in ("timing-camp.json", "eye-timing-camp.txt"):
@@ -66,6 +108,7 @@ class SmokeTimingTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.records))
         result = measure(self.folder, 42, "camp")
         self.assertFalse(result["valid"])
+        self.assertIsNone(result["sampledP95WithinBudget"])
         self.assertEqual(result["zeroIntervals"], [3])
         self.assertEqual(result["clientWithinBudget"], 0)
 

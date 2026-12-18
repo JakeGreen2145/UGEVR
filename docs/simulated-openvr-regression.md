@@ -2,6 +2,17 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Stationary timing replay, 2026-12-17
+
+All eight recorded smoke windows passed compositor data checks and failed the [sampled 90 Hz comparison](simulator-feedback.md#stationary-timing). Across three Firewatch and five Outer Wilds windows, all 2,208 revisited SteamVR records exceeded 11.11 ms for both client interval and total render GPU time. The table gives 95th percentiles in milliseconds for the two latest sessions on the same `UGEVR-views141.zip` build.
+
+| Game and last capture | SteamVR records | Unity pairs | Client | Total render GPU | Pose observation to submit | Eye GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Firewatch unpause 5201 | 357 | 24 | 25.90 | 23.92 | 12.84 | 6.23 |
+| Outer Wilds fullBefore 5156 | 228 | 15 | 39.09 | 30.51 | 26.84 | 18.31 |
+
+Firewatch met the sampled eye GPU budget while missing the wider SteamVR GPU budget. The counters in these two histories included 195 records with drops and 390 with zero presentations. They cannot establish physical missed deadlines. This offline replay preserved the original timing fields and gameplay results. It did not measure physical CPU, streaming or headset presentation.
+
 ## Firewatch controller release after unpause, 2026-12-17
 
 Run `smoke-7a87a224b93744ecace980b775219ff2` used the same clean `UGEVR-views141.zip` distribution as the Outer Wilds controller run below with simulated canted eyes, personal scale 1.25, pause comparison and timing. All seven submitted stereo pairs and 12 OpenVR probes passed. The player turned 9.66 degrees and moved 0.943 world units. Pause highlights appeared in both eyes and cleared on unpause. The maximum difference in dimming coverage was 0.77 percentage points.

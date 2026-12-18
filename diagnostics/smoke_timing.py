@@ -27,7 +27,20 @@ def measure(folder, pid, checkpoint):
     require(capture["frame"] == frame and eye["generation"] == capture["generation"]
             and eye["first_frame"] > capture["vrFrameId"], "Timing does not follow the gameplay checkpoint")
     wall = eye["main_thread"]["median_ms"]
+    total_gpu = history["total_render_gpu_90hz"]
+    # Independent series, with no assumed alignment between Unity and SteamVR.
+    p95s = (client["p95_ms"], total_gpu["p95_ms"], eye["combined_p95_ms"],
+            eye["main_thread"]["tick_to_submit_p95_ms"])
+    within = None
+    if window["passed"] and not eye["skipped_slots"] and None not in p95s:
+        within = max(p95s) <= client["budget_ms"]
     return dict(checkpoint=checkpoint, afterCapture=label, afterFrame=frame,
+                budgetMs=client["budget_ms"], sampledP95WithinBudget=within,
+                totalRenderGpuMedianMs=history["medians_ms"]["m_flTotalRenderGpuMs"],
+                totalRenderGpuP95Ms=total_gpu["p95_ms"], totalRenderGpuOverBudget=total_gpu["over_budget"],
+                eyesGpuP95Ms=eye["combined_p95_ms"], tickToSubmitP95Ms=eye["main_thread"]["tick_to_submit_p95_ms"],
+                historyFrames=history["revisited_frames"], framesWithDrops=history["with_drops"],
+                framesWithoutPresents=history["no_presents"],
                 valid=window["passed"], latestValid=window["latest_passed"],
                 historyValid=history["passed"], eyeSamples=eye["samples"],
                 skippedSlots=eye["skipped_slots"], eyeOverBudget=eye["over_90hz_budget"],

@@ -9,6 +9,7 @@ import re
 import yaml
 
 if __package__:
+    from .timing_budget import budget_90hz
     from .verify_simulated_desktop import desktop_samples, unity_screen_sizes
     from .compare_ui_pass import compare
     from .verify_firewatch_continue import check_continue
@@ -16,6 +17,7 @@ if __package__:
     from .verify_outer_menu import check_menu, check_post_resume_sweep, check_recovery_frames, measure_resume_sweep
     from .verify_simulated_launches import payload_hashes, require, verify
 else:
+    from timing_budget import budget_90hz
     from verify_simulated_desktop import desktop_samples, unity_screen_sizes
     from compare_ui_pass import compare
     from verify_firewatch_continue import check_continue
@@ -182,18 +184,7 @@ def frame_breakdown(history):
 
 def client_budget(history):
     """Describe observed client cadence only. Missing or zero intervals are never on time."""
-    intervals = sorted(f["m_flClientFrameIntervalMs"] for f in history.values()
-                       if f["m_flClientFrameIntervalMs"] > 0)
-    budget = 1000 / 90
-    on_time = sum(ms <= budget for ms in intervals)
-    p95 = None
-    if intervals:
-        # Linear interpolation between adjacent observations, including both endpoints.
-        rank = (len(intervals) - 1) * .95
-        low = math.floor(rank)
-        p95 = intervals[low] + (rank - low) * (intervals[math.ceil(rank)] - intervals[low])
-    return dict(budget_ms=budget, within_budget=on_time, over_budget=len(intervals) - on_time,
-                p95_ms=p95)
+    return budget_90hz(f["m_flClientFrameIntervalMs"] for f in history.values())
 
 
 def history_summary(probes):
@@ -228,6 +219,7 @@ def history_summary(probes):
     unmatched = [pair["initial"]["m_nFrameIndex"] for pair in pairs if pair["later"] is None]
     complete = not missing and not unmatched
     return dict(breakdown=frame_breakdown(history), client_90hz=client_budget(history),
+                total_render_gpu_90hz=budget_90hz(f["m_flTotalRenderGpuMs"] for f in history.values()),
                 comparisons=pairs, revisited_frames=len(history), missing_frames=missing,
                 unmatched=unmatched, complete=complete, zero_intervals=zeros, zero_gpu=zero_gpu,
                 passed=complete and not zeros and not zero_gpu,

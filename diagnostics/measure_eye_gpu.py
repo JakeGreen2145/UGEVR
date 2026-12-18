@@ -6,6 +6,11 @@ from pathlib import Path
 import re
 from statistics import median
 
+if __package__:
+    from .timing_budget import budget_90hz
+else:
+    from timing_budget import budget_90hz
+
 
 def wall_times(lines, expected):
     stages = ("poseTexturesMs", "poseToTickMs", "prepareMs", "eyesMs", "restoreMs", "submitTexturesMs", "ackMs")
@@ -41,11 +46,13 @@ def wall_times(lines, expected):
     # PairTiming.PoseObserved through Submitted, immediately before issuing
     # the submit event. Sum each frame before computing the distribution.
     tick_to_submit = [sum(row[2:6]) for row in rows]
+    budget = budget_90hz(tick_to_submit)
     if breakdown and len(breakdown) != len(rows):
         raise ValueError("Mixed overlay timing coverage")
     result = dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
                 median_tick_to_submit_ms=median(tick_to_submit),
-                tick_to_submit_over_90hz_budget=sum(t > 1000/90 for t in tick_to_submit),
+                tick_to_submit_p95_ms=budget["p95_ms"] if min(tick_to_submit) > 0 else None,
+                tick_to_submit_over_90hz_budget=budget["over_budget"],
                 median_ms=dict(zip(stages, map(median, zip(*rows)))),
                 median_request_to_ack_ms=median(sum(row) for row in rows))
     if breakdown:
@@ -70,11 +77,13 @@ def summarize(lines, log=None):
     if not samples:
         raise ValueError("Empty GPU timing window")
     totals = [sum(row[2:]) for row in samples]
+    budget = budget_90hz(totals)
     result = dict(generation=samples[0][0], first_frame=samples[0][1], last_frame=samples[-1][1],
                 samples=len(samples), skipped_slots=(samples[-1][1]-samples[0][1])//15+1-len(samples),
                 scene_median_ms=median(row[2]+row[4] for row in samples),
                 ui_median_ms=median(row[3]+row[5] for row in samples),
-                combined_median_ms=median(totals), over_90hz_budget=sum(t > 1000/90 for t in totals))
+                combined_median_ms=median(totals), over_90hz_budget=budget["over_budget"],
+                combined_p95_ms=budget["p95_ms"] if min(totals) > 0 else None)
     if log is not None:
         result["main_thread"] = wall_times(log, {row[:2] for row in samples})
     return result

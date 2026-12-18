@@ -72,7 +72,16 @@ Add `-MeasureTiming` to sample the stationary view after the last gameplay actio
 python diagnostics/smoke_timing.py <evidence-directory>/session
 ```
 
-The worker reports `metrics.timing`. The validity flag concerns measurement quality. Compare `clientMedianMs`, `clientP95Ms` and the client budget counts with the 11.11 ms target. The sampled GPU intervals cover only the scene and UI eye passes. Their timing keys must match main-thread observations in the same generation after the final capture. CPU and GPU execution can overlap, so do not add those durations. Missing or zero compositor history remains a failure. This single checkpoint does not replace the two stationary windows per game required in a full regression.
+The worker reports `metrics.timing`. The `valid` flag describes the compositor window. Missing or zero compositor history remains a failure. The separate `sampledP95WithinBudget` field compares four 95th percentiles with `budgetMs` (1000/90 ms). It is false if any exceeds budget and null if the window is invalid, an eye sampling slot was skipped, or a required duration series is unavailable. The comparison does not change the gameplay verdict.
+
+| Field | Observation |
+| --- | --- |
+| `clientP95Ms` | SteamVR client frame intervals |
+| `totalRenderGpuP95Ms` | SteamVR total render GPU time on the same deduplicated history |
+| `tickToSubmitP95Ms` | Sampled Unity wall time from observing the pose to issuing submission |
+| `eyesGpuP95Ms` | GPU intervals for the two scene and two UI passes summed per sampled pair |
+
+Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
 ## Release or significant shared runtime changes
 
