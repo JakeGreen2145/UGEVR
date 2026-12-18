@@ -6,6 +6,7 @@ param(
     [switch]$CheckRecenter,
     [switch]$TestTrackingLoss,
     [switch]$TestTrackingPause,
+    [switch]$TestTrackingF8,
     [switch]$MeasureTiming,
     [switch]$CaptureDesktop,
     [switch]$MeasureEyeTiming
@@ -111,13 +112,13 @@ if ($CaptureDesktop) {
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint active
 }
 if ($TestTrackingLoss -or $TestTrackingPause) {
-    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session -ExpectPause:$TestTrackingPause -Controller $Controller
+    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session -ExpectPause:$TestTrackingPause -TestTrackingF8:$TestTrackingF8 -Controller $Controller
 }
 if ($TestTrackingPause) {
-    # A disable command here would mask a failure to pause automatically.
+    # A disable command here would mask a failed F8 press or automatic pause.
     $off = & $Controller status --session-dir $session
     if ($LASTEXITCODE -or $off -notcontains 'gameplay_input_state: "disabled"' -or
-        $off -notcontains 'acknowledged_revision: "0"') { throw 'Expected automatic pause before enable' }
+        $off -notcontains 'acknowledged_revision: "0"') { throw 'Expected disabled VR before enable' }
     $off | Set-Content -LiteralPath "$session/disabled.txt" -Encoding utf8
 } else {
     Invoke-Checkpoint disabled @('disable','--timeout-seconds','12')

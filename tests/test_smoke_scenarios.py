@@ -13,7 +13,7 @@ from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
-    def test_timeout_requires_stable_pause_until_manual_enable(self):
+    def tracking_evidence(self):
         folder = self.run_case.folder
         identity = dict(run_id="test", process_id=123)
         paused = dict(**identity, rendering_active=False, runtime_ready=True, gameplay_input_state="disabled",
@@ -32,6 +32,32 @@ class SmokeChecks(unittest.TestCase):
                                      submitted_pairs=71 if name == "resumed" else 70)
         for name, row in rows.items():
             (folder/name).write_text(json.dumps(row))
+        return folder, rows, stopped, disabled
+
+    def test_f8_requires_early_disable_and_persistent_cancellation(self):
+        folder, rows, stopped, disabled = self.tracking_evidence()
+        with self.assertRaises(ValueError):
+            check_tracking_pause(folder, "test", 123, 70, f8=True)
+        rows["disabled.txt"]["cancelled_revision"] = "1"
+        rows["tracking-paused.yaml"].update(cancelled_revision=1, last_error="command: F8 cancelled")
+        disabled["ticks"] = 1800
+        for name, row in rows.items():
+            (folder/name).write_text(json.dumps(row))
+        self.assertAlmostEqual(check_tracking_pause(folder, "test", 123, 70, f8=True), 1.6)
+        for name, change in (("tracking-returned.yaml", dict(cancelled_revision=None)),
+                             ("tracking-paused.yaml", dict(cancelled_revision=2)),
+                             ("tracking-paused.yaml", dict(last_error="tracking: VR paused")),
+                             ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, ticks=5200)])),
+                             ("disabled.txt", dict(cancelled_revision="2")),
+                             ("enabled.txt", dict(cancelled_revision="1"))):
+            path = folder/name
+            path.write_text(json.dumps(rows[name] | change))
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                check_tracking_pause(folder, "test", 123, 70, f8=True)
+            path.write_text(json.dumps(rows[name]))
+
+    def test_timeout_requires_stable_pause_until_manual_enable(self):
+        folder, rows, stopped, disabled = self.tracking_evidence()
         self.assertAlmostEqual(check_tracking_pause(folder, "test", 123, 70), 5.005)
         for name, change in (("tracking-returned.yaml", dict(rendering_active=True)),
                              ("tracking-paused.yaml", dict(submitted_pairs=71)),

@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch F8 cancellation with a pending recenter, 2026-12-17
+
+The [F8 route](simulator-feedback.md#manual-disable-during-tracking-loss) passed in `smoke-b89c4f7ae3fc443780d78bc01761fe6e` on the same clean `38d03d9` package as the automatic pause below. Unity handled a window-targeted F8 press while a position recenter was pending. Input became disabled 1.3879218 seconds after tracking stopped. The injector reported revision 1 cancelled, revision 0 acknowledged and 3,735 submitted pairs both before and after the simulated headset recovered. A new enable with yaw recenter acknowledged revision 2 and resumed gameplay. Offline replay accepted each recording only under its own pause mode.
+
+The player turned 9.87 degrees and moved 0.94 game units. Five stereo checkpoints, four neutral readbacks, input release, deployment restoration and three save hashes passed. All 20 raw BMPs went to X:. The worker took 92.39 seconds and the full run took 141.30 seconds including staging, SteamVR shutdown and copy removal.
+
 ## Firewatch tracking pause with a pending recenter, 2026-12-17
 
 The [tracking pause route](simulator-feedback.md#tracking-timeout-and-manual-restart) passed on clean build `38d03d9` with archive SHA-256 `cf3196f964ba13906e81c02c4f5e6a9bcd0672473d4ea0fd4e39faf62690bbae`. In `smoke-28fac826cfac43e7a8d49e809663a23f`, the injector logged one position recenter during the 6.5-second dropout. Revision 1 remained pending. Input became disabled 5.00347 seconds after stopping. The submitted count stayed at 3,770 and the acknowledged revision stayed at zero through confirmed pose recovery. The injector reported no cancellation. A new enable with yaw recenter advanced the acknowledged revision to 2.

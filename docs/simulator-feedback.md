@@ -97,6 +97,12 @@ Use `-TestTrackingPause` on the Firewatch smoke command in place of `-TestTracki
 
 The worker saves the automatic pause in `tracking-paused.yaml`. After the dropout a separate OpenVR client must report a connected, valid simulated headset with the game in focus. The worker retains that observation in `tracking-probe.json` and checks again after a status interval that rendering and input remain disabled. Only then does it send one enable with yaw recenter. This supersedes the pending request. The acknowledged revision must move directly from 0 to 2 with new stereo submissions and active input. The report includes `trackingPauseSeconds` from the injector's monotonic input timeline. This measures the interval from input stop to disable, excluding any delay before Unity observes the invalid pose.
 
+### Manual disable during tracking loss
+
+Select `-TestTrackingF8` instead of `-TestTrackingPause` for Firewatch. This uses the same 6.5-second interruption and requests a position recenter immediately after input stops. Once the controller reports revision 1 pending, the worker posts one F8 press and release directly to the staged game's window. It checks the simulated headset, session owner, process start time, executable path and window owner. There is no global keyboard fallback.
+
+The injector must report F8 cancellation of revision 1 before the automatic pause deadline. The cancellation must persist through pose recovery with zero acknowledgments and no further submissions. Revision 2 must clear the cancellation and restart stereo and input. The `trackingF8Seconds` metric measures input stop to disable, including the controller wait. It does not measure keyboard latency.
+
 ### Canvas borrowing in smoke captures
 
 The two pinned routes require each selected root's recorded scaler and raycaster properties to match before borrowing and after restoration. During both eye renders the raycaster's event camera must change from null to the overlay camera. The verifier checks the applied and post-render samples against the desktop snapshot, including component order and root names. It permits roots without raycasters but requires at least one handoff over the route. `raycasterHandoffs` counts one per component per checkpoint across both eyes. This checks captured settings, not actual pointer dispatch or physical readability.

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause, [string]$Controller)
+param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause, [switch]$TestTrackingF8, [string]$Controller)
 $ErrorActionPreference='Stop'
 if ($ExpectPause -and !$Controller) { throw 'Tracking pause requires a session controller' }
 $session=(Resolve-Path -LiteralPath $SessionDirectory).ProviderPath
@@ -23,6 +23,27 @@ if ($LASTEXITCODE -or !$runtime.valid -or $runtime.serial -ne 'unityvr-diagnosti
     $runtime.focusProcess -ne $game.Id -or $runtime.lastRenderer -ne $game.Id -or $game.HasExited) {
     throw 'Expected simulated HMD and focused session renderer'
 }
+$expected='tracking: VR paused'
+if ($TestTrackingF8) {
+    if (!$ExpectPause -or $game.ProcessName -ne 'Firewatch' -or
+        $game.Path -ne (Join-Path (Split-Path $session -Parent) 'Firewatch\Firewatch.exe')) { throw 'Expected staged Firewatch' }
+    $expected='command: F8 cancelled'
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TrackingWindow {
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint msg, IntPtr key, IntPtr flags);
+    public static void Key(IntPtr window, uint process, bool down) {
+        uint pid;
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 || pid != process ||
+            !PostMessageW(window, down ? 0x100u : 0x101u, (IntPtr)0x77,
+                (IntPtr)(down ? 0x00420001 : unchecked((int)0xc0420001))))
+            throw new InvalidOperationException("Cannot target Firewatch window");
+    }
+}
+'@
+}
 $null=New-Item -ItemType File -Path "$env:VR_CONFIG_PATH/tracking-loss.once"
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $lost=$false
@@ -30,7 +51,7 @@ do {
     Start-Sleep -Milliseconds 80
     try { $state=[IO.File]::ReadAllText("$session/injector-status.yaml") }
     catch [IO.IOException] { continue }
-    if ($lost -and $ExpectPause -and $state.Contains('tracking: VR paused') -and
+    if ($lost -and $ExpectPause -and $state.Contains($expected) -and
         $state -match "(?m)^gameplay_input_state: 'disabled'\s*$") {
         $state | Set-Content -LiteralPath "$session/tracking-paused.yaml" -Encoding utf8
         while ($watch.Elapsed.TotalMilliseconds -lt 7200) { Start-Sleep -Milliseconds 100 }
@@ -39,7 +60,7 @@ do {
         $returned | Set-Content -LiteralPath "$session/tracking-probe.json" -Encoding utf8
         Start-Sleep -Milliseconds 1200
         $state=[IO.File]::ReadAllText("$session/injector-status.yaml")
-        if (!$state.Contains('tracking: VR paused')) { throw 'VR restarted without an enable command' }
+        if (!$state.Contains($expected)) { throw 'VR restarted without an enable command' }
         $state | Set-Content -LiteralPath "$session/tracking-returned.yaml" -Encoding utf8
         return
     }
@@ -49,12 +70,20 @@ do {
         $lost=$true
         if ($ExpectPause) {
             # A fresh five-second deadline here would outlast the 6.5 s dropout.
-            Start-Sleep -Milliseconds 1800
+            if (!$TestTrackingF8) { Start-Sleep -Milliseconds 1800 }
             $request=& $Controller configure --session-dir $session --enabled true --recenter position --timeout-seconds 1
             if ($LASTEXITCODE -ne 4 -or $request -notcontains 'operation_result: "pending"') {
                 throw 'Expected recenter to wait for tracking'
             }
             $request | Set-Content -LiteralPath "$session/tracking-request.txt" -Encoding utf8
+            if ($TestTrackingF8) {
+                $game.Refresh()
+                if ($game.HasExited) { throw 'Firewatch exited' }
+                $window=$game.MainWindowHandle
+                [TrackingWindow]::Key($window,$game.Id,$true)
+                try { Start-Sleep -Milliseconds 120 }
+                finally { [TrackingWindow]::Key($window,$game.Id,$false) }
+            }
         }
     } elseif ($lost -and $state -match '(?m)^rendering_active: true\s*$') {
         if ($ExpectPause) { throw 'Rendering resumed before the tracking timeout' }
