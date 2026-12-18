@@ -173,7 +173,10 @@ public sealed class ProfileStore
             if (Directory.Exists(directory)) throw new FormatException("Shared profile directory needs profile.yaml identity metadata.");
             return new() { ["shared_profile"] = "absent", ["build_evidence"] = "unverified" };
         }
-        var data = FlatYaml.Parse(ReadText(metadata));
+        return ValidateMetadata(FlatYaml.Parse(ReadText(metadata)), requestedBuild);
+    }
+    internal Dictionary<string, string> ValidateMetadata(Dictionary<string, string> data, string? requestedBuild)
+    {
         if (data.Keys.Any(key => key is not ("schema_version" or "profile_id" or "game_id" or "build_sha256"))) throw new FormatException("Unsupported profile metadata field.");
         if (data.GetValueOrDefault("schema_version") != "1") throw new FormatException("Unsupported profile schema version.");
         if (!Guid.TryParseExact(data.GetValueOrDefault("profile_id"), "D", out var profile) || profile == Guid.Empty || profile.ToString("D") != data.GetValueOrDefault("profile_id")) throw new FormatException("Invalid profile ID.");
@@ -190,7 +193,8 @@ public sealed class ProfileStore
         var metadata = SharedMetadata(build);
         if (sessionFile != null && !File.Exists(sessionFile)) throw new FileNotFoundException("Selected session profile does not exist.");
         var global = Read(ScopeFile("global"));
-        var shared = Read(Path.Combine(GameDirectory, "shared", "config.txt"));
+        // A first import can publish the entire directory after the metadata check.
+        var shared = metadata["shared_profile"] == "absent" ? Empty() : Read(Path.Combine(GameDirectory, "shared", "config.txt"));
         var personal = Read(ScopeFile("personal"));
         var session = sessionFile == null ? Empty() : Read(Path.GetFullPath(sessionFile));
         var values = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal), ("session", session));
@@ -219,15 +223,20 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|import.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
-        o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
+        if (action is "export" or "import") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
         var store = new ProfileStore(root, o.Required("game-id"));
         string? build = o.Has("build-sha256") ? o.Required("build-sha256") : null;
         if (build != null && !ProfileStore.ValidHash(build)) throw new ArgumentException("--build-sha256 must contain 64 lowercase hexadecimal characters.");
         var output = new Dictionary<string, string> { ["schema_version"] = "1", ["game_id"] = store.GameId, ["operation"] = action, ["runtime_applied"] = "false" };
-        if (action is "validate" or "resolve")
+        if (action is "export" or "import")
+        {
+            ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output);
+        }
+        else if (action is "validate" or "resolve")
         {
             if (o.Has("scope") || o.Has("setting") || o.Has("value") || o.Has("expected-revision")) throw new ArgumentException("Read-only profile commands cannot edit a scope.");
             var resolved = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, build);
