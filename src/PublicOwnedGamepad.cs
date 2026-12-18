@@ -57,6 +57,38 @@ namespace Ugevr
             }
         }
         public string CleanupStatus {get;private set;}
+        internal bool RequireExclusiveGameplay {get;set;}
+        internal string GameplayRefusal {get;private set;}
+
+        // current can change on event processing and does not identify the game's
+        // paired player. Even an idle, non-current pad can still feed that player.
+        void CheckGameplayDevices()
+        {
+            if(!RequireExclusiveGameplay) return;
+            if(GameplayRefusal==null)
+            {
+                try
+                {
+                    object selected=Current();
+                    if(selected!=null && !Object.ReferenceEquals(selected,owned))
+                        GameplayRefusal="competing_gamepad_disconnect_and_restart";
+                    else
+                    {
+                        int count=0;
+                        foreach(object device in (IEnumerable)devices.GetValue(null,null))
+                        {
+                            if(++count>256) {GameplayRefusal="gamepad_inventory_unconfirmed";break;}
+                            if(padType.IsInstanceOfType(device) && !Object.ReferenceEquals(device,owned))
+                            {GameplayRefusal="competing_gamepad_disconnect_and_restart";break;}
+                        }
+                    }
+                }
+                catch {GameplayRefusal="gamepad_inventory_unconfirmed";}
+            }
+            if(GameplayRefusal==null) return;
+            currentConflict=true;
+            throw new InvalidOperationException(GameplayRefusal);
+        }
         PublicOwnedGamepad(string reason) {unavailable=reason;CleanupStatus="not_created";}
         internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target)
             :this(assembly,pinnedTokens,prefix,target,false) {}
@@ -246,6 +278,7 @@ namespace Ugevr
         public void Add(bool preferOwned)
         {
             if(unavailable.Length!=0 || registered || owned!=null) throw new InvalidOperationException("Device creation unavailable or already attempted.");
+            CheckGameplayDevices();
             prior=Current();if(prior!=null && !preferOwned) {CleanupStatus="refused_existing_current_gamepad";throw new InvalidOperationException("Existing current gamepad requires explicit prefer-owned policy.");}
             if(LayoutDefinition()!=null) {CleanupStatus="refused_unowned_layout_collision";throw new InvalidOperationException("Unowned layout collision.");}
             Subscribe();
@@ -260,6 +293,9 @@ namespace Ugevr
                 stage="set_description";
                 object desc=Activator.CreateInstance(descriptionType);
                 SetDescription(desc,"interfaceName","UGEVRVirtualGamepad_"+identity);SetDescription(desc,"manufacturer","UGEVR");SetDescription(desc,"product","UGEVR synthetic diagnostic gamepad");SetDescription(desc,"serial",identity);SetDescription(desc,"capabilities","{}");
+                // Registration can invoke game callbacks before AddDevice makes a pad current.
+                stage="check_gameplay_devices";
+                CheckGameplayDevices();
                 stage="add_device";
                 adding=true;object result=add.Invoke(null,new[]{desc});adding=false;
                 stage="verify_identity";
@@ -272,6 +308,7 @@ namespace Ugevr
                 stage="verify_device_layout";
                 if((string)layout.GetValue(owned,null)!=layoutName) throw new InvalidOperationException("Owned layout mismatch.");
                 stage="verify_current";
+                CheckGameplayDevices();
                 object actual=Current();
                 if(actual!=null && !Object.ReferenceEquals(actual,owned) && !Object.ReferenceEquals(actual,prior)) {currentConflict=true;throw new InvalidOperationException("External current gamepad changed during add.");}
                 stage="make_current";
@@ -306,6 +343,7 @@ namespace Ugevr
         public OwnedDualPadState ReadDual()
         {
             if(!dualState) throw new InvalidOperationException("Select the explicit dual state backend.");
+            CheckGameplayDevices();
             var result=new OwnedDualPadState {Pad=Read()};if(!result.Pad.Added) return result;
             if(triggerControl!=null)
             {
@@ -334,6 +372,7 @@ namespace Ugevr
         {if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");QueueState(west,moveX,moveY,lookX,lookY,east);}
         void QueueState(bool down,double x,double y,double lookX,double lookY,bool east=false,bool south=false,double rightTrigger=0,bool pause=false)
         {
+            CheckGameplayDevices();
             if(!HasOwnedDevice || !Added(owned) || layoutConflict || LayoutDefinition()!=definition) throw new InvalidOperationException("Owned device or layout changed.");
             foreach(double value in new[]{x,y,lookX,lookY}) if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1) throw new ArgumentException("Invalid stick state.");
             if(!(rightTrigger>=0 && rightTrigger<=1) || (rightTrigger!=0 && triggerState==null))

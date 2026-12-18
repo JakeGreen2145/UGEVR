@@ -20,7 +20,13 @@ GameplayInputProfile = outer-1.4.1-dual-hand-a-west-trigger-south-sticks-v1
 DiagnosticNeutralReads = 3
 ```
 
-The left stick moves, the right stick looks, right A interacts and the right trigger click confirms. The shorter `outer-1.4.1-dual-hand-a-west-sticks-v1` omits trigger confirmation. The default current-device policy refuses conflicts. The simulator runs explicitly selected `CurrentGamepadConflictPolicy = prefer-owned` to let the owned gamepad become current. See the [gamepad adapter](openvr-gamepad-diagnostic.md) for restoration limits.
+The left stick moves, the right stick looks, right A interacts and the right trigger click confirms. The shorter `outer-1.4.1-dual-hand-a-west-sticks-v1` omits trigger confirmation.
+
+**Use one gamepad source per session.** Paired gameplay refuses another Unity Input System gamepad, even an idle or non-current one. This applies to all Outer Wilds gameplay profiles, including presets that specify `CurrentGamepadConflictPolicy = prefer-owned`. Timed [gamepad diagnostics](openvr-gamepad-diagnostic.md) retain their current-device policy.
+
+If `gameplay_input_state` becomes `stopped`, check the `INPUT_DIAGNOSTIC` log for `competing_gamepad_disconnect_and_restart` in `reason` or `gameplayRefusal`. To keep using the physical pad, leave the VR feed stopped. For VR input, disconnect the competing pad or stop its virtual mapping, restart the session and return both hands to neutral for three reads. Disconnecting alone cannot restart the feed. If you see `gamepad_inventory_unconfirmed`, the public device list was unreadable or exceeded 256 entries. Check the device list before restarting. Treat `cleanup_unconfirmed` as a separate removal failure.
+
+The adapter checks current and listed devices before creation and during reads and queues. On conflict it attempts to remove its own pad without sending another event, since even neutral state can make it current. Unity's current pad does not identify the game's local player or show which events the game consumed between checks. Automatic handoff, cancellation of already processed presses and release-triggered game actions remain unverified. Run `dotnet run --project tests/ManagedBoundary -c Release -- --gamepad` for the managed binding and device fixtures.
 
 For a separate Back control, set `GameplayInputProfile = outer-1.4.1-dual-hand-a-west-triggers-south-east-sticks-v1`. This profile maps the left trigger click to gamepad East (cancel) and the right trigger click to South (confirm). Both controllers must report a joystick on OpenVR axis 0 and a trigger on axis 1. Release both triggers before admission. The modifier remains available for camera shortcuts.
 
