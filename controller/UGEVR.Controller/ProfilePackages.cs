@@ -11,9 +11,11 @@ internal static class ProfilePackages
     const string Config = "config.txt";
     static readonly UTF8Encoding Utf8 = new(false, true);
 
+    static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+
     sealed record Package(Dictionary<string, string> Metadata, string Settings)
     {
-        public string Digest => Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(Settings)));
+        public string Digest => Hash(Settings);
 
         public byte[] Encode()
         {
@@ -104,12 +106,47 @@ internal static class ProfilePackages
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    static void Install(ProfileStore store, Package package, string build, string directory)
+    static FileStream LockShared(ProfileStore store)
     {
-        Directory.CreateDirectory(store.GameDirectory);
         var lockPath = Path.Combine(store.GameDirectory, "shared.lock");
         ProfileStore.CheckPath(lockPath);
-        using var lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    // Bind the receipt to both exact file snapshots, including comments and BOM.
+    static string RollbackId(Package installed, string previous) =>
+        Hash(FlatYaml.Encode(installed.Metadata) + installed.Digest + Hash(previous));
+
+    static string BackupPath(ProfileStore store, string id)
+    {
+        var path = Path.Combine(store.GameDirectory, "rollback", id + ".txt");
+        ProfileStore.CheckPath(path);
+        return path;
+    }
+
+    public static void Rollback(ProfileStore store, string id, string build, Dictionary<string, string> output)
+    {
+        if (!ProfileStore.ValidHash(id)) throw new ArgumentException("Expected a lowercase SHA-256 rollback ID.");
+        using var lease = LockShared(store);
+        var current = store.SharedMetadata(build);
+        RequireBuild(current);
+        var file = Path.Combine(store.GameDirectory, "shared", Config);
+        var installed = new Package(Identity(store, current["shared_profile"], build), ProfileStore.ReadRawText(file));
+        var previous = ProfileStore.ReadRawText(BackupPath(store, id));
+        _ = ProfileModel.Parse(previous);
+        if (RollbackId(installed, previous) != id)
+            throw new FormatException("Shared profile, installed settings or rollback backup changed.");
+        FlatYaml.AtomicText(file, previous);
+        output["shared_profile"] = current["shared_profile"];
+        output["build_sha256"] = build;
+        output["config_sha256"] = Hash(previous);
+        output["rollback_id"] = id;
+    }
+
+    static void Install(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output)
+    {
+        Directory.CreateDirectory(store.GameDirectory);
+        using var lease = LockShared(store);
         var current = store.SharedMetadata(build);
         if (current["shared_profile"] != "absent")
         {
@@ -117,8 +154,22 @@ internal static class ProfilePackages
             if (current["shared_profile"] != package.Metadata["profile_id"])
                 throw new FormatException("Installed shared profile ID differs from package.");
             var file = Path.Combine(directory, Config);
-            _ = ProfileStore.Read(file);
+            var previous = ProfileStore.ReadRawText(file);
+            _ = ProfileModel.Parse(previous);
+            if (previous == package.Settings) return;
+
+            var id = RollbackId(package, previous);
+            var backup = BackupPath(store, id);
+            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+            // A retry after interruption may already have published this snapshot.
+            if (File.Exists(backup))
+            {
+                if (ProfileStore.ReadRawText(backup) != previous)
+                    throw new FormatException("Existing rollback backup is damaged.");
+            }
+            else FlatYaml.AtomicText(backup, previous);
             FlatYaml.AtomicText(file, package.Settings);
+            output["rollback_id"] = id;
             return;
         }
 
@@ -164,7 +215,7 @@ internal static class ProfilePackages
         {
             try { package = Load(store, path, build); }
             catch (InvalidDataException error) { throw new FormatException("Invalid settings ZIP.", error); }
-            Install(store, package, build, directory);
+            Install(store, package, build, directory, output);
         }
         output["shared_profile"] = package.Metadata["profile_id"];
         output["build_sha256"] = build;

@@ -28,6 +28,18 @@ Export rebuilds both files from validated fields. It omits free-form comments, g
 
 Import validates the package before creating store files. It takes an exclusive per-game shared writer lease. A first install stages the two shared files in a sibling directory and publishes them by rename. An update requires matching installed profile ID, game and build and a readable valid prior layer. It atomically replaces only `shared/config.txt`. Other files and local activation decisions stay untouched. A failed publication keeps the prior selection usable. A lock file can remain after release.
 
-A successful import can replace a newer revision with an older one. Export the current shared settings to a separate ZIP first if you want to restore them later. There is no automatic backup, power-loss guarantee, hostile filesystem race protection or migration from other formats. This slice excludes UEVR conversion, executable packaging, activation and live application.
+A successful import can replace a newer revision with an older one. When the bytes change, import first saves the exact previous shared config in the game's local `rollback/<rollback_id>.txt` and returns `rollback_id` on success. Keep that receipt. First installs and identical imports have no previous change to undo and return no ID. Backups may contain private comments. They stay outside the ZIP and remain until you delete them.
 
-Run `python tests/test_profile_packages.py` after building. The tests use temporary stores and the public CLI. The replacement failure check uses Windows file sharing.
+To undo a replacement, use the same game, build and store. No archive is required.
+
+```powershell
+$rollbackId = Read-Host 'Paste the rollback_id from import'
+scripts/UGEVR.ps1 profile rollback @identity --storage-root C:\VR\player --rollback-id $rollbackId
+scripts/UGEVR.ps1 profile resolve @identity --storage-root C:\VR\player
+```
+
+Rollback takes the same writer lease and validates the backup as shared settings. The ID binds the game, profile ID, build and SHA-256 hashes of both file snapshots. Missing or damaged backups and later shared edits (even comments) cause refusal. Undo successive replacements in reverse order. The check compares content, so returning to identical bytes makes the corresponding ID usable again. Rollback atomically restores only the shared config, including revision, formatting and comments. Its `config_sha256` covers the restored bytes. Personal calibration and overrides still take precedence.
+
+If import stops before the final rename, the old settings remain active. Run `profile resolve` and retry the import. A retry can reuse an intact backup. An interrupted command can leave ignored temporary files or a backup without a receipt. If the rename completed before receipt delivery, the replacement is already installed. The backup filename supplies the ID. Verify the intended backup before using it. These checks assume a trusted local store and provide no power-loss or hostile filesystem race guarantees.
+
+Run `python tests/test_profile_packages.py` after building. The tests use temporary stores and the public CLI. On Windows they also block publication, kill a staged import, resolve the previous settings, retry and roll back.

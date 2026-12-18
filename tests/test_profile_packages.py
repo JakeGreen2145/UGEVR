@@ -2,6 +2,8 @@
 import hashlib
 import io
 import os
+import subprocess
+import time
 import unittest
 import warnings
 import zipfile
@@ -48,6 +50,7 @@ class Packages(unittest.TestCase):
             if not first:
                 self.config.write_text("[Tracking]\nUnitsPerMeter=2\n")
             receipt = self.package()
+            self.assertEqual("rollback_id" in receipt, not first)
             self.assertEqual(receipt["runtime_applied"], "false")
             self.assertEqual(receipt["executable_components"], "none")
             self.assertEqual(self.config.read_bytes(), config)
@@ -57,6 +60,124 @@ class Packages(unittest.TestCase):
             self.assertEqual(state["Tracking_CameraPreset1"], "1,2,3")
             self.assertEqual(state["Tracking_RetainGamePitchAndRoll_source"], "shared")
             self.assertEqual(state["Rendering_RenderScale_source"], "global")
+
+    def rollback(self, token, build=None, **kwargs):
+        return self.cli("rollback", "--rollback-id", token, "--build-sha256", build or self.build, **kwargs)
+
+    def test_rollback_restores_exact_shared_file_only(self):
+        prior = (b"\xef\xbb\xbf# UGEVR profile revision: 7\r\n# local note\r\n"
+                 b"[Tracking]\r\nUnitsPerMeter=2\r\nRetainGamePitchAndRoll=false\r\n")
+        self.config.write_bytes(prior)
+        calibration = self.game_dir / "calibration.yaml"
+        calibration.write_bytes(b"private calibration")
+        local = [self.personal, self.root / "global/config.txt", calibration,
+                 self.shared / "activation.yaml", self.shared / "profile.yaml"]
+        before = [p.read_bytes() for p in local]
+        token = self.package()["rollback_id"]
+        self.assertNotIn("rollback_id", self.package())
+        self.assertEqual(self.cli("resolve")["Tracking_RetainGamePitchAndRoll"], "true")
+        self.archive.unlink()
+        receipt = self.rollback(token)
+        self.assertEqual(receipt["runtime_applied"], "false")
+        self.assertEqual(receipt["config_sha256"], hashlib.sha256(prior).hexdigest())
+        self.assertEqual(self.config.read_bytes(), prior)
+        self.assertEqual([p.read_bytes() for p in local], before)
+        state = self.cli("resolve", "--build-sha256", self.build)
+        self.assertEqual(state["Tracking_RetainGamePitchAndRoll"], "false")
+        self.assertEqual(state["Tracking_UnitsPerMeter"], "4")
+        self.assertEqual(state["Tracking_CameraPreset1"], "1,2,3")
+        self.rollback(token, success=False)
+        self.assertEqual(self.config.read_bytes(), prior)
+        self.package("export")
+        self.assertNotIn(b"local note", self.archive.read_bytes())
+        self.assertNotIn(token.encode(), self.archive.read_bytes())
+
+    def test_intervening_import_requires_its_own_rollback_first(self):
+        prior = self.config.read_bytes()
+        self.config.write_bytes(b"[Tracking]\nUnitsPerMeter=8\n")
+        second = self.root / "second.zip"
+        self.cli("export", "--archive", second, "--build-sha256", self.build)
+        self.config.write_bytes(prior)
+        first_id = self.package()["rollback_id"]
+        first_bytes = self.config.read_bytes()
+        second_id = self.cli("import", "--archive", second, "--build-sha256", self.build)["rollback_id"]
+        second_bytes = self.config.read_bytes()
+        self.rollback(first_id, success=False)
+        self.assertEqual(self.config.read_bytes(), second_bytes)
+        self.rollback(second_id)
+        self.assertEqual(self.config.read_bytes(), first_bytes)
+        self.rollback(first_id)
+        self.assertEqual(self.config.read_bytes(), prior)
+
+    def test_refuse_changed_install_identity_and_invalid_backups(self):
+        prior = self.config.read_bytes()
+        token = self.package()["rollback_id"]
+        backup = self.game_dir / "rollback" / (token + ".txt")
+        installed = self.config.read_bytes()
+        self.assertEqual(backup.read_bytes(), prior)
+        self.rollback("../shared/config", success=False)
+        self.rollback(token, build="b" * 64, success=False)
+        self.rollback(token, game="steam:1", success=False)
+        self.cli("rollback", "--rollback-id", token, success=False)
+        self.cli("rollback", "--build-sha256", self.build, success=False)
+        self.assertEqual(self.config.read_bytes(), installed)
+        metadata = self.shared / "profile.yaml"
+        original = metadata.read_bytes()
+        for changed in (original.replace(b"bc27-d6c3b41bc61d", b"bc27-d6c3b41bc61e"),
+                        original.replace(self.game.encode(), b"steam:1"),
+                        original.replace(self.build.encode(), b"b" * 64)):
+            metadata.write_bytes(changed)
+            self.rollback(token, build="b" * 64 if b"b" * 64 in changed else self.build, success=False)
+            self.assertEqual(self.config.read_bytes(), installed)
+        metadata.write_bytes(original)
+        for change in (installed + b"# later edit\n", b"[Tracking]\nUnitsPerMeter=8\n"):
+            self.config.write_bytes(change)
+            self.rollback(token, success=False)
+            self.assertEqual(self.config.read_bytes(), change)
+        self.config.write_bytes(installed)
+        backup.unlink()
+        self.rollback(token, success=False)
+        for damaged in (b"\xff", b"[Tracking]\nUnknown=1", b"#" * 65537, prior + b"# changed"):
+            backup.write_bytes(damaged)
+            self.rollback(token, success=False)
+            self.assertEqual(self.config.read_bytes(), installed)
+        self.config.write_bytes(prior)
+        self.package(success=False)
+        self.assertEqual(self.config.read_bytes(), prior)
+        self.config.unlink()
+        self.package(success=False)
+        self.assertFalse(self.config.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_kill_staged_import_then_retry_and_rollback(self):
+        # Deny delete sharing so the real controller must retry the final rename.
+        self.config.write_bytes(b"[Tracking]\nRetainGamePitchAndRoll=false\n")
+        with self.config.open("rb") as reader:
+            prior = reader.read()
+            cmd = ["dotnet", str(profiles.CONTROLLER), "profile", "import", "--storage-root",
+                   str(self.root), "--game-id", self.game, "--archive", str(self.archive),
+                   "--build-sha256", self.build]
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    deadline = time.monotonic() + 8
+                    while not list(self.shared.glob("config.txt.*.tmp")):
+                        self.assertIsNone(child.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(.002)
+                finally:
+                    child.kill()
+                    child.communicate(timeout=5)
+                self.assertNotEqual(child.returncode, 0)
+        self.assertEqual(self.config.read_bytes(), prior)
+        self.assertEqual(self.cli("resolve")["Tracking_RetainGamePitchAndRoll"], "false")
+        token = self.package()["rollback_id"]
+        self.assertEqual(self.cli("resolve")["Tracking_RetainGamePitchAndRoll"], "true")
+        with self.config.open("rb") as reader:
+            installed = reader.read()
+            self.rollback(token, success=False)
+            self.assertEqual(self.config.read_bytes(), installed)
+        self.rollback(token)
+        self.assertEqual(self.config.read_bytes(), prior)
 
     def test_wrong_destination_and_export_no_clobber(self):
         self.package("export", success=False)
