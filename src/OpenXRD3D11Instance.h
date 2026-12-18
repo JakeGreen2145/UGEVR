@@ -1,15 +1,18 @@
 #pragma once
 #include "OpenXRD3D11Session.h"
+#include "OpenXRInstance.h"
 
 namespace ugevr::openxr {
 
-struct InstanceStatus {
-    const char* failedCall = nullptr;
-    std::optional<XrResult> failure, destroyInstance;
-    DWORD loaderError = ERROR_SUCCESS;
-    uint32_t width = 0, height = 0;
-    bool ready = false, stopped = false;
+namespace detail {
+struct D3D11Graphics {
+    using Dispatch = SessionDispatch;
+    static constexpr auto extension = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+    static constexpr auto requirements = "xrGetD3D11GraphicsRequirementsKHR";
+    static constexpr auto limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    static constexpr bool checkFormats = false;
 };
+}
 
 // Single-use, serialized owner. The generation counter survives instance replacement.
 class D3D11Instance final {
@@ -29,20 +32,13 @@ public:
         return {{{generation, number, 0}}, {}, {}};
     }
     void Stop() noexcept;
-    const InstanceStatus& Status() const noexcept { return status; }
+    const InstanceStatus& Status() const noexcept { return core.status; }
     const SessionStatus* Session() const noexcept { return session ? &session->Status() : nullptr; }
 
 private:
     friend class D3D11Handoff;
-    bool Initialize(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance);
-    bool Fail(const char*, XrResult) noexcept;
     uint64_t& counter;
-    InstanceStatus status{};
-    HMODULE loader{};
-    XrInstance instance{};
-    XrSystemId system{};
-    PFN_xrDestroyInstance destroy{};
-    SessionDispatch api{};
+    detail::InstanceCore<detail::D3D11Graphics> core;
     std::optional<D3D11Session> session;
 };
 

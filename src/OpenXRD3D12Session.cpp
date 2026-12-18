@@ -1,4 +1,5 @@
 #include "OpenXRD3D12Session.h"
+#include "OpenXRInstance.h"
 #include <new>
 #include <wrl/client.h>
 
@@ -99,7 +100,7 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
         width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
          format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
-        !xr.requirements || !xr.create || !xr.createSpace || !xr.createColor || !xr.poll ||
+        !xr.requirements || !xr.create || !xr.formats || !xr.createSpace || !xr.createColor || !xr.poll ||
         !xr.begin || !xr.end || !xr.destroyColor || !xr.destroySpace || !xr.destroy ||
         !xr.frames.enumerate || !xr.frames.wait || !xr.frames.begin || !xr.frames.locate ||
         !xr.frames.acquire || !xr.frames.waitImage || !xr.frames.release || !xr.frames.end)
@@ -129,6 +130,15 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     if (XR_SUCCEEDED(result)) binding.session = session;
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Session, result);
     if (!session) return Retire(D3D12Stage::Session, XR_ERROR_RUNTIME_FAILURE);
+
+    try {
+        result = detail::Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
+            return xr.formats(session, n, count, out);
+        }, [format](int64_t value) { return value == format; }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+    } catch (const std::bad_alloc&) {
+        result = XR_ERROR_OUT_OF_MEMORY;
+    }
+    if (result != XR_SUCCESS) return Retire(D3D12Stage::Formats, result);
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
         XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
