@@ -277,7 +277,8 @@ namespace UnityEngine
     }
     public class Camera : Component
     {
-        public static System.Action<Camera> onPreRender;
+        public delegate void CameraCallback(Camera camera);
+        public static CameraCallback onPreRender;
         public int pixelWidth,pixelHeight;
         public Matrix4x4 nonJitteredProjectionMatrix;
         public bool useJitteredProjectionMatrixForTransparentRendering;
@@ -337,6 +338,14 @@ namespace UnityEngine
     }
     public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}
     public enum RenderingPath {Forward,DeferredShading}
+}
+namespace UnityEngine.Rendering
+{
+    public static class GraphicsSettings
+    {
+        public static object currentRenderPipeline { get; set; }
+        public static object renderPipelineAsset { get; set; }
+    }
 }
 namespace UnityEngine.SceneManagement
 {

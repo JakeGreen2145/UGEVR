@@ -23,6 +23,13 @@ namespace Ugevr
         readonly Color background;
         readonly CameraClearFlags clearFlags;
         bool restored;
+        bool followsParent;
+        // This pass only borrows camera settings. The child follows its
+        // parent's transform, so writing back a world pose could move it.
+        internal static CameraState ForViewmodel(Camera child)
+        {
+            return new CameraState(child,null,CameraTransformRestoration.World,null,true) { followsParent=true };
+        }
         readonly CameraLocalRestoration localRestoration;
         readonly bool guardedLocal;
         readonly GuardedCameraFailureRecord failureEvidence;
@@ -173,7 +180,7 @@ namespace Ugevr
             {
                 camera.targetTexture=target;
                 if(useLocal)localRestoration.RestoreLocal();
-                else {camera.transform.position=position; camera.transform.rotation=rotation;}
+                else if(!followsParent) {camera.transform.position=position; camera.transform.rotation=rotation;}
                 camera.rect=rect; camera.useOcclusionCulling=occlusion;
                 camera.cullingMask=cullingMask;
                 camera.backgroundColor=background; camera.clearFlags=clearFlags;

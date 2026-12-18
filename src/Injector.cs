@@ -204,7 +204,9 @@ public class Injector : BaseUnityPlugin
             session.Callbacks=callbacks;
             cameras=new CameraLifetime(renderActivity);
             viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
-                "Optional exact display,x,y,width,height in normalized desktop coordinates. Requires one perspective camera. Empty uses automatic selection. Restart required.").Value);
+                "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
+                Config.Bind("Rendering","CameraStack","",
+                "Optional Built-in scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
             session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
@@ -547,6 +549,10 @@ public class Injector : BaseUnityPlugin
                 outerTaa=new OuterTaaAdapter();
                 Logger.LogInfo("OUTER_TAA selected; waiting for an active desktop history.");
             }
+            if(viewport!=null && viewport.Stacked && (useDesktopJitter || outerTaa!=null || restoreBorrowedCameraCurrent))
+                throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
+            if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
+                throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
             Publish(true);
             InitializeRuntime();
             if(!isActiveAndEnabled) OnDisable();
@@ -1299,6 +1305,8 @@ public class Injector : BaseUnityPlugin
                 camera.targetTexture=eyes[i];
                 beforeRenderProjection[i]=camera.projectionMatrix;
                 if(refineEyeView) EyeView.Refine(camera,actualEyes[i].Position,unitsPerMeter);
+                bool stacked=viewport!=null && viewport.Stacked;
+                Matrix4x4 stackView=stacked?camera.worldToCameraMatrix:default(Matrix4x4);
                 // Evidence must describe the applied engine transform, including
                 // Unity float precision, rather than only the requested math result.
                 actualEyes[i]=new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
@@ -1374,6 +1382,14 @@ public class Injector : BaseUnityPlugin
                 if(!cameras.Valid(selection)) break;
                 if(jitter!=null) jitter.Verify();
                 if(useEyeCullingMatrix) restore.VerifyEyeCulling();
+                if(stacked)
+                {
+                    var child=viewport.Viewmodel;
+                    if(child==null) throw new InvalidOperationException("Selected viewmodel camera disappeared.");
+                    ViewmodelPass.Render(camera,child,eyes[i],stackView,
+                        Projection(eye,child.nearClipPlane,child.farClipPlane),separateUi?overlays.UiMask:0);
+                    if(!cameras.Valid(selection)) break;
+                }
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after game render");
                 if(separateUi)
                 {

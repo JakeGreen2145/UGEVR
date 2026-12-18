@@ -80,8 +80,105 @@ internal static class CameraLifetimeChecks
         finally { Camera.DesktopCameras = new Camera[0]; }
     }
 
+    static void Viewmodel(Action<bool,string> assert)
+    {
+        var scene=Live();
+        scene.name="Player";
+        scene.cullingMask=1;
+        scene.rect=new Rect(0,0,.5f,1);
+        Camera Child()
+        {
+            var child=Live();
+            child.name="Hands";
+            child.rect=scene.rect;
+            child.transform.parent=scene.transform;
+            child.transform.localRotation=new Quaternion(0,0,0,1);
+            child.cullingMask=2;
+            child.clearFlags=CameraClearFlags.Depth;
+            child.depth=1;
+            return child;
+        }
+        var hands=Child();
+        var map=Child();
+        map.targetTexture=new RenderTexture();
+        var selector=CameraViewport.Parse("0,0,0,0.5,1","Player,Hands");
+        var listeners=Camera.onPreRender;
+        var activity=new RenderActivity();
+        using var lifetime=new CameraLifetime(activity);
+        try
+        {
+            Camera.DesktopCameras=new[] {map,scene,hands,Child()};
+            assert(selector.Find()==null, "Reject two matching viewmodel cameras");
+            Camera.DesktopCameras=new[] {map,scene,hands};
+            hands.cullingMask=3;
+            assert(selector.Find()==null,"Reject duplicate geometry layers");
+            hands.cullingMask=2;
+            hands.clearFlags=CameraClearFlags.Color;
+            assert(selector.Find()==null,"Never admit a viewmodel that erases the scene");
+            hands.clearFlags=CameraClearFlags.Depth;
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline=new object();
+            try { assert(selector.Find()==null && selector.Failure.Contains("Built-in"),
+                         "Reject a quality-level pipeline override despite a null default asset"); }
+            finally { UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline=null; }
+            var token=lifetime.Select(selector.Find());
+            assert(lifetime.Current==scene && selector.Viewmodel==hands,"Select the exact stack and skip offscreen cameras");
+
+            var original=hands.rect;
+            hands.cullingMatrix=new Matrix4x4 { Marker=45 };
+            var targets=new[] {new RenderTexture(),new RenderTexture()};
+            int draws=0;
+            for(int i=0;i<2;i++)
+            {
+                var view=new Matrix4x4 { Marker=i==0?-.032f:.032f };
+                var projection=new Matrix4x4();
+                projection[0,2]=i==0?-.125f:.25f;
+                projection[2,3]=-.02f;
+                scene.targetTexture=targets[i];
+                hands.RenderAction=() =>
+                {
+                    assert(hands.targetTexture==targets[i] && hands.clearFlags==CameraClearFlags.Depth &&
+                           hands.rect.width==1 && hands.cullingMask==2 && hands.AutomaticCulling,
+                           "Preserve scene color and draw only the viewmodel into the current eye");
+                    assert(hands.worldToCameraMatrix[0]==view[0] && hands.projectionMatrix[0,2]==projection[0,2] &&
+                           hands.projectionMatrix[2,3]==-.02f,"Apply tracked view, asymmetric projection and child clipping");
+                    Camera.onPreRender(hands);
+                    draws++;
+                };
+                ViewmodelPass.Render(scene,hands,targets[i],view,projection,4);
+            }
+            assert(draws==2 && hands.targetTexture==null && hands.rect.Equals(original) &&
+                   hands.AutomaticView && hands.AutomaticProjection && hands.cullingMatrix[0]==45,
+                   "Restore the split-screen viewmodel and custom culling after both eyes");
+            foreach(string fault in new[] {"missing","duplicate","throw","clear","ui","pose"})
+            {
+                hands.RenderAction=() =>
+                {
+                    if(fault=="throw") throw new InvalidOperationException("game callback");
+                    if(fault=="clear") hands.clearFlags=CameraClearFlags.Color;
+                    if(fault=="pose") hands.transform.localPosition=new Vector3(1,0,0);
+                    if(fault!="missing") Camera.onPreRender(hands);
+                    if(fault=="duplicate") Camera.onPreRender(hands);
+                };
+                bool rejected=false;
+                try { ViewmodelPass.Render(scene,hands,targets[1],new Matrix4x4(),new Matrix4x4(),fault=="ui"?2:4); }
+                catch(InvalidOperationException) { rejected=true; }
+                assert(rejected && Camera.onPreRender==listeners && hands.targetTexture==null &&
+                       hands.clearFlags==CameraClearFlags.Depth && hands.rect.Equals(original) &&
+                       hands.AutomaticView && hands.AutomaticProjection && hands.cullingMatrix[0]==45,
+                       "Abort and restore after viewmodel fault " + fault);
+            }
+            assert(hands.transform.localPosition.x==1,"Preserve a game-owned child pose change when rejecting the pass");
+            scene.targetTexture=null;
+            Camera.DesktopCameras=new[] {scene,Child()};
+            selector.Revalidate(lifetime);
+            assert(!lifetime.Valid(token),"Replacing only the viewmodel invalidates the pending pair");
+        }
+        finally { Camera.DesktopCameras=new Camera[0]; }
+    }
+
     public static void Run(Action<bool,string> assert)
     {
+        Viewmodel(assert);
         Viewports(assert);
         int active = SceneManager.ActiveObservers, unloaded = SceneManager.UnloadObservers;
         var activity = new RenderActivity();

@@ -53,7 +53,21 @@ Each eye pair borrows one selected camera after the normal game frame. Both eyes
 
 For a single perspective camera in a fixed split-screen layout, set `CameraViewport = 0,0.5,0,0.5,1` under `[Rendering]` in the injector configuration and restart. This selects the right half of display zero. The fields are the zero-based display index (0–7) followed by normalized left, bottom, width and height, with decimal points and no spaces. Match the `targetDisplay` and `rect` in the desktop camera diagnostics. Empty retains automatic main-camera selection and depth fallback.
 
-Explicit selection requires exactly one active, loaded perspective camera with that exact rectangle and no target texture. The selected camera renders each eye at full eye size and regains its desktop rectangle afterward. A missing or ambiguous match suspends selection. A change detected after restoration discards the pair before submission. The selector does not separate shared HUDs, combine camera stacks or identify a player whose camera moves between rectangles. Controlled checks use `dotnet run --project tests/ManagedBoundary -c Release -- --camera-lifetime`. Live split-screen verification remains open.
+Without a stack, explicit selection requires exactly one active, loaded perspective camera with that exact rectangle and no target texture. The selected camera renders each eye at full eye size and regains its desktop rectangle afterward. A missing or ambiguous match suspends selection. A change detected after restoration discards the pair before submission. The selector does not separate shared HUDs or identify a player whose camera moves between rectangles.
+
+For an experimental Built-in two-camera stack, supply both exact camera names in scene-first order. For example, a full-screen scene camera named Player with a child named Hands uses
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,1,1
+CameraStack = Player,Hands
+```
+
+Both names must resolve uniquely on the selected display and viewport. The viewmodel must be a direct child at zero local position and identity rotation with greater camera depth, depth-only clearing and a nonempty layer mask disjoint from the scene and any separate UI pass. The injector renders the scene first, then draws the child into the same eye target with the tracked view, asymmetric eye frustum and child's near/far planes. It restores the child's camera settings before separate UI rendering. A missing or duplicate child pre-render callback, changed culling or conflicting camera state rejects the pair.
+
+Leave desktop jitter, the Outer Wilds TAA adapter and the current-camera restoration experiment off. Borrowed overlay canvases require `OverlayAfterImageEffects`. An empty `CameraStack` disables the extra render. This path does not support independent viewmodel offsets, extra stack members, scriptable pipelines or isolation of game callback side effects.
+
+Controlled checks use `dotnet run --project tests/ManagedBoundary -c Release -- --camera-lifetime`. They exercise camera selection, render arguments and restoration. Live split-screen and stack validation still require a matching player, visible scene and viewmodel geometry in both eyes, and independent gameplay and callback counts.
 
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.
 
