@@ -23,7 +23,9 @@ Session mode pins the first readable run ID, executable, PID and creation time. 
 & $ui disable 'X:\Sessions\Example'
 ```
 
-Check the displayed executable, process and run. Type `DISABLE` followed by a space and the exact run ID shown. Any other response cancels. The frontend checks for an active owned process, matching image and creation time, and a fresh injector before and after confirmation. It sends one disable request with the expected run ID and a five-second controller timeout. It never retries, stops the game or removes files.
+Check the displayed executable, process and run. Type `DISABLE` followed by a space and the exact run ID shown. Any other response cancels. The frontend checks for an active owned process, matching image and creation time, and a fresh injector before and after confirmation. Each disable request includes the expected run ID and a five-second controller timeout. Disable leaves the game and deployment in place.
+
+If the controller reports a pending revision or acknowledges it while rendering remains active, **R** reviews the first result and checks whether one retry is safe. Enter exits. An outstanding command blocks retry. A late acknowledgement with rendering inactive ends the operation successfully without another request. Only an acknowledged revision that remains current with rendering active can be retried. Type the full `DISABLE` confirmation again. The frontend rechecks identity and status, then the controller checks the expected revision under its writer lock. A changed run, process or command blocks retry. A missing or ambiguous receipt provides no retry option. There is no automatic resend.
 
 Exit 0 requires the same identity, a fresh acknowledgement for the new requested revision and a report of inactive rendering. This does not establish input release or restoration. Exit 4 means the request is pending. Exit 2 means cancelled, refused or unconfirmed. After an unconfirmed or pending request, check session status before acting again. A command may have reached the game even if the controller timed out.
 

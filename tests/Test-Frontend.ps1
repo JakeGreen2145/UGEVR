@@ -40,15 +40,31 @@ function Start-FrontendPrompt($Mode) {
     $start.RedirectStandardOutput=$true
     return [Diagnostics.Process]::Start($start)
 }
-function Test-Disable($Case, $Revision, $Expected, $ExitCode) {
+function Read-Prompt($Child, $Prefix) {
+    $lines = @()
+    do {
+        $line=$Child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+        if ($null -eq $line) { throw "Missing prompt '$Prefix' in $lines" }
+        $lines += $line
+    } until ($line.StartsWith($Prefix))
+    return $lines -join "`n"
+}
+function Wait-Disable($Child, $Revision) {
+    $deadline=[datetime]::UtcNow.AddSeconds(8)
+    do {
+        if ($Child.HasExited -or [datetime]::UtcNow -gt $deadline) { throw "No disable command for revision $Revision" }
+        Start-Sleep -Milliseconds 30
+        $command=Get-Content -LiteralPath "$folder/command.txt" -Raw -ErrorAction SilentlyContinue
+    } until ($command -match "(?m)^revision=$Revision$")
+    Assert-Contains $command @("run_id=$($session.run_id)", 'enabled=false')
+}
+function Test-Disable($Case, $Revision, $Expected, $ExitCode, $Retry='') {
+    $heartbeat.rendering_active='true'
     Write-Receipt session $session
     Write-Receipt injector-status $heartbeat
     $child=Start-FrontendPrompt disable
     try {
-        do {
-            $line=$child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-            if ($null -eq $line) { throw 'Missing disable confirmation' }
-        } until ($line.StartsWith('Type DISABLE'))
+        $null=Read-Prompt $child 'Type DISABLE'
         $answer="DISABLE $($session.run_id)"
         if ($Case -eq 'replace') {
             $session.run_id=[guid]::NewGuid().ToString()
@@ -57,25 +73,57 @@ function Test-Disable($Case, $Revision, $Expected, $ExitCode) {
             Write-Receipt injector-status $heartbeat
         }
         $child.StandardInput.WriteLine($(if ($Case -eq 'cancel') { 'yes' } else { $answer }))
-        $child.StandardInput.Close()
         if ($Revision -gt 0) {
-            $deadline=[datetime]::UtcNow.AddSeconds(8)
-            do {
-                if ($child.HasExited -or [datetime]::UtcNow -gt $deadline) { throw "No disable command for $Case" }
-                Start-Sleep -Milliseconds 30
-                $command=Get-Content -LiteralPath "$folder/command.txt" -Raw -ErrorAction SilentlyContinue
-            } until ($command -match "(?m)^revision=$Revision$" )
-            Assert-Contains $command @("run_id=$($session.run_id)", 'enabled=false')
+            Wait-Disable $child $Revision
             if ($Case -ne 'pending') {
                 $heartbeat.acknowledged_revision="$Revision"
                 if ($Case -eq 'ack') { $heartbeat.rendering_active='false' }
                 Write-Receipt injector-status $heartbeat
             }
         }
+        if ($Retry) {
+            $failure=Read-Prompt $child 'R checks'
+            Assert-Contains $failure @("revision $Revision")
+            $child.StandardInput.WriteLine('R')
+            if ($Retry -ne 'pending') {
+                $prompt=Read-Prompt $child 'Type DISABLE'
+                Assert-Contains $prompt @('First result', "revision $Revision", 'retry once')
+                if ($Retry -eq 'late') {
+                    $heartbeat.rendering_active='false'
+                    Write-Receipt injector-status $heartbeat
+                }
+                if ($Retry -eq 'changed') {
+                    $session.run_id=[guid]::NewGuid().ToString()
+                    $heartbeat.run_id=$session.run_id
+                    Write-Receipt session $session
+                    Write-Receipt injector-status $heartbeat
+                }
+                if ($Retry -eq 'newer') {
+                    $Revision++
+                    $replacement="run_id=$($session.run_id)`nrevision=$Revision`nenabled=true`n"
+                    [IO.File]::WriteAllText("$folder/command.txt", $replacement)
+                }
+                $child.StandardInput.WriteLine($(if ($Retry -eq 'cancel') { 'yes' } else { $answer }))
+                if ($Retry -eq 'success') {
+                    $Revision++
+                    Wait-Disable $child $Revision
+                    $heartbeat.acknowledged_revision="$Revision"
+                    $heartbeat.rendering_active='false'
+                    Write-Receipt injector-status $heartbeat
+                }
+            }
+        }
+        $child.StandardInput.Close()
         $text=$child.StandardOutput.ReadToEndAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
         Assert-Contains $text @($Expected)
         if (!$child.WaitForExit(2000) -or $child.ExitCode -ne $ExitCode) { throw "Wrong result for $Case" }
         if (!$Revision -and (Test-Path -LiteralPath "$folder/command.txt")) { throw "Unexpected command for $Case" }
+        if ($Revision -gt 0 -and (Get-Content -LiteralPath "$folder/command.txt" -Raw) -notmatch "(?m)^revision=$Revision$") {
+            throw "Unexpected revision for $Case $Retry"
+        }
+        if ($Retry -eq 'newer' -and [IO.File]::ReadAllText("$folder/command.txt") -cne $replacement) {
+            throw 'Overwrote a newer command'
+        }
     } finally {
         if (!$child.HasExited) { $child.Kill() }
         $child.Dispose()
@@ -162,10 +210,15 @@ try {
     $session.owned_process='true'
     Test-Disable cancel 0 'Cancelled. No command sent' 2
     Test-Disable replace 0 'Session identity changed' 2
-    Test-Disable pending 1 'Disable pending for revision 1' 4
+    Test-Disable pending 1 'Revision 1 still pending. No retry sent' 4 pending
     Test-Disable stillRendering 2 'No matching acknowledgement with rendering inactive' 2
     Test-Disable ack 3 'Disable acknowledged for revision 3' 0
-    'PASS disable ownership, confirmation, run replacement, pending and acknowledgement'
+    Test-Disable stillRendering 4 'Cancelled. No retry sent' 2 cancel
+    Test-Disable stillRendering 5 'Rendering reported inactive. No retry sent' 0 late
+    Test-Disable stillRendering 6 'Session identity changed' 2 changed
+    Test-Disable stillRendering 7 'Disable acknowledged for revision 8' 0 success
+    Test-Disable stillRendering 9 'Command changed or unavailable. No retry sent' 2 newer
+    'PASS disable ownership, confirmation, pending, deliberate retry, changed command and late acknowledgement'
 
     $out = '' | & $frontend stop $folder | Out-String
     Assert-Contains $out @('Cancelled. No command sent')

@@ -136,6 +136,73 @@ internal static class Program
             throw new IOException("Stop requires a matching live process owned by this session.");
     }
 
+    static async Task<(int Code, long Revision, string Message)> SendDisable(
+        string directory, Identity target, long prior, bool retry)
+    {
+        List<string> command = ["disable", "--session-dir", directory, "--expected-run-id", target.Run,
+                                "--timeout-seconds", "5"];
+        if (retry) command.AddRange(["--expected-command-revision", prior.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        var (exit, text) = await Query(command.ToArray());
+        var response = FlatYaml.Parse(text);
+        if (response.TryGetValue("error", out var error)) throw new IOException(error);
+        if (Identify(response) != target || !long.TryParse(response.GetValueOrDefault("requested_revision"), out long revision)
+            || revision <= prior || (retry && revision != prior + 1))
+            throw new IOException("Mismatched run, process or command revision.");
+        if (exit == 4 && response["operation_result"] == "pending")
+            return (4, revision, $"Disable pending for revision {revision}.");
+        if (exit != 0 || response["operation_result"] != "acknowledged" || response["injector_status"] != "fresh" ||
+            response["acknowledged_revision"] != response["requested_revision"])
+            throw new IOException("No matching acknowledgement. Inspect the session before acting again.");
+        if (response["rendering_active"] != "false")
+            return (2, revision, $"No matching acknowledgement with rendering inactive for revision {revision}.");
+        return (0, revision, $"Disable acknowledged for revision {revision}. Rendering reported inactive.");
+    }
+
+    // A pending receipt can resolve during either user prompt. Never retry a completed disable.
+    static int? CheckRetry(Dictionary<string, string> view, long revision)
+    {
+        long acknowledged = RequireActive(view);
+        if (!long.TryParse(view.GetValueOrDefault("last_command_revision"), out var latest) ||
+            latest != revision || acknowledged > revision)
+            throw new IOException("Command changed or unavailable. No retry sent.");
+        if (acknowledged < revision)
+        {
+            Console.WriteLine($"Revision {revision} still pending. No retry sent.");
+            return 4;
+        }
+        if (view["rendering_active"] == "false")
+        {
+            Console.WriteLine($"Disable acknowledged for revision {revision}. Rendering reported inactive. No retry sent.");
+            return 0;
+        }
+        return null;
+    }
+
+    static async Task<int> Disable(string directory, Identity target, long prior, string confirmation)
+    {
+        var first = await SendDisable(directory, target, prior, retry: false);
+        Console.WriteLine(first.Message);
+        if (first.Code == 0) return 0;
+        Console.WriteLine("R checks whether one retry is safe. Enter exits.");
+        if (!string.Equals(Console.ReadLine(), "r", StringComparison.OrdinalIgnoreCase)) return first.Code;
+
+        var review = await ReadStatus(directory, target);
+        ShowStatus(review);
+        Console.WriteLine($"First result  {first.Message}");
+        if (CheckRetry(review, first.Revision) is int result) return result;
+        Console.WriteLine($"Type {confirmation} to retry once. Enter cancels.");
+        if (Console.ReadLine() != confirmation)
+        {
+            Console.WriteLine("Cancelled. No retry sent.");
+            return 2;
+        }
+        var current = await ReadStatus(directory, target);
+        if (CheckRetry(current, first.Revision) is int updated) return updated;
+        var second = await SendDisable(directory, target, first.Revision, retry: true);
+        Console.WriteLine(second.Message);
+        return second.Code;
+    }
+
     static async Task<int> Recover(string directory, bool stop)
     {
         var view = await ReadStatus(directory, null);
@@ -153,42 +220,26 @@ internal static class Program
 
         // Confirmation may have taken arbitrarily long. Recheck the entire identity before sending.
         var current = await ReadStatus(directory, target);
-        if (stop) RequireStopTarget(current);
-        long prior = stop ? 0 : RequireActive(current);
-        var (exit, text) = await Query(stop ? "stop" : "disable", "--session-dir", directory, "--expected-run-id", target.Run,
+        if (!stop) return await Disable(directory, target, RequireActive(current), confirmation);
+        RequireStopTarget(current);
+        var (exit, text) = await Query("stop", "--session-dir", directory, "--expected-run-id", target.Run,
                                       "--timeout-seconds", "5");
         var response = FlatYaml.Parse(text);
         if (response.TryGetValue("error", out var error))
             throw new IOException(error);
-        if (stop)
+        if (Identify(response) != target) throw new IOException("Stop receipt belongs to another process.");
+        Console.WriteLine($"Disable       {Display(response["disable_result"])}");
+        Console.WriteLine($"Cleanup done  {Display(response["cleanup_complete"])}");
+        Console.WriteLine($"Files restored {Display(response.GetValueOrDefault("deployment_restored", "unknown"))}");
+        if (exit == 4 && response["operation_result"] == "stop_pending")
         {
-            if (Identify(response) != target) throw new IOException("Stop receipt belongs to another process.");
-            Console.WriteLine($"Disable       {Display(response["disable_result"])}");
-            Console.WriteLine($"Cleanup done  {Display(response["cleanup_complete"])}");
-            Console.WriteLine($"Files restored {Display(response.GetValueOrDefault("deployment_restored", "unknown"))}");
-            if (exit == 4 && response["operation_result"] == "stop_pending")
-            {
-                Console.WriteLine("Stop pending. Inspect session status before another attempt.");
-                return 4;
-            }
-            if (exit != 0 || response["state"] != "stopped" || response["process_alive"] != "false" ||
-                response["cleanup_complete"] != "true" || response["deployment_restored"] is not ("true" or "not_applicable"))
-                throw new IOException("Exit or cleanup unconfirmed. Inspect the session receipt.");
-            Console.WriteLine("Game exited and controller cleanup completed.");
-            return 0;
-        }
-        if (Identify(response) != target || !long.TryParse(response.GetValueOrDefault("requested_revision"), out long revision)
-            || revision <= prior)
-            throw new IOException("Mismatched run, process or command revision.");
-        if (exit == 4 && response["operation_result"] == "pending")
-        {
-            Console.WriteLine($"Disable pending for revision {revision}. Inspect session status before another attempt.");
+            Console.WriteLine("Stop pending. Inspect session status before another attempt.");
             return 4;
         }
-        if (exit != 0 || response["operation_result"] != "acknowledged" || response["injector_status"] != "fresh" ||
-            response["rendering_active"] != "false" || response["acknowledged_revision"] != response["requested_revision"])
-            throw new IOException("No matching acknowledgement with rendering inactive.");
-        Console.WriteLine($"Disable acknowledged for revision {revision}. Rendering reported inactive.");
+        if (exit != 0 || response["state"] != "stopped" || response["process_alive"] != "false" ||
+            response["cleanup_complete"] != "true" || response["deployment_restored"] is not ("true" or "not_applicable"))
+            throw new IOException("Exit or cleanup unconfirmed. Inspect the session receipt.");
+        Console.WriteLine("Game exited and controller cleanup completed.");
         return 0;
     }
 
