@@ -31,16 +31,26 @@ public class Injector : BaseUnityPlugin
 
     CVRSystem system;
     CVRCompositor compositor;
-    readonly RenderTexture[] eyes=new RenderTexture[2];
-    readonly RenderTexture[] beforeUiEyes=new RenderTexture[2];
+    sealed class TargetSet
+    {
+        public readonly RenderTexture[] Eyes=new RenderTexture[2];
+        public readonly RenderTexture[] BeforeUi=new RenderTexture[2];
+        public readonly RenderTexture[] Uncropped=new RenderTexture[2];
+        public RenderTexture Opaque;
+    }
+    EyeTargetRecovery<TargetSet> targets;
+    IntPtr waitedLeft,waitedRight;
+    float nextSizeCheck;
+    RenderTexture[] eyes { get { return targets.Current.Eyes; } }
+    RenderTexture[] beforeUiEyes { get { return targets.Current.BeforeUi; } }
+    RenderTexture[] uncroppedUiEyes { get { return targets.Current.Uncropped; } }
+    RenderTexture opaqueLeft { get { return targets.Current.Opaque; } }
     bool captureBeforeUi;
     bool captureUncroppedUi;
     bool captureEyeHierarchy;
-    readonly RenderTexture[] uncroppedUiEyes=new RenderTexture[2];
     readonly PanelCoverage[] copiedPanels={new PanelCoverage(),new PanelCoverage()};
     readonly PanelCoverage panelCheck=new PanelCoverage();
     bool captureNearbyRenderers;
-    RenderTexture opaqueLeft;
     bool captureOpaqueLeft;
     string renderScale;
     readonly OverlayCanvasScope.RectBuffer overlayRects=new OverlayCanvasScope.RectBuffer();
@@ -527,6 +537,50 @@ public class Injector : BaseUnityPlugin
         catch (Exception ex) { Fail(ex,true); }
     }
 
+    TargetSet AllocateTargets(EyeTargetSize size)
+    {
+        var set=new TargetSet();
+        try
+        {
+            for (int i=0;i<2;++i)
+            {
+                set.Eyes[i]=new RenderTexture(size.Width,size.Height,24,RenderTextureFormat.ARGB32);
+                set.Eyes[i].antiAliasing=1;
+                if (!set.Eyes[i].Create() || set.Eyes[i].width!=size.Width || set.Eyes[i].height!=size.Height)
+                    throw new InvalidOperationException("Eye texture allocation did not match the requested dimensions.");
+                if(captureBeforeUi)
+                {
+                    var copy=set.BeforeUi[i]=new RenderTexture(size.Width,size.Height,0,set.Eyes[i].format,
+                        set.Eyes[i].sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear);
+                    copy.antiAliasing=1;
+                    if(!copy.Create() || copy.width!=size.Width || copy.height!=size.Height || copy.sRGB!=set.Eyes[i].sRGB)
+                        throw new InvalidOperationException("Before-UI texture allocation did not match the eye.");
+                    if(captureUncroppedUi)
+                    {
+                        var full=set.Uncropped[i]=new RenderTexture(copy);
+                        if(!full.Create() || full.width!=size.Width || full.height!=size.Height || full.sRGB!=set.Eyes[i].sRGB)
+                            throw new InvalidOperationException("Uncropped UI texture allocation did not match the eye.");
+                    }
+                }
+            }
+            if(captureOpaqueLeft)
+            {
+                set.Opaque=new RenderTexture(size.Width,size.Height,0,RenderTextureFormat.ARGB32);
+                if(!set.Opaque.Create()) throw new InvalidOperationException("Opaque capture allocation failed.");
+            }
+            return set;
+        }
+        catch
+        {
+            // No render event or native texture handoff has occurred yet.
+            foreach (var eye in set.Eyes) if (eye!=null) { eye.Release(); Destroy(eye); }
+            foreach (var copy in set.BeforeUi) if (copy!=null) { copy.Release(); Destroy(copy); }
+            foreach (var copy in set.Uncropped) if (copy!=null) { copy.Release(); Destroy(copy); }
+            if(set.Opaque!=null) { set.Opaque.Release(); Destroy(set.Opaque); }
+            throw;
+        }
+    }
+
     void InitializeRuntime()
     {
         EVRInitError error=EVRInitError.None;
@@ -540,47 +594,11 @@ public class Injector : BaseUnityPlugin
             uint width=0,height=0;
             system.GetRecommendedRenderTargetSize(ref width,ref height);
             var size=new EyeTargetSize(width,height,renderScale,SystemInfo.maxTextureSize);
-            try
-            {
-                for (int i=0;i<2;++i)
-                {
-                    eyes[i]=new RenderTexture(size.Width,size.Height,24,RenderTextureFormat.ARGB32);
-                    eyes[i].antiAliasing=1;
-                    if (!eyes[i].Create() || eyes[i].width!=size.Width || eyes[i].height!=size.Height)
-                        throw new InvalidOperationException("Eye texture allocation did not match the requested dimensions.");
-                    if(captureBeforeUi)
-                    {
-                        var copy=beforeUiEyes[i]=new RenderTexture(size.Width,size.Height,0,eyes[i].format,
-                            eyes[i].sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear);
-                        copy.antiAliasing=1;
-                        if(!copy.Create() || copy.width!=size.Width || copy.height!=size.Height || copy.sRGB!=eyes[i].sRGB)
-                            throw new InvalidOperationException("Before-UI texture allocation did not match the eye.");
-                        if(captureUncroppedUi)
-                        {
-                            var full=uncroppedUiEyes[i]=new RenderTexture(copy);
-                            if(!full.Create() || full.width!=size.Width || full.height!=size.Height || full.sRGB!=eyes[i].sRGB)
-                                throw new InvalidOperationException("Uncropped UI texture allocation did not match the eye.");
-                        }
-                    }
-                }
-                if(captureOpaqueLeft)
-                {
-                    opaqueLeft=new RenderTexture(size.Width,size.Height,0,RenderTextureFormat.ARGB32);
-                    if(!opaqueLeft.Create()) throw new InvalidOperationException("Opaque capture allocation failed.");
-                }
-                renderEvent=GetRenderEventFunc();
-                if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
-                if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
-            }
-            catch
-            {
-                // No render event or native texture handoff has occurred yet.
-                foreach (var eye in eyes) if (eye!=null) { eye.Release(); Destroy(eye); }
-                foreach (var copy in beforeUiEyes) if (copy!=null) { copy.Release(); Destroy(copy); }
-                foreach (var copy in uncroppedUiEyes) if (copy!=null) { copy.Release(); Destroy(copy); }
-                if(opaqueLeft!=null) { opaqueLeft.Release(); Destroy(opaqueLeft); }
-                throw;
-            }
+            renderEvent=GetRenderEventFunc();
+            if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
+            if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
+            targets=new EyeTargetRecovery<TargetSet>(size,AllocateTargets(size));
+            nextSizeCheck=Time.realtimeSinceStartup+1;
             session.EyeTarget=size;
             runtimeReady=true;
             AcquireBackground();
@@ -913,8 +931,49 @@ public class Injector : BaseUnityPlugin
         }
     }
 
+    static bool Intact(RenderTexture texture,EyeTargetSize size)
+    {
+        return texture!=null && texture.IsCreated() && texture.width==size.Width && texture.height==size.Height;
+    }
+
+    bool CheckTargets(bool pollRuntime)
+    {
+        var size=targets.Size;
+        bool intact=Intact(eyes[0],size) && Intact(eyes[1],size);
+        if(captureBeforeUi)
+        {
+            intact=intact && Intact(beforeUiEyes[0],size) && Intact(beforeUiEyes[1],size);
+            if(captureUncroppedUi)
+                intact=intact && Intact(uncroppedUiEyes[0],size) && Intact(uncroppedUiEyes[1],size);
+        }
+        if(captureOpaqueLeft) intact=intact && Intact(opaqueLeft,size);
+        if(intact && (!pollRuntime || Time.realtimeSinceStartup<nextSizeCheck)) return true;
+        return RefreshTargets(intact);
+    }
+
+    bool RefreshTargets(bool intact)
+    {
+        var size=targets.Size;
+        nextSizeCheck=Time.realtimeSinceStartup+1;
+        uint width=0,height=0;
+        system.GetRecommendedRenderTargetSize(ref width,ref height);
+        if(intact && width==size.RecommendedWidth && height==size.RecommendedHeight) return true;
+        var next=new EyeTargetSize(width,height,renderScale,SystemInfo.maxTextureSize);
+        if(!targets.Request(next,intact,generation+1))
+        {
+            session.EyeTarget=next;
+            return true;
+        }
+        renderActivity.Interrupt();
+        BeginDrain();
+        Logger.LogInfo("VR_TARGET_DRAIN generation="+generation+" intact="+intact+" next="+next.Width+"x"+next.Height);
+        Publish(true);
+        return false;
+    }
+
     void BeginDrain()
     {
+        if(!active && targets!=null) targets.Cancel();
         if (renderEvent==IntPtr.Zero || draining) return;
         ++generation; ++frameId;
         SetFrameState(generation,frameId);
@@ -928,17 +987,40 @@ public class Injector : BaseUnityPlugin
         if (!draining) return;
         try
         {
-            if (GetCompletedDrainGeneration()==generation)
+            ulong acknowledged=GetCompletedDrainGeneration();
+            if (acknowledged==generation)
             {
                 draining=false; phase=0;
+                if(active && targets!=null && targets.Pending)
+                {
+                    try
+                    {
+                        if(!targets.Complete(acknowledged,AllocateTargets))
+                            throw new InvalidOperationException("Eye target drain generation mismatch.");
+                        session.EyeTarget=targets.Size;
+                        ++generation; frameId=0; skippedSkewedPairs=0; mirrorQueued=false;
+                        Logger.LogInfo("VR_TARGET_REPLACED generation="+generation+" resolution="+targets.Size.Width+"x"+targets.Size.Height);
+                        Publish(true);
+                    }
+                    catch(Exception error) { Fail(error); }
+                    return;
+                }
                 // Keep engine targets alive until process teardown. The bridge releases
                 // its COM references here, but no GPU-idle fence is claimed by this API.
                 Logger.LogInfo("VR_DISABLED camera restored; native references drained; textures retained until process exit.");
             }
             else if (Time.realtimeSinceStartup-phaseStarted>5 && session!=null)
-                session.LastError="disable: render callback drain has not completed; keep resources alive and restart the game if it does not recover.";
+            {
+                if(targets!=null && targets.Pending)
+                    Fail(new TimeoutException("Eye target drain timed out. Restart the game if the render thread does not recover."));
+                else session.LastError="disable: render callback drain has not completed; keep resources alive and restart the game if it does not recover.";
+            }
         }
-        catch (Exception ex) { if (session!=null) session.LastError="disable: "+ex.Message; }
+        catch (Exception ex)
+        {
+            if(targets!=null && targets.Pending) Fail(ex);
+            else if (session!=null) session.LastError="disable: "+ex.Message;
+        }
     }
 
     // Unity can complete the render-thread wait during the desktop render.
@@ -968,6 +1050,7 @@ public class Injector : BaseUnityPlugin
         }
         if (phase==0)
         {
+            if(!CheckTargets(true)) return;
             if (tracking.Observe(false,0,NativePoseCallbackStatus.Success,Time.realtimeSinceStartup)==PoseCallbackDisposition.PauseTracking)
             {
                 HandleTrackingInterruption(PoseCallbackDisposition.PauseTracking); return;
@@ -976,7 +1059,14 @@ public class Injector : BaseUnityPlugin
             SetFrameState(generation,frameId);
             pairTiming=default(PairTiming);
             if(timingEvent!=IntPtr.Zero && frameId%15==0) pairTiming.Start=Stopwatch.GetTimestamp();
-            SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
+            waitedLeft=eyes[0].GetNativeTexturePtr();
+            waitedRight=eyes[1].GetNativeTexturePtr();
+            if(waitedLeft==IntPtr.Zero || waitedRight==IntPtr.Zero || waitedLeft==waitedRight)
+            {
+                RefreshTargets(false);
+                return;
+            }
+            SetEyeTextures(waitedLeft,waitedRight);
             if(pairTiming.Start!=0) pairTiming.PoseQueued=Stopwatch.GetTimestamp();
             poseRequestFrame=Time.frameCount;
             GL.IssuePluginEvent(renderEvent,0);
@@ -1001,6 +1091,7 @@ public class Injector : BaseUnityPlugin
         if (disposition==PoseCallbackDisposition.Fail)
             throw new InvalidOperationException("Native pose callback failed: bridgeStatus="+poseBridgeStatus+", poseWaitError="+waitError+
                 ". A rejected callback may not have called OpenVR WaitGetPoses.");
+        if(!CheckTargets(false)) return;
         if(pairTiming.Start!=0)
         {
             pairTiming.PoseObserved=Stopwatch.GetTimestamp();
@@ -1317,11 +1408,19 @@ public class Injector : BaseUnityPlugin
             renderActivity.SkipPanelPair(); phase=0;
             return;
         }
+        if(!callbacks.Running || !active || draining || !CheckTargets(false)) return;
         skippedSkewedPairs=0;
         pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
+        // Unity may recreate a texture in place during Camera.Render. A new
+        // native resource must never inherit the pose of the previous pair.
+        if(eyes[0].GetNativeTexturePtr()!=waitedLeft || eyes[1].GetNativeTexturePtr()!=waitedRight)
+        {
+            RefreshTargets(false);
+            return;
+        }
+        SetEyeTextures(waitedLeft,waitedRight);
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         GL.IssuePluginEvent(renderEvent,1);

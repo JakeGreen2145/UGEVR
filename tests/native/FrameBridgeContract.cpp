@@ -226,6 +226,21 @@ int main(int argc,char** argv) {
         frame(9,209); event(0); mark(8);
         left->Release(); right->Release(); event(3);
         Check(!read(9,ms,4) && !read(9,span,7),"drain cancels incomplete query set");
+        // Keep the producer's old pair alive across the drain, as Unity does.
+        left=Texture(device); right=Texture(device);
+        frame(10,1); set(left,right); event(0);
+        Check(status()==BridgeOk,"pose ready before target loss");
+        before=calls(1);
+        frame(11,2); event(3); diagnostics(&diag,sizeof(diag));
+        Check(diag.completedDrainGeneration==11,"resize drain acknowledged");
+        auto* largerLeft=Texture(device,32); auto* largerRight=Texture(device,32);
+        frame(12,1); set(largerLeft,largerRight); event(1);
+        Check(calls(1)==before,"old pose cannot submit the larger pair");
+        event(0); event(1); diagnostics(&diag,sizeof(diag));
+        Check(diag.status==BridgeOk && diag.completedSubmitGeneration==12 && diag.completedSubmitFrame==1 &&
+              calls(1)==before+2,"fresh wait submits exactly one resized pair");
+        frame(13,2); event(3);
+        largerLeft->Release(); largerRight->Release(); left->Release(); right->Release();
         std::thread wrongThread([&] { event(0); }); wrongThread.join(); Check(status()==BridgeWrongRenderThread,"wrong render thread rejected");
         context->ClearState(); context->Flush(); context->Release(); device->Release();
         FreeLibrary(dll); std::puts("PASS native external ABI: pose errors, invalid-to-valid reacquisition, invalid/null/replaced textures, generation/frame association, duplicate/partial pairs, concurrent update, COM ownership, empty/repeated drain, render thread, versioned diagnostics"); return 0;

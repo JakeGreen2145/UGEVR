@@ -16,6 +16,12 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--eye-target-recovery")
+        {
+            EyeTargetRecoveryChecks.Run(Assert);
+            Console.WriteLine("Eye target recovery checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);
@@ -55,6 +61,7 @@ class Program
             return;
         }
         EngineCallbackChecks.Run(Assert);
+        EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
