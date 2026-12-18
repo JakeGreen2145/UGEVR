@@ -31,7 +31,7 @@ On 2026-12-18 all five runtime readbacks and graceful stops passed in 74.176 s s
 
 ### Named headset gameplay
 
-Add `-HmdProfile index` to the standard Firewatch smoke command. The
+Add `-HmdProfile index` to the standard Firewatch or Outer Wilds smoke command. The
 game uses the existing observed Quest 2 compatibility layout for both
 diagnostic hands on every simulated headset. The worker checks the two
 model strings, joystick and two trigger axes, headset geometry and manifest
@@ -53,6 +53,26 @@ was 184.622 s and postflight replay took 3.573 s. The 12 ms budget matched
 766/1856 waits through walk, costing 20619.231 ms total. Four of five poses
 were requested that tick. This is a gameplay result with a measured wait
 cost, without a frame-rate or latency guarantee.
+
+**Outer Wilds Index failed at shutdown on 2026-12-18.** The first attempt
+stopped before confirming an unreviewed title. Both 1103x1225 images at
+1280x720 showed New Expedition. The updated guard checks both arrows and
+letter groups. The subsequent run `smoke-6258c8401bec4bb7b0c25a4cd0eb697c`
+used the same 795ad9e package and 0.625 render scale. Five checkpoints,
+two input admissions, input release and a 9-pixel disparity change on the
+939-pixel reference grid passed. The route took 284.610 s with all six
+save hashes, deployment restoration, runtime shutdown and copy removal
+verified.
+
+The original automated verdict was a false positive. In the retained player
+log the cloud guard was removed at line 584. Unity then cleared references
+and logged a NullReferenceException in QuantumMoon.OnDisable at lines
+600-602. The game callback had also failed in a previous unmodified control.
+The earlier smoke audit only rejected unhandled exception headers. It now
+checks Unity exception lines through shutdown and records bounded cloud
+guard markers. Named Outer Wilds replay requires this evidence. The original
+report remains intact and does not qualify for the matrix. No change to
+the runtime guard or its ownership lifetime was made in this check.
 
 For a complete game matrix use
 `python -m diagnostics.replay_smoke RUN1 PACKAGE --matrix RUN2 RUN3 RUN4 RUN5`.

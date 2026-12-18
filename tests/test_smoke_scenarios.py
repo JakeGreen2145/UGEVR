@@ -10,11 +10,26 @@ import numpy as np
 from diagnostics.run_smoke import FILES, Smoke, check_deployed_files, hashes, package_identity
 from diagnostics.replay_tracking import check as check_tracking_replay
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
-                                         check_title, check_tracking_pause, selected, verify_submissions, pose_wait_metrics)
+                                         check_title, check_tracking_pause, selected, verify_submissions, pose_wait_metrics,
+                                         player_shutdown, verify_shutdown)
 from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
+    def test_outer_exit_exception_after_guard_removal_fails_shutdown(self):
+        lines = ["OUTER_CLOUD_GUARD installed sha256=0ef96f7ff2c37ff95012bb881c760c28e0fa2f60731945c61b7cc6b30deace87",
+                 "OUTER_CLOUD_GUARD removed", "LOCATOR: References Cleared"]
+        clean = player_shutdown(lines, "OuterWilds")
+        self.assertTrue(verify_shutdown(clean, "OuterWilds")["removed"])
+        fault = player_shutdown(lines + ["NullReferenceException\n", "  at QuantumMoon.OnDisable ()"], "OuterWilds")
+        with self.assertRaisesRegex(ValueError, "NullReferenceException"):
+            verify_shutdown(fault, "OuterWilds")
+        with self.assertRaisesRegex(ValueError, "Unhandled Exception"):
+            verify_shutdown(player_shutdown(["Unhandled Exception: details"], "Firewatch"), "Firewatch")
+        for missing in (None, {}, dict(exception=None, cloudGuard=[]), player_shutdown(lines[:1], "OuterWilds")):
+            with self.assertRaises(ValueError):
+                verify_shutdown(missing, "OuterWilds")
+
     def test_pose_wait_application_and_cumulative_receipts(self):
         receipt = dict(requested_pose_completion_wait_ms="12", pose_completion_wait_ms="12")
         first = dict(poseCompletionWaitMs=12, poseWaitAttempts=3, poseWaitHits=2, poseWaitTotalMs=5.25,
@@ -289,6 +304,24 @@ class SmokeChecks(unittest.TestCase):
         path.write_text(json.dumps(snapshot))
         with self.assertRaisesRegex(ValueError, "lifecycle"):
             check_input_lifecycle(folder, "OuterWilds", 123)
+
+    def test_index_expedition_requires_reviewed_profile_desktop_eye_and_arrows(self):
+        # Synthetic blocks with the measured left-eye group starts and areas.
+        headset = dict(profile="index", target=[1764, 1960])
+        title = np.zeros((1225, 1103, 3), dtype=np.uint8)
+        for x, count in [(213,140), (241,81), (254,58), (264,89), (289,58), (298,64),
+                         (311,58), (321,58), (332,80), (346,29), (352,50), (362,30),
+                         (369,86), (386,81), (406,163)]:
+            title[618:633, x:x+count//15] = 255
+            title[618:618+count%15, x+count//15] = 255
+        selected(title, 0, False, (1280, 720), headset)
+        for eye, desktop, profile in [(1, (1280, 720), headset), (0, (1280, 800), headset),
+                                      (0, (1280, 720), dict(headset, profile="quest3"))]:
+            with self.assertRaises(ValueError):
+                selected(title, eye, False, desktop, profile)
+        title[:, 406:] = 0
+        with self.assertRaisesRegex(ValueError, "outline"):
+            selected(title, 0, False, (1280, 720), headset)
 
     def test_outer_title_requires_arrows_and_text_in_the_selected_row(self):
         # Synthetic white pixel counts from the rejected right eye. No game assets.

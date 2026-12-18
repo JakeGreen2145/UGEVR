@@ -96,6 +96,19 @@ class PressureChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "view size"):
             sample_region(image[:-1], 0, True, 469, 470, 469, 470)
 
+    def test_rectangular_target_uses_width_for_columns_and_height_for_rows(self):
+        image = np.zeros((1225, 1103, 3), np.uint8)
+        image[612, [599, 503, 551], 0] = [1, 2, 3]
+        for index, canted, expected in ((0, True, 1), (1, True, 2), (0, False, 3)):
+            result = sample_region(image, index, canted, 469, 470, 469, 470, expected_size=(1103, 1225))
+            self.assertEqual(result[0, 0, 0], expected)
+        image[305, 827, 1] = 4
+        self.assertEqual(sample_region(image, 0, False, 234, 235, 704, 705,
+                                       expected_size=(1103, 1225))[0, 0, 1], 4)
+        for size in (None, (1225, 1103), (1103, 1224)):
+            with self.assertRaisesRegex(ValueError, "view size"):
+                sample_region(image, 0, True, 469, 470, 469, 470, expected_size=size)
+
     def test_vertical_motion_keeps_complete_tips_and_rejects_clipping(self):
         for y in (229, 413):
             self.assertEqual(tip_measurement(self.eye(650, 58, y), self.eye(630, 58, y))["areas_px"],

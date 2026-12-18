@@ -9,7 +9,8 @@ import yaml
 from .hmd_profiles import IDS
 from .smoke_evidence import STANDARD_SWITCHES, headset_identity, route_hash
 from .run_smoke import GAMES, packaged_adapter, package_identity, verify_restored_payload
-from .smoke_scenarios import check_input_lifecycle, check_title, require, verify_submissions
+from .smoke_scenarios import (check_input_lifecycle, check_title, outer_extension, outer_prompt,
+                              require, verify_shutdown, verify_submissions)
 from .support_bundle import EVIDENCE, load_report, read_local, session_records
 from .verify_firewatch_continue import check_body_filter
 
@@ -35,11 +36,16 @@ def replay(run, package):
     identity, payload = package_identity(package)
     require(identity == worker["package"], "Package differs from original smoke run")
     headset = headset_identity(report)
+    if "playerShutdown" in worker or (headset and game == "OuterWilds"):
+        verify_shutdown(worker.get("playerShutdown"), game)
     verify_restored_payload(folder, receipt, payload)
     metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]),
                                     expected_adapter=packaged_adapter(package, payload))
     if headset:
         check_title(folder, game == "Firewatch", headset)
+        if game == "OuterWilds":
+            outer_prompt(folder, headset)
+            metrics.update(outer_extension(folder, int(receipt["process_id"]), headset))
         metrics.update(verify_submissions(folder, game, observe_aa=worker.get("observeOuterAA") is True, headset=headset))
     elif worker.get("observeOuterAA") is True:
         metrics.update(verify_submissions(folder, game, observe_aa=True))

@@ -13,14 +13,16 @@ import yaml
 if __package__:
     from . import hmd_profiles
     from .smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
-    from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
+    from .smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
+                                 require, verify_shutdown, verify_submissions)
     from .verify_firewatch_panel import check as check_panel
     from .verify_firewatch_continue import check_body_filter
     from .verify_simulated_launches import verify_restored_payload
 else:
     import hmd_profiles
     from smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
-    from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
+    from smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
+                                 require, verify_shutdown, verify_submissions)
     from verify_firewatch_panel import check as check_panel
     from verify_firewatch_continue import check_body_filter
     from verify_simulated_launches import verify_restored_payload
@@ -357,8 +359,8 @@ class Smoke:
             adapter = packaged_adapter(self.package, payload)
             self.stage("player shutdown audit")
             with self.log.open(encoding="utf8", errors="replace") as player:
-                require(not any("Unhandled Exception:" in line for line in player),
-                        "Unhandled exception in Unity player log")
+                self.details["playerShutdown"] = player_shutdown(player, self.game)
+            verify_shutdown(self.details["playerShutdown"], self.game)
             self.stage("input release audit")
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:

@@ -112,10 +112,12 @@ def tip_pixels(mask):
     return np.asarray(candidates[0]).T
 
 
-def sample_region(eye, index, canted, top, bottom, left, right):
+def sample_region(eye, index, canted, top, bottom, left, right, *, expected_size=None):
     """Sample the original parallel simulator rays from the same eye center."""
-    require(eye.shape in ((939, 939, 3), (783, 783, 3)), "Unexpected gameplay view size")
-    if not canted and eye.shape[0] == 939:
+    sizes = (expected_size,) if expected_size is not None else ((939, 939), (783, 783))
+    require(eye.ndim == 3 and eye.shape[2] == 3 and (eye.shape[1], eye.shape[0]) in sizes,
+            "Unexpected gameplay view size")
+    if not canted and eye.shape[:2] == (939, 939):
         return eye[top:bottom, left:right]
     # Both fixtures use +/-1 tangents. Rotate each pixel-center ray into
     # the canted eye, then sample the recorded pixel without interpolation.
@@ -126,23 +128,22 @@ def sample_region(eye, index, canted, top, bottom, left, right):
     local = rays @ fixture_rotation(index, True) if canted else rays
     require((local[:, :, 2] > 0).all(), "Region behind eye")
     u, v = (local[:, :, :2] / local[:, :, 2:]).transpose(2, 0, 1)
-    target_half = eye.shape[0] / 2
-    cols = np.floor((1 + u) * target_half).astype(int)
-    rows = np.floor((1 - v) * target_half).astype(int)
+    cols = np.floor((1 + u) * (eye.shape[1] / 2)).astype(int)
+    rows = np.floor((1 - v) * (eye.shape[0] / 2)).astype(int)
     # Require the actual measurement region to be visible. No padded evidence.
     require((cols >= 0).all() and (rows >= 0).all() and
             (cols < eye.shape[1]).all() and (rows < eye.shape[0]).all(), "Region outside eye")
     return eye[rows, cols]
 
 
-def tip_measurement(left, right, canted=False):
+def tip_measurement(left, right, canted=False, *, expected_size=None):
     """Measure the blue shaded part of the marshmallow in the fixed campfire view."""
     centers, areas = [], []
     for index, eye in enumerate((left, right)):
         # The fully extended tip can cross x=560 in the right eye. Leave
         # one tip width of margin while still rejecting clipped silhouettes.
         top, x_start = 180, 520
-        region = sample_region(eye, index, canted, top, 510, x_start, 770)
+        region = sample_region(eye, index, canted, top, 510, x_start, 770, expected_size=expected_size)
         r, g, b = region.astype(np.int16).transpose(2, 0, 1)
         y, x = tip_pixels((b > r + 20) & (b > g + 8) & (b > 40))
         require(300 <= len(x) <= 5500, "Missing or obscured roasting stick tip")

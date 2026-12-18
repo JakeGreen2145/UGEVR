@@ -15,7 +15,7 @@ if __package__:
     from .measure_simulated_eyes import completed_captures, measure, probe_eyes
     from .measure_slice_views import errors as slice_errors
     from .verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
-    from .verify_simulated_gameplay import audit_timeline
+    from .verify_simulated_gameplay import EXCEPTION_LINE, audit_timeline, outer_cloud_guard
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
@@ -24,7 +24,7 @@ else:
     from measure_simulated_eyes import completed_captures, measure, probe_eyes
     from measure_slice_views import errors as slice_errors
     from verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
-    from verify_simulated_gameplay import audit_timeline
+    from verify_simulated_gameplay import EXCEPTION_LINE, audit_timeline, outer_cloud_guard
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
 
@@ -456,11 +456,26 @@ PROFILE_CONTINUE_MASKS = {
 }
 
 
+# Row bounds in the selection strip, glyph starts and five (left, right,
+# white pixel count) regions per eye from visually reviewed title pairs.
+EXPEDITION_LAYOUTS = {
+    None: (
+        ((5,16), (151,171,180,187,205,212,221,228,236,246,250,257,262,274,288),
+         ((151,164,70), (171,198,104), (205,243,140), (246,281,128), (288,302,74))),
+        ((5,16), (30,56,67,76,98,107,118,127,136,148,152,161,167,181,197),
+         ((30,47,100), (56,89,142), (98,144,184), (148,189,145), (197,213,96)))),
+    ("index", (1103, 1225), (1280, 720)): (
+        ((7,22), (213,241,254,264,289,298,311,321,332,346,352,362,369,386,406),
+         ((213,231,140), (241,278,228), (289,328,238), (332,395,356), (406,425,163))),
+        ((8,24), (42,78,95,107,138,150,166,179,192,208,215,227,235,255,278),
+         ((42,66,216), (78,126,355), (138,187,323), (192,266,447), (278,299,200)))),
+}
+
+
 def selected(pixels, eye, fire, desktop=None, headset=None):
     w = h = 1565 if fire else 783
     if headset:
         w, h = hmd_profiles.eye_size(headset, "1.25" if fire else "0.625")
-        require(fire, "Unreviewed Outer Wilds headset title")
     require(pixels.shape == (h, w, 3), "Unexpected title resolution")
     r, g, b = pixels[int(.498*h)+1:int(.55*h)].astype(int).transpose(2, 0, 1)
     if fire:
@@ -474,16 +489,11 @@ def selected(pixels, eye, fire, desktop=None, headset=None):
         # The projected letter boundaries are stable even when antialiasing
         # changes the number of bright pixels. Check all 15 groups, including
         # the two arrows, before permitting a confirmation.
-        starts = (
-            (151,171,180,187,205,212,221,228,236,246,250,257,262,274,288),
-            (30,56,67,76,98,107,118,127,136,148,152,161,167,181,197),
-        )[eye]
-        regions = (
-            ((151,164,70), (171,198,104), (205,243,140), (246,281,128), (288,302,74)),
-            ((30,47,100), (56,89,142), (98,144,184), (148,189,145), (197,213,96)),
-        )[eye]
+        key = (headset["profile"], (w, h), desktop) if headset else None
+        require(key in EXPEDITION_LAYOUTS, "Unreviewed Outer Wilds headset title")
+        (top, bottom), starts, regions = EXPEDITION_LAYOUTS[key][eye]
         white = (r > 195) & (g > 170) & (b > 145)
-        row = white[5:16]  # rows 395 through 405 of the 783-pixel title
+        row = white[top:bottom]
         occupied = row.any(axis=0)
         groups = np.flatnonzero(occupied & ~np.r_[False, occupied[:-1]])
         require(len(groups) == len(starts) and np.max(np.abs(groups - starts)) <= 1,
@@ -593,8 +603,61 @@ def restart_outer_input(run):
     raise TimeoutError("Outer Wilds gamepad re-admission")
 
 
+def player_shutdown(lines, game):
+    """Read the full player log once and retain only bounded diagnostic markers."""
+    markers = []
+    fault = None
+    for line in lines:
+        if "Unhandled Exception:" in line:
+            fault = fault or "Unhandled Exception"
+        match = EXCEPTION_LINE.match(line)
+        if match:
+            fault = fault or match[1][:96]
+        if game == "OuterWilds" and "OUTER_CLOUD_GUARD " in line:
+            require(len(markers) < 128, "Too many cloud guard markers")
+            markers.append(line.split("OUTER_CLOUD_GUARD ", 1)[1].strip()[:128])
+    return dict(exception=fault, cloudGuard=markers)
+
+
+def verify_shutdown(record, game):
+    require(isinstance(record, dict) and "exception" in record and record["exception"] is None,
+            "Missing clean shutdown evidence or Unity exception: " +
+            str(record.get("exception") if isinstance(record, dict) else "missing")[:96])
+    if game == "OuterWilds":
+        markers = record["cloudGuard"]
+        require(isinstance(markers, list) and 2 <= len(markers) <= 128 and
+                all(isinstance(m, str) and len(m) <= 128 and m.splitlines() == [m] for m in markers),
+                "Missing Outer Wilds cloud guard evidence")
+        guard = outer_cloud_guard("\n".join("OUTER_CLOUD_GUARD " + m for m in markers))
+        require(guard is not None, "Missing cloud guard lifecycle")
+        return guard
+
+
+def outer_geometry(headset):
+    if not headset:
+        return dict(canted=True, expected_size=None)
+    return dict(canted=headset["cant"] == 5, expected_size=hmd_profiles.eye_size(headset, "0.625"))
+
+
+def outer_prompt(folder, headset):
+    for i, pixels in enumerate(pair(folder, "walk")):
+        region = sample_region(pixels, i, top=450, bottom=490, left=415-15*i, right=540-15*i,
+                               **outer_geometry(headset))
+        require(np.all(region > 190, axis=2).sum() > 120, "No campfire prompt")
+
+
+def outer_extension(folder, pid, headset, tracking_loss=False):
+    partial, full = pressure_labels(tracking_loss)
+    check_pressure(folder, pid, [("loading", 1), (partial, .4), (full, 1)])
+    near, far = [tip_measurement(*pair(folder, k), **outer_geometry(headset)) for k in (partial, full)]
+    delta = near["disparity_px"] - far["disparity_px"]
+    require(delta >= 4 and min(near["areas_px"]) > 1.5*max(far["areas_px"]), "No visible extension")
+    return {"disparityChangePx": float(delta)}
+
+
 def outer_wilds(run):
     folder = run.folder
+    run.stage("Outer Wilds title selection")
     capture(folder, "expedition")
     check_title(folder, False, run.details.get("headset"))
     run.ready()
@@ -618,16 +681,11 @@ def outer_wilds(run):
     pulse(245, "-LeftY", "0.65", "-RightX", "0.42", "-RightY", "-0.58")
     pulse(310, "-LeftY", "0.75", "-RightY", "-0.45")
     pulse(115, "-RightX", "0.47")
+    run.stage("Outer Wilds campfire prompt")
     capture(folder, "walk")
-    for i, pixels in enumerate(pair(folder, "walk")):
-        region = sample_region(pixels, i, True, 450, 490, 415-15*i, 540-15*i)
-        require(np.all(region > 190, axis=2).sum() > 120, "No campfire prompt")
+    outer_prompt(folder, run.details.get("headset"))
     pulse(280, "-A")
     capture(folder, "roast")
     run.script("Test-SimulatedOuterPressure", "-Restart", "BeforeWake" if run.test_tracking_loss else "Before")
-    partial, full = pressure_labels(run.test_tracking_loss)
-    check_pressure(folder, run.pid, [("loading", 1), (partial, .4), (full, 1)])
-    near, far = [tip_measurement(*pair(folder, k), canted=True) for k in (partial, full)]
-    delta = near["disparity_px"] - far["disparity_px"]
-    require(delta >= 4 and min(near["areas_px"]) > 1.5*max(far["areas_px"]), "No visible extension")
-    return {"disparityChangePx": float(delta)}
+    run.stage("Outer Wilds pressure and stereo extension")
+    return outer_extension(folder, run.pid, run.details.get("headset"), run.test_tracking_loss)
