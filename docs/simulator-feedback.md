@@ -43,8 +43,8 @@ square fixture and the simulated Index on 2026-12-18. Package manifest
 SHA-256 was `ab6c22b9ccd59e02b4290fdeaac8b318e60c3fd93b6bc2ff0f58cabf96f7c105`.
 The first Index attempt stopped before confirmation. Both 2205x2450 images
 on the 3840x1440 desktop showed Continue highlighted. The reviewed masks
-reject swapped eyes and a one-pixel horizontal shift. Other named layouts
-remain unreviewed and stop before confirmation.
+reject swapped eyes and a one-pixel horizontal shift. Unreviewed layouts
+stop before confirmation.
 
 `smoke-bdd58940e6d646c8805b8fe811122600` passed five submitted checkpoints,
 turned 9.19 degrees, walked 0.962 units and released input. All three save
@@ -53,6 +53,21 @@ was 184.622 s and postflight replay took 3.573 s. The 12 ms budget matched
 766/1856 waits through walk, costing 20619.231 ms total. Four of five poses
 were requested that tick. This is a gameplay result with a measured wait
 cost, without a frame-rate or latency guarantee.
+
+**Firewatch Quest 2 passed on 2026-12-18.** Both 2805x2940 eyes showed
+Continue selected on the 3840x1440 desktop. The initial gameplay report
+`smoke-de0065b0d1f147b09150e46c2e938c29` rejected a second selection of
+ActualCamera during the handoff. Retained timeline events 22 through 26
+showed the same camera ID, an interruption at 1350 submissions, rendering
+at 1351 and fresh input admission at 1416 after 2.218 s. Replay passed
+after checking that sequence, but the original failed report stays excluded.
+
+`smoke-f776e9b60d21423fa59013ae5babeead` passed live in 215.927 s and
+replayed in 6.979 s. Five stereo checkpoints, 9.29 degrees of turn, 0.951
+units of travel, four neutral readbacks, three save hashes and cleanup
+passed. The 12 ms wait matched 714/1917 callbacks at a cost of 20628.616 ms
+through walk. Four checkpoints used same-tick poses. The verified manifest,
+game components, settings and standard route match the Index run.
 
 **Outer Wilds Index failed at shutdown on 2026-12-18.** The first attempt
 stopped before confirming an unreviewed title. Both 1103x1225 images at
