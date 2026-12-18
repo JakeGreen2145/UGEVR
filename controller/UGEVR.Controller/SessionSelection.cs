@@ -82,7 +82,9 @@ internal static partial class Program
                 if (!ValidRun(run) || view["run_id"] != run) return Refuse("run_mismatch");
                 if (!string.Equals(view["executable"], executable, StringComparison.OrdinalIgnoreCase))
                     return Refuse("executable_mismatch");
-                if (view["owned_process"] != "true") return Refuse("unowned_process");
+                if (view["owned_process"] != "true" && !(view.ContainsKey("provider_executable") &&
+                    view["state"] == "preparing" && view["process_id"] == "0" && view["process_start_utc_ticks"] == "0"))
+                    return Refuse("unowned_process");
                 if (view["state"] is "failed" or "stopping" or "stopped") return Refuse("session_" + view["state"]);
                 if (view["cleanup_complete"] != "false") return Refuse("invalid_session_state");
                 if (File.Exists(Path.Combine(directory, "stop-request.yaml"))) return Refuse("stop_requested");

@@ -1,17 +1,23 @@
 ﻿using System.Diagnostics;
 using System.Text.Json;
 
+if (args is [var executable, "child", "provider-fixture", var scenario] && Path.IsPathFullyQualified(executable))
+    return ProviderChecks.Provide(executable, scenario);
+
 if (args.FirstOrDefault() == "child")
 {
     var directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")!;
     var run = Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")!;
     var mode = args.ElementAtOrDefault(1) ?? "good";
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
-    var limit = DateTime.UtcNow.AddSeconds(mode == "natural" ? 3 : 90);
+    var handoff = mode == "provider-fixture";
+    if (handoff) ProviderChecks.RecordPlayer(directory, run);
+    var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
     bool initializationFailed = mode.StartsWith("initialization-failure", StringComparison.Ordinal);
     bool stale = mode is "stale" or "initialization-failure-stale";
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
-    var producer = new Ugevr.InjectorSession(mode is "wrong" or "initialization-failure-wrong" ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
+    var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     double units = 1;
     bool tilt = true;
@@ -40,6 +46,7 @@ if (args.FirstOrDefault() == "child")
     ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
+        if (handoff && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
         var command = producer.Poll(DateTime.UtcNow);
         if (mode == "waiting-pose" && command is { Enabled: true, Recenter: not null })
         {
@@ -105,11 +112,17 @@ bool Field(string output, string key, string value) => output.Split('\n').Contai
 async Task<(string Directory, int Code, string Output)> Launch(string mode, params string[] extra)
 {
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
-    var list = new List<string> { "launch", "--exe", Environment.ProcessPath!, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
+    var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--provider-only")
+    {
+        await ProviderChecks.Run(root, Cli, Require, Field);
+        Console.WriteLine($"Completed {checks} cooperative provider checks. No Unity or VR runtime was launched.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) != "--recovery-only")
     {
         static string Value(string text, string key) =>
@@ -142,11 +155,11 @@ try
         }
         var next = Path.Combine(root, "new session");
         owned.Add(next);
-        var observer = Cli("wait-session", "--session-dir", next, "--exe", Environment.ProcessPath!,
+        var observer = Cli("wait-session", "--session-dir", next, "--exe", ProviderChecks.AppHost,
             "--wait-for-render", "true", "--timeout-seconds", "8");
         await Task.Delay(300);
         Require(!observer.IsCompleted && !Directory.Exists(next), "waiting creates no session or process");
-        var fresh = await Cli(["launch", "--exe", Environment.ProcessPath!, "--session-dir", next, "--prepared", "true",
+        var fresh = await Cli(["launch", "--exe", ProviderChecks.AppHost, "--session-dir", next, "--prepared", "true",
             "--game-arg", "child", "--game-arg", "good", "--timeout-seconds", "5", ..retry]);
         var selected = await observer;
         Require(fresh.Code == 0 && selected.Code == 0 && Field(selected.Output, "operation_result", "session_selected")
@@ -157,7 +170,7 @@ try
             "separate client observes a fresh ready process without issuing commands");
         Require(File.ReadAllText(original) == receipt && receipt.Contains("OpenVR initialization failed: 216"),
             "new session preserves first refusal");
-        var oldSelection = await Cli("wait-session", "--session-dir", next, "--exe", Environment.ProcessPath!,
+        var oldSelection = await Cli("wait-session", "--session-dir", next, "--exe", ProviderChecks.AppHost,
             "--process-id", oldPid, "--process-start-utc-ticks", oldTicks);
         Require(oldSelection.Code == 3, "restart cannot satisfy a stale process selection");
         Require((await Cli("stop", "--session-dir", next, "--force", "true", "--timeout-seconds", "3")).Code == 0,
@@ -516,7 +529,7 @@ try
     File.WriteAllText(Path.Combine(borrowed, "session.yaml"), File.ReadAllText(Path.Combine(good.Directory, "session.yaml")).Replace("owned_process: \"true\"", "owned_process: \"false\""));
     var rejectedStop = await Cli("stop", "--session-dir", borrowed, "--force", "true");
     Require(rejectedStop.Code == 2 && Field((await Cli("status", "--session-dir", good.Directory)).Output, "process_alive", "true"), "stop refuses a borrowed process without touching its owning session");
-    var refused = await Cli("launch", "--exe", Environment.ProcessPath!, "--session-dir", good.Directory, "--prepared", "true");
+    var refused = await Cli("launch", "--exe", ProviderChecks.AppHost, "--session-dir", good.Directory, "--prepared", "true");
     Require(refused.Code == 2, "existing sessions cannot be overwritten");
     var simultaneous = await Launch("good");
     Require(simultaneous.Code == 3 && simultaneous.Output.Contains("Another UGEVR session owns"), "second session cannot share a leased game directory");
@@ -646,14 +659,14 @@ try
     {
         var deployment = Path.GetFullPath(args[1]);
         var gameRoot = Path.Combine(root, "synthetic-game"); Directory.CreateDirectory(gameRoot);
-        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(Environment.ProcessPath!)!)) File.Copy(file, Path.Combine(gameRoot, Path.GetFileName(file)));
-        var gameExe = Path.Combine(gameRoot, Path.GetFileName(Environment.ProcessPath!));
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(ProviderChecks.AppHost)!)) File.Copy(file, Path.Combine(gameRoot, Path.GetFileName(file)));
+        var gameExe = Path.Combine(gameRoot, Path.GetFileName(ProviderChecks.AppHost));
         var payload = Path.Combine(root, "payload"); Directory.CreateDirectory(payload);
         File.WriteAllText(Path.Combine(payload, "injected-a.txt"), "new-a"); File.WriteAllText(Path.Combine(payload, "injected-b.txt"), "new-b");
         File.WriteAllText(Path.Combine(gameRoot, "injected-a.txt"), "original-a"); File.WriteAllText(Path.Combine(gameRoot, "injected-b.txt"), "original-b");
         var mismatchedSession = Path.Combine(root, "mismatched-game-session");
         var originalFiles = Directory.GetFiles(gameRoot, "*", SearchOption.AllDirectories).ToDictionary(path => path, path => System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
-        var mismatched = await Cli("launch", "--exe", Environment.ProcessPath!, "--game-root", gameRoot, "--distribution-root", payload, "--deployment-script", deployment,
+        var mismatched = await Cli("launch", "--exe", ProviderChecks.AppHost, "--game-root", gameRoot, "--distribution-root", payload, "--deployment-script", deployment,
             "--session-dir", mismatchedSession, "--replace-path", "injected-a.txt");
         Require(mismatched.Code == 2 && mismatched.Output.Contains("inside the selected game root") && !Directory.Exists(mismatchedSession), "mismatched launch root is rejected before session creation");
         Require(Directory.GetFiles(gameRoot, "*", SearchOption.AllDirectories).Length == originalFiles.Count && originalFiles.All(file => file.Value.SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file.Key)))), "mismatched launch root cannot mutate any game target file");

@@ -16,6 +16,20 @@ Exit 0 returns `operation_result: "session_selected"` and the matching active st
 
 This observes a game started through the controller. It cannot adopt a provider's arbitrary replacement process or initialize a second injector. Another PID or run requires a new selection.
 
+## Launch through a cooperative provider
+
+Use only a trusted local launcher that implements the contract below. The player must already have the startup loader and injector installed. A provider may start a player after a timeout, so the controller refuses transient deployment for this route.
+
+```powershell
+scripts/UGEVR.ps1 launch --prepared true --provider-exe 'X:\Tools\MyLauncher.exe' --exe 'X:\Games\Example\Example.exe' --session-dir 'X:\Sessions\run-003' --timeout-seconds 45 --wait-for-render true
+```
+
+1. The controller starts the provider in the player's directory with the absolute player path as its first argument followed by each `--game-arg`. The provider receives the same startup environment as a direct launch. Preserve it in the new player, including `UGEVR_SESSION_ID` and `UGEVR_SESSION_DIRECTORY`. The provider handles its own stdout and stderr.
+2. Start the selected player once. Publish a single immutable `provider.yaml` in the session directory by renaming a completed temporary file. Use the flat protocol with four string fields. Set `schema_version` to `"1"`, `run_id` to the inherited session ID, `process_id` to the player's decimal PID and `process_start_utc_ticks` to its decimal .NET `StartTime.ToUniversalTime().Ticks`. The provider may exit immediately.
+3. The controller pins both executable builds through handoff and checks the new player's path, PID and creation time against the live process. Ownership requires a fresh injector heartbeat matching that player and run. Normal readiness checks still apply. A parallel `wait-session` can observe the startup.
+
+Until handoff, `owned_process` stays false. Cancellation, a mismatch or a missing receipt leaves unverified processes alone. The supervisor records `failure_kind` as `provider_handoff` on rejection. The CLI readiness timer can expire before the supervisor's own handoff timer (both use `--timeout-seconds`). Check final status and inspect any separately running game before launching again. The protocol assumes a trusted provider and private session directory. It does not support Steam client URLs or arbitrary running processes.
+
 ## Retry a launch explicitly
 
 Inspect the previous session first. After its owned process has exited and restoration and cleanup have completed, supply the full launch arguments again with a **new** session directory. Add the following two options to that launch, using the reviewed session path and its run ID.
@@ -62,7 +76,7 @@ scripts/UGEVR.ps1 stop --session-dir 'C:\UGEVR\sessions\example-001'
 
 Each launch requires an empty session directory outside the game and distribution roots. A hidden supervisor holds a lease on the game directory through deployment, process lifetime and restoration. Launch succeeds when the actual injector reports engine and runtime readiness and the owning supervisor has persisted `state: active`. Fresh ready injector flags can arrive before that durable acknowledgment; launch remains pending during that interval. The decision and returned receipt use one status view, without promoting durable waiting, preparing, stopping or failed states. The supervisor continues after the CLI exits. An explicit `--prepared true` development mode skips deployment and requires an already prepared executable. It cannot be mixed with deployment options.
 
-The first version supports direct executable startup. Before creating a session or deploying files, the controller requires the selected executable to be inside the explicit game root and rejects reparse points along that path. Provider launch, late attachment, discovery and a graphical frontend remain unavailable. `--steam-app-id 753640` sets `SteamAppId` and `SteamGameId` in the launched child only, overriding inherited values while preserving the caller's environment. Without this option, the child inherits existing values. This can supply application identity to a Steam-dependent direct launch. It does not implement Steam provider launch.
+For direct startup with deployment, the controller requires the selected executable to be inside the explicit game root and rejects reparse points along that path before creating a session or deploying files. Late attachment, discovery and a graphical frontend remain unavailable. `--steam-app-id 753640` sets `SteamAppId` and `SteamGameId` in the launched child only, overriding inherited values while preserving the caller's environment. Without this option, the child inherits existing values. This can supply application identity to a Steam-dependent direct launch. It does not implement Steam provider launch.
 
 Repeat `--game-arg VALUE` to pass exact child arguments. Repeat `--replace-path RELATIVE_PATH` to select exact deployment conflicts. The controller passes selections as a PowerShell array without interpreting their contents as code. Unselected conflicts fail before game launch. Deployment receipts and backups remain in the session directory for recovery after controller or machine failure. Automatic restart recovery is not implemented; inspect the receipt and use the deployment script's explicit Restore operation after verifying the game has exited.
 

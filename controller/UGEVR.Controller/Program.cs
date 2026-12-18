@@ -14,7 +14,7 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
@@ -47,7 +47,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config");
         bool waitForRender = o.Boolean("wait-for-render", false);
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
         var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
@@ -56,6 +56,8 @@ internal static partial class Program
         _ = Timeout(o);
         if (o.Has("steam-app-id") && (!uint.TryParse(o.Required("steam-app-id"), NumberStyles.None, CultureInfo.InvariantCulture, out var steamId) || steamId == 0)) throw new ArgumentException("--steam-app-id must be a positive decimal Steam application ID.");
         bool prepared = o.Boolean("prepared", false);
+        if (o.Has("provider-exe") && !prepared)
+            throw new ArgumentException("Provider launch requires --prepared true. An unseen target could outlive transient deployment.");
         if (prepared && (o.Has("deployment-script") || o.Has("game-root") || o.Has("distribution-root") || o.Has("replace-path"))) throw new ArgumentException("Prepared mode cannot include deployment options.");
         if (!prepared)
         {
@@ -79,6 +81,8 @@ internal static partial class Program
             ["executable_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))).ToLowerInvariant(),
             ["cleanup_complete"] = "false"
         };
+        if (o.Has("provider-exe"))
+            PrepareProvider(o, launch);
         if (o.Has("game-preset"))
         {
             var game = Ugevr.GamePreset.Parse(o.Required("game-preset"));
@@ -240,9 +244,19 @@ internal static partial class Program
             if (session.GetValueOrDefault("requested_render_scale") is { Length: > 0 } scale)
                 start.Environment[Ugevr.EyeTargetSize.EnvironmentKey] = scale;
             if (o.Has("steam-app-id")) { start.Environment["SteamAppId"] = o.Required("steam-app-id"); start.Environment["SteamGameId"] = o.Required("steam-app-id"); }
-            game = Process.Start(start) ?? throw new InvalidOperationException("Game process did not start.");
-            var stdout = Drain(game.StandardOutput, Path.Combine(directory, "process-stdout.log"));
-            var stderr = Drain(game.StandardError, Path.Combine(directory, "process-stderr.log"));
+            Task stdout = Task.CompletedTask, stderr = Task.CompletedTask;
+            if (session.ContainsKey("provider_executable"))
+            {
+                try { game = await ProviderHandoff(start, directory, session, Timeout(o)); }
+                catch { session["failure_kind"] = "provider_handoff"; throw; }
+                session["owned_process"] = "true";
+            }
+            else
+            {
+                game = Process.Start(start) ?? throw new InvalidOperationException("Game process did not start.");
+                stdout = Drain(game.StandardOutput, Path.Combine(directory, "process-stdout.log"));
+                stderr = Drain(game.StandardError, Path.Combine(directory, "process-stderr.log"));
+            }
             session["process_id"] = Number(game.Id);
             session["process_start_utc_ticks"] = Number(game.StartTime.ToUniversalTime().Ticks);
             session["state"] = "waiting_for_injector"; FlatYaml.Write(SessionPath(directory), session);
@@ -385,9 +399,10 @@ internal static partial class Program
         return identity == "matched";
     }
 
-    private static Dictionary<string, string> View(string directory)
+    private static Dictionary<string, string> View(string directory) => View(directory, ReadSession(directory));
+
+    private static Dictionary<string, string> View(string directory, Dictionary<string,string> session)
     {
-        var session = ReadSession(directory);
         var identity = ProcessIdentity(session);
         var view = new Dictionary<string, string>(session)
         {
