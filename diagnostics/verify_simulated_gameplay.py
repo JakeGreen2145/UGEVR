@@ -90,6 +90,11 @@ def audit_timeline(folder, row, *, input_events=None):
         return None
     require(path.is_file() and path.stat().st_size <= 65536, f"{folder.name}: missing or oversized timeline")
     snapshot = yaml.safe_load(path.read_bytes())
+    return audit_timeline_snapshot(folder, row, status, snapshot, input_events=input_events)
+
+
+def audit_timeline_snapshot(folder, row, status, snapshot, *, input_events=None):
+    """Audit the same snapshot bytes used by a reader or a support export."""
     for record in (status, snapshot):
         require(record["run_id"] == row["run"] and record["process_id"] == row["pid"],
                 f"{folder.name}: timeline identity mismatch")

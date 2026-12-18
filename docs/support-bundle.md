@@ -32,8 +32,19 @@ and SHA-256 hashes plus one YAML document per selected section.
 | `outcome` | Game name, reported scenario and worker verdicts, restoration, runtime stop, staged copy removal and categories of reported failures. Error messages are excluded. |
 | `build` | Source revision, dirty flag and archive and manifest fingerprints. These identifiers can reveal a private build. |
 | `timing` | Window validity, Unity eye and tick-to-submit samples, SteamVR client intervals and total render GPU time from compositor history. These groups have independent sampling windows. Streaming data is unavailable. |
+| `timeline` | Last 128 transitions at most, event sequence, relative stopwatch ticks and frequency, generation, frame, submitted pairs, revision, drop count and write failures. Input/session states and exception categories are allowlisted. Camera identifiers and absolute timestamps are omitted. |
 
-The sole input is the smoke runner's `report.json` (maximum 256 KiB). Missing
+To review just the transition history, run
+`python diagnostics/support_bundle.py $run --select timeline`. This selection
+also reads the session's `receipt.yaml` and `injector-status.yaml` (256 KiB each
+maximum) and `injector-timeline.yaml` (64 KiB maximum). The executable must match
+the scenario. The receipt, status and snapshot must agree on run and process,
+and retained sequences and loss counters must agree with the published status.
+A missing or inconsistent selected timeline stops export. A nonzero drop count
+means earlier events are missing. A zero count cannot establish continuous
+tracking or the absence of errors between transitions.
+
+All selections read the smoke runner's `report.json` (maximum 256 KiB). Missing
 or invalid fields become YAML null. A missing, malformed or oversized report
 fails collection. Invalid timing windows are diagnostic only. The summary
 preserves reported outcomes without establishing physical usability, support
@@ -41,10 +52,11 @@ status or provenance. The approval binds exported bytes, so changes confined
 to excluded data do not invalidate approval.
 
 This first format excludes raw logs, paths, run identifiers, images, dumps,
-saves and arbitrary attachments. It has no event timeline, reproduction steps,
+saves and arbitrary attachments. It has no reproduction steps,
 effective configuration or attachment picker yet. Use a local disk outside
 cloud-sync folders. The tool refuses linked run directories and reports but
 cannot control external sync software or a concurrently modified checkout.
 
+Timeline review also uses the smoke audit dependencies (NumPy and Pillow).
 Run `python -m unittest discover -s tests -p test_support_bundle.py` for focused
 offline coverage of inventory, approval, privacy and failure handling.

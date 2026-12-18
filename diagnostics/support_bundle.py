@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import zipfile
@@ -13,28 +13,69 @@ import yaml
 
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence"
-SECTIONS = ("outcome", "build", "timing")
+SECTIONS = ("outcome", "build", "timing", "timeline")
 LIMIT = 256 * 1024
 
 
-def load_report(root, run):
-    if not re.fullmatch(r"smoke-[0-9a-f]{32}", run):
-        raise ValueError("Expected a smoke run directory name")
-    path = root / run / "report.json"
-    for item in (root, root / run, path):
+def read_local(root, path, limit=LIMIT):
+    item = root
+    for part in ("", *path.relative_to(root).parts):
+        item = item / part
         info = item.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("Linked evidence is excluded")
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Expected a regular report")
     with path.open("rb") as source:
-        raw = source.read(LIMIT + 1)
-    if len(raw) > LIMIT:
-        raise ValueError("Smoke report exceeds 256 KiB")
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Report exceeds collection limit")
+    return raw
+
+
+def load_report(root, run):
+    if not re.fullmatch(r"smoke-[0-9a-f]{32}", run):
+        raise ValueError("Expected a smoke run directory name")
+    raw = read_local(root, root / run / "report.json")
     report = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(report, dict) or report.get("scenario") not in ("Firewatch", "OuterWilds"):
         raise ValueError("Expected a known smoke report")
     return report
+
+
+def timeline_summary(root, run, report):
+    if __package__:
+        from .verify_simulated_gameplay import audit_timeline_snapshot
+    else:
+        from verify_simulated_gameplay import audit_timeline_snapshot
+
+    folder = root / run / "session"
+    receipt = yaml.safe_load(read_local(root, folder / "receipt.yaml"))
+    status = yaml.safe_load(read_local(root, folder / "injector-status.yaml"))
+    snapshot = yaml.safe_load(read_local(root, folder / "injector-timeline.yaml", 65536))
+    if PureWindowsPath(receipt["executable"]).name != report["scenario"] + ".exe":
+        raise ValueError("Unexpected timeline game")
+    row = dict(run=receipt["run_id"], pid=int(receipt["process_id"]))
+    audit_timeline_snapshot(folder, row, status, snapshot)
+    header = ("capacity", "total", "dropped", "write_failures", "ticks_per_second")
+    if any(type(snapshot[k]) is not int for k in header):
+        raise ValueError("Invalid timeline counters")
+    result = {k: snapshot[k] for k in header}
+    result["events"] = []
+    states = {
+        "session": ("rendering", "runtime_ready", "engine_ready", "starting"),
+        "input": ("waiting", "active", "recovering", "recovered", "expired", "releasing",
+                  "disabled", "stopped", "cleanup_unconfirmed", "unavailable"),
+        "exception": ("NullReferenceException", "MissingReferenceException", "other"),
+    }
+    for event in snapshot["events"]:
+        item = {k: event[k] for k in ("sequence", "ticks", "kind", "generation", "frame",
+                                      "submitted_pairs", "revision")}
+        if item["kind"] != "camera":
+            value = event["value"]
+            item["value"] = value if value in states[item["kind"]] else None
+        result["events"].append(item)
+    return result
 
 
 def mapping(value):
@@ -90,7 +131,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def prepare(report, selected):
+def prepare(report, selected, *, timeline=None):
     if not selected or not set(selected) <= set(SECTIONS):
         raise ValueError("Select one or more known sections")
     documents = {}
@@ -101,9 +142,13 @@ def prepare(report, selected):
         disclosure.append("Source revision, dirty flag and package fingerprints")
     if "timing" in selected:
         disclosure.append("Performance samples may identify a hardware configuration")
+    if "timeline" in selected:
+        if timeline is None:
+            raise ValueError("Selected timeline unavailable")
+        disclosure.append("Session and input transitions, camera changes, error categories and relative timing")
     for section in SECTIONS:
         if section in selected:
-            documents[section + ".yaml"] = summary(report, section)
+            documents[section + ".yaml"] = timeline if section == "timeline" else summary(report, section)
     files = {name: encode(value) for name, value in documents.items()}
     manifest = dict(schema="ugevr.simulated-smoke-support.v1", source="simulated smoke report",
                     privacy=disclosure, omitted=[s for s in SECTIONS if s not in selected],
@@ -125,7 +170,9 @@ def main(argv=None):
     parser.add_argument("--approve", help="Write the ZIP only if its SHA-256 matches the preview")
     args = parser.parse_args(argv)
     try:
-        preview, data = prepare(load_report(EVIDENCE, args.run), args.select)
+        report = load_report(EVIDENCE, args.run)
+        timeline = timeline_summary(EVIDENCE, args.run, report) if "timeline" in args.select else None
+        preview, data = prepare(report, args.select, timeline=timeline)
         if args.approve is None:
             print(encode(preview).decode(), end="")
             return
@@ -137,7 +184,7 @@ def main(argv=None):
         print(name)
     except FileExistsError:
         parser.error("The approved bundle already exists. Verify its hash before sharing.")
-    except (OSError, ValueError, RecursionError) as error:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError, KeyError, TypeError, OverflowError) as error:
         parser.error(f"Support collection or export failed ({type(error).__name__}). "
                      "Check the local smoke report and output directory. No bundle confirmed.")
 
