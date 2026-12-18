@@ -108,6 +108,8 @@ try {
     $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.exe'
     & (Join-Path $repo 'tests/Test-Frontend.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-FrontendPreferences.ps1') -FrontendPath $frontend
+    & (Join-Path $repo 'tests/Test-FrontendSelection.ps1') -FrontendPath $frontend
+    & (Join-Path $repo 'tests/Test-SessionSelection.ps1') -ControllerPath (Join-Path $extracted 'controller/UGEVR.Controller.dll')
     $manager=Join-Path $extracted 'scripts/Manage-Installation.ps1'
     $install=@{GameExecutable=(Join-Path $game 'Example.exe'); InstallDirectory=(Join-Path $fixture 'installation')}
     [IO.File]::WriteAllText($install.GameExecutable,'fixture')

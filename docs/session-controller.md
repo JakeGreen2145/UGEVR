@@ -2,6 +2,32 @@
 
 The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 on PATH. It has no Unity or Frame Testbench dependency. The frontend and external test tools can call the same CLI. Frame Testbench remains in its own repository.
 
+## Wait for an existing or upcoming session
+
+An observer can start before another client issues `launch`. Choose an unused session directory together, or use the path of the running session. Use absolute paths for both arguments.
+
+```powershell
+scripts/UGEVR.ps1 wait-session --session-dir 'X:\Sessions\run-002' --exe 'X:\Games\Example\Example.exe' --timeout-seconds 45 --wait-for-render true
+```
+
+The read-only observer pins the run when the first receipt appears, then pins the PID and creation time. For a known target pass `--expected-run-id` with a canonical lowercase GUID and optionally both `--process-id` and `--process-start-utc-ticks`. A PID alone is insufficient. The default deadline is 30 seconds, with a range of 1–300. Cancellation exits 130 and leaves the launch alone.
+
+Exit 0 returns `operation_result: "session_selected"` and the matching active status. A fresh heartbeat with engine and runtime readiness is required. The render option additionally requires active rendering and at least one submitted pair. Exit 3 indicates refusal, including changed identity or a stop request. Exit 4 indicates timeout. Both carry a `reason`. Invalid options or a malformed session return 2. Use [the frontend](console-frontend.md#select-a-controller-session) for interactive refresh.
+
+This observes a game started through the controller. It cannot adopt a provider's arbitrary replacement process or initialize a second injector. Another PID or run requires a new selection.
+
+## Retry a launch explicitly
+
+Inspect the previous session first. After its owned process has exited and restoration and cleanup have completed, supply the full launch arguments again with a **new** session directory. Add the following two options to that launch, using the reviewed session path and its run ID.
+
+```text
+--retry-session-dir X:\Sessions\run-001 --retry-run-id 1abc1234-0000-4000-8000-123456789abc
+```
+
+The controller checks the previous executable path, executable SHA-256 and profile game ID before creating the new session. It records `retry_of_run_id`, `previous_process_id`, `previous_process_start_utc_ticks` and `previous_failure_kind` in the new receipt. The old receipt stays in place. The controller never copies arguments, profile locations or replacement permissions from it. Supply any required choices explicitly. If the game build changed, use a separately reviewed launch.
+
+## Readiness and identity
+
 Use `launch --wait-for-render true` when the caller needs the first stereo submission. This requires a fresh, active engine and runtime snapshot with rendering active and at least one submitted pair. By default launch waits for the engine and runtime only. A render timeout returns code 4 and leaves the owned session available for status and stop. Neither mode establishes stream or headset readiness.
 
 Status reports `process_identity`. A match requires the recorded PID, creation time and executable path. A mismatch or inaccessible process suppresses readiness even with a fresh heartbeat. A live command checks again under the command lock. A provider that starts another executable needs a separate handoff mechanism. The controller does not follow another PID or infer ownership from the executable name.

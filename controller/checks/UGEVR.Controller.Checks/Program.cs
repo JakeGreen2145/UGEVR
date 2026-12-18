@@ -110,6 +110,64 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
 }
 try
 {
+    if (args.ElementAtOrDefault(1) != "--recovery-only")
+    {
+        static string Value(string text, string key) =>
+            JsonSerializer.Deserialize<string>(text.Split('\n').Single(line => line.StartsWith(key + ": "))[(key.Length+2)..]);
+        var failed = await Launch("initialization-failure");
+        Require(failed.Code == 3, "controlled initialization refusal before explicit retry");
+        var oldId = Value(failed.Output, "run_id");
+        var oldPid = Value(failed.Output, "process_id");
+        var oldTicks = Value(failed.Output, "process_start_utc_ticks");
+        var retry = new[] { "--retry-session-dir", failed.Directory, "--retry-run-id", oldId };
+        var running = await Launch("good", retry);
+        Require(running.Code == 2 && !Directory.Exists(running.Directory), "no restart while failed game still runs");
+        var stopped = await Cli("stop", "--session-dir", failed.Directory, "--expected-run-id", oldId,
+            "--force", "true", "--timeout-seconds", "3");
+        Require(Field(stopped.Output, "cleanup_complete", "true") && Field(stopped.Output, "process_alive", "false"),
+            "retry waits for process exit and cleanup");
+        var original = Path.Combine(failed.Directory, "session.yaml");
+        var receipt = File.ReadAllText(original);
+        var wrongRun = await Launch("good", "--retry-session-dir", failed.Directory, "--retry-run-id", Guid.NewGuid().ToString("D"));
+        Require(wrongRun.Code == 2 && !Directory.Exists(wrongRun.Directory), "reject another run before launch");
+        var incompleteReceipt = Path.Combine(root,"incomplete");
+        Directory.CreateDirectory(incompleteReceipt);
+        foreach (var (key, replacement) in new[] { ("deployment_restored", "false"), ("cleanup_complete", "false"),
+            ("owned_process", "false"), ("executable_sha256", new string('0',64)) })
+        {
+            File.WriteAllLines(Path.Combine(incompleteReceipt, "session.yaml"), File.ReadAllLines(original)
+                .Select(line => line.StartsWith(key + ": ") ? key + ": " + JsonSerializer.Serialize(replacement) : line));
+            var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
+            Require(held.Code == 2 && !Directory.Exists(held.Directory), "reject retry with invalid " + key);
+        }
+        var next = Path.Combine(root, "new session");
+        owned.Add(next);
+        var observer = Cli("wait-session", "--session-dir", next, "--exe", Environment.ProcessPath!,
+            "--wait-for-render", "true", "--timeout-seconds", "8");
+        await Task.Delay(300);
+        Require(!observer.IsCompleted && !Directory.Exists(next), "waiting creates no session or process");
+        var fresh = await Cli(["launch", "--exe", Environment.ProcessPath!, "--session-dir", next, "--prepared", "true",
+            "--game-arg", "child", "--game-arg", "good", "--timeout-seconds", "5", ..retry]);
+        var selected = await observer;
+        Require(fresh.Code == 0 && selected.Code == 0 && Field(selected.Output, "operation_result", "session_selected")
+            && Field(selected.Output, "run_id", Value(fresh.Output, "run_id")) && !Field(selected.Output, "run_id", oldId)
+            && Field(selected.Output, "retry_of_run_id", oldId) && Field(selected.Output, "previous_process_id", oldPid)
+            && Field(selected.Output, "previous_process_start_utc_ticks", oldTicks)
+            && !Field(selected.Output, "process_start_utc_ticks", oldTicks) && !File.Exists(Path.Combine(next,"command.txt")),
+            "separate client observes a fresh ready process without issuing commands");
+        Require(File.ReadAllText(original) == receipt && receipt.Contains("OpenVR initialization failed: 216"),
+            "new session preserves first refusal");
+        var oldSelection = await Cli("wait-session", "--session-dir", next, "--exe", Environment.ProcessPath!,
+            "--process-id", oldPid, "--process-start-utc-ticks", oldTicks);
+        Require(oldSelection.Code == 3, "restart cannot satisfy a stale process selection");
+        Require((await Cli("stop", "--session-dir", next, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "independently stop the new owned child");
+        if (args.ElementAtOrDefault(1) == "--selection-only")
+        {
+            Console.WriteLine($"Completed {checks} selection and retry checks.");
+            return 0;
+        }
+    }
     {
         var stalled = await Launch("waiting-pose");
         Require(stalled.Code == 0, "launch pending pose fixture");

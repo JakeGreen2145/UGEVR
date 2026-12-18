@@ -83,4 +83,4 @@ pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
 ```
 
-The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, attachment to arbitrary running processes and launch retry remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff and attachment to arbitrary running processes remain open. Refresh repeats a read only. Use the [session controller for explicit launch retry](session-controller.md#retry-a-launch-explicitly).

@@ -153,6 +153,14 @@ try {
     Write-Fixture injector-status $heartbeat
     [IO.File]::SetLastWriteTimeUtc("$folder/injector-status.yaml", [datetime]::UtcNow.AddMinutes(-2))
     Test-Selection 'stale heartbeat' 4 -Timeout 1
+    [IO.File]::SetLastWriteTimeUtc("$folder/injector-status.yaml", [datetime]::UtcNow.AddHours(1))
+    Test-Selection 'future heartbeat' 4 -Timeout 1
+    $session.cleanup_complete = 'true'
+    Write-Fixture session $session
+    Write-Fixture injector-status $heartbeat
+    Test-Selection 'cleanup already completed' 3
+    $session.cleanup_complete = 'false'
+    Write-Fixture session $session
     Write-Fixture injector-status $heartbeat
     Test-Selection 'fresh again' 0
     Write-Output "PASS: $passed read-only session selection scenarios."
