@@ -187,6 +187,13 @@ def check_placement(data, details, eyes):
 
 def check_canvas_contexts(overlay, frame):
     """Check the pinned smoke routes' desktop and borrowed UI components independently."""
+    protected = overlay["protectedInactiveCanvases"]
+    require(overlay["inactiveCanvasValidationPasses"] == 6 and
+            len(protected) == overlay["protectedInactiveCanvasCount"] == len({c["instanceId"] for c in protected}),
+            f"Incomplete inactive canvas validation at {frame}")
+    for canvas in protected:
+        require(canvas["destroyed"] is False and canvas["activeAfterRestore"] is False
+                and canvas["settingsRetained"] is True, f"Inactive canvas changed at {frame}")
     roots = overlay["selectedRoots"]
     stages = (overlay["appliedEyes"], overlay["afterRenderEyes"])
     require(len(roots) == overlay["selectedCount"] > 0 and
@@ -241,6 +248,8 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
         details = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())
         overlay = details["overlayCapture"]
         require(not overlay["unexpectedGeometryChanges"], f"UI geometry changed at {frame}")
+        if game == "OuterWilds":
+            require(overlay["protectedInactiveCanvasCount"] > 0, f"Missing protected Outer Wilds canvases at {frame}")
         raycasters += check_canvas_contexts(overlay, frame)
         data = json.loads((images / f"capture-{frame}.json").read_bytes())
         if tracking_loss:

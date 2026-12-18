@@ -2,6 +2,21 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds inactive canvas queries, 2026-12-17
+
+The [protected canvas checks](simulator-feedback.md#canvas-borrowing-in-smoke-captures) query the hierarchy at admission and six more times per pair. Build `959b7ba` reuses the renderer result list and the set of protected instance IDs within the existing snapshot lease. The managed fixture with 14 protected canvases measured these calling-thread allocations after warmup.
+
+| Synthetic renderer count per canvas | Before, bytes | After, bytes |
+| --- | ---: | ---: |
+| 0 | 5,912 | 2,904 |
+| 32 disabled | 31,000 | 2,904 |
+
+The fixture includes admission and six validation passes. Renderer counts are synthetic. The live game supplied the canvas count only. The fixture also replaced a renderer after validation and exceeded the query limit to verify refusal and storage cleanup.
+
+Run `smoke-40d0860da2b44fe588929f9b878cb2be` used clean `UGEVR-reuse160.zip` (SHA-256 `a46f144669e24eb280cd9f14ca0d307dcd8756e28740b346e91b3565b2d85ca2`). All five stereo checkpoints passed with a 9-pixel disparity change. Protected names and original modes matched the preceding run by checkpoint, with 14 canvases at expedition and 11 at each gameplay checkpoint. The updated verifier also passed offline on the preceding run and the Firewatch F8 run. The worker took 142.41 seconds, 295.40 seconds overall. Input release, deployment restoration, six save hashes, runtime shutdown and copy removal passed. All 20 BMPs went to X:.
+
+All 228 client intervals missed 11.11 ms. The median client interval was 31.20 ms versus 30.78 ms previously. Across 15 sampled pairs the median pose observation to submit interval was 20.79 ms versus 21.21 ms previously. The two single runs establish no cadence improvement.
+
 ## Outer Wilds canvas rebuild timings, 2026-12-17
 
 Run `smoke-5c5b2b88d64d470c99dadfc99468b56d` used the clean `4ca5019` archive `UGEVR-canvas159.zip` (SHA-256 `4fdf095afb3cff06a93f2914607b800910506845373657f7be38fe19d59464fb`). Five stereo checkpoints passed, including an 8-pixel disparity change with trigger pressure. The worker took 142.95 seconds and the full run took 294.95 seconds. Deployment restoration, six save hashes, input release, SteamVR shutdown and copy removal passed. All 20 raw BMPs went to X:.

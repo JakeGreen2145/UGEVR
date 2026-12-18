@@ -116,6 +116,8 @@ The injector must report F8 cancellation of revision 1 before the automatic paus
 
 ### Canvas borrowing in smoke captures
 
+Each checkpoint must report six inactive canvas validations. The injector checks before borrowing, after each scene and UI render, and after desktop restoration. Each protected canvas must have a unique instance ID, remain present and inactive, and retain its settings. The pinned Outer Wilds route requires at least one such canvas per checkpoint. Firewatch can have none. The injector queries descendants on every pass and clears the renderer list after each query.
+
 The two pinned routes require each selected root's recorded scaler and raycaster properties to match before borrowing and after restoration. During both eye renders the raycaster's event camera must change from null to the overlay camera. The verifier checks the applied and post-render samples against the desktop snapshot, including component order and root names. It permits roots without raycasters but requires at least one handoff over the route. `raycasterHandoffs` counts one per component per checkpoint across both eyes. This checks captured settings, not actual pointer dispatch or physical readability.
 
 ### Compositor scheduling

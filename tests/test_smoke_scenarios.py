@@ -284,7 +284,25 @@ class SmokeChecks(unittest.TestCase):
             return [[dict(name="Menu", engineUiContext=components("UGEVR overlay camera"))] for _ in range(2)]
         root = dict(name="Menu", originalEngineUiContext=components(None), restoredEngineUiContext=components(None))
         return dict(selectedCount=1, selectedRoots=[root], appliedEyes=eyes(), afterRenderEyes=eyes(),
+                    protectedInactiveCanvasCount=1, inactiveCanvasValidationPasses=6,
+                    protectedInactiveCanvases=[dict(instanceId=9, destroyed=False, activeAfterRestore=False, settingsRetained=True)],
                     unexpectedGeometryChanges=0)
+
+    def test_protected_canvas_receipts(self):
+        overlay = self.canvas_fixture()
+        protected = overlay["protectedInactiveCanvases"]
+        for change in (dict(inactiveCanvasValidationPasses=5), dict(protectedInactiveCanvasCount=0),
+                       dict(protectedInactiveCanvasCount=2, protectedInactiveCanvases=protected*2)):
+            with self.assertRaises(ValueError):
+                check_canvas_contexts(overlay | change, 12)
+        for field in ("destroyed", "activeAfterRestore", "settingsRetained"):
+            bad = self.canvas_fixture()
+            row = bad["protectedInactiveCanvases"][0]
+            row[field] = not row[field]
+            with self.assertRaises(ValueError):
+                check_canvas_contexts(bad, 12)
+        self.assertEqual(check_canvas_contexts(overlay | dict(protectedInactiveCanvasCount=0,
+                                                              protectedInactiveCanvases=[]), 12), 1)
 
     def test_borrowed_and_restored_canvas_components(self):
         self.assertEqual(check_canvas_contexts(self.canvas_fixture(), 12), 1)
