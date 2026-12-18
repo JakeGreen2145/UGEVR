@@ -114,11 +114,18 @@ Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const S
     const auto valid = Validate(f.device.Get(), textures, count);
     if (valid != Result::Ready) return valid;
 
-    f.list.Reset();
-    if (f.value >= UINT64_MAX - 1 || FAILED(f.allocator->Reset()) ||
-        FAILED(f.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.allocator.Get(),
-                                           nullptr, IID_PPV_ARGS(&f.list))))
+    // Poll has proved that the previous commands no longer use this allocator.
+    if (f.value >= UINT64_MAX - 1 || FAILED(f.allocator->Reset()))
         return Result::RecordingFailed;
+    if (f.list) {
+        if (FAILED(f.list->Reset(f.allocator.Get(), nullptr))) {
+            f.list.Reset();
+            return Result::RecordingFailed;
+        }
+    } else if (FAILED(f.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.allocator.Get(),
+                                                   nullptr, IID_PPV_ARGS(&f.list)))) {
+        return Result::RecordingFailed;
+    }
     auto* list = f.list.Get();
     const auto barriers = [&](bool restore) {
         for (unsigned i = 0; i < count; ++i)
@@ -135,7 +142,11 @@ Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const S
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
     barriers(true);
-    if (FAILED(list->Close())) return Result::RecordingFailed;
+    if (FAILED(list->Close())) {
+        // A list that failed Close cannot be reset.
+        f.list.Reset();
+        return Result::RecordingFailed;
+    }
     for (unsigned i = 0; i < count; ++i) f.resources[i] = textures[i].resource;
     ID3D12CommandList* commands[] = {list};
     f.queue->ExecuteCommandLists(1, commands);

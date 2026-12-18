@@ -10,6 +10,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-D3D12Transfer
 
 Create one `ugevr::d3d12::Transfer` per serialized owner and nonzero generation. Supply a single-node device and its direct queue. Check for `Ready` with `Poll()`. A failed binding or initialization returns `InvalidBinding`. Pass that same queue pointer and generation to `Copy` after both eye writes have been ordered on it. The frame owner must reject stale frame identities and associate every pointer with the generation. A raw resource cannot identify its originating frame or prove which queue rendered it.
 
+The transfer reuses its command list and allocator after the fence completes. A failed command list reset or close discards the list before the next recording attempt.
+
 Supply two distinct single-slice eyes and either a two-slice target (left at 0, right at 1) or two single-slice targets in eye order. All textures must be distinct, resident, backed by nonoverlapping memory and on the bound device. Keep any underlying placed heaps alive. Use matching 2D sizes and exact formats, one mip, one sample with quality zero, unknown layout and only the allow-render-target flag. Accepted formats are RGBA8 and BGRA8 UNORM including their sRGB variants. The copy preserves bytes with no resolve, scaling, color conversion or flip.
 
 Declare the actual state of each texture, uniform across its slices. The accepted states are COMMON, RENDER_TARGET, PIXEL_SHADER_RESOURCE, COPY_SOURCE and COPY_DEST. D3D12 exposes no current-state query here. The caller must account for prior transitions, implicit decay and any external synchronization. The helper validates the whole pair, transitions to copy states as needed and restores the declared states on the same command list.
