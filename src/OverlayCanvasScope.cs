@@ -680,10 +680,11 @@ namespace Ugevr
         static string Number(float value) { return Single.IsNaN(value) || Single.IsInfinity(value)?"null":value.ToString("R",CultureInfo.InvariantCulture); }
         static readonly string[] ScalerFields={"enabled","uiScaleMode","referenceResolution","screenMatchMode","matchWidthOrHeight","scaleFactor","referencePixelsPerUnit","dynamicPixelsPerUnit"};
         static readonly string[] RaycasterFields={"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
-        static string UiContext(Canvas canvas)
+        StringBuilder contextBuffer;
+        string UiContext(Canvas canvas)
         {
-            // Only the field names are fixed. Sample membership and values again
-            // on each side of Render, writing directly into one JSON buffer.
+            // Reuse scratch space within this pair, never observations. Detach
+            // while calling engine getters so nested reads cannot overwrite it.
             StringBuilder text=null;int scanned=0;
             foreach(Component component in canvas.GetComponents<Component>())
             {
@@ -694,7 +695,13 @@ namespace Ugevr
                 if(type=="UnityEngine.UI.CanvasScaler") properties=ScalerFields;
                 else if(type=="UnityEngine.UI.GraphicRaycaster") properties=RaycasterFields;
                 else continue;
-                if(text==null) text=new StringBuilder(512).Append('[');
+                if(text==null)
+                {
+                    text=contextBuffer??new StringBuilder(512);
+                    contextBuffer=null;
+                    text.Length=0;
+                    text.Append('[');
+                }
                 else text.Append(',');
                 text.Append("{\"type\":\"").Append(type).Append('"');
                 foreach(string name in properties)
@@ -711,7 +718,10 @@ namespace Ugevr
                 }
                 text.Append('}');
             }
-            return text==null?"[]":text.Append(']').ToString();
+            if(text==null) return "[]";
+            string result=text.Append(']').ToString();
+            if(text.Capacity<=4096) contextBuffer=text;
+            return result;
         }
         static bool Exact(Vector2 a,Vector2 b) {return a.x==b.x && a.y==b.y;}
         static bool Exact(Vector3 a,Vector3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;}

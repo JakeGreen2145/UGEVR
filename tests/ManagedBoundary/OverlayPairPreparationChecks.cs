@@ -181,7 +181,7 @@ static class OverlayPairPreparationChecks
         Pair(false);
         long warm=Pair(false);
         Console.WriteLine("One scaler and raycaster, warm pair bytes through second eye="+warm);
-        check(warm<32768,"Warm UI observations avoid per-field JSON builders across both eyes");
+        check(warm<17500,"Warm UI observations reuse scratch space across both eyes");
         Pair(true);
         Canvas.Instances.Clear();
     }

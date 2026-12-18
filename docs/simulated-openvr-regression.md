@@ -2,6 +2,10 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Canvas context sampling, 2026-12-17
+
+The Release managed `--overlay-pair` fixture with one scaler and raycaster allocated 19,296 bytes through the second eye before scratch buffer reuse and 14,920 bytes afterwards. The scope adds eight bytes to the fixture without those components. Each sample still reads current component membership and property values into a separate immutable string. The fixture exercised scaler changes, raycaster removal, a throwing getter and escaped camera names. Both game reference builds and all 3,651 managed checks passed. The captures below predate this change.
+
 ## Submission timing replay, 2026-12-17
 
 Replaying five Firewatch and five Outer Wilds stationary windows took 0.11 seconds inside Python. All previously recorded metric values matched. All 2,922 revisited records had ordered [compositor events](simulator-feedback.md#compositor-scheduling). Poses were ready before the call in 2,875. Every interval from the later of the call and pose readiness to second submission exceeded 11.11 ms. The maximum reported time inside Submit was 0.105 ms.
