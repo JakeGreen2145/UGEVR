@@ -146,6 +146,7 @@ public class Injector : BaseUnityPlugin
     readonly RenderActivity renderActivity=new RenderActivity();
     bool ownsBackground, oldBackground;
     bool capturesEnabled, retainGameTilt, disableOcclusionCulling, useEyeCullingMatrix, matchEyeFov;
+    bool useDesktopJitter;
     CameraTransformRestoration cameraTransformRestoration;
     bool allowEngineInputExperiment;
     bool captureOverlayCanvases,includeOverlayLayers;
@@ -396,6 +397,7 @@ public class Injector : BaseUnityPlugin
                 }
                 disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
                 useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
+                useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
                 captureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Experimental: borrow active screen overlay canvases during eye rendering and restore desktop state.").Value;
                 flushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
                 cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
@@ -459,6 +461,7 @@ public class Injector : BaseUnityPlugin
             }
             if (disableOcclusionCulling) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY DisableOcclusionCulling=true; game culling is restored after the eye pair.");
             if (useEyeCullingMatrix) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY UseEyeCullingMatrix=true; scene culling follows the eye view and projection for this pair.");
+            if (useDesktopJitter) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY UseDesktopJitter=true; both eyes share a desktop pixel offset. Effect histories remain game-owned.");
             if (captureOverlayCanvases) Logger.LogWarning("EXPERIMENTAL_UI_ADAPTER CaptureOverlayCanvases=true; only active root overlay canvases are borrowed; IncludeOverlayLayers="+includeOverlayLayers+". Layout, canvas callbacks and headset readability require validation.");
             if(captureOverlayCanvases && flushDesktopLayoutBeforeBorrow) Logger.LogInfo("EXPLICIT_UI_FALLBACK FlushDesktopLayoutBeforeBorrow=true; pending desktop layout is flushed before fresh camera selection and state snapshots.");
             if(restoreBorrowedCameraCurrent) Logger.LogWarning("EXPLICIT_CAMERA_CONTEXT_EXPERIMENT RestoreBorrowedCameraCurrent=true; conditional current-camera restoration, desktop fidelity unknown.");
@@ -1213,6 +1216,7 @@ public class Injector : BaseUnityPlugin
         {
         if(overlays!=null && overlays.UiMask!=0) currentContext.AllowUiCamera(overlayCamera);
         if(currentContext.Conflict) throw new InvalidOperationException("Camera current experiment failed before borrow: "+currentContext.Outcome);
+        using (var jitter=useDesktopJitter?new EyeJitterScope(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=new CameraState(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
         using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null):null)
@@ -1273,7 +1277,6 @@ public class Injector : BaseUnityPlugin
                 camera.targetTexture=eyes[i];
                 beforeRenderProjection[i]=camera.projectionMatrix;
                 if(refineEyeView) EyeView.Refine(camera,actualEyes[i].Position,unitsPerMeter);
-                if(useEyeCullingMatrix) restore.PrepareEyeCulling();
                 // Evidence must describe the applied engine transform, including
                 // Unity float precision, rather than only the requested math result.
                 actualEyes[i]=new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
@@ -1318,6 +1321,14 @@ public class Injector : BaseUnityPlugin
                         overlayCamera.ResetCullingMatrix();
                     }
                 }
+                // Copy the stable asymmetric frustum to the effect-free UI
+                // camera before applying the shared sample to the scene.
+                if(jitter!=null)
+                {
+                    jitter.Apply(beforeRenderProjection[i],separateUi?overlayCamera:null);
+                    beforeRenderProjection[i]=camera.projectionMatrix;
+                }
+                if(useEyeCullingMatrix) restore.PrepareEyeCulling();
                 if(eyeView!=null) eyeView.Eye=i;
                 currentContext.MarkRender(camera);
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
@@ -1336,6 +1347,7 @@ public class Injector : BaseUnityPlugin
                         " after="+QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
                 if(eyeView!=null) eyeView.Eye=-1;
                 if(!cameras.Valid(selection)) break;
+                if(jitter!=null) jitter.Verify();
                 if(useEyeCullingMatrix) restore.VerifyEyeCulling();
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after game render");
                 if(separateUi)

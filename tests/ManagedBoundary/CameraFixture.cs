@@ -275,6 +275,8 @@ namespace UnityEngine
     public class Camera : Component
     {
         public static System.Action<Camera> onPreRender;
+        public int pixelWidth,pixelHeight;
+        public Matrix4x4 nonJitteredProjectionMatrix;
         public bool orthographic;
         public float depth;
         public float fieldOfView=55;

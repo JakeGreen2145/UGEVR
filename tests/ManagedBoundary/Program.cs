@@ -16,6 +16,12 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--eye-jitter")
+        {
+            EyeJitterChecks.Run(Assert);
+            Console.WriteLine("Eye jitter checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-culling")
         {
             EyeCullingChecks.Run(Assert);
@@ -70,6 +76,7 @@ class Program
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
         EyeCullingChecks.Run(Assert);
+        EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
