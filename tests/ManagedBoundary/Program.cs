@@ -527,9 +527,42 @@ class Program
         foreach(string bad in new[]{"0","-1","NaN","Infinity","1e99","1,5","2\nunits_per_meter=1","2\nretain_game_tilt=TRUE"})
             Assert(Poll(prefix+"units_per_meter="+bad)==null,"Invalid compound edit rejected "+bad);
         Assert(Poll("revision=1\nenabled=false\nretain_game_tilt=false")==null,"Disabled edit rejected");
+        foreach(string operation in new[]{"true","position","yaw","height","horizontal","horizon","rotation","reset-horizon"})
+            Assert(Poll("revision=1\nenabled=false\nrecenter="+operation)==null &&
+                session.LastError.Contains("Recenter requires enabled VR") && session.AcknowledgedRevision==0,
+                "Disabled recenter rejected before admission "+operation);
+        var disable=Poll("revision=1\nenabled=false\nrecenter=false");
+        Assert(disable!=null && !disable.Enabled && !disable.NeedsPose,"Explicit false remains a valid disable");
+        var origin=new TrackingOrigin();
+        var head=Rigid(new Position(2,3,4),Orientation.Identity);
+        var shortcuts=new PoseCommands();
+        bool keyboard;
+        shortcuts.RequestShortcut(1,true,false);
+        Assert(!shortcuts.ApplyShortcut(1.1,true,origin,head,out keyboard),"F9 while disabled cannot survive enable");
+        shortcuts.RequestShortcut(2,true,true);
+        Assert(!shortcuts.ApplyShortcut(2.251,true,origin,head,out keyboard),"Expired F9 cannot recenter");
+        shortcuts.RequestShortcut(3,false,true);
+        Assert(!shortcuts.ApplyShortcut(3.1,false,origin,head,out keyboard) &&
+            !shortcuts.ApplyShortcut(3.2,true,origin,head,out keyboard),"Lost focus consumes the shortcut");
+        shortcuts.RequestShortcut(4,true,true);
+        shortcuts.CancelShortcut();
+        Assert(!shortcuts.ApplyShortcut(4.1,true,origin,head,out keyboard) && !origin.Initialized,
+            "Tracking interruption drops local input");
+        shortcuts.RequestShortcut(5,true,true);
+        shortcuts.RequestShortcut(5.1,false,true);
+        Assert(shortcuts.ApplyShortcut(5.25,true,origin,head,out keyboard) && keyboard && origin.Center.Y==3 &&
+            !shortcuts.HasShortcut,"F9 applies once at expiry and retains keyboard attribution");
+        origin=new TrackingOrigin();
+        disable.Recenter="true";
+        Assert(!PoseCommands.ApplySession(session,disable,true,origin,head,ref units,ref tilt) &&
+            !origin.Initialized && session.AcknowledgedRevision==0,"Malformed disable cannot consume a pose");
         var edit=Poll(prefix+"units_per_meter=0.75\nretain_game_tilt=false\nrecenter=yaw\ncamera=custom:10,0,0");
         Assert(edit.NeedsPose && edit.Camera.X==10 && edit.Recenter=="yaw" && units==1.25 && tilt && session.AcknowledgedRevision==0,"Compound edit waits for pose");
-        session.ApplyTracking(edit,ref units,ref tilt); session.Acknowledge(edit);
+        Assert(!PoseCommands.ApplySession(session,edit,false,origin,head,ref units,ref tilt) &&
+            session.AcknowledgedRevision==0 && units==1.25 && tilt,"No partial edit while paused");
+        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+            session.AppliedCamera.X==10 && origin.Offset.X==10 && session.AcknowledgedRevision==1,
+            "Apply camera and tracking before acknowledgment");
         Assert(units==.75 && !tilt && Poll(prefix+"units_per_meter=1")==null,"Applied edit rejects stale overwrite");
         edit=Poll("revision=2\nenabled=true\nretain_game_tilt=true");
         session.ApplyTracking(edit,ref units,ref tilt); session.Acknowledge(edit);
@@ -538,6 +571,13 @@ class Program
         var report=File.ReadAllText(Path.Combine(directory,"injector-status.yaml"));
         Assert(report.Contains("tracking_revision: 2\n") && report.Contains("live_Tracking_UnitsPerMeter: '0.75'") &&
             report.Contains("\nTracking_UnitsPerMeter: '1.25'"),"Report both startup and live settings");
+        edit=Poll("revision=3\nenabled=true\nrecenter=position");
+        shortcuts.CancelShortcut();
+        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+            origin.Center.X==2 && origin.Center.Y==3 && origin.Center.Z==4 && session.AcknowledgedRevision==3,
+            "Session recenter survives local input cancellation");
+        Assert(!PoseCommands.ApplySession(session,edit,true,origin,default,ref units,ref tilt) &&
+            origin.Center.X==2,"Acknowledged recenter cannot replay");
     }
     static Canvas Overlay(string name,int layer)
     {

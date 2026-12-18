@@ -165,8 +165,8 @@ public class Injector : BaseUnityPlugin
     string fullViewCanvas;
     double unitsPerMeter;
     string bitmapDir;
-    string evidenceDir, pendingRecenter, trackingDiagnostic;
-    double? shortcutRecenterUntil;
+    string evidenceDir, trackingDiagnostic;
+    readonly PoseCommands poseCommands=new PoseCommands();
     float phaseStarted, nextReport, lastSubmittedAt;
     Camera lastCamera;
     ulong submittedPairs;
@@ -592,7 +592,7 @@ public class Injector : BaseUnityPlugin
             SessionCommand command=session.Poll(DateTime.UtcNow);
             if (command!=null && (pending==null || command.Revision>pending.Revision))
             {
-                pending=command; pendingRecenter=null; shortcutRecenterUntil=null;
+                pending=command; poseCommands.CancelShortcut();
                 // A new explicit command can retry a paused tracking window.
                 // Reprocessing the old pending recenter must not restart it.
                 tracking.Reset(); ClearTrackingDiagnostic();
@@ -601,7 +601,7 @@ public class Injector : BaseUnityPlugin
         }
         CheckDrain();
         if (KeyPressed("f8")) SetEnabled(!active);
-        if (KeyPressed("f9") && pending==null) pendingRecenter="true";
+        if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
         TryEarlyPose();
         TickGamepadDiagnostic();
         TickRewiredDiagnostic();
@@ -610,11 +610,8 @@ public class Injector : BaseUnityPlugin
         Publish(false);
     }
 
-    void RequestShortcutRecenter()
-    {
-        if (pending==null && pendingRecenter==null && InputEnabled(true) && Application.isFocused)
-            shortcutRecenterUntil=InputClock()+.25;
-    }
+    bool ShortcutEligible() { return pending==null && InputEnabled(true) && Application.isFocused; }
+    void RequestShortcutRecenter() { poseCommands.RequestShortcut(InputClock(),false,ShortcutEligible()); }
 
     void AdjustCamera(int slot,int dx,int dy)
     {
@@ -706,7 +703,7 @@ public class Injector : BaseUnityPlugin
             rewiredFiveDiagnostic=next;
             rewiredStartCamera=rewiredResumeCamera;
             waitForRewiredCamera=true;
-            shortcutRecenterUntil=null;
+            poseCommands.CancelShortcut();
             nextRewiredReport=0;
             rewiredResumeAfter=InputClock()+2;
             Logger.LogInfo("REWIRED_DIAGNOSTIC recovery=scene_waiting_for_fresh_admission");
@@ -742,7 +739,7 @@ public class Injector : BaseUnityPlugin
                     rewiredFiveDiagnostic=replacement;
                     rewiredStartCamera=rewiredResumeCamera;
                     waitForRewiredCamera=true;
-                    shortcutRecenterUntil=null;
+                    poseCommands.CancelShortcut();
                     nextRewiredReport=0;
                     Logger.LogInfo("REWIRED_DIAGNOSTIC recovery=expiry_waiting_for_fresh_admission");
                 }
@@ -838,7 +835,7 @@ public class Injector : BaseUnityPlugin
         }
         SetEnabled(pending.Enabled);
         if (draining) return;
-        if (pending.NeedsPose) { pendingRecenter=pending.Recenter; return; }
+        if (pending.NeedsPose) return;
         session.Acknowledge(pending); pending=null;
         Publish(true);
     }
@@ -869,7 +866,7 @@ public class Injector : BaseUnityPlugin
         else if (active)
         {
             CancelRewiredDiagnostic("session_disabled");
-            active=false; renderActivity.Interrupt(); pendingRecenter=null; shortcutRecenterUntil=null;
+            active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut();
             CancelGamepadDiagnostic("session_disabled",true);
             RestoreBackground();
             BeginDrain();
@@ -979,28 +976,19 @@ public class Injector : BaseUnityPlugin
         RigidPose head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
         if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
-        if (shortcutRecenterUntil.HasValue)
+        bool fromKeyboard;
+        if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
         {
-            bool valid=InputClock()<=shortcutRecenterUntil.Value;
-            shortcutRecenterUntil=null;
-            if (valid && pending==null && pendingRecenter==null && InputEnabled(true) && Application.isFocused)
+            if (!fromKeyboard)
             {
-                origin.Recenter("true",head);
                 session.CameraShortcutCount++;
                 Logger.LogInfo("CAMERA_SHORTCUT count="+session.CameraShortcutCount+" recenter=position_and_yaw");
                 Publish(true);
             }
         }
-        if (pendingRecenter!=null || (pending!=null && pending.NeedsPose && active && !draining))
+        if (PoseCommands.ApplySession(session,pending,active && !draining,origin,head,ref unitsPerMeter,ref retainGameTilt))
         {
-            if (pendingRecenter!=null) origin.Recenter(pendingRecenter,head);
-            pendingRecenter=null;
-            if (pending!=null && pending.NeedsPose)
-            {
-                session.ApplyTracking(pending,ref unitsPerMeter,ref retainGameTilt);
-                if (pending.Camera!=null) session.AppliedCamera=origin.Offset=pending.Camera;
-                session.Acknowledge(pending); pending=null; Publish(true);
-            }
+            pending=null; Publish(true);
         }
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
@@ -1385,7 +1373,7 @@ public class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
-        shortcutRecenterUntil=null;
+        poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;
         renderActivity.Interrupt(); phase=0;
         if (disposition==PoseCallbackDisposition.PauseTracking)
@@ -1619,7 +1607,7 @@ public class Injector : BaseUnityPlugin
             session.LastError=error.Message;
             if (initialization) session.InitializationError=error.Message;
         }
-        active=false; renderActivity.Interrupt(); RestoreBackground();
+        active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut(); RestoreBackground();
         CancelGamepadDiagnostic("vr_failure",true);
         CancelRewiredDiagnostic("vr_failure");
         try { BeginDrain(); } catch (Exception drainError) { Logger.LogError("Drain failed: "+drainError.Message); }

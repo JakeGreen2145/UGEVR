@@ -157,6 +157,7 @@ namespace Ugevr
                 if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
                     && recenter != "horizontal" && recenter != "horizon" && recenter != "rotation" && recenter != "reset-horizon")
                     throw new FormatException("Unsupported recenter operation.");
+                if (!active && recenter != null && recenter != "false") throw new FormatException("Recenter requires enabled VR.");
                 if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
                 var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
