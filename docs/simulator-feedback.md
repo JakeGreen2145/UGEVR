@@ -48,6 +48,14 @@ The first launch at `eca763f` stopped during XR detection on a throwing legacy U
 
 The route **failed** at full trigger pressure. Frame 4863 missed the left Z transform by 0.024541 mm against a 0.022998 mm limit. The pre-render view passed with 0.000018 mm maximum axis error. The original capture lacks the parent chain, so it cannot establish whether translation rounding made the requested transform unreachable. `tests/fixtures/outer-wilds-4863.json` retains the pose and eye matrices for an offline rejection test. Replaying the local postflight audit reproduced the failure in 1.61 s versus 289.19 s for the live scenario. Replay checks saved observations only.
 
+#### Follow-up on the full-pressure residual
+
+At `2cc3248`, a successful axis search with more than 20 micrometres remaining on a coordinate can take one damped step. The step must reduce total squared error or the previous local position is restored. When both readbacks are present, compare `beforeAxis` to `beforeFinish` for the first stage and `beforeFinish` to the final eye for the second.
+
+The managed replay transferred the left-eye error vector from frame 4863 to 343 nearby starting positions on each of four previously captured hierarchies. Two cases on the frame 6332 hierarchy failed before the change. Both recovered and all 1,372 synthetic cases passed afterward. This exercises the correction without reconstructing the unknown original hierarchy.
+
+Outer Wilds run `smoke-c4e58a62dadc4aed967bd7a6d044112d` passed all five checkpoints with ten complete hierarchies and SMAA throughout. The largest transform and view errors were 0.005185 mm and 0.004482 mm per axis. At full pressure (4797) the right-eye axis search reduced total error from 0.01296 mm to 0.00669 mm. No sampled eye needed the additional damped step. Live verification of that branch and active TAA remain open. Input released, deployment restored, SteamVR stopped, the staged copy was removed and six save hashes matched. The live run took 289.79 s including staging and shutdown. Local postflight replay took 1.67 s including Python startup.
+
 ### Replay a completed smoke audit
 
 Run this from the repository root with a retained standard smoke directory and its original extracted distribution. Keep the adjacent archive if the original report recorded its hash.
