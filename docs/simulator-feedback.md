@@ -317,7 +317,35 @@ With the MVID check enabled, postflight replay took 2.546 s for Firewatch and 1.
 
 ### Launch a short route
 
-Use a dedicated Windows PowerShell process. Close other VR clients first. Use the existing pinned test builds, isolated game profiles and saved personal render scales. This command copies a game into a new evidence directory. **Copying the executable does not isolate game saves.** The active account must already have the disposable New Expedition profile or the verified Firewatch Continue save. The command checks existing save hashes after exit. It never restores or overwrites a save backup.
+Use a dedicated Windows PowerShell process. Close other VR clients and games first.
+Use only the test account with the pinned Firewatch Continue and Outer Wilds
+New Expedition fixtures. Keep Steam Cloud sync and other game launchers idle
+during testing. This local guard does not isolate remote services.
+
+The runner requires the corresponding local fixture in
+`evidence/world40-originals/saves` or `evidence/world40-originals/SteamSaves`.
+It checks the seed and current save inventory against the reviewed digest.
+Missing, changed or additional entries prevent launch. It never enrolls the
+current account automatically. The runner journals directory identities under
+the game's LocalLow publisher folder, parks the whole original game directory
+under `.ugevr-smoke-pending/original`, and installs a new directory populated
+only with a verified copy of the seed. The worker rechecks ownership and bytes
+immediately before launching. No saves belong in Git.
+
+After exit the runner restores the original directory by identity and compares
+its entire inventory. It separately checks the disposable save tree including
+hidden files, new directories and deletions. It retains the disposable tree
+in `.ugevr-retained-smoke-...` under the publisher folder, including on a
+save mismatch. Keep these local. A mismatch fails the run. Older reports
+with only `saveHashes` do not establish that this isolation took place.
+
+After an interrupted run, a pending journal blocks another run of that game.
+When the game and worker have exited, use the original run name from the
+evidence directory or pending `owner.json`. For example, in a dedicated shell
+run `powershell.exe -NoProfile -File scripts/Restore-SmokeSaves.ps1 -Game Firewatch -Run smoke-<32 lowercase hex digits>`.
+The recovery script takes the same mutex and refuses an unrelated directory
+or owner. It never merges or deletes save data. If the directory identity
+has changed, preserve both trees for inspection.
 
 Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with the verifier dependencies, PowerShell 7 for deployment, SteamVR, an extracted development distribution and this workstation's configured external bitmap root. The fixtures directory contains Firewatch and OuterWilds subdirectories. Use the same populated controller storage root as the verified launch. Run only the affected game.
 
