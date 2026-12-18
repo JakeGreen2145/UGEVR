@@ -9,6 +9,7 @@ param(
     [switch]$TestTrackingLoss,
     [switch]$TestTrackingPause,
     [switch]$TestTrackingF8,
+    [switch]$TestTrackingDisable,
     [switch]$ResizeForTiming
 )
 $ErrorActionPreference='Stop'
@@ -21,8 +22,8 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
-    if($TestTrackingF8){
-        if($TestTrackingPause){throw 'Select only one tracking interruption'}
+    if($TestTrackingF8 -or $TestTrackingDisable){
+        if($TestTrackingPause -or ($TestTrackingF8 -and $TestTrackingDisable)){throw 'Select only one tracking interruption'}
         $TestTrackingPause=$true
     }
     if($TestTrackingPause -and ($TestTrackingLoss -or $Game -ne 'Firewatch')){throw 'Select tracking pause alone on Firewatch'}
@@ -71,6 +72,7 @@ try {
     if($TestTrackingLoss){$options+='--test-tracking-loss'}
     if($TestTrackingPause){$options+='--test-tracking-pause'}
     if($TestTrackingF8){$options+='--test-tracking-f8'}
+    if($TestTrackingDisable){$options+='--test-tracking-disable'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
     & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE

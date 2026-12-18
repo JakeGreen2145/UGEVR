@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause, [switch]$TestTrackingF8, [string]$Controller)
+param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause, [switch]$TestTrackingF8,
+      [string]$Controller, [switch]$TestTrackingDisable, [string]$GameLog)
 $ErrorActionPreference='Stop'
 if ($ExpectPause -and !$Controller) { throw 'Tracking pause requires a session controller' }
 $session=(Resolve-Path -LiteralPath $SessionDirectory).ProviderPath
@@ -24,6 +25,12 @@ if ($LASTEXITCODE -or !$runtime.valid -or $runtime.serial -ne 'unityvr-diagnosti
     throw 'Expected simulated HMD and focused session renderer'
 }
 $expected='tracking: VR paused'
+if ($TestTrackingDisable) {
+    if (!$ExpectPause -or $TestTrackingF8 -or $game.ProcessName -ne 'Firewatch' -or !$GameLog) {
+        throw 'Expected the Firewatch controller interruption route'
+    }
+    $expected='acknowledged_revision: 2'
+}
 if ($TestTrackingF8) {
     if (!$ExpectPause -or $game.ProcessName -ne 'Firewatch' -or
         $game.Path -ne (Join-Path (Split-Path $session -Parent) 'Firewatch\Firewatch.exe')) { throw 'Expected staged Firewatch' }
@@ -68,7 +75,30 @@ do {
     if (!$lost -and $state -match '(?m)^rendering_active: false\s*$' -and $state.Contains('tracking: HMD pose')) {
         $state | Set-Content -LiteralPath "$session/tracking-lost.yaml" -Encoding utf8
         $lost=$true
-        if ($ExpectPause) {
+        if ($TestTrackingDisable) {
+            $request=Start-Process -FilePath $Controller -ArgumentList @('configure','--session-dir',('"'+$session+'"'),
+                '--enabled','true','--recenter','position','--wait-for-render','true','--timeout-seconds','8') `
+                -WindowStyle Hidden -PassThru -RedirectStandardOutput "$session/tracking-request.txt"
+            try {
+                $null=$request.Handle
+                # Wait for the actual Unity update, not just publication of command.txt.
+                while (!(Select-String -LiteralPath $GameLog -SimpleMatch 'TRACKING_WAIT revision=1 recenter=position' -Quiet)) {
+                    if ($request.HasExited -or $watch.Elapsed.TotalSeconds -gt 3) { throw 'Recenter did not reach the injector during loss' }
+                    Start-Sleep -Milliseconds 60
+                }
+                if ($request.HasExited) { throw 'Recenter exited before disable' }
+                $off=& $Controller disable --session-dir $session --timeout-seconds 2
+                if ($LASTEXITCODE -or $off -notcontains 'operation_result: "acknowledged"' -or
+                    $off -notcontains 'acknowledged_revision: "2"') { throw 'Disable did not drain during recenter' }
+                $off | Set-Content -LiteralPath "$session/tracking-disable.txt" -Encoding utf8
+                if (!$request.WaitForExit(2000)) { throw 'Recenter did not exit after disable' }
+                $request.Refresh()
+                if ($request.ExitCode -ne 3) { throw 'Expected superseded recenter' }
+            } finally {
+                if (!$request.HasExited) { $request.Kill(); $request.WaitForExit() }
+                $request.Dispose()
+            }
+        } elseif ($ExpectPause) {
             # A fresh five-second deadline here would outlast the 6.5 s dropout.
             if (!$TestTrackingF8) { Start-Sleep -Milliseconds 1800 }
             $request=& $Controller configure --session-dir $session --enabled true --recenter position --timeout-seconds 1

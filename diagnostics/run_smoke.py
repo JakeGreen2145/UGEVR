@@ -44,7 +44,11 @@ def desktop_size(folder, resized):
 
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
-                 resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False):
+                 resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False,
+                 test_tracking_disable=False):
+        require(not test_tracking_disable or (test_tracking_pause and not test_tracking_f8),
+                "Controller disable requires the long interruption without F8")
+        self.test_tracking_disable = test_tracking_disable
         require(not test_tracking_f8 or test_tracking_pause, "F8 requires the long tracking interruption")
         self.test_tracking_f8 = test_tracking_f8
         require(not test_tracking_pause or (game == "Firewatch" and not test_tracking_loss),
@@ -235,7 +239,8 @@ class Smoke:
             self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid,
                                                                 tracking_loss=self.test_tracking_loss,
                                                                 tracking_pause=self.test_tracking_pause,
-                                                                tracking_f8=self.test_tracking_f8))
+                                                                tracking_f8=self.test_tracking_f8,
+                                                                tracking_disable=self.test_tracking_disable))
             self.details["stage"] = "submission audit"
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
                                                               tracking_loss=self.test_tracking_loss))
@@ -264,6 +269,7 @@ if __name__ == "__main__":
     parser.add_argument("--test-tracking-loss", action="store_true")
     parser.add_argument("--test-tracking-pause", action="store_true")
     parser.add_argument("--test-tracking-f8", action="store_true")
+    parser.add_argument("--test-tracking-disable", action="store_true")
     for key in ("base", "package", "store"):
         parser.add_argument(key, type=Path)
     raise SystemExit(0 if Smoke(**vars(parser.parse_args())).run() else 1)

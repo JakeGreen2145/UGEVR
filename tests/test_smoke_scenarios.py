@@ -34,6 +34,33 @@ class SmokeChecks(unittest.TestCase):
             (folder/name).write_text(json.dumps(row))
         return folder, rows, stopped, disabled
 
+    def test_controller_disable_requires_supersession_drain_and_new_submissions(self):
+        folder, rows, stopped, disabled = self.tracking_evidence()
+        disabled["ticks"] = 1100
+        rows["tracking-request.txt"].update(operation_result="superseded", acknowledged_revision=2,
+                                             gameplay_input_state="disabled")
+        rows["tracking-paused.yaml"].update(acknowledged_revision=2, last_error="")
+        rows["disabled.txt"].update(acknowledged_revision=2, gameplay_input_state="disabled")
+        rows["tracking-disable.txt"] = dict(rows["disabled.txt"], operation_result="acknowledged")
+        rows["enabled.txt"].update(acknowledged_revision=3, pairs_at_ack=70, submitted_pairs=71,
+                                   rendering_active="true", operation_result="acknowledged")
+        rows["resumed.txt"].update(acknowledged_revision=3, submitted_pairs=72)
+        for name, row in rows.items():
+            (folder/name).write_text(json.dumps(row))
+        self.assertAlmostEqual(check_tracking_pause(folder, "test", 123, 70, disable=True), .9)
+        for name, change in (("tracking-request.txt", dict(operation_result="pending")),
+                             ("tracking-request.txt", dict(pairs_at_ack=70)),
+                             ("tracking-disable.txt", dict(operation_result="pending")),
+                             ("tracking-disable.txt", dict(process_id=777)),
+                             ("tracking-returned.yaml", dict(acknowledged_revision=1)),
+                             ("enabled.txt", dict(pairs_at_ack=71)),
+                             ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, ticks=5300)]))):
+            path = folder/name
+            path.write_text(json.dumps(rows[name] | change))
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                check_tracking_pause(folder, "test", 123, 70, disable=True)
+            path.write_text(json.dumps(rows[name]))
+
     def test_f8_requires_early_disable_and_persistent_cancellation(self):
         folder, rows, stopped, disabled = self.tracking_evidence()
         with self.assertRaises(ValueError):
