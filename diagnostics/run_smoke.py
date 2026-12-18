@@ -9,10 +9,10 @@ import time
 import yaml
 
 if __package__:
-    from .smoke_scenarios import firewatch, outer_wilds, require, verify_submissions
+    from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
 else:
-    from smoke_scenarios import firewatch, outer_wilds, require, verify_submissions
+    from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,6 +168,14 @@ class Smoke:
                 self.launch()
             finally:
                 self.stop(baseline)
+            self.details["stage"] = "input release audit"
+            with self.log.open(encoding="utf8", errors="replace") as source, (
+                    self.folder/"input-lifecycle.txt").open("x", encoding="utf8") as target:
+                for line in source:
+                    if any(key in line for key in ("INPUT_DIAGNOSTIC profile=", "REWIRED_DIAGNOSTIC profile=",
+                                                   "CAMERA selected=")):
+                        target.write(line)
+            self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid))
             self.details["stage"] = "submission audit"
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison))
             if self.measure_timing:

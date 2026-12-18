@@ -7,7 +7,8 @@ from unittest.mock import patch
 import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
-from diagnostics.smoke_scenarios import check_placement, check_title, selected, verify_submissions
+from diagnostics.smoke_scenarios import (check_input_lifecycle, check_outer_release, check_placement,
+                                         check_title, selected, verify_submissions)
 from diagnostics.verify_live_tracking import fixture_rotation
 
 
@@ -27,6 +28,46 @@ class SmokeChecks(unittest.TestCase):
                     selected(np.zeros((size, size, 3), dtype=np.uint8), eye, fire)
                 with self.assertRaises(ValueError):
                     selected(np.zeros((1, 1, 3), dtype=np.uint8), eye, fire)
+
+    def test_controller_release_requires_terminal_neutral_and_single_cleanup(self):
+        prefix = ("INPUT_DIAGNOSTIC profile=outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1 "
+                  "resumeCount=0 resumed=False status=")
+        complete = (prefix + "complete reason=session_disabled neutralObserved=True neutralReads=3 "
+                    "requiredNeutralReads=3 addAttempts=1 releaseAttempts=1 removeAttempts=1 "
+                    "queues=20 appliedStateSamples=32 cleanup=owned_device_and_layout_removed;"
+                    "addFailures=0;removeFailures=0;layoutRegisters=1;layoutRemoves=1")
+        log = "\n".join([prefix+"waiting_neutral", prefix+"active", prefix+"releasing", complete, complete])
+        check_outer_release(log)
+        for key in ("appliedStateSamples=32", "queues=20", "releaseAttempts=1", "layoutRemoves=1",
+                    "neutralObserved=True", "removeFailures=0", "removeAttempts=1", "resumeCount=0"):
+            name, value = key.split("=")
+            invalid = {"True": "False", "0": "1"}.get(value, "0")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_outer_release(log.replace(key, f"{name}={invalid}", 1))
+        for bad in (complete, log+"\n"+prefix+"active", log.replace(complete, "")):
+            with self.assertRaises(ValueError):
+                check_outer_release(bad)
+
+        folder = self.run_case.folder
+        (folder/"input-lifecycle.txt").write_text(log)
+        identity = dict(run_id="test", process_id=123)
+        (folder/"receipt.yaml").write_text(json.dumps(identity))
+        (folder/"injector-status.yaml").write_text(json.dumps(dict(
+            **identity, timeline_total=4, timeline_written=4, timeline_dropped=0, timeline_write_failures=0)))
+        events = [dict(sequence=i, ticks=i, kind="input", value=state, generation=1 if i<=2 else 2,
+                       frame=i, submitted_pairs=i, revision=0)
+                  for i, state in enumerate(("waiting", "active", "releasing", "disabled"), 1)]
+        snapshot = dict(**identity, schema_version=1, capacity=128, clock="stopwatch", ticks_per_second=1,
+                        total=4, dropped=0, write_failures=0, events=events)
+        path = folder/"injector-timeline.yaml"
+        path.write_text(json.dumps(snapshot))
+        self.assertTrue(check_input_lifecycle(folder, "OuterWilds", 123)["inputReleased"])
+        with self.assertRaisesRegex(ValueError, "receipt owner"):
+            check_input_lifecycle(folder, "OuterWilds", 456)
+        events[-1]["value"] = "active"
+        path.write_text(json.dumps(snapshot))
+        with self.assertRaisesRegex(ValueError, "lifecycle"):
+            check_input_lifecycle(folder, "OuterWilds", 123)
 
     def test_outer_title_requires_arrows_and_text_in_the_selected_row(self):
         # Synthetic white pixel counts from the rejected right eye. No game assets.

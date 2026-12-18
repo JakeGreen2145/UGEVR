@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds controller release and stereo placement, 2026-12-17
+
+Run `smoke-28510071f67a42c59396280cc2e2f6a4` used the same clean `UGEVR-views141.zip` distribution as the Firewatch run below with the new [input release audit](simulator-feedback.md#input-release). The canted simulator used the right-hand confirm preset and personal scale 0.625. Ten OpenVR probes agreed. All five submitted pairs passed, with 7 pixels of pressure disparity change. The largest applied transform and pre-render view axis errors were below 0.008 and 0.0034 mm respectively. The largest final UI residual was 4.131 micrometers.
+
+The 12-event timeline showed one admission, release and final disable with no dropped events, write failures or recorded exceptions. The controller reported 20 queues and 2,060 applied state samples. It observed neutral input before removing its owned device and layout once each, with no add or removal failures. Timing after frame 5156 had 228 valid client intervals, all above 11.11 ms (median 30.63 ms, p95 39.09 ms). Ten of 15 GPU samples and all 15 pose observation to submit samples exceeded budget. The worker took 146.88 seconds and total time was 298.52 seconds. Deployment restored, six save hashes matched, SteamVR exited gracefully and the staged copy was removed. All 20 BMPs went to X:.
+
+The Firewatch side of the new input audit passed offline on all three matrix129 Firewatch sessions, including the menu handoff and restart. The single-admission gamepad check passed on the initial controller lifetime of each matrix129 Outer Wilds log. Ten earlier smoke timelines ended disabled, but those runs did not retain the log lines needed to independently verify removal. Negative controls cover missing neutral observation, invalid ownership counts, reactivation after cleanup, wrong process and a nonterminal timeline.
+
 ## Firewatch placement, pause and unpause, 2026-12-17
 
 Run `smoke-8f619ef6f405406987dccb024e3c71b4` used clean revision `a2104e7`, archive `UGEVR-views141.zip` (SHA-256 `893b39665d2015271f3d72413ceaf84e14d11b9c29942234b12788141a78dd06`), simulated canted eyes and hands, personal scale 1.25, pause comparison and timing. The live runner saved 12 matching OpenVR probes. All seven submitted stereo pairs passed through Continue, restart, turning 9.78 degrees, walking 0.946 world units, pausing and resuming. The maximum errors on any axis were 0.000677 mm for applied transforms and 0.001272 mm for pre-render views, rounded up. The maximum final UI residual was 1.462 micrometers.

@@ -159,6 +159,19 @@ def check_pause(folder, pid, walk, log, *, menu_start=None):
     return dict(frames=frames[1:], highlight_pixels=counts, held_samples=held_samples)
 
 
+def check_restart_inputs(folder, *, require_states=False):
+    states = [yaml.safe_load((folder / f"{name}.txt").read_bytes()).get("gameplay_input_state")
+              for name in ("disabled", "enabled", "resumed")]
+    if require_states or any(state is not None for state in states):
+        require(states[0] == "disabled" and states[1] in ("waiting", "active") and states[2] == "active",
+                f"Unexpected input states across restart {states}")
+    pulses = [line.split() for line in (folder / "pulses.txt").read_text().splitlines()]
+    require([p[1] for p in pulses] == ["prime", "confirm", "turn", "walk"], "Wrong input sequence")
+    np.testing.assert_allclose([[float(v) for v in p[3:]] for p in pulses], [
+        [690, 0, 0, .7, 0, 0, 0, 0, 0], [520, 0, 0, 0, 0, 0, 1, 0, 0],
+        [450, 0, 0, .65, 0, 0, 0, 0, 0], [950, 0, .8, 0, 0, 0, 0, 0, 0]])
+
+
 def check_continue(folder, payload, canted=False, require_recenter=False):
     row = verify_session(folder, payload)
     require(row["executable"].lower() == "firewatch.exe" and row["resumed_camera"] == "2:40,0,-80",
@@ -167,16 +180,7 @@ def check_continue(folder, payload, canted=False, require_recenter=False):
     menu = row["game_preset"] == "firewatch-observed-menu-v1"
     check_handoff(log, menu=menu, observed=row["game_preset"] == "firewatch-observed-v1",
                   pause=row["game_preset"] == "firewatch-observed-pause-v1")
-    states = [yaml.safe_load((folder / f"{name}.txt").read_bytes()).get("gameplay_input_state")
-              for name in ("disabled", "enabled", "resumed")]
-    if any(state is not None for state in states):
-        require(states[0] == "disabled" and states[1] in ("waiting", "active") and states[2] == "active",
-                f"Unexpected input states across restart {states}")
-    pulses = [line.split() for line in (folder / "pulses.txt").read_text().splitlines()]
-    require([p[1] for p in pulses] == ["prime", "confirm", "turn", "walk"], "Wrong input sequence")
-    np.testing.assert_allclose([[float(v) for v in p[3:]] for p in pulses], [
-        [690, 0, 0, .7, 0, 0, 0, 0, 0], [520, 0, 0, 0, 0, 0, 1, 0, 0],
-        [450, 0, 0, .65, 0, 0, 0, 0, 0], [950, 0, .8, 0, 0, 0, 0, 0, 0]])
+    check_restart_inputs(folder)
     samples = []
     for label in ("prime", "confirm", "resumed", "turn", "walk"):
         frame = int((folder / f"{label}.frame").read_text())

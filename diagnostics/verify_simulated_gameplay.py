@@ -79,7 +79,7 @@ def unity_exceptions(log):
     return [event["exception"] for event in exception_context(log)]
 
 
-def audit_timeline(folder, row):
+def audit_timeline(folder, row, *, input_events=None):
     """Check the last persisted snapshot. Older archives predate the event ring."""
     path = folder / "injector-timeline.yaml"
     status_path = folder / "injector-status.yaml"
@@ -110,6 +110,8 @@ def audit_timeline(folder, row):
         last_ticks = event["ticks"]
         if event["kind"] == "camera":
             cameras += 1
+        if input_events is not None and event["kind"] == "input":
+            input_events.append((event["generation"], event["value"]))
         if event["kind"] == "exception":
             require(event["value"] in ("NullReferenceException", "MissingReferenceException", "other"),
                     f"{folder.name}: invalid exception category")

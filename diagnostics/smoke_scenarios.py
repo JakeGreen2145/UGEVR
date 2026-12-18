@@ -1,6 +1,8 @@
 """Short routes for the two pinned simulator builds. No deployment or runtime ownership."""
 import hashlib
 import json
+import re
+from itertools import groupby
 import time
 
 import numpy as np
@@ -11,16 +13,69 @@ if __package__:
     from .compare_ui_pass import compare
     from .measure_simulated_eyes import completed_captures, measure, probe_eyes
     from .measure_slice_views import errors as slice_errors
-    from .verify_firewatch_continue import check_pause, movement
+    from .verify_firewatch_continue import check_handoff, check_pause, check_restart_inputs, movement
+    from .verify_simulated_gameplay import audit_timeline
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
     from compare_ui_pass import compare
     from measure_simulated_eyes import completed_captures, measure, probe_eyes
     from measure_slice_views import errors as slice_errors
-    from verify_firewatch_continue import check_pause, movement
+    from verify_firewatch_continue import check_handoff, check_pause, check_restart_inputs, movement
+    from verify_simulated_gameplay import audit_timeline
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
+
+
+def check_outer_release(log):
+    """The short campfire route owns one analog device without a VR restart."""
+    states = []
+    for line in log.splitlines():
+        if "INPUT_DIAGNOSTIC profile=" not in line:
+            continue
+        fields = dict(re.findall(r"(\w+)=(\S*)", line))
+        require(fields["profile"] == "outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1"
+                and fields["resumeCount"] == "0" and fields["resumed"] == "False",
+                "Unexpected analog input owner or restart")
+        state = fields["status"]
+        states.append(state)
+        if state == "complete":
+            cleanup, *counts = fields["cleanup"].split(";")
+            ownership = dict(x.split("=", 1) for x in counts)
+            require(fields["reason"] == "session_disabled" and fields["neutralObserved"] == "True"
+                    and fields["neutralReads"] == fields["requiredNeutralReads"] == "3"
+                    and fields["addAttempts"] == fields["releaseAttempts"] == fields["removeAttempts"] == "1"
+                    and int(fields["queues"]) > 0 and int(fields["appliedStateSamples"]) > 0
+                    and cleanup == "owned_device_and_layout_removed"
+                    and ownership["addFailures"] == ownership["removeFailures"] == "0"
+                    and ownership["layoutRegisters"] == ownership["layoutRemoves"] == "1",
+                    "Unconfirmed gamepad neutral state or cleanup")
+    sequence = [state for state, _ in groupby(states)]
+    if sequence[:1] == ["waiting_neutral"]:
+        sequence = sequence[1:]
+    require(sequence in (["active", "releasing", "complete"], ["active", "complete"]),
+            f"Unexpected analog input sequence {sequence[:8]}")
+
+
+def check_input_lifecycle(folder, game, pid):
+    receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
+    require(int(receipt["process_id"]) == pid, "Wrong input receipt owner")
+    inputs = []
+    timeline = audit_timeline(folder, dict(run=receipt["run_id"], pid=pid), input_events=inputs)
+    require(timeline and not any(timeline[k] for k in ("dropped", "write_failures", "exceptions")),
+            "Incomplete or faulted input timeline")
+    expected = ([(1, "active"), (1, "active"), (2, "disabled"), (3, "active"), (4, "disabled")]
+                if game == "Firewatch" else [(1, "active"), (2, "releasing"), (2, "disabled")])
+    require([event for event in inputs if event[1] != "waiting"] == expected
+            and inputs[-1] == expected[-1], f"Unexpected input lifecycle {inputs[:10]}")
+    log = (folder/"input-lifecycle.txt").read_text(encoding="utf8")
+    if game == "Firewatch":
+        check_handoff(log, menu=True)
+        check_restart_inputs(folder, require_states=True)
+    else:
+        check_outer_release(log)
+    return dict(inputAdmissions=sum(state == "active" for _, state in inputs),
+                inputReleased=True, timelineEvents=timeline["total"])
 
 
 def check_placement(data, details, eyes):

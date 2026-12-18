@@ -37,6 +37,15 @@ The worker saves its accepted OpenVR readiness probes as `session/probe-smoke-*.
 
 The compact result includes `maxEyeAxisErrorMm` and `maxViewAxisErrorMm` for the largest absolute error on any position axis, converted using the session's world scale. `maxSliceResidualUm` is the largest final translation residual in the scaled UI scene. Each eye must retain or improve its initial alignment. These maxima are diagnostic observations. The existing per-axis tolerances and projection checks determine acceptance.
 
+### Input release
+
+After the game stops, the worker saves the controller and camera selection lines from the game log in `session/input-lifecycle.txt`. The input audit checks the process and run identity against the session timeline, rejects dropped events, exceptions and write failures, and requires a final disabled state. The report includes `inputAdmissions`, `inputReleased` and `timelineEvents`.
+
+- Firewatch must release its menu controller before loading, admit the gameplay controller, release it on disable, admit it again on resume and remove it at shutdown. The audit checks the four scripted pulses, restart receipts and owned resource removal.
+- Outer Wilds must use the right-hand confirm profile without a restart. The audit requires observed neutral input and successful removal of the owned gamepad and layout after applied samples.
+
+These observations establish the injector's input lifecycle. The movement, pressure and image checks supply separate evidence of game response. Earlier short runs without the retained log cannot establish controller removal from their timelines alone.
+
 For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
 
 ### Stationary timing
