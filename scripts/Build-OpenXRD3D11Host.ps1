@@ -14,7 +14,7 @@ try {
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
         'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUGEVR.OpenXR.dll d3d11.lib @sources
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUGEVR.OpenXR.dll d3d11.lib @sources /link /Brepro
     if ($LASTEXITCODE -ne 0) { throw 'Production host compilation failed.' }
     # Verify the production ABI without loading code or contacting a runtime.
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
