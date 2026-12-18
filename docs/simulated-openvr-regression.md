@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch tracking pause with a pending recenter, 2026-12-17
+
+The [tracking pause route](simulator-feedback.md#tracking-timeout-and-manual-restart) passed on clean build `38d03d9` with archive SHA-256 `cf3196f964ba13906e81c02c4f5e6a9bcd0672473d4ea0fd4e39faf62690bbae`. In `smoke-28fac826cfac43e7a8d49e809663a23f`, the injector logged one position recenter during the 6.5-second dropout. Revision 1 remained pending. Input became disabled 5.00347 seconds after stopping. The submitted count stayed at 3,770 and the acknowledged revision stayed at zero through confirmed pose recovery. The injector reported no cancellation. A new enable with yaw recenter advanced the acknowledged revision to 2.
+
+After restart, the player turned 9.43 degrees and moved 0.93 game units. Five stereo checkpoints, three neutral readbacks, input release, deployment restoration and three save hashes passed. All 20 raw BMPs went to X:. The worker took 92.66 seconds and the full run took 142.05 seconds including staging, SteamVR shutdown and staged copy removal. This route exercises automatic pause and controller restart. It does not send F8 or verify physical headset behavior.
+
 ## Firewatch automatic tracking pause, 2026-12-17
 
 Run `69db1a69f3c04f2cb9a7edb28ab30259` used the same clean `635e710` archive as the short dropout tests and the rebuilt diagnostic driver with [a 6.5-second interruption](simulator-feedback.md#tracking-timeout-and-manual-restart). With neutral hands, the input timeline advanced from stopped to disabled in 5.0003492 seconds. At loss, automatic pause and after a separate OpenVR probe confirmed a connected, valid headset, the submitted pair count stayed at 3,640 and the command revision stayed at zero.
