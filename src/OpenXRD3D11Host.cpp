@@ -3,9 +3,6 @@
 #include <string>
 
 namespace ugevr::openxr {
-#ifdef UGEVR_XR_SCRIPTED_HOST
-bool OpenScriptedHost(D3D11Handoff&);
-#endif
 namespace {
 using Microsoft::WRL::ComPtr;
 using Event = void (__stdcall *)(int, void*);
@@ -82,11 +79,7 @@ struct Host {
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
-#ifdef UGEVR_XR_SCRIPTED_HOST
-            bool opened = OpenScriptedHost(*bridge);
-#else
             bool opened = bridge->Load(path.c_str());
-#endif
             if (!opened || !bridge->CreateSession(device.Get(), format)) {
                 status.phase = Phase::Failed;
                 Observe();

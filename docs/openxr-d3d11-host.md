@@ -91,8 +91,13 @@ host address. Session generation also persists across replacement.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-OpenXRD3D11Host.ps1
 ```
 
-The script links the production DLL without executing it, then builds a
-separate scripted dispatch DLL and runs the C# caller against CPU WARP.
+The C# caller runs the production host DLL against CPU WARP. A temporary
+`openxr_loader.dll` exposes the two loader entry points and delegates to
+a scripted fixture. The host loads it by absolute path. A missing path
+must fail even when the test executable has a loader beside it. The test
+observes normal module release and deliberate retention after a failed
+instance destruction. The fixture and loader stay outside the distribution.
+Use `Test-OpenXRD3D11Scheduler.ps1` to run both suites with one host build.
 Checks cover readback, skipped and missed frames, wrong-thread events,
 replacement, late callbacks, setup failure and independent teardown results.
 Unity command ordering, live loaders and runtimes, physical output, camera

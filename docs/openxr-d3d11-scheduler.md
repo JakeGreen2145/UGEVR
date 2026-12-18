@@ -36,6 +36,7 @@ callbacks separately before unloading.
 ## Desktop checks
 
 Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-OpenXRD3D11Scheduler.ps1`.
+It runs the [host contract](openxr-d3d11-host.md) first and reuses its production DLL.
 It compiles a controlled Unity surface with the production scheduler, host
 and handoff, and exercises delayed events against scripted OpenXR dispatch
 and CPU WARP. Two additional builds omit one required Unity method each.

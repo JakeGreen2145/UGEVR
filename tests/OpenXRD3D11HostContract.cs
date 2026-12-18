@@ -6,7 +6,8 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 class HostContract
 {
-    const string Library = "UGEVR.OpenXR.dll";
+    const string Library = "UgevrTestFixture.dll";
+    static readonly string Loader = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll");
     [DllImport(Library)] static extern void Setup(out IntPtr left, out IntPtr right);
     [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
     [DllImport(Library)] static extern void Fault(string value);
@@ -23,19 +24,33 @@ class HostContract
     {
         if (!ok) throw new Exception("D3D11 host contract failed");
     }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string name);
+
     static void Main()
     {
         IntPtr left, right;
         Setup(out left, out right);
         Prediction p;
         Host.Status status;
-        const string path = "scripted";
+        string path = Loader;
+        Check(GetModuleHandle(path) == IntPtr.Zero);
+        // A missing absolute path must never fall back to the DLL beside this EXE.
+        var missing = new Host(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+            "missing", "openxr_loader.dll"), left, 28);
+        Check(missing.Tick(Issue));
+        pending();
+        Check(missing.Read(out status) && status.State == Host.Phase.Failed && status.LoaderError != 0);
+        Check(missing.Stop(Issue));
+        pending();
+        Check(missing.Release() && GetModuleHandle(path) == IntPtr.Zero);
         var host = new Host(path, left, 28);
         Check(!host.Release() && host.Tick(Issue));
         Action first = pending;
         Verify("", 1, 0);
         first();
         first();
+        Check(GetModuleHandle(path) != IntPtr.Zero);
         Verify("CPWL", 0, 0);
         Check(host.Take(out p) && p.Id.Generation == 1 && p.Id.Number == 1);
         var stale = p.Id;
@@ -77,6 +92,7 @@ class HostContract
             status.DestroyInstance == 0 && status.DestroySession == 0 && host.Release());
         Check(!host.Read(out status) && !host.Release() && !host.Stop(Issue));
 
+        Check(GetModuleHandle(path) == IntPtr.Zero);
         var next = new Host(path, left, 28);
         Check(next.Tick(Issue));
         pending();
@@ -112,6 +128,7 @@ class HostContract
         Check(next.Read(out status) && status.DestroyInstance < 0 && status.DestroyColor == int.MinValue &&
             status.DestroySpace == 0 && next.Release());
         Verify("CBSI", 0, 1);
+        Check(GetModuleHandle(path) != IntPtr.Zero); // Failed instance destruction retains the loader.
         Finish();
         Console.WriteLine("OpenXR D3D11 managed host passed (scripted dispatch, CPU WARP).");
     }
