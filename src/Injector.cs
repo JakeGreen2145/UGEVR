@@ -189,7 +189,7 @@ public class Injector : BaseUnityPlugin
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
             if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
                 "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)
-                gpuTimes=new double[4];
+                gpuTimes=new double[7];
             captureBeforeUi=Config.Bind("Diagnostics","CaptureBeforeUi",false,"Capture the same eyes before the isolated UI pass. Requires CaptureImages, controller session and isolated after-effects UI.").Value && capturesEnabled && session.Available;
             captureNearbyRenderers=Config.Bind("Diagnostics","CaptureNearbyRenderers",false,"Scan active renderer bounds on image capture and record up to 64 candidates within one meter of the restored camera. May stall the frame.").Value && capturesEnabled;
             captureEyeHierarchy=Config.Bind("Diagnostics","CaptureEyeHierarchy",false,"Record up to 32 camera-to-root local transforms per eye on requested captures. Requires CaptureImages and a controller session.").Value && capturesEnabled && session.Available;
@@ -942,6 +942,7 @@ public class Injector : BaseUnityPlugin
             if(pairTiming.Start!=0) pairTiming.PoseQueued=Stopwatch.GetTimestamp();
             poseRequestFrame=Time.frameCount;
             GL.IssuePluginEvent(renderEvent,0);
+            if(pairTiming.Start!=0) GL.IssuePluginEvent(timingEvent,8);
             phase=1; phaseStarted=Time.realtimeSinceStartup;
         }
     }
@@ -1047,10 +1048,12 @@ public class Injector : BaseUnityPlugin
         bool measurePair=pairTiming.Start!=0 && !captureAdmission.CaptureBeforeUi;
         if(measurePair)
         {
-            ulong measured=ReadEyeGpuTiming(generation,gpuTimes,4);
+            ulong measured=ReadEyeGpuTiming(generation,gpuTimes,(uint)gpuTimes.Length);
             if(measured!=0) Logger.LogInfo("EYE_GPU generation="+generation+" frame="+measured+
                 " leftSceneMs="+Number(gpuTimes[0])+" leftUiMs="+Number(gpuTimes[1])+
-                " rightSceneMs="+Number(gpuTimes[2])+" rightUiMs="+Number(gpuTimes[3]));
+                " rightSceneMs="+Number(gpuTimes[2])+" rightUiMs="+Number(gpuTimes[3])+
+                " beforeEyesMs="+Number(gpuTimes[4])+" betweenEyesMs="+Number(gpuTimes[5])+
+                " afterEyesMs="+Number(gpuTimes[6]));
         }
         int copiedEyes=0;
         cameraPoseDetails=poseRequest==null?null:poseDiagnostics.Begin(true,admittedRequest,camera,frameId,basePosition,baseRotation,generation,rendered+1);
@@ -1193,7 +1196,7 @@ public class Injector : BaseUnityPlugin
                 }
                 if(eyeView!=null) eyeView.Eye=i;
                 currentContext.MarkRender(camera);
-                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i);
+                if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
                 {
@@ -1201,7 +1204,7 @@ public class Injector : BaseUnityPlugin
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                 }
-                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i+1);
+                if(measurePair) GL.IssuePluginEvent(timingEvent,10+3*i);
                 if(shadows!=null && shadows.Overridden)
                     Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
                 if(captureAdmission.CaptureBeforeUi)
@@ -1224,7 +1227,7 @@ public class Injector : BaseUnityPlugin
                     if(eyeView!=null) eyeView.SliceEye=-1;
                     overlays.ValidateLayerExclusive(i==0?"after UI left":"after UI right");
                 }
-                if(measurePair) GL.IssuePluginEvent(timingEvent,3*i+2);
+                if(measurePair) GL.IssuePluginEvent(timingEvent,11+3*i);
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after UI render");
                 if (overlays!=null) overlays.RecordAfterRender(i);
                 }
@@ -1281,6 +1284,7 @@ public class Injector : BaseUnityPlugin
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
+        if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         GL.IssuePluginEvent(renderEvent,1);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
         // A producer may still hold capture-request open. A diagnostic file

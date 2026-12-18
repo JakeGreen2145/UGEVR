@@ -66,3 +66,20 @@ class EyeGpuTests(unittest.TestCase):
                     [second[:-1]], [second.replace("Ms=2", "Ms=nan")], [second.replace("Ms=2", "Ms=-1")]]:
             with self.assertRaises(ValueError):
                 summarize(bad)
+
+    def test_extended_span_preserves_legacy_intervals_and_pairs_gaps_before_percentiles(self):
+        suffix = " beforeEyesMs=3 betweenEyesMs=2 afterEyesMs=1"
+        first = self.first + suffix
+        second = first.replace("frame=15", "frame=30").replace("beforeEyesMs=3", "beforeEyesMs=1")
+        third = second.replace("frame=30", "frame=45").replace("afterEyesMs=1", "afterEyesMs=5")
+        report = summarize([first, second, third])
+        self.assertEqual(report["combined_median_ms"], 10)
+        self.assertEqual(report["over_90hz_budget"], 0)
+        self.assertEqual(report["gpu_span"], dict(beforeEyesMedianMs=1, betweenEyesMedianMs=2,
+                         afterEyesMedianMs=1, medianMs=16, p95Ms=17.8, overBudget=3))
+        self.assertNotIn("gpu_span", summarize([self.first]))
+        for bad in [[self.first, second], [first.rsplit(" ", 1)[0]], [first+" extra=0"],
+                    [first.replace("beforeEyesMs=3", "beforeEyesMs=-1")],
+                    [first.replace("afterEyesMs=1", "afterEyesMs=nan")]]:
+            with self.assertRaises(ValueError):
+                summarize(bad)

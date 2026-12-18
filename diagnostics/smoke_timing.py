@@ -39,6 +39,7 @@ def measure(folder, pid, checkpoint):
                 totalRenderGpuMedianMs=history["medians_ms"]["m_flTotalRenderGpuMs"],
                 totalRenderGpuP95Ms=total_gpu["p95_ms"], totalRenderGpuOverBudget=total_gpu["over_budget"],
                 eyesGpuP95Ms=eye["combined_p95_ms"], tickToSubmitP95Ms=eye["main_thread"]["tick_to_submit_p95_ms"],
+                gpuSpan=eye.get("gpu_span"),
                 historyFrames=history["revisited_frames"], framesWithDrops=history["with_drops"],
                 framesWithoutPresents=history["no_presents"],
                 valid=window["passed"], latestValid=window["latest_passed"],

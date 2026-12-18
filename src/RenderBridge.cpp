@@ -77,7 +77,7 @@ static EyeGpuTiming eyeTiming;
 
 static void __stdcall TimingEvent(int stage) {
     std::lock_guard<std::mutex> lock(stateMutex);
-    if(stage<0 || stage>=6 || renderThread!=GetCurrentThreadId() || !poseReady ||
+    if(stage<0 || (stage>=6 && stage<8) || stage>=16 || renderThread!=GetCurrentThreadId() || !poseReady ||
        !requestedValid || !textures[0] || waitedGeneration!=diag.generation ||
        waitedFrame!=diag.frame || waitedRevision!=diag.textureRevision) return;
     ID3D11Device* device=nullptr;
@@ -89,10 +89,10 @@ static void __stdcall TimingEvent(int stage) {
 }
 EXPORT void* GetEyeTimingEventFunc() { return (void*)&TimingEvent; }
 EXPORT uint64_t ReadEyeGpuTiming(uint64_t generation,double* ms,unsigned length) {
-    if(!ms || length!=4) return 0;
+    if(!ms || (length!=4 && length!=7)) return 0;
     std::lock_guard<std::mutex> lock(stateMutex);
-    if(!eyeTiming.resultFrame || eyeTiming.resultGeneration!=generation) return 0;
-    for(int i=0;i<4;++i) ms[i]=eyeTiming.milliseconds[i];
+    if(!eyeTiming.resultFrame || eyeTiming.resultGeneration!=generation || length!=eyeTiming.resultLength) return 0;
+    for(unsigned i=0;i<length;++i) ms[i]=eyeTiming.milliseconds[i];
     uint64_t frame=eyeTiming.resultFrame;
     eyeTiming.resultFrame=0;
     return frame;
@@ -466,7 +466,7 @@ static void __stdcall RenderEvent(int eventId) {
     if(diag.status==BridgeOk) ++diag.submittedPairs;
     else ++diag.rejectedEvents;
     if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) Reject(BridgeStaleFrame);
-    if(eyeTiming.next==6 && eyeTiming.generation==generation && eyeTiming.frame==frame &&
+    if(eyeTiming.Complete() && eyeTiming.generation==generation && eyeTiming.frame==frame &&
        eyeTiming.revision==revision && diag.status==BridgeOk) eyeTiming.submitted=true;
 }
 EXPORT void* GetRenderEventFunc() { return (void*)&RenderEvent; }

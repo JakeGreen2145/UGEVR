@@ -207,9 +207,25 @@ int main(int argc,char** argv) {
         event(1);
         configure(1,0,1,0,0); frame(9,107); event(0);
         Check(!read(9,ms,4),"failed submission cannot publish timing");
-        mark(0);
+        double span[7]{};
+        mark(8); mark(9); mark(2); event(1);
+        frame(9,108); event(0);
+        Check(!read(9,span,7),"mixed timing protocols discarded");
+        for(int i=8;i<16;++i) mark(i);
+        event(1); context->Flush();
+        measured=0;
+        for(uint64_t n=109;!measured && n<209;++n) {
+            Sleep(1);
+            frame(9,n); event(0);
+            Check(!read(9,ms,4) && !read(8,span,7),"extended timing requires full buffer and generation");
+            measured=read(9,span,7);
+            event(1);
+        }
+        Check(measured==108 && !read(9,span,7),"one extended GPU result per submitted pair");
+        for(double value:span) Check(value>=0 && value<10000,"finite extended GPU interval");
+        frame(9,209); event(0); mark(8);
         left->Release(); right->Release(); event(3);
-        Check(!read(9,ms,4),"drain cancels incomplete query set");
+        Check(!read(9,ms,4) && !read(9,span,7),"drain cancels incomplete query set");
         std::thread wrongThread([&] { event(0); }); wrongThread.join(); Check(status()==BridgeWrongRenderThread,"wrong render thread rejected");
         context->ClearState(); context->Flush(); context->Release(); device->Release();
         FreeLibrary(dll); std::puts("PASS native external ABI: pose errors, invalid-to-valid reacquisition, invalid/null/replaced textures, generation/frame association, duplicate/partial pairs, concurrent update, COM ownership, empty/repeated drain, render thread, versioned diagnostics"); return 0;

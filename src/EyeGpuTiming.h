@@ -5,15 +5,17 @@
 struct EyeGpuTiming {
     ID3D11DeviceContext* context{};
     ID3D11Query* clock{};
-    ID3D11Query* marks[6]{};
+    ID3D11Query* marks[8]{};
     uint64_t generation{}, frame{}, revision{};
-    unsigned next{};
+    unsigned next{}, count{}, resultLength{};
     bool submitted{};
     uint64_t resultGeneration{}, resultFrame{};
-    double milliseconds[4]{};
+    double milliseconds[7]{};
+
+    bool Complete() const { return next && next==count; }
 
     void Cancel() {
-        if(next && next<6) context->End(clock);
+        if(next && !Complete()) context->End(clock);
         next=0;
         submitted=false;
     }
@@ -39,27 +41,37 @@ struct EyeGpuTiming {
         return true;
     }
     void Collect() {
-        if(next!=6 || !submitted) { Cancel(); return; }
+        if(!Complete() || !submitted) { Cancel(); return; }
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data{};
         const UINT flags=D3D11_ASYNC_GETDATA_DONOTFLUSH;
         HRESULT hr=context->GetData(clock,&data,sizeof(data),flags);
         if(hr==S_FALSE) return;
         if(hr!=S_OK || data.Disjoint || !data.Frequency) { Cancel(); return; }
-        uint64_t ticks[6]{};
-        for(unsigned i=0;i<6;++i) {
+        uint64_t ticks[8]{};
+        for(unsigned i=0;i<count;++i) {
             hr=context->GetData(marks[i],&ticks[i],sizeof(ticks[i]),flags);
             if(hr==S_FALSE) return;
             if(hr!=S_OK || (i && ticks[i]<ticks[i-1])) { Cancel(); return; }
         }
-        for(unsigned i=0;i<4;++i) {
-            unsigned first=i<2 ? i : i+1;
-            milliseconds[i]=1000.0*double(ticks[first+1]-ticks[first])/data.Frequency;
+        auto interval=[&](unsigned i) {return 1000.0*double(ticks[i+1]-ticks[i])/data.Frequency;};
+        // Keep the original four scene/UI fields first for both protocols.
+        const unsigned left=count==8 ? 1 : 0;
+        for(unsigned i=0;i<4;++i) milliseconds[i]=interval(left+i+(i>=2));
+        resultLength=count==8 ? 7 : 4;
+        if(count==8) {
+            milliseconds[4]=interval(0); // pose callback to left scene
+            milliseconds[5]=interval(3); // left UI to right scene
+            milliseconds[6]=interval(6); // right UI to submit callback
         }
         resultGeneration=generation;
         resultFrame=frame;
         Cancel();
     }
     void Mark(unsigned stage,ID3D11Device* device,const NativeFrameDiagnostics& d) {
+        // Events 0..5 are the original eye-only sequence. Events 8..15
+        // bracket those six markers with two extra timestamps.
+        const unsigned requestedCount=stage>=8 ? 8 : 6;
+        if(stage>=8) stage-=8;
         if(!stage) {
             if(context) {
                 ID3D11Device* prior=nullptr;
@@ -73,14 +85,15 @@ struct EyeGpuTiming {
             generation=d.generation;
             frame=d.frame;
             revision=d.textureRevision;
+            count=requestedCount;
             context->Begin(clock);
         }
-        if(next==6) return;
-        if(stage!=next || generation!=d.generation || frame!=d.frame || revision!=d.textureRevision) {
+        if(Complete()) return;
+        if(count!=requestedCount || stage!=next || generation!=d.generation || frame!=d.frame || revision!=d.textureRevision) {
             Cancel();
             return;
         }
         context->End(marks[next++]);
-        if(next==6) context->End(clock);
+        if(Complete()) context->End(clock);
     }
 };

@@ -62,18 +62,22 @@ def wall_times(lines, expected):
 
 def summarize(lines, log=None):
     samples = []
+    gaps = []
     for line in lines:
         match = re.fullmatch(r".*EYE_GPU generation=(\d+) frame=(\d+) leftSceneMs=(\S+) leftUiMs=(\S+) "
-                             r"rightSceneMs=(\S+) rightUiMs=(\S+)", line.strip())
+                             r"rightSceneMs=(\S+) rightUiMs=(\S+)"
+                             r"(?: beforeEyesMs=(\S+) betweenEyesMs=(\S+) afterEyesMs=(\S+))?", line.strip())
         if not match:
             raise ValueError("Expected a complete eye timing record")
         generation, frame = map(int, match.groups()[:2])
-        values = list(map(float, match.groups()[2:]))
+        values = [float(v) for v in match.groups()[2:] if v is not None]
         if (not generation or not frame or frame % 15 or
                 any(not math.isfinite(v) or v < 0 for v in values) or
                 (samples and (generation != samples[-1][0] or frame <= samples[-1][1]))):
             raise ValueError("Invalid or unordered GPU timing window")
-        samples.append((generation, frame, *values))
+        samples.append((generation, frame, *values[:4]))
+        if len(values) == 7:
+            gaps.append(values[4:])
     if not samples:
         raise ValueError("Empty GPU timing window")
     totals = [sum(row[2:]) for row in samples]
@@ -84,6 +88,16 @@ def summarize(lines, log=None):
                 ui_median_ms=median(row[3]+row[5] for row in samples),
                 combined_median_ms=median(totals), over_90hz_budget=budget["over_budget"],
                 combined_p95_ms=budget["p95_ms"] if min(totals) > 0 else None)
+    if gaps:
+        if len(gaps) != len(samples):
+            raise ValueError("Mixed GPU timing coverage")
+        spans = [total + sum(rest) for total, rest in zip(totals, gaps)]
+        span_budget = budget_90hz(spans)
+        result["gpu_span"] = dict(beforeEyesMedianMs=median(row[0] for row in gaps),
+                                  betweenEyesMedianMs=median(row[1] for row in gaps),
+                                  afterEyesMedianMs=median(row[2] for row in gaps),
+                                  medianMs=median(spans), p95Ms=span_budget["p95_ms"],
+                                  overBudget=span_budget["over_budget"])
     if log is not None:
         result["main_thread"] = wall_times(log, {row[:2] for row in samples})
     return result
