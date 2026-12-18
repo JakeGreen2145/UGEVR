@@ -16,7 +16,7 @@ The development package includes the console frontend and a separate [persistent
 
 For development, start with [offline failure replay and single-game smoke tests](docs/simulator-feedback.md). Reserve the full six-launch regression for release candidates and significant changes to shared runtime behavior.
 
-Firewatch passed the [five-profile simulated gameplay matrix](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. The Outer Wilds Index run failed during shutdown. See [software status](docs/software-status.md) for current coverage and limits.
+Firewatch passed the [five-profile simulated gameplay matrix](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed [simulated Index gameplay and shutdown](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) on a separate `d0e1882` package with ordered shutdown enabled. Four profiles remain pending. See [software status](docs/software-status.md) for current coverage and limits.
 
 The [shared-package smoke checks](docs/simulated-openvr-regression.md#firewatch-renderer-restoration-and-pause-2026-12-17) verified all 26 deployed files in both running games against the same archive. Firewatch passed seven stereo checkpoints including pause and resume. Outer Wilds passed five including tracking recovery and campfire interaction. These simulator results leave the [physical gameplay gate](https://github.com/JakeGreen2145/UGEVR/issues/30) open.
 

@@ -135,6 +135,15 @@ Outer Wilds has an optional workaround for a scene teardown exception. To enable
 
 The guard uses BepInEx's Harmony library to patch `QuantumMoon.OnDisable` in memory. While VR is active, it skips that method only if the detached cloud transform is a destroyed Unity wrapper. A live transform or an unassigned field still runs the original method. The prefix passes through while VR is disabled and is removed at injector shutdown. It does not edit game assemblies. See the [simulated test and assembly identity](simulated-openvr-regression.md#outer-wilds-cloud-teardown-guard-2026-12-17). Report this as game-specific assistance.
 
+Named Outer Wilds smoke runs also opt into `OuterWildsOrderedCloudShutdown = true`
+in the same section. It defaults off and depends on the verified guard above.
+Only during application quit, the injector disables the single active
+QuantumMoon component while its detached cloud still exists. Unity can then
+run the original callback before scene destruction. Component unload, VR
+disable and session restart do not initiate this action. The smoke verifier
+requires observation of the callback before guard removal and rejects Unity
+exceptions through the end of the player log.
+
 From the extracted distribution in PowerShell, set `$root` to a disposable game copy. Start the intended SteamVR runtime first. For Outer Wilds use `OuterWilds.exe` and one of the Outer Wilds rows.
 
 ```powershell
