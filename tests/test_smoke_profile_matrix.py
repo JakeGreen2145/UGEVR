@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from diagnostics.hmd_profiles import IDS
 from diagnostics.smoke_evidence import STANDARD_SWITCHES, profile_hash, route_hash
-from diagnostics.replay_smoke import replay_matrix
+from diagnostics.replay_smoke import replay_matrix, save_isolation
 
 
 class ProfileMatrix(TestCase):
@@ -61,3 +61,20 @@ class ProfileMatrix(TestCase):
         self.receipt["requested_Tracking_CameraSlot"] = "2"
         with self.assertRaisesRegex(ValueError, "Profile differs"):
             self.audit()
+
+    def test_save_receipts_bound_to_the_same_run_and_fixture(self):
+        from diagnostics.smoke_saves import FIXTURES
+        report = self.reports["index"]
+        report["saveHashes"] = 3
+        self.assertFalse(save_isolation("run", report))
+        identity = dict(run="run", fixture=FIXTURES["Firewatch"][2])
+        report["saveIsolation"] = dict(identity, isolated=True)
+        report["saveRecovery"] = dict(identity, restored=True, saveHashes=3)
+        with self.assertRaisesRegex(ValueError, "isolation"):
+            save_isolation("run", report)
+        report["worker"]["saveIsolation"] = dict(identity, isolated=True)
+        self.assertTrue(save_isolation("run", report))
+        for key, value in dict(run="other", fixture="other", restored=False, saveHashes=4).items():
+            with self.subTest(key=key), patch.dict(report["saveRecovery"], {key: value}):
+                with self.assertRaisesRegex(ValueError, "recovery"):
+                    save_isolation("run", report)

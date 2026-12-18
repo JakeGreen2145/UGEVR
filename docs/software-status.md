@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint `fb02a52` with gameplay through `3403708`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint through `d50d6fb`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -17,6 +17,8 @@ The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers
 The [driver matrix](simulator-feedback.md#five-simulated-headset-profiles) passed on one build. The [Index Firewatch run](simulator-feedback.md#named-headset-gameplay) passed five checkpoints with input release, save checks and deployment restoration. Pending means a passing named gameplay receipt has yet to be recorded here. Earlier [two-game results](simulated-openvr-regression.md) used a separate simulated configuration.
 
 The first Quest 2 Firewatch run failed the input audit after the same camera was selected twice. The revised audit in `cea71cd` passed replay with input released through the interruption. Fresh simulated run `smoke-f776e9b60d21423fa59013ae5babeead` passed with package revision `795ad9e`, five submitted checkpoints, released input, three verified save hashes, restored deployment, stopped runtime and removed staging copy.
+
+Both passing Firewatch runs predate disposable save isolation. They verified existing save hashes. Their retained poses passed the revised movement replay, and their settings hashes match their receipts. New smoke runs require a pinned disposable copy and journaled restoration. Replay checks the runner, worker and recovery receipts against the same run and fixture. Historical evidence reports `saveIsolationVerified: false`. The isolation checks have passed in temporary directories only.
 
 The first named Index expedition in Outer Wilds reached the campfire and preserved all six save hashes. A `QuantumMoon.OnDisable` exception appeared after the compatibility guard was removed. This invalidates the run even though the gameplay checks succeeded. The [shutdown audit](simulator-feedback.md#named-headset-gameplay) now rejects the retained run. A previous unmodified control also exhibited this callback failure.
 
