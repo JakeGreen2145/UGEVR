@@ -44,6 +44,28 @@ function Assert-Selected($Output) {
         }
     }
 }
+function Test-CallbackStatus([string]$Name, $Fields, [string]$ExpectedStatus) {
+    Write-Fixture injector-status $Fields
+    $before = Get-FixtureSnapshot
+    $lines = & $dotnet $controller status --session-dir $folder
+    if ($LASTEXITCODE -or (Get-FixtureSnapshot) -cne $before) { throw "$Name failed read-only status." }
+    $status = @{}
+    foreach ($line in $lines) {
+        $key, $value = $line -split ': ', 2
+        $status[$key] = ConvertFrom-Json -InputObject $value
+    }
+    if ($status.injector_status -cne $ExpectedStatus) { throw "$Name reported $($status.injector_status)." }
+    foreach ($key in 'engine_ready','runtime_ready','rendering_active') {
+        $expected = if ($ExpectedStatus -eq 'fresh') { $Fields[$key] } else { 'false' }
+        if ($status[$key] -cne $expected) { throw "$Name returned incorrect $key." }
+    }
+    foreach ($key in $callback.Keys) {
+        if ($ExpectedStatus -eq 'fresh' -and $Fields.Contains($key)) {
+            if ($status[$key] -cne $Fields[$key]) { throw "$Name did not report $key." }
+        } elseif ($status.ContainsKey($key)) { throw "$Name leaked unverified $key." }
+    }
+    $script:passed++
+}
 function Test-Selection([string]$Name, [int]$ExitCode, [string[]]$Options = @(),
                         [string]$Exe = $current.Path, [int]$Timeout = 3, [scriptblock]$Publish) {
     $start = [Diagnostics.ProcessStartInfo]::new($dotnet)
@@ -163,7 +185,53 @@ try {
     Write-Fixture session $session
     Write-Fixture injector-status $heartbeat
     Test-Selection 'fresh again' 0
-    Write-Output "PASS: $passed read-only session selection scenarios."
+
+    $callback = @{
+        engine_callback_state='running'; engine_callback_epoch='1'; engine_update_count='2'
+        engine_end_frame_count='0'; engine_thread_id='42'
+    }
+    # Receipt values cannot substitute for the optional group on the live producer.
+    $session.engine_callback_epoch = '999'
+    Write-Fixture session $session
+    Test-CallbackStatus 'legacy heartbeat' $heartbeat 'fresh'
+    $running = $heartbeat + $callback
+    Test-CallbackStatus 'second engine update' $running 'fresh'
+    Test-Selection 'running callback heartbeat' 0
+    foreach ($key in $callback.Keys) {
+        $partial = $running + @{}
+        $partial.Remove($key)
+        Test-CallbackStatus "missing $key" $partial 'invalid'
+    }
+    foreach ($change in @(
+        @{engine_callback_state='unknown'}, @{engine_callback_epoch='0'}, @{engine_callback_epoch='9223372036854775808'},
+        @{engine_update_count='-1'}, @{engine_update_count='1'}, @{engine_end_frame_count='-1'},
+        @{engine_end_frame_count='1.5'}, @{engine_thread_id='0'}, @{engine_thread_id='2147483648'},
+        @{engine_ready='false'}
+    )) {
+        $invalid = $running + @{}
+        foreach ($key in $change.Keys) { $invalid[$key] = $change[$key] }
+        Test-CallbackStatus "inconsistent $key $($change[$key])" $invalid 'invalid'
+    }
+    Test-Selection 'malformed callbacks block selection' 3
+    $inactive = $running + @{}
+    $inactive.engine_ready = $inactive.runtime_ready = $inactive.rendering_active = 'false'
+    foreach ($state in 'suspended','stopped') {
+        $inactive.engine_callback_state = $state
+        Test-CallbackStatus "$state callbacks" $inactive 'fresh'
+        foreach ($key in 'engine_ready','runtime_ready','rendering_active') {
+            $invalid = $inactive + @{}
+            $invalid[$key] = 'true'
+            Test-CallbackStatus "$state claiming $key" $invalid 'invalid'
+        }
+    }
+    $inactive.engine_callback_state = 'running'
+    $inactive.engine_callback_epoch = '2'
+    foreach ($count in '0','1') {
+        $inactive.engine_update_count = $count
+        Test-CallbackStatus "warming up after $count updates" $inactive 'fresh'
+    }
+    Test-Selection 'warming up is not selectable' 4 -Timeout 1
+    Write-Output "PASS: $passed read-only session selection and callback scenarios."
 } finally {
     Remove-Item -LiteralPath "$folder/session.yaml","$folder/injector-status.yaml","$folder/fixture.tmp" -Force -ErrorAction SilentlyContinue
     [IO.Directory]::Delete($folder)

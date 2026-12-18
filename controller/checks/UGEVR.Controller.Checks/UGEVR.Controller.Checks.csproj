@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../../src/InjectorSession.cs" Link="InjectorSession.cs" />
+    <Compile Include="../../../src/EngineCallbacks.cs" Link="EngineCallbacks.cs" />
     <Compile Include="../../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />
     <Compile Include="../../../src/CameraOffset.cs" Link="CameraOffset.cs" />
   </ItemGroup>

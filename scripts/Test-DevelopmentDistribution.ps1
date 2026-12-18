@@ -131,6 +131,8 @@ try {
     Assert ($LASTEXITCODE -eq 0) 'Extracted controller public CLI fixture checks failed.'
     & dotnet run --no-build --project (Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj') -c Release -- (Join-Path $extracted 'controller/UGEVR.Controller.dll') --provider-only
     Assert ($LASTEXITCODE -eq 0) 'Extracted controller cooperative provider checks failed.'
+    & dotnet run --no-build --project (Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj') -c Release -- (Join-Path $extracted 'controller/UGEVR.Controller.dll') --callbacks-only
+    Assert ($LASTEXITCODE -eq 0) 'Extracted controller callback checks failed.'
     $success=$true
     Write-Output ('PASS development distribution: '+$manifest.files.Count+' hashes, omissions/private paths, apphost/.NET10 metadata, payload deployment/restoration, tamper rejection and extracted controller fixture CLI.')
     Write-Output ('Archive SHA256: '+(Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant())

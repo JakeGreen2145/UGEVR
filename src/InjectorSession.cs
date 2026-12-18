@@ -22,6 +22,7 @@ namespace Ugevr
     // Flat protocol only. No YAML library, dynamic code, file inclusion or object binding.
     public sealed class InjectorSession
     {
+        internal EngineCallbacks Callbacks { get; set; }
         readonly string directory;
         readonly string runId;
         readonly int processId;
@@ -221,6 +222,12 @@ namespace Ugevr
         public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force, ulong generation=0, ulong frame=0)
         {
             if (!Available) return;
+            if (Callbacks!=null)
+            {
+                engineReady=Callbacks.Ready;
+                runtimeReady &= Callbacks.Running;
+                renderingActive &= Callbacks.Running;
+            }
             timeline.Observe(engineReady,runtimeReady,renderingActive,GameplayInputState,generation,frame,submittedPairs,AcknowledgedRevision);
             if (!force && now < nextStatus) return;
             timeline.Flush();
@@ -238,6 +245,7 @@ namespace Ugevr
             body+=String.Format(CultureInfo.InvariantCulture,
                 "timeline_total: {0}\ntimeline_written: {1}\ntimeline_dropped: {2}\ntimeline_write_failures: {3}\n",
                 timeline.Total,timeline.Written,timeline.Dropped,timeline.Failures);
+            if (Callbacks!=null) body+=Callbacks.Status();
             if (GameplayInputState!=null) body+="gameplay_input_state: "+Scalar(GameplayInputState)+"\n";
             if (CameraShortcutCount.HasValue)
                 body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+

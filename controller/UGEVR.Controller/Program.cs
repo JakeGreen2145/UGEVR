@@ -409,6 +409,8 @@ internal static partial class Program
             ["process_identity"] = identity, ["process_alive"] = identity == "matched" ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
             ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
         };
+        // Only a fresh producer can supply live callback observations.
+        foreach (var field in CallbackFields) view.Remove(field);
         if (identity is "creation_time_mismatch" or "executable_mismatch" or "unavailable")
         {
             view["injector_status"] = identity == "unavailable" ? "identity_unavailable" : "identity_mismatch";
@@ -463,6 +465,7 @@ internal static partial class Program
                     view.GetValueOrDefault("camera_offset", "0:0,0,0") != session.GetValueOrDefault("requested_camera_offset", "0:0,0,0"))
                     throw new FormatException("Injector startup camera does not match launch request.");
             }
+            CheckEngineCallbacks(producer, view);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
@@ -479,6 +482,26 @@ internal static partial class Program
         { view["injector_status"] = "invalid"; view["injector_error"] = e.Message; }
         return view;
     }
+    private static readonly string[] CallbackFields =
+        ["engine_callback_state", "engine_callback_epoch", "engine_update_count", "engine_end_frame_count", "engine_thread_id"];
+
+    private static void CheckEngineCallbacks(Dictionary<string,string> producer, Dictionary<string,string> view)
+    {
+        if (!CallbackFields.Any(producer.ContainsKey)) return; // Older heartbeat without callback telemetry.
+        var state = producer.GetValueOrDefault("engine_callback_state");
+        var culture = CultureInfo.InvariantCulture;
+        if (state is not ("running" or "suspended" or "stopped") ||
+            !long.TryParse(producer.GetValueOrDefault("engine_callback_epoch"), NumberStyles.None, culture, out var epoch) || epoch <= 0 ||
+            !long.TryParse(producer.GetValueOrDefault("engine_update_count"), NumberStyles.None, culture, out var updates) || updates < 0 ||
+            !long.TryParse(producer.GetValueOrDefault("engine_end_frame_count"), NumberStyles.None, culture, out var frames) || frames < 0 ||
+            !int.TryParse(producer.GetValueOrDefault("engine_thread_id"), NumberStyles.None, culture, out var thread) || thread <= 0)
+            throw new FormatException("Invalid or incomplete engine callback report.");
+        if ((producer["engine_ready"] == "true") != (state == "running" && updates >= 2) ||
+            state != "running" && (producer["runtime_ready"] == "true" || producer["rendering_active"] == "true"))
+            throw new FormatException("Engine callback state disagrees with readiness.");
+        foreach (var field in CallbackFields) view[field] = producer[field];
+    }
+
     private static void CheckLiveTracking(Dictionary<string,string> producer, Dictionary<string,string> view, long ack)
     {
         const string units = "live_Tracking_UnitsPerMeter", tilt = "live_Tracking_RetainGamePitchAndRoll";

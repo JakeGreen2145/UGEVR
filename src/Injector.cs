@@ -129,6 +129,7 @@ public class Injector : BaseUnityPlugin
     ulong generation=1, frameId;
     // 0 idle, 1 waiting for render-thread pose, 2 waiting for submit callback.
     int phase, updateCount, rendered;
+    readonly EngineCallbacks callbacks=new EngineCallbacks();
     int uiFailureCaptures;
     bool active=true, runtimeReady, draining, quitting;
     OuterCloudGuard cloudGuard;
@@ -176,11 +177,13 @@ public class Injector : BaseUnityPlugin
 
     void Awake()
     {
+        if(!callbacks.Start()) return;
         Logger.LogInfo("BOOT Unity="+Application.unityVersion+" game="+Application.productName+" graphics="+SystemInfo.graphicsDeviceType);
         try
         {
             session=new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
+            session.Callbacks=callbacks;
             session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
@@ -511,12 +514,14 @@ public class Injector : BaseUnityPlugin
                     message=>Logger.LogInfo(message));
             }
             Publish(true);
-            StartCoroutine(Run());
+            InitializeRuntime();
+            if(!isActiveAndEnabled) OnDisable();
+            else if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         }
         catch (Exception ex) { Fail(ex,true); }
     }
 
-    IEnumerator Run()
+    void InitializeRuntime()
     {
         EVRInitError error=EVRInitError.None;
         try
@@ -576,17 +581,23 @@ public class Injector : BaseUnityPlugin
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);
         }
-        catch (Exception ex) { Fail(ex,true); yield break; }
+        catch (Exception ex) { Fail(ex,true); }
+    }
+
+    IEnumerator EndFrames(long epoch)
+    {
         var end=new WaitForEndOfFrame();
-        while (!quitting)
+        while (callbacks.Running)
         {
             yield return end;
+            if(!callbacks.EndFrame(epoch)) yield break;
             try { Tick(); } catch (Exception ex) { Fail(ex); }
         }
     }
 
     void Update()
     {
+        if(!callbacks.Update()) return;
         ++updateCount;
         if (!quitting && inputProbe!=null) inputProbe.Tick(capturesEnabled,Application.isFocused,DateTime.UtcNow,Stopwatch.GetTimestamp());
         if(!quitting && engineInputExperiment!=null) engineInputExperiment.Tick(allowEngineInputExperiment && capturesEnabled,Application.isFocused,DateTime.UtcNow,Stopwatch.GetTimestamp());
@@ -914,7 +925,7 @@ public class Injector : BaseUnityPlugin
     // Unity can complete the render-thread wait during the desktop render.
     // Never touch the cameras here. Only the end-of-frame coroutine consumes
     // poses, retries tracking, renders eyes or applies a pending recenter.
-    void LateUpdate() { TryEarlyPose(); }
+    void LateUpdate() { if(callbacks.Running) TryEarlyPose(); }
     void TryEarlyPose()
     {
         if(!earlyPose || quitting || draining || !active || !runtimeReady || phase!=2 || mirrorQueued) return;
@@ -1637,20 +1648,53 @@ public class Injector : BaseUnityPlugin
             session.GameplayInputState=gamepadBinding.DualFeedState;
         if(!active && session.GameplayInputState!=null && session.GameplayInputState!="cleanup_unconfirmed" &&
             session.GameplayInputState!="releasing") session.GameplayInputState="disabled";
-        session.Publish(DateTime.UtcNow,Application.unityVersion,updateCount>=2,runtimeReady,
+        session.Publish(DateTime.UtcNow,Application.unityVersion,callbacks.Ready,runtimeReady,
             active && renderActivity.Active && Time.realtimeSinceStartup-lastSubmittedAt<3,submittedPairs,force,generation,frameId);
         if(force && session.Files!=null) Logger.LogInfo(session.Files.Timing());
     }
     void OnUnityLog(string condition,string stackTrace,UnityEngine.LogType type)
     {
-        if(type==UnityEngine.LogType.Exception && session!=null)
+        if(callbacks.Running && type==UnityEngine.LogType.Exception && session!=null)
             session.UnityException(condition,generation,frameId,submittedPairs);
     }
-    void OnApplicationQuit() { quitting=true; StopOwnedWork(); }
-    void OnDestroy() { quitting=true; StopOwnedWork(); }
-    void OnDisable() {CancelGamepadDiagnostic("component_disabled");CancelRewiredDiagnostic("component_disabled");if(rewiredSourceObservation!=null) rewiredSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());if(rewiredPairSourceObservation!=null)rewiredPairSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());if(rewiredPairSourceReadiness!=null){rewiredPairSourceReadiness.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS component_disabled attempted="+rewiredPairSourceReadiness.Attempted+" disposed="+rewiredPairSourceReadiness.Disposed);}}
+    void OnApplicationQuit() { StopOwnedWork(); }
+    void OnDestroy() { StopOwnedWork(); }
+    void OnEnable()
+    {
+        // Awake already started the initial epoch. Never initialize OpenVR twice.
+        if(!callbacks.Resume()) return;
+        if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
+        Publish(true);
+    }
+
+    void OnDisable()
+    {
+        if(!callbacks.Suspend()) return;
+        active=false;
+        renderActivity.Interrupt();
+        poseCommands.CancelShortcut();
+        if(session!=null) session.CancelPendingEnable(ref pending);
+        RestoreBackground();
+        try { BeginDrain(); }
+        catch(Exception error) { Fail(error); }
+        CancelGamepadDiagnostic("component_disabled");
+        CancelRewiredDiagnostic("component_disabled");
+        if(rewiredSourceObservation!=null)
+            rewiredSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());
+        if(rewiredPairSourceObservation!=null)
+            rewiredPairSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());
+        if(rewiredPairSourceReadiness!=null)
+        {
+            rewiredPairSourceReadiness.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());
+            Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS component_disabled attempted="+rewiredPairSourceReadiness.Attempted+" disposed="+rewiredPairSourceReadiness.Disposed);
+        }
+        Publish(true);
+    }
+
     void StopOwnedWork()
     {
+        if(!callbacks.Stop()) return;
+        quitting=true;
         if(cloudGuard!=null)
         {
             try {cloudGuard.Dispose();cloudGuard=null;}

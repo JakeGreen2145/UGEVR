@@ -9,6 +9,7 @@ if (args.FirstOrDefault() == "child")
     var directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")!;
     var run = Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")!;
     var mode = args.ElementAtOrDefault(1) ?? "good";
+    if (mode == "callbacks") return CallbackFixture.Produce(directory, run);
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
@@ -117,6 +118,15 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--callbacks-only")
+    {
+        var child = await Launch("callbacks");
+        Require(child.Code == 0 && Field(child.Output, "engine_callback_epoch", "1"),
+            "launch waits for recurring owner callbacks");
+        await CallbackFixture.Check(child.Directory, Cli, Require, Field);
+        Console.WriteLine($"Completed {checks} public callback checks.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--provider-only")
     {
         await ProviderChecks.Run(root, Cli, Require, Field);

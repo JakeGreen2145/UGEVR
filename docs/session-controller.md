@@ -2,6 +2,22 @@
 
 The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 on PATH. It has no Unity or Frame Testbench dependency. The frontend and external test tools can call the same CLI. Frame Testbench remains in its own repository.
 
+## Inspect Unity callback lifetime
+
+The Mono injector binds its managed thread in `Awake`. A fresh `status` reports five fields together. Older injectors omit the group. Partial or inconsistent reports invalidate the heartbeat.
+
+| Field | Meaning |
+| --- | --- |
+| `engine_thread_id` | Managed owner thread ID within the current player process |
+| `engine_callback_state` | `running`, `suspended` or terminal `stopped` |
+| `engine_callback_epoch` | Starts at 1 and increments each time the Unity component resumes |
+| `engine_update_count` | Owner-thread Update callbacks in this epoch. Two are required for engine readiness. |
+| `engine_end_frame_count` | Owner-thread end-of-frame continuations admitted in this epoch, including frames without stereo submission |
+
+Disabling the Unity component withdraws readiness, cancels pending enable work and requests native drain. A resumed component starts fresh counts and rejects continuations from earlier epochs. Use an explicit enable after drain to resume VR. F8 and controller disable leave the component running so it can process commands and observe drain completion. Quit and destroy share one terminal cleanup path. Final callback status cannot prove GPU idle, safe module unload or successful native teardown.
+
+For offline verification run `dotnet run --project tests/ManagedBoundary -c Release -- --engine-callbacks`. With the controller built, run `dotnet run --project controller/checks/UGEVR.Controller.Checks -c Release -- controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll --callbacks-only` for a disposable producer and public CLI. These exercise the managed gate and protocol. Live Unity scheduling and scene replacement require separate checks.
+
 ## Wait for an existing or upcoming session
 
 An observer can start before another client issues `launch`. Choose an unused session directory together, or use the path of the running session. Use absolute paths for both arguments.
