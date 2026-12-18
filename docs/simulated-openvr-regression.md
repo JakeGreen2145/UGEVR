@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch re-enable and submission progress, 2026-12-17
+
+Run `smoke-fc6bdcb39d7f4d36a74dd7839b537e19` used clean `3388483` archive `UGEVR-resume161.zip` (SHA-256 `fdf58dee33917eda2c63c9450b7899dcadf4a2c15a25eed8b997aa2b28f40197`). F8 cancelled revision 1 during tracking loss. The [controller](session-controller.md) observed revision 2 acknowledged at 3,740 submitted pairs, the same count recorded at disable. With `configure --enabled true --recenter yaw --wait-for-render true` the successful receipt showed 3,794 pairs. The injector timeline recorded active gameplay input later at 3,858 pairs. The separate resumed checkpoint showed 3,899 pairs.
+
+All five stereo checkpoints passed. After restart the player turned 9.17 degrees and moved 0.95 game units. Input release, three neutral readbacks, three original save hashes, deployment restoration, SteamVR shutdown and staged copy removal passed. The worker took 91.98 seconds, 192.87 seconds overall. This verifies host submission progress. Physical display and gameplay input readiness require their own observations.
+
 ## Outer Wilds inactive canvas queries, 2026-12-17
 
 The [protected canvas checks](simulator-feedback.md#canvas-borrowing-in-smoke-captures) query the hierarchy at admission and six more times per pair. Build `959b7ba` reuses the renderer result list and the set of protected instance IDs within the existing snapshot lease. The managed fixture with 14 protected canvases measured these calling-thread allocations after warmup.
