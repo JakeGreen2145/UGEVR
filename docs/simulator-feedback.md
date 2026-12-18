@@ -102,6 +102,14 @@ Standalone run `unity-stack-426bf124215d42efbf5fe82aeee453c2` rejected a project
 
 Packaged run `unity-stack-683fad1aa11f439faadb1129cbee3628` used clean revision `0f86767` (archive SHA-256 `adfc6627197f4ea1fa86c17993868e7f30fc04957f88d952f5748250c696e8e9`). Three moving stereo captures across generations 1, 1 and 3 had a maximum horizontal error below 0.389 pixels. The sampled left/right camera IDs stayed distinct and stable before disable and both changed after restart. Both native reference drains, deployment restoration and isolated shutdown passed. Total time was 291.431 s including a 214.359 s build. Recorded frame replay took 0.633 s.
 
+#### HDRP temporal anti-aliasing
+
+The standalone `-HighDefinition` route now runs the six geometry pairs first, then switches the source camera to temporal anti-aliasing for 16 additional parallel pairs. It enables post-processing, anti-aliasing and motion vectors on the controlled camera while leaving exposure, bloom and tonemapping off. The packaged route still uses the original non-temporal scene.
+
+Run `unity-stack-7b2ca70967ce45239b7ba82625b056b2` passed 22 pairs in 22 ticks. The probe verified replacement of both HDCamera objects at the mode switch, two complete eight-sample Halton jitter cycles in each eye and four distinct alternating history textures. The red marker advanced two pixels per tick alongside a fixed green marker. The test requires the inner 12?12 pixels of each marker to remain visible, rejects channel values above 128 outside its 20?20 region and rejects blue contamination. Maximum horizontal centroid error was 1.126 pixels rounded up against a 1.5-pixel limit. The separate geometry test retained its 0.51-pixel limit and exact canted classifications.
+
+Build time was 231.791 s and player time was 4.604 s. Built-in regression `unity-stack-f48d16d5683b4b82be85c52b49208fb4` passed six pairs and the fixed-culling control in 2.834 s after build. These results do not quantify faint trails below threshold, verify motion vector values directly or cover canted TAA, lit materials, packaged TAA or physical presentation.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities

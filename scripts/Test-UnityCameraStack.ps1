@@ -42,6 +42,7 @@ try {
         $dependencies['com.unity.modules.imgui']='1.0.0'
         $builder='HighDefinitionStackBuild.Build'
         $buildTimeout=600
+        Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\TemporalProbe.cs" -Destination "$project\Assets"
         Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\HighDefinitionStackBuild.cs" -Destination "$project\Assets\Editor"
     }
     if($Universal){
@@ -93,7 +94,9 @@ try {
     $lines=@(Select-String -LiteralPath "$logs\player.log" -Pattern '^STACK_RESULT (.+)$')
     if($lines.Count -ne 1){throw "Missing or duplicate player result in $logs"}
     $result=$lines[0].Matches[0].Groups[1].Value | ConvertFrom-Json
-    if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or
+    $temporalPairs=if($HighDefinition){16}else{0}
+    if($result.pairs -ne (6+$temporalPairs) -or $result.ticks -ne $result.pairs -or $result.cantedEyes -ne 6 -or
+       $result.temporalPairs -ne $temporalPairs -or ($HighDefinition -and ($null -eq $result.maxTemporalError -or $result.maxTemporalError -gt 1.5)) -or
        $result.overlay -ne $UniversalOverlay.IsPresent -or $result.universal -ne $Universal.IsPresent -or
        $result.highDefinition -ne $HighDefinition.IsPresent -or !$result.faultRestored -or
        (!$Universal -and !$HighDefinition -and !$result.edgeCulled) -or

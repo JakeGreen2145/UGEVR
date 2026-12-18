@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 
 // A controlled Built-in player. The scene and readback oracle are test code.
 // Resolve the actual injector assembly without starting a VR runtime.
-public sealed class StackProbe : MonoBehaviour
+public sealed partial class StackProbe : MonoBehaviour
 {
     public Shader shader;
     public bool universal, highDefinition;
@@ -32,7 +32,10 @@ public sealed class StackProbe : MonoBehaviour
     int gameFrame;
     string order;
     int ticks, pairs, cantedEyes;
-    float maxError;
+    float maxError, maxTemporalError;
+    int temporalPairs;
+    partial void EnableTemporal();
+    partial void VerifyTemporal();
 
     static void Require(bool ok, string message)
     {
@@ -276,7 +279,8 @@ public sealed class StackProbe : MonoBehaviour
             return;
         }
         ++ticks;
-        moving.position = new Vector3(-.5f + .125f*((ticks-1)%3),0,2);
+        float x=highDefinition && ticks>6 ? -.625f+(ticks-7)/32f : -.5f + .125f*((ticks-1)%3);
+        moving.position = new Vector3(x,0,2);
     }
 
     // Negative control outside the measured pair. A fixed desktop culling
@@ -316,7 +320,9 @@ public sealed class StackProbe : MonoBehaviour
                 if(Srp) CheckPipelineFault(pipeline);
                 else CheckFault();
             }
-            bool canted=pairs>=3;
+            bool temporal=highDefinition && pairs>=6;
+            if(temporal && pairs==6) EnableTemporal();
+            bool canted=pairs>=3 && !temporal;
             var fixedCull=Matrix4x4.Perspective(55,1,.3f,100)*scene.worldToCameraMatrix;
             if(canted && !Srp) scene.cullingMatrix=fixedCull;
             if(pairs==3 && !Srp) CheckFixedCulling();
@@ -369,13 +375,15 @@ public sealed class StackProbe : MonoBehaviour
                     map.targetTexture==mapTarget &&
                     map.rect.Equals(desktop) && map.cullingMask==(1<<10),"Scene or map restoration failed");
             // Read both targets only after the second draw to catch eye aliasing.
-            for(int eye=0;eye<2;eye++) Measure(eye);
-            if(++pairs==6)
+            if(temporal) VerifyTemporal();
+            else for(int eye=0;eye<2;eye++) Measure(eye);
+            if(++pairs==(highDefinition?22:6))
             {
                 if(highDefinition) ((IDisposable)pipelinePass).Dispose();
                 done = true;
                 Debug.Log("STACK_RESULT " + JsonUtility.ToJson(new Result {
                     unity=Application.unityVersion, highDefinition=highDefinition, universal=universal, overlay=overlay, ticks=ticks, pairs=pairs, maxPixelError=maxError,
+                    temporalPairs=temporalPairs, maxTemporalError=maxTemporalError,
                     faultRestored=faultRestored, cantedEyes=cantedEyes, edgeCulled=edgeCulled
                 }));
                 Application.Quit(0);
@@ -481,8 +489,8 @@ public sealed class StackProbe : MonoBehaviour
     [Serializable] sealed class Result
     {
         public string unity;
-        public int ticks,pairs,cantedEyes;
-        public float maxPixelError;
+        public int ticks,pairs,cantedEyes,temporalPairs;
+        public float maxPixelError,maxTemporalError;
         public bool faultRestored,edgeCulled,universal,overlay,highDefinition;
     }
     void OnDestroy()
