@@ -69,6 +69,18 @@ Leave desktop jitter, the Outer Wilds TAA adapter and the current-camera restora
 
 Controlled checks use `dotnet run --project tests/ManagedBoundary -c Release -- --camera-lifetime` for camera selection, render arguments and restoration. The [standalone stack probe](simulator-feedback.md#standalone-built-in-camera-stack) verifies pixel coverage, eye positions and recovery in a real Unity player. The [packaged stack route](simulator-feedback.md#packaged-stack-with-the-simulated-headset) runs the injector through the controller and simulated SteamVR. Game-specific callback behavior, headset presentation and physical gameplay still require separate verification.
 
+For the experimental Universal Render Pipeline (URP) route, select one base camera with an exact desktop viewport. For example, the controlled Unity 2019.4.31f1 Mono player uses
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,0.5,1
+UseUniversalCameraPass = true
+```
+
+This restart setting defaults to false. It checks the Unity version, active pipeline asset, retained camera-data properties and render events. The [controlled player](simulator-feedback.md#universal-render-pipeline-base-camera) pins URP 7.7.1. The injector checks API availability and asset type, not the package patch number. Keep the Built-in camera stack, canvas borrowing, culling override, desktop jitter, Outer Wilds TAA and current-camera experiment off. The selected camera must have no URP overlays or post-processing. An unsupported route fails explicitly and leaves those game settings alone.
+
+The injector calls `Camera.Render` separately for each eye. One ordered begin/end event pair must reference the same camera, target, projection, view and pipeline asset. A changed asset between eyes, nested rendering, or missing or changed callbacks invalidate the result. Capture mode samples the eye view at the SRP begin event. This route does not establish compatibility with custom renderer features, HDRP or other Unity releases.
+
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.
 
 For a Built-in camera with a fixed desktop frustum, set `UseEyeCullingMatrix = true` under `[Rendering]` in the injector configuration and launch without a render or game preset. This option defaults to false. It asks Unity to compute culling from each eye's view and projection. It leaves the occlusion setting and layer mask alone. The private UI camera always resets its own culling matrix after copying scene settings.

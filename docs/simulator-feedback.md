@@ -63,6 +63,19 @@ The injected player moves the scene quad in Update and records camera callbacks.
 
 Run `unity-stack-c6c225d96c7041678fba1743b2ad7c97` used the clean Firewatch-reference package at `35c4d30` (archive SHA-256 `cce92b7a2a5da4bb7a71de61051667915e4a120c414156a77bf5c61ed44a28a1`). It submitted 793 pairs and sampled 184, 356 and 632. The three positions differed and the largest horizontal error was 0.321 pixels rounded up. Controller restoration and isolated shutdown passed. Total time was 97.504 s including 24.561 s building the player. The recorded frame audit took 0.47 s locally. Replay requires retained raw bitmaps and does not launch the player or repeat cleanup. A run without confirmed deployment restoration preserves its staged project for inspection. This controlled scene establishes neither shipped-game stack compatibility nor physical headset acceptance.
 
+### Universal Render Pipeline base camera
+
+Pass `-Universal` to `scripts/Test-UnityCameraStack.ps1` to build a Unity 2019.4.31f1 D3D11 player with URP 7.7.1 and a forward renderer. The scene and moving geometry share one base camera. The probe leaves the other display layers and offscreen camera separate. The two modes use the same prerequisites as their Built-in counterparts.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -Universal
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -Universal -Package dist/UGEVR-urp42-7ac78bc
+```
+
+The first renderer build lacked the shader and post-processing references required by the forward renderer. The builder now reloads package resources before saving the asset. Standalone run `unity-stack-5a0f745b55474b38a2071491b7e3457f` rejected a projection override during a begin-camera callback and restored the desktop camera. Six simulation ticks then produced six stereo pairs with one begin/end sequence per eye. The three parallel pairs had a maximum horizontal error of 0.1921 pixels rounded up. All 393,216 canted pixel classifications matched, including the edge markers. Build time was 75.788 s and player time was 3.431 s. The Built-in fixed-culling negative control is skipped on URP.
+
+Packaged run `unity-stack-815aa16f42a84a01a25bd7e00ca632e7` used clean revision `7ac78bc` (archive SHA-256 `647f0a4073fc9a05bfeb5cca3dc52a4c9badf2d984a9ed01bec5d2c7f3a0424b`). The controller disabled and restarted rendering in the same player. Three captured pairs across generations 1, 1 and 3 showed three moving positions with a maximum horizontal error below 0.437 pixels. Both native reference drains passed. Deployment was restored and the isolated simulator stopped. The run took 150.774 s including a 75.093 s build. Replaying the recorded frames took 0.62 s. This covers a single URP base camera. URP overlays, post-processing, HDRP and physical headset presentation remain unverified.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities
