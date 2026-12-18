@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "../vendor/openxr/openxr.h"
 #include <optional>
+#include <new>
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -40,6 +41,16 @@ XrResult Require(T initial, Enumerate enumerate, Matches matches, XrResult unsup
     if (result != XR_SUCCESS) return result;
     if (count > capacity) return XR_ERROR_RUNTIME_FAILURE;
     return std::any_of(values.begin(), values.begin() + count, matches) ? XR_SUCCESS : unsupported;
+}
+
+inline XrResult RequireFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSession session, int64_t format) {
+    try {
+        return Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
+            return enumerate(session, n, count, out);
+        }, [format](int64_t value) { return value == format; }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+    } catch (const std::bad_alloc&) {
+        return XR_ERROR_OUT_OF_MEMORY;
+    }
 }
 
 // Each graphics backend supplies its typed dispatch and extension contract.
@@ -182,9 +193,7 @@ struct InstanceCore {
             XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
         if (result != XR_SUCCESS) return Fail("xrEnumerateEnvironmentBlendModes", result);
 
-        if constexpr (Graphics::checkFormats) {
-            if (!bind(api.formats, "xrEnumerateSwapchainFormats")) return false;
-        }
+        if (!bind(api.formats, "xrEnumerateSwapchainFormats")) return false;
         auto& f = api.frames;
         status.ready = bind(api.requirements, Graphics::requirements) &&
             bind(api.create, "xrCreateSession") && bind(api.createSpace, "xrCreateReferenceSpace") &&

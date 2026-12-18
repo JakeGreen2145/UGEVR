@@ -131,13 +131,7 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Session, result);
     if (!session) return Retire(D3D12Stage::Session, XR_ERROR_RUNTIME_FAILURE);
 
-    try {
-        result = detail::Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
-            return xr.formats(session, n, count, out);
-        }, [format](int64_t value) { return value == format; }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
-    } catch (const std::bad_alloc&) {
-        result = XR_ERROR_OUT_OF_MEMORY;
-    }
+    result = detail::RequireFormat(xr.formats, session, format);
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Formats, result);
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,

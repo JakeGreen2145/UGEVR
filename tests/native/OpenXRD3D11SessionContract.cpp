@@ -51,6 +51,15 @@ SessionDispatch Api() {
             *out = session;
             return XR_SUCCESS;
         },
+        [](XrSession s, uint32_t capacity, uint32_t* count, int64_t* out) {
+            Check(s == session && ((!capacity && !out) || (capacity == 2 && out)), "format enumeration");
+            *count = 2;
+            if (out) {
+                out[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                out[1] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+            return XR_SUCCESS;
+        },
         [](XrSession s, const XrReferenceSpaceCreateInfo* info, XrSpace* out) {
             Check(s == session && info->type == XR_TYPE_REFERENCE_SPACE_CREATE_INFO &&
                 info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL &&
@@ -179,6 +188,24 @@ int main() {
         Check(!Create(owner) && owner.Status().restart == Restart::Device, "wrong LUID");
         mismatch = false;
         Expect("R");
+    }
+    {
+        D3D11Session owner(Api(), counter);
+        Check(!owner.Create(instance, 9, device, 13, 7, DXGI_FORMAT_B8G8R8A8_UNORM) &&
+            owner.Status().reason == Stage::Formats && owner.Status().failure == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED &&
+            owner.Status().destroySession == XR_SUCCESS, "refuse channel substitution before space or color");
+        Expect("RSs");
+    }
+    {
+        auto api = Api();
+        api.formats = [](XrSession, uint32_t capacity, uint32_t* count, int64_t*) {
+            *count = capacity + 1;
+            return XR_SUCCESS;
+        };
+        D3D11Session owner(api, counter);
+        Check(!Create(owner) && owner.Status().reason == Stage::Formats &&
+            owner.Status().failure == XR_ERROR_RUNTIME_FAILURE, "reject count beyond capacity");
+        Expect("RSs");
     }
     {
         D3D11Session owner(Api(), counter);

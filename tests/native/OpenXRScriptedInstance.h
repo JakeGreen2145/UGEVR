@@ -27,6 +27,12 @@ XrResult CreateSession(XrInstance i, const XrSessionCreateInfo* info, XrSession*
     *out = session;
     return XR_SUCCESS;
 }
+XrResult Formats(XrSession s, uint32_t capacity, uint32_t* count, int64_t* out) {
+    Check(s == session, "format session");
+    *count = 1;
+    if (capacity) out[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    return XR_SUCCESS;
+}
 XrResult CreateSpace(XrSession s, const XrReferenceSpaceCreateInfo*, XrSpace* out) {
     Check(s == session, "space");
     *out = space;
@@ -96,6 +102,7 @@ XrResult Get(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
     else if (key == "xrEnumerateViewConfigurationViews") set(Views);
     else if (key == "xrEnumerateEnvironmentBlendModes") set(Modes);
     else if (key == "xrGetD3D11GraphicsRequirementsKHR") set(Requirements);
+    else if (key == "xrEnumerateSwapchainFormats") set(Formats);
     else if (key == "xrCreateSession") set(CreateSession);
     else if (key == "xrCreateReferenceSpace") set(CreateSpace);
     else if (key == "xrCreateSwapchain") set(CreateColor);

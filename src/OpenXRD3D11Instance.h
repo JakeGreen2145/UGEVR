@@ -10,7 +10,6 @@ struct D3D11Graphics {
     static constexpr auto extension = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
     static constexpr auto requirements = "xrGetD3D11GraphicsRequirementsKHR";
     static constexpr auto limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-    static constexpr bool checkFormats = false;
 };
 }
 
