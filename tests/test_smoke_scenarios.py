@@ -211,6 +211,16 @@ class SmokeChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     selected(np.zeros((1, 1, 3), dtype=np.uint8), eye, fire)
 
+    def test_firewatch_masks_are_bound_to_desktop_and_eye(self):
+        title = np.zeros((1565, 1565, 3), dtype=np.uint8)
+        from diagnostics.smoke_scenarios import CONTINUE_MASKS
+        with patch("diagnostics.smoke_scenarios.hashlib.sha256") as digest:
+            digest.return_value.hexdigest.return_value = CONTINUE_MASKS[3840, 1440][1]
+            selected(title, 1, True, (3840, 1440))
+            for eye, screen in ((0, (3840, 1440)), (1, (3840, 2160)), (1, (1920, 1080))):
+                with self.assertRaisesRegex(ValueError, "Continue selection"):
+                    selected(title, eye, True, screen)
+
     def test_outer_restart_requires_fresh_same_session_and_new_pairs(self):
         folder = self.run_case.folder
         row = dict(run_id="test", process_id="123", injector_status="fresh", operation_result="acknowledged",

@@ -344,6 +344,10 @@ class Smoke:
             verify_restored_payload(self.folder, launch, payload)
             self.stage("adapter identity audit")
             adapter = packaged_adapter(self.package, payload)
+            self.stage("player shutdown audit")
+            with self.log.open(encoding="utf8", errors="replace") as player:
+                require(not any("Unhandled Exception:" in line for line in player),
+                        "Unhandled exception in Unity player log")
             self.stage("input release audit")
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:

@@ -424,16 +424,25 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     return metrics
 
 
-def selected(pixels, eye, fire):
-    # Canted simulator only. Calibrated from manually checked matrix129 a/b/c.
+# Exact gold masks from visually reviewed canted pairs. Desktop aspect
+# changes the logical canvas dimensions even with identical eye targets.
+CONTINUE_MASKS = {
+    (3840, 2160): ("13670c068ae1007e6e9de5c0a7a8c97452758d0e58e73d53e387100d58e27f3c",
+                   "65540877779c4177dbbb089d3df92619696887bc076eb39cd99e59c2e15d1fe2"),
+    (3840, 1440): ("4aed2170d3d4ceadd822ad965fa7d280a38107904279ab5a4924a4ccf189b965",
+                   "c5b93051dd812c9d60ac8e96d649b728c6531c696ebc37650254d8cbea5f72da"),
+}
+
+
+def selected(pixels, eye, fire, desktop=None):
     w = 1565 if fire else 783
     require(pixels.shape == (w, w, 3), "Unexpected title resolution")
     r, g, b = pixels[int(.498*w)+1:int(.55*w)].astype(int).transpose(2, 0, 1)
     if fire:
         gold = (r > 205) & (g > 140) & (b < 150) & (r-b > 95)
         digest = hashlib.sha256(np.packbits(gold)).hexdigest()
-        require(digest.startswith(("13670c068ae1007e", "65540877779c4177")[eye]),
-                "Continue selection not recognized")
+        require(desktop in CONTINUE_MASKS and digest == CONTINUE_MASKS[desktop][eye],
+                f"Continue selection not recognized at {desktop}, eye {eye}")
     else:
         # The projected letter boundaries are stable even when antialiasing
         # changes the number of bright pixels. Check all 15 groups, including
@@ -479,7 +488,7 @@ def check_title(folder, fire):
     require(details["applicationFocused"] is True and details["selectedCamera"] == camera,
             "Expected focused title camera")
     for eye, pixels in enumerate(pair(folder, label)):
-        selected(pixels, eye, fire)
+        selected(pixels, eye, fire, (details.get("screenWidth"), details.get("screenHeight")))
     return frame
 
 

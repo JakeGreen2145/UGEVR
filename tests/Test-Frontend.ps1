@@ -153,19 +153,25 @@ try {
     Assert-Contains (Read-SessionView) @('Runtime ready true', 'Rendering     true', 'Pairs so far  12', 'Headset image unverified')
     $profile = $session + @{
         profile_game_id='steam:123'; requested_Tracking_UnitsPerMeter='2'
-        requested_Tracking_RetainGamePitchAndRoll='false'; requested_render_scale='auto'
+        requested_Tracking_RetainGamePitchAndRoll='false'; requested_render_scale='auto'; requested_pose_completion_wait_ms='12'
     }
     $live = $heartbeat + @{
         Tracking_UnitsPerMeter='2'; Tracking_RetainGamePitchAndRoll='false'
         live_Tracking_UnitsPerMeter='1.25'; live_Tracking_RetainGamePitchAndRoll='true'
-        tracking_revision='3'; camera_offset='custom:5,-10,0'; render_scale='auto'
+        tracking_revision='3'; pose_completion_wait_ms='12'; camera_offset='custom:5,-10,0'; render_scale='auto'
         recommended_width='1400'; recommended_height='1600'; eye_width='1225'; eye_height='1400'
     }
     $live.acknowledged_revision='4'
     Write-Receipt session $profile
     Write-Receipt injector-status $live
     Assert-Contains (Read-SessionView) @('Units/meter   1.25','Keep tilt     true','Camera (mm)   custom:5,-10,0',
-        'Command ack   4','Render scale  auto')
+        'Command ack   4','Render scale  auto','Pose wait (ms) 12')
+    $live.pose_completion_wait_ms='0'
+    Write-Receipt injector-status $live
+    $invalid=Read-SessionView
+    Assert-Contains $invalid @('Injector      invalid')
+    if ($invalid.Contains('Pose wait (ms)')) { throw 'Unacknowledged pose wait displayed as current' }
+    $live.pose_completion_wait_ms='12'
     $live.tracking_revision='5'
     Write-Receipt injector-status $live
     $invalid=Read-SessionView
