@@ -35,6 +35,16 @@ After the game exits, each route checks the exact capture sequence, both submitt
 
 For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
 
+### Stationary timing
+
+Add `-MeasureTiming` to sample the stationary view after the last gameplay action. Outer Wilds uses the campfire after the full trigger sample. Firewatch uses the elevator after walking or unpausing. The runner enables GPU markers, verifies focus and waits for increasing stereo submissions before measuring. It captures 15 compositor probes with history separately from image requests. It retains the eye timing window and main-thread timing rows in the session for offline replay.
+
+```powershell
+python diagnostics/smoke_timing.py <evidence-directory>/session
+```
+
+The worker reports `metrics.timing`. The validity flag concerns measurement quality. Compare `clientMedianMs`, `clientP95Ms` and the client budget counts with the 11.11 ms target. The sampled GPU intervals cover only the scene and UI eye passes. Their timing keys must match main-thread observations in the same generation after the final capture. CPU and GPU execution can overlap, so do not add those durations. Missing or zero compositor history remains a failure. This single checkpoint does not replace the two stationary windows per game required in a full regression.
+
 ## Release or significant shared runtime changes
 
 Use the [six-launch regression](simulated-openvr-regression.md) for three independent launches per game from one package. Keep stereo, UI, timing data quality, performance budget and hardware verdicts separate. The short routes omit the full axis sweeps, pause menu, elevator and timing windows.

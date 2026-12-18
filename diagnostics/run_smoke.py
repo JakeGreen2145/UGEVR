@@ -28,7 +28,8 @@ def hashes(paths):
 
 
 class Smoke:
-    def __init__(self, game, base, package, store, pause_comparison=False):
+    def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False):
+        self.measure_timing = measure_timing
         require(not pause_comparison or game == "Firewatch", "Pause comparison requires Firewatch")
         self.pause_comparison = pause_comparison
         self.game = game
@@ -99,6 +100,29 @@ class Smoke:
         time.sleep(self.delay)
         self.ready()
         self.details["metrics"] = self.route(self)
+        if self.measure_timing:
+            self.ready()
+            self.script("Measure-SimulatedTiming", "-Checkpoint", self.checkpoint, "-EyeTimingLog", self.log)
+
+    @property
+    def checkpoint(self):
+        return "walk" if self.game == "Firewatch" else "camp"
+
+    def audit_timing(self):
+        if __package__:
+            from .smoke_timing import measure
+        else:
+            from smoke_timing import measure
+        self.details["stage"] = "timing audit"
+        # Retain only the wall samples needed for replay after the disposable copy is removed.
+        with self.log.open(encoding="utf8", errors="replace") as source, (
+                self.folder/"pair-wall.txt").open("x", encoding="utf8") as target:
+            for line in source:
+                if "PAIR_WALL " in line:
+                    target.write(line)
+        timing = measure(self.folder, self.pid, self.checkpoint)
+        self.details["metrics"]["timing"] = timing
+        require(timing["valid"], "Invalid timing data, see timing report")
 
     def stop(self, baseline):
         if (self.folder/"session.yaml").exists():
@@ -130,6 +154,8 @@ class Smoke:
                 if self.game == "OuterWilds":
                     stream.write("[Compatibility]\nOuterWildsDestroyedCloudGuard = true\n")
                 stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
+                if self.measure_timing:
+                    stream.write("MeasureEyeGpuTime = true\n")
                 if self.pause_comparison:
                     stream.write("CaptureUncroppedUi = true\n")
                 if self.game == "Firewatch":
@@ -140,6 +166,8 @@ class Smoke:
                 self.stop(baseline)
             self.details["stage"] = "submission audit"
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison))
+            if self.measure_timing:
+                self.audit_timing()
             if self.pause_comparison:
                 self.details["stage"] = "pause comparison"
                 panel = check_panel(self.folder)
@@ -157,6 +185,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", choices=GAMES)
     parser.add_argument("--pause-comparison", action="store_true")
+    parser.add_argument("--measure-timing", action="store_true")
     for key in ("base", "package", "store"):
         parser.add_argument(key, type=Path)
     raise SystemExit(0 if Smoke(**vars(parser.parse_args())).run() else 1)

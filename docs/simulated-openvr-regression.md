@@ -2,6 +2,24 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds focused timing, 2026-12-17
+
+Run `smoke-62aefa2e587e4220a6d6e3eee6a3c56d` used the overlay build below with simulated canted controllers, right-hand confirmation and 0.625 personal scale. All five submitted stereo checkpoints passed, including an 8-pixel disparity change. The overlay contained 2,711–2,825 rectangles.
+
+| Camp measurement | Three matrix129 runs on e2b45d4 | Focused run on 24d637c |
+| --- | ---: | ---: |
+| Client median (ms) | 31.35–32.68 | 31.15 |
+| Client p95 (ms) | 38.19–42.71 | 35.32 |
+| Client intervals within 11.11 ms | 0/651 | 0/228 |
+| Combined eye GPU median (ms) | 12.59–13.37 | 12.20 |
+| GPU samples above 11.11 ms | 38/41 | 12/15 |
+| Pair preparation median (ms) | 5.69–6.05 | 5.60 |
+| Pair restoration median (ms) | 6.15–6.63 | 5.81 |
+
+All 228 client intervals were valid. All 15 GPU samples matched Unity frames. Scene and UI GPU medians were 7.73 and 4.90 ms. Median request to acknowledgement took 31.04 ms, pose to tick 6.96 ms, eye rendering on the main thread 9.47 ms and submit acknowledgement 3.36 ms. Preparation and restoration include work beyond UI. Medians cannot be summed and CPU and GPU work can overlap. The GPU passes alone exceeded the 90 Hz budget in most samples. The focused checkpoint preceded the controller restart and the matrix samples followed it at different viewpoints. These measurements cannot isolate the effect of reducing allocations.
+
+Two earlier attempts produced no comparable timing. The right roasting tip reached x=554 in `smoke-ad86cba360f64039b3c7436d5740620c`. Moving the sample boundary from 560 to 520 recovered 9 pixels of disparity with areas 785 and 774. All 40 archived pressure pairs passed replay. In `smoke-c102e14be3404e5baecca967b2f1e1fb`, title confirmation stopped on 194 bright pixels against 184 ± 8. Checking the 15 arrow and lettering groups with proportional pixel tolerance accepted 18 recorded eyes and rejected 54 shifted controls. All three attempts stopped gracefully, preserved the six original save hashes and removed the temporary save copy.
+
 ## Overlay child query storage, 2026-12-17
 
 The [focused managed overlay fixture](simulator-feedback.md) measured a warm pair with 2,711 rectangles and 2,710 renderers. Fresh child query arrays cost 44,552 managed bytes for the inventory, versus 1,104 bytes with the reusable lists in `24d637c`. With one rectangle and no renderers the corresponding figures were 1,192 and 1,104 bytes. The fixture models returned storage on .NET 10. These figures do not measure Unity heap traffic, GPU time or frame rate. Each root still gets three fresh searches including inactive children. Temporary references are cleared after every root and on failure.

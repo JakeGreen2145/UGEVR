@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Fixtures,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Store,
-    [switch]$PauseComparison
+    [switch]$PauseComparison,
+    [switch]$MeasureTiming
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
@@ -46,6 +47,7 @@ try {
     $started=$true
     $options=@()
     if($PauseComparison){$options+='--pause-comparison'}
+    if($MeasureTiming){$options+='--measure-timing'}
     & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
     $result.worker=Get-Content -LiteralPath "$base/result.json" -Raw | ConvertFrom-Json

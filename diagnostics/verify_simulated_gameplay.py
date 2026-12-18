@@ -238,6 +238,25 @@ def history_summary(probes):
                              "m_flTotalRenderGpuMs", "m_flClientFrameIntervalMs")})
 
 
+def stationary_window(path, pid, indices, require_history):
+    probes = json.loads(path.read_bytes())
+    require(len(probes) == 15, f"Incomplete timing samples at {path}")
+    samples = []
+    for probe in probes:
+        require(probe["valid"] and probe["serial"] == "unityvr-diagnostic-simulated-hmd-001" and
+                probe["transform"] == probes[0]["transform"], f"Unexpected headset motion at {path}")
+        samples.append(timing_sample(probe, pid, indices, path))
+    summary = timing_summary(samples)
+    history = history_summary(probes)
+    if require_history:
+        require(history is not None, f"Missing stationary history at {path}")
+    if history is not None:
+        summary["history"] = history
+        summary["latest_passed"] = summary["passed"]
+        summary["passed"] = summary["latest_passed"] and history["passed"]
+    return summary
+
+
 def stationary_timing(folder, pid, *, firewatch=False, require_history=False):
     checkpoints = ("continue", "walk") if firewatch else ("camp", "platform")
     files = {f.name for f in folder.glob("timing-*.json")}
@@ -249,21 +268,7 @@ def stationary_timing(folder, pid, *, firewatch=False, require_history=False):
             f"Incomplete or unexpected timing windows at {folder}")
     for name in checkpoints:
         path = folder / f"timing-{name}.json"
-        probes = json.loads(path.read_bytes())
-        require(len(probes) == 15, f"Incomplete timing samples at {path}")
-        samples = []
-        for probe in probes:
-            require(probe["valid"] and probe["serial"] == "unityvr-diagnostic-simulated-hmd-001" and
-                    probe["transform"] == probes[0]["transform"], f"Unexpected headset motion at {path}")
-            samples.append(timing_sample(probe, pid, indices, path))
-        result[name] = timing_summary(samples)
-        history = history_summary(probes)
-        if require_history:
-            require(history is not None, f"Missing stationary history at {path}")
-        if history is not None:
-            result[name]["history"] = history
-            result[name]["latest_passed"] = result[name]["passed"]
-            result[name]["passed"] = result[name]["latest_passed"] and history["passed"]
+        result[name] = stationary_window(path, pid, indices, require_history)
     return result
 
 
