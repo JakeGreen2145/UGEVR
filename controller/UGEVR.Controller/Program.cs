@@ -380,6 +380,12 @@ internal static class Program
             foreach (var boolean in new[] { "engine_ready", "runtime_ready", "rendering_active" })
                 if (producer.GetValueOrDefault(boolean) is not ("true" or "false")) throw new FormatException("Invalid injector boolean: " + boolean);
             if (!long.TryParse(producer.GetValueOrDefault("acknowledged_revision"), out var ack) || ack < 0 || !ulong.TryParse(producer.GetValueOrDefault("submitted_pairs"), out _)) throw new FormatException("Invalid injector counter.");
+            if (producer.TryGetValue("cancelled_revision", out var cancelled))
+            {
+                if (!long.TryParse(cancelled, NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision <= ack)
+                    throw new FormatException("Invalid cancelled revision.");
+                view["cancelled_revision"] = Number(revision);
+            }
             if (producer.GetValueOrDefault("runtime") != "openvr") throw new FormatException("Unsupported runtime in this protocol version.");
             if (producer["runtime_ready"] == "true")
             {
@@ -534,6 +540,13 @@ internal static class Program
             while (DateTime.UtcNow < deadline)
             {
                 var view = View(directory);
+                if (enabled && view["injector_status"] == "fresh" && view.GetValueOrDefault("cancelled_revision") == Number(revision))
+                {
+                    view["operation_result"] = "cancelled";
+                    view["requested_revision"] = Number(revision);
+                    if (emit) FlatYaml.Print(view);
+                    return 3;
+                }
                 if (view["injector_status"] == "fresh" && view.GetValueOrDefault("acknowledged_revision") == Number(revision))
                 {
                     // Stop's internal drain should return immediately. For public commands

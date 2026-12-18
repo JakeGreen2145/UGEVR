@@ -584,6 +584,22 @@ class Program
             "Session recenter survives local input cancellation");
         Assert(!PoseCommands.ApplySession(session,edit,true,origin,default,ref units,ref tilt) &&
             origin.Center.X==2,"Acknowledged recenter cannot replay");
+        const string waiting="revision=4\nenabled=true\nrecenter=position\nunits_per_meter=2";
+        edit=Poll(waiting);
+        var delayed=edit;
+        Assert(session.CancelPendingEnable(ref edit) && edit==null && session.AcknowledgedRevision==3,
+            "Stopping during pose wait retires the request without acknowledging it");
+        Assert(Poll(waiting)==null && Poll("revision=4\nenabled=true")==null &&
+            Poll("revision=3\nenabled=true")==null,"Polling cannot restart a cancelled enable");
+        Assert(!PoseCommands.ApplySession(session,delayed,true,origin,default,ref units,ref tilt) &&
+            units==.75 && origin.Center.X==2,"Delayed pose cannot apply cancelled calibration");
+        edit=Poll("revision=5\nenabled=false");
+        Assert(edit!=null && !session.CancelPendingEnable(ref edit) && !edit.Enabled,
+            "Cancellation preserves a pending drain");
+        session.Acknowledge(edit);
+        edit=Poll("revision=6\nenabled=true\nrecenter=position");
+        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+            session.AcknowledgedRevision==6,"New explicit request works after cancellation");
     }
     static Canvas Overlay(string name,int layer)
     {

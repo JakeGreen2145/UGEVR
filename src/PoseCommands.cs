@@ -33,7 +33,7 @@ namespace Ugevr
             TrackingOrigin origin, RigidPose head, ref double units, ref bool tilt)
         {
             if (!rendering || command==null || !command.Enabled || !command.NeedsPose ||
-                command.Revision<=session.AcknowledgedRevision) return false;
+                !session.IsPendingRevision(command.Revision)) return false;
             if (command.Recenter!=null) origin.Recenter(command.Recenter,head);
             session.ApplyTracking(command,ref units,ref tilt);
             if (command.Camera!=null) session.AppliedCamera=origin.Offset=command.Camera;

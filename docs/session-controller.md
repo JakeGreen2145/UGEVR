@@ -150,7 +150,9 @@ The optional `initialization_error` field reports a terminal setup failure separ
 
 `command.txt` uses flat `key=value` settings: `run_id`, a positive increasing `revision`, `enabled`, and optional `recenter`. A file lease serializes commands for the session. Acknowledgment means the producer applied that exact revision. Timeouts and unsupported actions stay pending. The CLI never infers application from writing a command file. Command and metadata writers replace files atomically with bounded retries for transient Windows file sharing conflicts.
 
-Exit codes are 0 for success, 2 for invalid arguments or file access errors, 3 for session or cleanup failure, 4 for timeout or a pending operation, and 130 for cancellation. Pending results include `operation_result` and, for configuration, `requested_revision`. Structured failures can retain `state: "failed"` with a run identity; clients should inspect the session before requesting cleanup.
+Turning VR off with F8 or encountering a fatal runtime error cancels a pending enable, including any recenter or calibration waiting for a pose. The injector reports `cancelled_revision` until a newer command is acknowledged. The matching CLI request returns `operation_result: "cancelled"` and exit code 3. Retry with a new revision. An automatic pause after tracking loss preserves the pending edit for manual restart. A pending disable still waits for the render bridge to drain.
+
+Exit codes are 0 for success, 2 for invalid arguments or file access errors, 3 for session or cleanup failure, 4 for timeout or a pending operation, and 130 for client cancellation. Pending results include `operation_result` and, for configuration, `requested_revision`. Structured failures can retain `state: "failed"` with a run identity. Clients should inspect the session before requesting cleanup.
 
 ## Checks and evidence limits
 

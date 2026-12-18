@@ -27,6 +27,7 @@ namespace Ugevr
         readonly int processId;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
+        long cancelledRevision;
         public EyeTargetSize EyeTarget;
         public string AppliedGamePreset = "";
         public string AppliedRenderPreset = "";
@@ -151,7 +152,7 @@ namespace Ugevr
                 long number;
                 if (!Int64.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number <= 0)
                     throw new FormatException("Revision must be a positive integer.");
-                if (number <= AcknowledgedRevision) return null;
+                if (!IsPendingRevision(number)) return null;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
                 if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
@@ -187,6 +188,21 @@ namespace Ugevr
             try { result=new Guid(value); return true; }
             catch { result=Guid.Empty; return false; }
         }
+        internal bool IsPendingRevision(long revision)
+        {
+            return revision>AcknowledgedRevision && revision>cancelledRevision;
+        }
+
+        // The command file persists until the next request. Dropping the reference
+        // alone would let the next poll restart VR after a manual stop or fault.
+        internal bool CancelPendingEnable(ref SessionCommand pending)
+        {
+            if (pending==null || !pending.Enabled) return false;
+            cancelledRevision=Math.Max(cancelledRevision,pending.Revision);
+            pending=null;
+            return true;
+        }
+
         public void Acknowledge(SessionCommand command) { AcknowledgedRevision=command.Revision; LastError=""; }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
         readonly SessionTimeline timeline;
@@ -216,6 +232,7 @@ namespace Ugevr
                 "\nrendering_active: " + renderingActive.ToString().ToLowerInvariant() +
                 "\nsubmitted_pairs: " + submittedPairs.ToString(CultureInfo.InvariantCulture) +
                 "\nacknowledged_revision: " + AcknowledgedRevision.ToString(CultureInfo.InvariantCulture) +
+                (cancelledRevision>AcknowledgedRevision ? "\ncancelled_revision: " + cancelledRevision.ToString(CultureInfo.InvariantCulture) : "") +
                 "\nlast_error: " + Scalar(LastError) +
                 "\ninitialization_error: " + Scalar(InitializationError) + "\n";
             body+=String.Format(CultureInfo.InvariantCulture,

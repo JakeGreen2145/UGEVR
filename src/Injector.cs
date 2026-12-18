@@ -600,7 +600,12 @@ public class Injector : BaseUnityPlugin
             ApplyCommand();
         }
         CheckDrain();
-        if (KeyPressed("f8")) SetEnabled(!active);
+        if (KeyPressed("f8"))
+        {
+            if (active && session!=null && session.CancelPendingEnable(ref pending))
+                session.LastError="command: F8 cancelled the pending enable. Send a new revision to retry.";
+            SetEnabled(!active);
+        }
         if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
         TryEarlyPose();
         TickGamepadDiagnostic();
@@ -1608,6 +1613,7 @@ public class Injector : BaseUnityPlugin
         Logger.LogError(error);
         if (session!=null)
         {
+            session.CancelPendingEnable(ref pending);
             session.LastError=error.Message;
             if (initialization) session.InitializationError=error.Message;
         }

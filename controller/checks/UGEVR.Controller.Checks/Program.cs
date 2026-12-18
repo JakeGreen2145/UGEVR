@@ -40,7 +40,12 @@ if (args.FirstOrDefault() == "child")
     while (DateTime.UtcNow < limit)
     {
         var command = producer.Poll(DateTime.UtcNow);
-        if (command is not null && mode != "noack")
+        if (mode == "cancel-enable" && command is { Enabled: true })
+        {
+            producer.CancelPendingEnable(ref command);
+            enabled = false;
+        }
+        else if (command is not null && mode != "noack")
         {
             enabled = command.Enabled;
             producer.ApplyTracking(command, ref units, ref tilt);
@@ -399,6 +404,15 @@ try
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
+    var interrupted = await Launch("cancel-enable");
+    var cancelReceipt = await Cli("configure", "--session-dir", interrupted.Directory, "--enabled", "true", "--recenter", "true", "--timeout-seconds", "3");
+    Require(cancelReceipt.Code == 3 && Field(cancelReceipt.Output,"operation_result","cancelled") &&
+        Field(cancelReceipt.Output,"cancelled_revision","1") && Field(cancelReceipt.Output,"acknowledged_revision","0"),
+        "cancelled recenter returns a terminal receipt without acknowledgment");
+    var drain = await Cli("disable", "--session-dir", interrupted.Directory, "--timeout-seconds", "3");
+    Require(drain.Code == 0 && Field(drain.Output,"acknowledged_revision","2") && !drain.Output.Contains("cancelled_revision"),
+        "new disable supersedes cancelled enable");
+    await Cli("stop", "--session-dir", interrupted.Directory, "--force", "true", "--timeout-seconds", "3");
     var noack = await Launch("noack"); Require(noack.Code == 0, "initial readiness is independent of command acknowledgment");
     var pending = await Cli("disable", "--session-dir", noack.Directory, "--timeout-seconds", "1");
     Require(pending.Code == 4 && Field(pending.Output, "operation_result", "pending"), "unacknowledged disable remains pending");
