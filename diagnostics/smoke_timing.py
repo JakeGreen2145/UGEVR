@@ -27,7 +27,8 @@ def measure(folder, pid, checkpoint):
     require(capture["frame"] == frame and eye["generation"] == capture["generation"]
             and eye["first_frame"] > capture["vrFrameId"], "Timing does not follow the gameplay checkpoint")
     wall = eye["main_thread"]["median_ms"]
-    return dict(checkpoint=checkpoint, valid=window["passed"], latestValid=window["latest_passed"],
+    return dict(checkpoint=checkpoint, afterCapture=label, afterFrame=frame,
+                valid=window["passed"], latestValid=window["latest_passed"],
                 historyValid=history["passed"], eyeSamples=eye["samples"],
                 skippedSlots=eye["skipped_slots"], eyeOverBudget=eye["over_90hz_budget"],
                 clientWithinBudget=client["within_budget"], clientOverBudget=client["over_budget"],

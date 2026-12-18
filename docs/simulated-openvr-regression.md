@@ -2,6 +2,16 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch placement, pause and unpause, 2026-12-17
+
+Run `smoke-8f619ef6f405406987dccb024e3c71b4` used clean revision `a2104e7`, archive `UGEVR-views141.zip` (SHA-256 `893b39665d2015271f3d72413ceaf84e14d11b9c29942234b12788141a78dd06`), simulated canted eyes and hands, personal scale 1.25, pause comparison and timing. The live runner saved 12 matching OpenVR probes. All seven submitted stereo pairs passed through Continue, restart, turning 9.78 degrees, walking 0.946 world units, pausing and resuming. The maximum errors on any axis were 0.000677 mm for applied transforms and 0.001272 mm for pre-render views, rounded up. The maximum final UI residual was 1.462 micrometers.
+
+The pause highlight appeared in both eyes and disappeared on unpause. Dimming coverage differed from the window by at most 0.72 percentage points. No solid black overlay strips leaked into the final images. All 29 captured canvas root observations matched the saved settings and skipped nine setters each. No destruction, restoration conflict or unexpected geometry change was reported.
+
+The stationary window followed unpause frame 5026. All 24 eye GPU samples were within 11.11 ms (median 5.43 ms). Pose observation to submit exceeded that budget in 11 of 24 samples (median 10.92 ms). All 360 client intervals were valid and above budget (median 19.20 ms, p95 24.62 ms). Median restoration took 0.53 ms. The earlier Firewatch run stopped after walking, so these results cannot isolate the effect of the setter changes.
+
+Worker time was 116.67 seconds and total time was 216.37 seconds. The deployment restored, all three save hashes matched, SteamVR exited gracefully and the staged copy was removed. All 28 raw BMPs were on X:. Offline replay subsequently verified the new timing report fields against walk, unpause and campfire records.
+
 ## Smoke placement replay, 2026-12-17
 
 The short runner now checks applied transforms, pre-render camera views and the UI slice alongside the submitted pixels at each checkpoint. Offline replay used nine successful smoke sessions. The original workers had logged OpenVR probes without saving separate files, so temporary replay directories used the valid probe records whose renderer and focus matched the session receipt. Source evidence remained unchanged.

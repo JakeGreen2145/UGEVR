@@ -37,6 +37,7 @@ class SmokeTimingTests(unittest.TestCase):
     def test_quality_separate_from_speed_and_full_matrix(self):
         result = measure(self.folder, 42, "camp")
         self.assertTrue(result["valid"])
+        self.assertEqual((result["afterCapture"], result["afterFrame"]), ("fullBefore", 45))
         self.assertEqual(result["clientOverBudget"], 14)
         self.assertEqual(result["eyeOverBudget"], 1)
         self.assertEqual(result["eyesGpuMedianMs"], 13)
@@ -45,6 +46,20 @@ class SmokeTimingTests(unittest.TestCase):
         self.assertEqual(result["restoreMedianMs"], 6)
         with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
             stationary_timing(self.folder, 42, require_history=True)
+
+    def test_firewatch_window_follows_last_checkpoint(self):
+        for name in ("timing-camp.json", "eye-timing-camp.txt"):
+            (self.folder/name).rename(self.folder/name.replace("camp", "walk"))
+        (self.folder/"walk.frame").write_text("45")
+        self.assertEqual(measure(self.folder, 42, "walk")["afterCapture"], "walk")
+        (self.folder/"unpause.frame").write_text("48")
+        final = self.capture.with_name("capture-48.json")
+        final.write_text(json.dumps(dict(frame=48, generation=1, vrFrameId=59)))
+        result = measure(self.folder, 42, "walk")
+        self.assertEqual((result["afterCapture"], result["afterFrame"]), ("unpause", 48))
+        final.write_text(json.dumps(dict(frame=48, generation=1, vrFrameId=60)))
+        with self.assertRaisesRegex(ValueError, "does not follow"):
+            measure(self.folder, 42, "walk")
 
     def test_persistent_zeros_are_invalid(self):
         self.records[3]["timingHistory"][0]["m_flClientFrameIntervalMs"] = 0

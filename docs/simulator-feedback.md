@@ -41,6 +41,8 @@ For the Firewatch elevator pause panel only, add `-PauseComparison`. This captur
 
 ### Stationary timing
 
+Use `afterCapture` and `afterFrame` to identify the last verified image before the samples. The Firewatch timing file uses the `walk` checkpoint for both routes. The last image is `walk` on the short route and `unpause` with pause comparison. Outer Wilds uses the `camp` checkpoint after `fullBefore`.
+
 For builds with overlay timing enabled, `overlayMedianMs` gives a breakdown for the same generation and frame IDs as the GPU samples. Older logs have a null breakdown. The parser rejects incomplete fields, mixed coverage in one window and subintervals that exceed the enclosing stage.
 
 | Parent stage | Measured work inside it |
