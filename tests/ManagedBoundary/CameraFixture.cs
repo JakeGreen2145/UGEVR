@@ -226,10 +226,22 @@ namespace UnityEngine
         public static System.Action ForceAction;
         public static void ForceUpdateCanvases() { if (ForceAction!=null) ForceAction(); }
         public bool isActiveAndEnabled=true,isRootCanvas=true;
-        public int targetDisplay,sortingOrder,sortingLayerID;
-        public bool overrideSorting,pixelPerfect,overridePixelPerfect;
-        public AdditionalCanvasShaderChannels additionalShaderChannels;
-        public float planeDistance,scaleFactor=1,referencePixelsPerUnit=100;
+        public int SettingsWrites;
+        public System.Action SortingRead;
+        int display,order,layerId;
+        bool sort,pixel,pixelOverride;
+        AdditionalCanvasShaderChannels channels;
+        float scale=1,pixels=100;
+        public int targetDisplay {get=>display;set {++SettingsWrites;display=value;}}
+        public int sortingOrder {get {SortingRead?.Invoke();return order;} set {++SettingsWrites;order=value;}}
+        public int sortingLayerID {get=>layerId;set {++SettingsWrites;layerId=value;}}
+        public bool overrideSorting {get=>sort;set {++SettingsWrites;sort=value;}}
+        public bool pixelPerfect {get=>pixel;set {++SettingsWrites;pixel=value;}}
+        public bool overridePixelPerfect {get=>pixelOverride;set {++SettingsWrites;pixelOverride=value;}}
+        public AdditionalCanvasShaderChannels additionalShaderChannels {get=>channels;set {++SettingsWrites;channels=value;}}
+        public float scaleFactor {get=>scale;set {++SettingsWrites;scale=value;}}
+        public float referencePixelsPerUnit {get=>pixels;set {++SettingsWrites;pixels=value;}}
+        public float planeDistance;
         public Camera worldCamera;
         public System.Action<RenderMode> ModeSetter;
         RenderMode mode;

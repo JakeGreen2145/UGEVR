@@ -489,15 +489,14 @@ namespace Ugevr
                 Attempt(delegate {canvas.renderMode=state.Mode;},state.Name+" render mode");
                 Attempt(delegate {canvas.worldCamera=state.WorldCamera;},state.Name+" world camera");
                 Attempt(delegate {canvas.planeDistance=state.Distance;},state.Name+" plane distance");
-                Attempt(delegate {canvas.overrideSorting=state.OverrideSorting;},state.Name+" sorting override");
-                Attempt(delegate {canvas.sortingLayerID=state.SortingLayer;},state.Name+" sorting layer");
-                Attempt(delegate {canvas.sortingOrder=state.SortingOrder;},state.Name+" sorting order");
-                Attempt(delegate {canvas.targetDisplay=state.TargetDisplay;},state.Name+" display");
-                Attempt(delegate {canvas.pixelPerfect=state.PixelPerfect;},state.Name+" pixel perfect");
-                Attempt(delegate {canvas.overridePixelPerfect=state.OverridePixelPerfect;},state.Name+" pixel perfect override");
-                Attempt(delegate {canvas.additionalShaderChannels=state.ShaderChannels;},state.Name+" shader channels");
-                Attempt(delegate {canvas.scaleFactor=state.ScaleFactor;},state.Name+" scale factor");
-                Attempt(delegate {canvas.referencePixelsPerUnit=state.ReferencePixels;},state.Name+" reference pixels");
+                // Mode changes can run callbacks. Inspect the live settings only
+                // after the borrowed fields are back, then verify again below.
+                if(DepthSlice)
+                {
+                    try {if(SettingsMatch(canvas,state)) continue;}
+                    catch(Exception error) {Conflict(state.Name+" read before canvas restoration: "+error.Message);}
+                }
+                RestoreSettings(canvas,state);
             }
             if(layerLease!=null)
             {
@@ -527,14 +526,30 @@ namespace Ugevr
                 Attempt(delegate {
                     Canvas canvas=state.Canvas;
                     if (canvas.renderMode!=state.Mode || canvas.worldCamera!=state.WorldCamera || canvas.planeDistance!=state.Distance ||
-                        canvas.overrideSorting!=state.OverrideSorting || canvas.sortingLayerID!=state.SortingLayer || canvas.sortingOrder!=state.SortingOrder ||
-                        canvas.targetDisplay!=state.TargetDisplay || canvas.pixelPerfect!=state.PixelPerfect || canvas.overridePixelPerfect!=state.OverridePixelPerfect ||
-                        canvas.additionalShaderChannels!=state.ShaderChannels || canvas.scaleFactor!=state.ScaleFactor || canvas.referencePixelsPerUnit!=state.ReferencePixels)
+                        !SettingsMatch(canvas,state))
                         Conflict(state.Name+" canvas did not retain its restored values.");
                 },state.Name+" verify restoration");
             }
             if (camera!=null) Attempt(delegate {camera.cullingMask=OriginalMask;},"restore camera UI layers");
             CaptureLayoutPhase(5);
+        }
+        static bool SettingsMatch(Canvas canvas,CanvasState state)
+        {
+            return canvas.overrideSorting==state.OverrideSorting && canvas.sortingLayerID==state.SortingLayer && canvas.sortingOrder==state.SortingOrder &&
+                canvas.targetDisplay==state.TargetDisplay && canvas.pixelPerfect==state.PixelPerfect && canvas.overridePixelPerfect==state.OverridePixelPerfect &&
+                canvas.additionalShaderChannels==state.ShaderChannels && canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
+        }
+        void RestoreSettings(Canvas canvas,CanvasState state)
+        {
+            Attempt(delegate {canvas.overrideSorting=state.OverrideSorting;},state.Name+" sorting override");
+            Attempt(delegate {canvas.sortingLayerID=state.SortingLayer;},state.Name+" sorting layer");
+            Attempt(delegate {canvas.sortingOrder=state.SortingOrder;},state.Name+" sorting order");
+            Attempt(delegate {canvas.targetDisplay=state.TargetDisplay;},state.Name+" display");
+            Attempt(delegate {canvas.pixelPerfect=state.PixelPerfect;},state.Name+" pixel perfect");
+            Attempt(delegate {canvas.overridePixelPerfect=state.OverridePixelPerfect;},state.Name+" pixel perfect override");
+            Attempt(delegate {canvas.additionalShaderChannels=state.ShaderChannels;},state.Name+" shader channels");
+            Attempt(delegate {canvas.scaleFactor=state.ScaleFactor;},state.Name+" scale factor");
+            Attempt(delegate {canvas.referencePixelsPerUnit=state.ReferencePixels;},state.Name+" reference pixels");
         }
         // Keep captured setters out of the traversal loops. Otherwise the compiler
         // allocates a closure even for each unchanged or unrelated descendant.

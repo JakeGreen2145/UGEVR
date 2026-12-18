@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Depth-slice canvas restoration, 2026-12-17
+
+The managed `--overlay-pair` fixture compared the same unchanged canvas before and after skipping redundant settings writes. Render mode, world camera and plane distance are always restored first. For a depth slice, the other nine settings are compared as a group after those writes. An exact match avoids nine setters per unchanged root. Any difference triggers the full ordered restore. A failed read also triggers the full restore and records a conflict. The standard overlay path still writes every setting.
+
+With the same fixture on Release builds, the unchanged root went from nine settings writes on `628427f` to zero. Warm restoration and rebuild allocations fell from 2,496 to 1,304 bytes with either one or 2,711 rectangles on that root. Checks covered a render-mode callback changing the last setting, a failed comparison with a pending scale change, and a rebuild modifying a previously matching setting. Both rectangle checks and both desktop rebuilds remain in place.
+
+All 89 focused checks and 3,645 full managed checks passed. Firewatch and Outer Wilds reference builds compiled cleanly. The placement replay passed 14 checks and the negative timing control reproduced the earlier rejection. The measurements cover managed stand-ins. The stationary game timings below predate this change.
+
 ## Outer Wilds stationary overlay timings, 2026-12-17
 
 Run `smoke-02848e09aee446a58d43835594d3e914` used clean revision `e114db7`, archive `UGEVR-stages137.zip` (SHA-256 `3485778adcf7f71c39d67d101a279aa0de267ab88e4a50be1f9254ec1a66c026`), canted simulated eyes, right-hand confirm and 0.625 scale. All five submitted pairs passed. The pressure change produced 7 pixels of disparity. Both projection records at all five checkpoints matched the earlier focused run on `24d637c`. The worker took 144.81 seconds, 297.01 seconds with staging and shutdown. Deployment restored, all six save hashes matched, SteamVR stopped gracefully and the test copy was removed. All 20 BMPs went to X:.

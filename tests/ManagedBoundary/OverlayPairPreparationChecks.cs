@@ -67,10 +67,56 @@ static class OverlayPairPreparationChecks
             RenderChecks(check,false,true);RenderChecks(check,true,true);
             LazyFirstEyeShowsRisk(check);
             SnapshotReuse(check);
+            CanvasSettings(check);
             ContextSampling(check);
             FailureChecks(check,false);FailureChecks(check,true);ZeroAndAdmissionChecks(check);ClipChecks(check);
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();LayerMask.Name=null;}
+    }
+    static void CanvasSettings(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+        var canvas=new Canvas {Rects=new[]{Root()},renderMode=RenderMode.ScreenSpaceOverlay};
+        Canvas.Instances.Add(canvas);
+        OverlayCanvasScope Prepare(bool slice=true)
+        {
+            var overlay=new OverlayCanvasScope(camera,1,2,false);
+            if(slice) overlay.UseDepthSlice(new Camera());
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            overlay.PrepareForPair();
+            canvas.SettingsWrites=0;
+            return overlay;
+        }
+        var unchanged=Prepare();
+        unchanged.Dispose();
+        unchanged.RebuildRestoredGeometry();
+        Console.WriteLine("Unchanged depth-slice canvas settings writes="+canvas.SettingsWrites);
+        check(canvas.SettingsWrites==0,"Avoid rewriting matching depth-slice canvas settings");
+        check(unchanged.RestorationConflicts==0 && canvas.renderMode==RenderMode.ScreenSpaceOverlay &&
+              canvas.worldCamera==null && canvas.planeDistance==0,"Always restore borrowed canvas properties");
+        var changed=Prepare();
+        canvas.ModeSetter=mode=>{if(mode==RenderMode.ScreenSpaceOverlay) canvas.referencePixelsPerUnit=41;};
+        changed.Dispose();
+        canvas.ModeSetter=null;
+        check(canvas.referencePixelsPerUnit==100 && canvas.SettingsWrites==10 && changed.RestorationConflicts==0,
+              "Recheck all settings after mode callbacks and recover the full snapshot");
+        var normal=Prepare(false);
+        normal.Dispose();
+        check(canvas.SettingsWrites==9,"Standard overlay still restores every setting");
+        var failedRead=Prepare();
+        canvas.scaleFactor=3;
+        canvas.SortingRead=()=>{canvas.SortingRead=null;throw new InvalidOperationException("controlled read failure");};
+        failedRead.Dispose();
+        check(canvas.SettingsWrites==10 && canvas.scaleFactor==1 && failedRead.RestorationConflicts==1 &&
+              failedRead.RestorationError.Contains("controlled read failure"),"Failed comparison still restores settings and records the conflict");
+        var late=Prepare();
+        Canvas.ForceAction=()=>canvas.sortingOrder=8;
+        late.Dispose();
+        Canvas.ForceAction=null;
+        check(late.RestorationConflicts==1 && late.RestorationError.Contains("did not retain"),
+              "Canvas rebuild changing a matching setting still fails verification");
+        Canvas.Instances.Clear();
     }
     static void ContextSampling(Action<bool,string> check)
     {
