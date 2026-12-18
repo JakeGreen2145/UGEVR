@@ -363,7 +363,7 @@ class SmokeChecks(unittest.TestCase):
             call.assert_not_called()
 
     @staticmethod
-    def canted_fixture():
+    def stereo_fixture(canted=True, ipd_mm=64):
         identity, zero = [0, 0, 0, 1], [0, 0, 0]
         data = dict(evidenceVersion=2, retainGameTilt=True, unitsPerMeter=1, baseRotation=identity,
                     headRotation=identity, originRotation=identity, basePosition=zero,
@@ -375,10 +375,10 @@ class SmokeChecks(unittest.TestCase):
         eyes = []
         flip = np.diag([1, 1, -1])
         for i, sign in enumerate((-1, 1)):
-            basis = fixture_rotation(i, True)
-            pos = np.array([sign*.032, 0, 0])
+            basis = fixture_rotation(i, canted)
+            pos = np.array([sign*ipd_mm/2000, 0, 0])
             eyes.append(np.column_stack((flip @ basis @ flip, pos)).ravel().tolist())
-            angle = np.deg2rad(sign*2.5)
+            angle = np.deg2rad(sign*2.5) if canted else 0
             data[f"eye{i}Rotation"] = [0, np.sin(angle), 0, np.cos(angle)]
             data[f"eye{i}Position"] = pos.tolist()
             for key, center in (("eyeViews", pos), ("sliceBefore", pos/8+[0, 0, -8]),
@@ -395,7 +395,7 @@ class SmokeChecks(unittest.TestCase):
         return data, details, eyes
 
     def test_tracking_replay_checks_each_production_eye_against_recorded_views(self):
-        data, _, eyes = self.canted_fixture()
+        data, _, eyes = self.stereo_fixture()
         inputs = dict(eyeToHead=eyes)
         head = dict(position=data["headPosition"], rotation=data["headRotation"])
         poses = [dict(position=data[f"eye{i}Position"], rotation=data[f"eye{i}Rotation"]) for i in range(2)]
@@ -421,8 +421,15 @@ class SmokeChecks(unittest.TestCase):
         self.assertIn("pre-render view passed (0.000018 mm max)", report)
         self.assertIn("eyeHierarchy absent", report)
 
+    def test_parallel_placement_requires_selected_headset_spacing_and_rotation(self):
+        data, details, eyes = self.stereo_fixture(canted=False, ipd_mm=63)
+        check_placement(data, details, eyes, dict(cant=0, ipdMm=63))
+        for wrong in (dict(cant=0, ipdMm=64), dict(cant=5, ipdMm=63)):
+            with self.assertRaisesRegex(ValueError, "Unexpected simulator eye geometry"):
+                check_placement(data, details, eyes, wrong)
+
     def test_canted_placement_rejects_independent_pose_view_and_ui_errors(self):
-        data, details, eyes = self.canted_fixture()
+        data, details, eyes = self.stereo_fixture()
         self.assertEqual(check_placement(data, details, eyes)[0], 0)
         data["eye1Position"][0] += .001
         with self.assertRaisesRegex(ValueError, "eye transform"):

@@ -88,31 +88,48 @@ def check_release_readbacks(log):
     return fresh
 
 
-def check_loading_reselection(snapshot, names):
-    """Confirm a fresh selection of the loading camera while input remained released."""
+def check_camera_reselection(snapshot, names, loading_repeat, player_repeat):
+    """Accept only the recorded same-camera interruptions before player admission."""
     rows = snapshot["events"]
     cameras = [i for i, row in enumerate(rows) if row["kind"] == "camera"]
-    require(len(cameras) == len(names) and names[-4:] == [
-        "Main Camera", "LoadingCamera", "LoadingCamera", "ActualCamera"], "Unmatched camera observations")
-    title, first, second, player = cameras[-4:]
-    ids = [rows[i]["value"] for i in cameras[-4:]]
-    require(ids[1] == ids[2] and len(set(ids)) == 3
-            and all(re.fullmatch(r"-?[1-9][0-9]*", str(value)) for value in ids),
-            "Unverified loading camera identity")
+    expected = ["Main Camera"] + ["LoadingCamera"]*(1+loading_repeat) + ["ActualCamera"]*(1+player_repeat)
+    require(len(cameras) == len(names) and names[-len(expected):] == expected, "Unmatched camera observations")
+    observed = cameras[-len(expected):]
+    title, first = observed[:2]
+    loading = observed[1+loading_repeat]
+    player = observed[2+loading_repeat]
+    final = observed[-1]
+    ids = [rows[i]["value"] for i in observed]
+    require(rows[first]["value"] == rows[loading]["value"] and rows[player]["value"] == rows[final]["value"]
+            and len(set(ids)) == 3 and all(re.fullmatch(r"-?[1-9][0-9]*", str(value)) for value in ids),
+            "Unverified camera identity")
     active = [i for i, row in enumerate(rows) if row["kind"] == "input" and row["value"] == "active"]
-    require(len(active) >= 2 and title < active[0] < first < second < player < active[1],
+    require(len(active) >= 2 and title < active[0] < first <= loading < player <= final < active[1],
             "Wrong controller handoff order")
     span = rows[active[0]:active[1]+1]
     require(all(row["generation"] == 1 and row["revision"] == 0 for row in span)
             and [row["value"] for row in span if row["kind"] == "input"] == ["active", "waiting", "active"]
             and any(row["kind"] == "input" and row["value"] == "waiting" for row in rows[active[0]+1:first]),
             "Input remained admitted or generation changed during loading")
-    require([(row["kind"], row["value"]) for row in rows[first+1:second]] == [("session", "runtime_ready")]
-            and [(row["kind"], row["value"]) for row in rows[second+1:player]] == [("session", "rendering")]
-            and rows[first]["submitted_pairs"] < rows[second-1]["submitted_pairs"] == rows[second]["submitted_pairs"]
-            < rows[second+1]["submitted_pairs"] <= rows[player]["submitted_pairs"] < rows[active[1]]["submitted_pairs"]
-            and rows[active[1]]["ticks"] - rows[player]["ticks"] >= 2*snapshot["ticks_per_second"],
-            "Missing loading camera interruption, resumed stereo or player settling")
+
+    def interruption(before, after, end):
+        require([(r["kind"], r["value"]) for r in rows[before+1:after]] == [("session", "runtime_ready")]
+                and [(r["kind"], r["value"]) for r in rows[after+1:end]] == [("session", "rendering")]
+                and rows[after-1]["submitted_pairs"] == rows[after]["submitted_pairs"]
+                < rows[after+1]["submitted_pairs"] <= rows[end]["submitted_pairs"],
+                "Missing camera interruption or resumed stereo")
+
+    if loading_repeat:
+        interruption(first, loading, player)
+        require(rows[first]["submitted_pairs"] < rows[loading]["submitted_pairs"], "No loading progress")
+    if player_repeat:
+        interruption(player, final, active[1])
+        require(rows[player]["submitted_pairs"] == rows[final]["submitted_pairs"]
+                and rows[final+1]["submitted_pairs"] < rows[active[1]]["submitted_pairs"],
+                "Unverified player camera restart")
+    require(rows[final]["submitted_pairs"] < rows[active[1]]["submitted_pairs"]
+            and rows[active[1]]["ticks"] - rows[final]["ticks"] >= 2*snapshot["ticks_per_second"],
+            "Missing player settling")
 
 
 def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss=False, timeline=None):
@@ -159,9 +176,16 @@ def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss
     start = ("active", 0, "")
     if timeline is not None and start in events:
         index = events.index(start) + 2
-        if events[index:index+2] == ["LoadingCamera", "LoadingCamera"]:
-            check_loading_reselection(timeline, [event for event in events if isinstance(event, str)])
-            del events[index+1]
+        loading_repeat = events[index:index+2] == ["LoadingCamera", "LoadingCamera"]
+        player = index + 1 + loading_repeat
+        player_repeat = events[player:player+2] == ["ActualCamera", "ActualCamera"]
+        if loading_repeat or player_repeat:
+            check_camera_reselection(timeline, [event for event in events if isinstance(event, str)],
+                                     loading_repeat, player_repeat)
+            if player_repeat:
+                del events[player+1]
+            if loading_repeat:
+                del events[index+1]
     require(pending is None and start in events and not any(isinstance(e, tuple) for e in events[:events.index(start)])
             and events[events.index(start)-1:] == [
         "Main Camera", start, ("complete", 0, "menu_confirm"), "LoadingCamera", "ActualCamera",

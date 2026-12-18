@@ -161,6 +161,32 @@ class FirewatchContinueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_handoff(invalid, timeline=timeline)
 
+    def test_player_reselection_during_loading_requires_same_camera_and_resumed_rendering(self):
+        # Quest 2 smoke de0065b0, controller handoff span. Times rounded to ms.
+        lines = ["CAMERA selected=Main Camera depth=-1", diagnostic(0), diagnostic(0, "menu_confirm"),
+                 *["CAMERA selected=LoadingCamera depth=0"]*2, *["CAMERA selected=ActualCamera depth=-1"]*2,
+                 diagnostic(1), diagnostic(1, "session_disabled"), diagnostic(2), diagnostic(2, "session_disabled")]
+        log = "\n".join(lines)
+        rows = [dict(kind=kind, value=value, generation=1, revision=0, ticks=ticks, submitted_pairs=pairs)
+                for kind, value, ticks, pairs in [
+                    ("camera", "13830", 7711, 66), ("input", "active", 9929, 130),
+                    ("input", "waiting", 46147, 1275), ("camera", "9602", 46187, 1275),
+                    ("session", "runtime_ready", 47881, 1323), ("camera", "9602", 47957, 1323),
+                    ("session", "rendering", 47991, 1324), ("camera", "87812", 48923, 1350),
+                    ("session", "runtime_ready", 49024, 1350), ("camera", "87812", 49044, 1350),
+                    ("session", "rendering", 49141, 1351), ("input", "active", 51262, 1416)]]
+        timeline = dict(events=rows, ticks_per_second=1000)
+        check_handoff(log, timeline=timeline)
+        with self.assertRaises(ValueError):
+            check_handoff(log)
+        for index, change in ((8, dict(value="rendering")), (9, dict(value="87813")),
+                              (9, dict(generation=2)), (10, dict(submitted_pairs=1350)),
+                              (11, dict(ticks=51043)), (8, dict(kind="input", value="active"))):
+            altered = rows.copy()
+            altered[index] = rows[index] | change
+            with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                check_handoff(log, timeline=timeline | dict(events=altered))
+
     def test_handoff_requires_release_before_loading_and_clean_stop(self):
         lines = ["CAMERA selected=Main Camera depth=-1", diagnostic(0), diagnostic(0),
                  diagnostic(0, "menu_confirm"), "CAMERA selected=LoadingCamera depth=0",
