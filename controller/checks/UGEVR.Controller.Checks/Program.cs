@@ -148,11 +148,21 @@ try
         var marker = Path.Combine(stalled.Directory, "waiting-pose.txt");
         while (!File.Exists(marker) && DateTime.UtcNow < until) await Task.Delay(25);
         Require(File.Exists(marker), "producer observed pending recenter");
+        var statusBeforeRetry = await Cli("status", "--session-dir", stalled.Directory);
+        Require(Field(statusBeforeRetry.Output, "last_command_revision", "1") &&
+            Field(statusBeforeRetry.Output, "acknowledged_revision", "0"), "distinguish a published command from the acknowledged revision");
+        var commandPath = Path.Combine(stalled.Directory, "command.txt");
+        var beforeRetry = File.ReadAllText(commandPath);
+        var staleRetry = await Cli("disable", "--session-dir", stalled.Directory, "--expected-run-id", runId,
+            "--expected-command-revision", "0");
+        Require(staleRetry.Code == 2 && staleRetry.Output.Contains("Command changed") &&
+            File.ReadAllText(commandPath) == beforeRetry, "outdated retry leaves a pending command intact");
         var overlap = await Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
             "--timeout-seconds", "1");
         Require(overlap.Code == 2 && overlap.Output.Contains("command lock deadline"),
             "second enable cannot replace pending pose edit");
-        var off = await Cli("disable", "--session-dir", stalled.Directory, "--timeout-seconds", "2", "--expected-run-id", runId);
+        var off = await Cli("disable", "--session-dir", stalled.Directory, "--timeout-seconds", "2", "--expected-run-id", runId,
+            "--expected-command-revision", "1");
         var displaced = await waiting;
         Require(off.Code == 0 && Field(off.Output,"requested_revision","2") && Field(off.Output,"acknowledged_revision","2") &&
             Field(off.Output,"rendering_active","false"), "disable preempts unacknowledged recenter");

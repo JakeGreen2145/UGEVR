@@ -8,6 +8,8 @@ Status reports `process_identity`. A match requires the recorded PID, creation t
 
 Use `--expected-run-id` on configure, disable and stop when acting on a previously displayed session. Pass the canonical lowercase GUID from status. A changed run refuses the action. Compare `requested_revision` with `acknowledged_revision` on a successful disable. The [console frontend](console-frontend.md) also checks live process identity and asks for confirmation.
 
+For a deliberate disable retry, check the status field `last_command_revision` against the acknowledged revision before prompting. Zero means no command exists. Pass the reviewed value as `--expected-command-revision` alongside the run ID. The controller compares it again under the writer lock and refuses to overwrite any intervening command. The initial disable can still preempt a pending enable.
+
 For public configuration and disable commands, a fresh injector acknowledgement can arrive while the supervisor still reports `waiting_for_injector`. If both readiness flags are true, the CLI checks up to five more times at 100 ms intervals within the original deadline. It keeps the last fresh matching acknowledgement and never promotes the supervisor state itself. A receipt can therefore still show a waiting session. The preliminary disable during stop skips this extra wait.
 
 ### Local injector timeline

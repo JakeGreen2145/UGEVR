@@ -516,7 +516,16 @@ internal static partial class Program
             view[field] = producer[field];
     }
 
-    private static int Status(Options o) { o.Allow("session-dir"); FlatYaml.Print(View(DirectoryPath(o))); return 0; }
+    private static int Status(Options o)
+    {
+        o.Allow("session-dir");
+        var directory = DirectoryPath(o);
+        var view = View(directory);
+        view["last_command_revision"] = Number(LastCommand(Path.Combine(directory, "command.txt")).Revision);
+        CheckRun(ReadSession(directory), view["run_id"]);
+        FlatYaml.Print(view);
+        return 0;
+    }
 
     private static Ugevr.CameraOffset Preset(Dictionary<string,string> session, string slot)
     {
@@ -566,7 +575,9 @@ internal static partial class Program
 
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
-        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id");
+        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
+        if (o.Has("expected-command-revision") && (!o.Has("expected-run-id") || enabled))
+            throw new ArgumentException("A disable revision guard requires --expected-run-id and disabled rendering.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
@@ -598,6 +609,8 @@ internal static partial class Program
                 locked["executable"] != session["executable"])
                 throw new InvalidOperationException("Session process changed before command.");
             var prior = LastCommand(path);
+            if (o.Has("expected-command-revision") && o.Required("expected-command-revision") != Number(prior.Revision))
+                throw new InvalidOperationException("Command changed. Review current status before retrying.");
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
