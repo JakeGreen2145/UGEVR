@@ -13,6 +13,8 @@ namespace Ugevr
             ui.transform.position=scene.transform.position;ui.transform.rotation=scene.transform.rotation;
             ui.worldToCameraMatrix=scene.worldToCameraMatrix;ui.projectionMatrix=scene.projectionMatrix;
             ui.targetTexture=scene.targetTexture;ui.rect=scene.rect;
+            // CopyFrom can import a desktop-only override into our UI camera.
+            ui.ResetCullingMatrix();
             ui.cullingMask=isolatedMask;
             ui.clearFlags=CameraClearFlags.Depth;
             ui.backgroundColor=Color.clear;

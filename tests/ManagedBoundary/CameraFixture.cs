@@ -119,6 +119,15 @@ namespace UnityEngine
     {
         public float Marker;
         public float[] Elements;
+        public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b)
+        {
+            var result = new Matrix4x4 { Elements = new float[16] };
+            for(int col=0;col<4;col++)
+                for(int row=0;row<4;row++)
+                    for(int k=0;k<4;k++)
+                        result.Elements[row+4*col]+=a[row,k]*b[k,col];
+            return result;
+        }
         public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } }
         public float this[int row,int column]
         {
@@ -289,6 +298,16 @@ namespace UnityEngine
         public Matrix4x4 worldToCameraMatrix { get { return AutomaticView?new Matrix4x4 {Marker=12+transform.position.x}:view; } set { view=value;AutomaticView=false; } }
         public void ResetProjectionMatrix() { AutomaticProjection=true; }
         public void ResetWorldToCameraMatrix() {if(ResetViewAction!=null)ResetViewAction();AutomaticView=true; }
+        Matrix4x4 culling;
+        public bool AutomaticCulling=true;
+        public int CullingReads,CullingWrites,CullingResets;
+        public System.Action<Matrix4x4> CullingSetter;
+        public Matrix4x4 cullingMatrix
+        {
+            get { ++CullingReads; return AutomaticCulling ? projectionMatrix*worldToCameraMatrix : culling; }
+            set { ++CullingWrites; if(CullingSetter!=null)CullingSetter(value); culling=value; AutomaticCulling=false; }
+        }
+        public void ResetCullingMatrix() { ++CullingResets; AutomaticCulling=true; }
         public Rect rect;
         public bool useOcclusionCulling;
         public Color backgroundColor;
@@ -301,7 +320,7 @@ namespace UnityEngine
         public bool allowHDR,allowMSAA;
         public System.Action RenderAction;
         public void Render() {if(RenderAction!=null) RenderAction();}
-        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;}
+        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
     }
     public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}
     public enum RenderingPath {Forward,DeferredShading}
