@@ -226,6 +226,17 @@ class SmokeChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     selected(np.zeros((1, 1, 3), dtype=np.uint8), eye, fire)
 
+    def test_equal_resolution_headsets_cannot_share_a_firewatch_mask(self):
+        from diagnostics.smoke_scenarios import PROFILE_CONTINUE_MASKS
+        title = np.zeros((2940, 2805, 3), dtype=np.uint8)
+        desktop = (3840, 1440)
+        headset = dict(profile="quest3s", target=[2244, 2352])
+        with patch("diagnostics.smoke_scenarios.hashlib.sha256") as digest:
+            digest.return_value.hexdigest.return_value = PROFILE_CONTINUE_MASKS["quest3s", (2805, 2940), desktop][0]
+            selected(title, 0, True, desktop, headset)
+            with self.assertRaisesRegex(ValueError, "Continue selection"):
+                selected(title, 0, True, desktop, dict(headset, profile="quest2"))
+
     def test_firewatch_masks_are_bound_to_desktop_and_eye(self):
         title = np.zeros((1565, 1565, 3), dtype=np.uint8)
         from diagnostics.smoke_scenarios import CONTINUE_MASKS
