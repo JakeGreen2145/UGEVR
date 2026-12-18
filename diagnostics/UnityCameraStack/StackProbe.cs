@@ -20,6 +20,8 @@ public sealed class StackProbe : MonoBehaviour
     MethodInfo render, find;
     object selector;
     bool measuring, done, faultRestored, edgeCulled;
+    bool injected;
+    int gameFrame;
     string order;
     int ticks, pairs, cantedEyes;
     float maxError;
@@ -56,14 +58,7 @@ public sealed class StackProbe : MonoBehaviour
         {
             Require(SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
                     "Expected D3D11");
-            var dll = Assembly.LoadFrom(Path.Combine(Application.dataPath, "..", "UnityVRInjector.dll"));
-            for(int i=0;i<4;i++) calibration[i]=new StackCalibration(dll,i%2,i>=2);
-            state = dll.GetType("Ugevr.CameraState", true);
-            worldMode = Enum.Parse(dll.GetType("Ugevr.CameraTransformRestoration",true),"World");
-            render = dll.GetType("Ugevr.ViewmodelPass", true).GetMethod("Render");
-            var viewport = dll.GetType("Ugevr.CameraViewport", true);
-            selector = viewport.GetMethod("Parse").Invoke(null, new object[]{"0,0,0,0.5,1","Player,Hands"});
-            find = viewport.GetMethod("Find");
+            injected = Array.IndexOf(Environment.GetCommandLineArgs(),"-stack-injected")>=0;
             scene = MakeCamera("Player", 8);
             hands = MakeCamera("Hands", 9);
             hands.transform.SetParent(scene.transform, false);
@@ -79,6 +74,16 @@ public sealed class StackProbe : MonoBehaviour
             moving = Quad(8, Color.red, new Vector3(0,0,2), .25f);
             Quad(9, Color.green, new Vector3(.125f,0,.5f), .0625f);
             Quad(10, Color.blue, new Vector3(0,0,.4f), .125f);
+            Camera.onPreRender += Observe;
+            if(injected) return;
+            var dll = Assembly.LoadFrom(Path.Combine(Application.dataPath, "..", "UnityVRInjector.dll"));
+            for(int i=0;i<4;i++) calibration[i]=new StackCalibration(dll,i%2,i>=2);
+            state = dll.GetType("Ugevr.CameraState", true);
+            worldMode = Enum.Parse(dll.GetType("Ugevr.CameraTransformRestoration",true),"World");
+            render = dll.GetType("Ugevr.ViewmodelPass", true).GetMethod("Render");
+            var viewport = dll.GetType("Ugevr.CameraViewport", true);
+            selector = viewport.GetMethod("Parse").Invoke(null, new object[]{"0,0,0,0.5,1","Player,Hands"});
+            find = viewport.GetMethod("Find");
             Quad(8, new Color(1,1,0), new Vector3(-2.32f,0,2), .125f);
             Quad(8, Color.magenta, new Vector3(2.32f,0,2), .125f);
             for(int i=0;i<2;i++)
@@ -87,13 +92,14 @@ public sealed class StackProbe : MonoBehaviour
                 Require(targets[i].Create(),"Failed to allocate eye target");
             }
             pixels = new Texture2D(Size,Size,TextureFormat.RGB24,false);
-            Camera.onPreRender += Observe;
         }
         catch(Exception e) { Fail(e); }
     }
 
     void Observe(Camera camera)
     {
+        if(injected && camera!=map && camera.targetTexture!=null)
+            order += camera==scene?"S":camera==hands?"H":"?";
         if(measuring) order += camera==scene?"S":camera==hands?"H":"?";
     }
 
@@ -133,6 +139,23 @@ public sealed class StackProbe : MonoBehaviour
     void Update()
     {
         if(done) return;
+        if(injected)
+        {
+            if(!String.IsNullOrEmpty(order))
+            {
+                var desktop = new Rect(0,0,.5f,1);
+                bool restored = scene.targetTexture==null && hands.targetTexture==null &&
+                    scene.rect.Equals(desktop) && hands.rect.Equals(desktop) &&
+                    scene.transform.position==Vector3.zero && scene.transform.rotation==Quaternion.identity &&
+                    map.targetTexture==mapTarget && map.cullingMask==(1<<10);
+                Debug.Log("STACK_FRAME "+gameFrame+" "+ticks+" "+order+" "+restored);
+            }
+            order="";
+            gameFrame=Time.frameCount;
+            moving.position=new Vector3(-.5f+(++ticks%61)/240f,0,2);
+            if(Time.realtimeSinceStartup>180) Fail(new TimeoutException("Injected player deadline"));
+            return;
+        }
         ++ticks;
         moving.position = new Vector3(-.5f + .125f*((ticks-1)%3),0,2);
     }
@@ -161,7 +184,7 @@ public sealed class StackProbe : MonoBehaviour
 
     void LateUpdate()
     {
-        if(done) return;
+        if(done || injected) return;
         try
         {
             Require(ticks==pairs+1,"Simulation tick count changed");

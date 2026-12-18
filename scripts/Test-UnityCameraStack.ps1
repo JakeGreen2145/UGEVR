@@ -1,12 +1,16 @@
 # Build an isolated player without opening or modifying a user's Unity project.
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
-    [string]$Injector = "$PSScriptRoot\..\src\bin\Release\net35\UnityVRInjector.dll"
+    [string]$Injector = "$PSScriptRoot\..\src\bin\Release\net35\UnityVRInjector.dll",
+    [string]$Package
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot\..").ProviderPath
 $Editor=(Resolve-Path -LiteralPath $Editor).ProviderPath
-$Injector=(Resolve-Path -LiteralPath $Injector).ProviderPath
+if($Package){
+    if($PSBoundParameters.ContainsKey('Injector')){throw 'Select either a package or an injector DLL'}
+    $Package=(Resolve-Path -LiteralPath $Package).ProviderPath
+} else { $Injector=(Resolve-Path -LiteralPath $Injector).ProviderPath }
 $run='unity-stack-'+[guid]::NewGuid().ToString('N')
 $project=Join-Path $repo "build\$run"
 $logs=Join-Path $repo "evidence\$run"
@@ -20,15 +24,41 @@ function Invoke-StackProcess($file,$options,$log,$timeout) {
     }
     if($p.ExitCode -ne 0){throw "Exit $($p.ExitCode). See $log"}
 }
+$safeToRemove=$true
 New-Item -ItemType Directory -Path $logs,$project | Out-Null
 try {
     New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
-    '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.jsonserialize":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
+    $dependencies=@{'com.unity.modules.physics'='1.0.0';'com.unity.modules.jsonserialize'='1.0.0'}
+    if($Package){
+        foreach($module in 'imageconversion','imgui','vr','xr'){$dependencies["com.unity.modules.$module"]='1.0.0'}
+        $dependencies['com.unity.ugui']='1.0.0'
+    }
+    @{dependencies=$dependencies} | ConvertTo-Json -Compress | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\BuildStackPlayer.cs" -Destination "$project\Assets\Editor"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackProbe.cs" -Destination "$project\Assets"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackCalibration.cs" -Destination "$project\Assets"
     Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildStackPlayer.Build') "$logs\editor.log" 240
+    if($Package){
+        $buildMs=$timer.ElapsedMilliseconds
+        $safeToRemove=$false
+        try {
+            & powershell.exe -NoProfile -File "$PSScriptRoot\Invoke-InjectedStack.ps1" -Run $run -Package $Package
+            if($LASTEXITCODE){throw "Stack integration failed. See $logs"}
+            $report=Get-Content -LiteralPath "$logs\result.json" -Raw | ConvertFrom-Json
+            $report | Add-Member buildMs $buildMs
+            $report | Add-Member totalMs $timer.ElapsedMilliseconds
+            $shutdown=Get-Content -LiteralPath "$logs\shutdown.json" -Raw | ConvertFrom-Json
+            if(!$shutdown.GracefulExit){throw 'Missing isolated shutdown confirmation'}
+            $report | Add-Member runtimeStopped $true
+            $json=$report | ConvertTo-Json -Compress -Depth 5
+            $json | Set-Content -Encoding ASCII "$logs\result.json"
+            $json
+        } finally {
+            $safeToRemove=Test-Path -LiteralPath "$logs\restored"
+        }
+        return
+    }
     Copy-Item -LiteralPath $Injector -Destination "$project\Player\UnityVRInjector.dll"
     $digest=(Get-FileHash -LiteralPath "$project\Player\UnityVRInjector.dll").Hash
     $buildMs=$timer.ElapsedMilliseconds
@@ -51,5 +81,5 @@ try {
 finally {
     $resolved=(Resolve-Path -LiteralPath $project).ProviderPath
     if($resolved -ne $project -or (Split-Path $resolved -Parent) -ne (Join-Path $repo 'build')){throw 'Unexpected project path'}
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    if($safeToRemove){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }

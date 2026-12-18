@@ -48,6 +48,19 @@ Run `unity-stack-1780449415fe4cf1b9cfe554d5008eee` passed on Unity 2019.4.31f1 D
 
 Run `unity-stack-17bfc9f31d344cb08b35e83782d64927` passed on Unity 2019.4.31f1 D3D11 with the Outer Wilds reference build of `2c12083` (DLL SHA-256 `8b1f55a4a1bcf274d228a6a4aa90742efbd0995ae315479e133516f521265681`). Build time was 18.389 s and player time was 2.724 s. Maximum horizontal error was 0.1921 pixels rounded up. This exercises real camera draws with fixture-supplied matrices. It bypasses plugin startup, the injector's frame loop, tracking and native submission. It cannot establish shipped-game compatibility or headset acceptance.
 
+### Packaged stack with the simulated headset
+
+Use this mode to check controller deployment, plugin startup, automatic stereo scheduling, disable and restart, and native submission together. It requires the isolated simulator, the Release VRProbe build, external raw bitmap storage on X: and a clean [development package](development-distribution.md). Close SteamVR before starting. The script uses an isolated child process and the same exclusive lock as the shipped-game scenarios. Supply the extracted package directory.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -Package dist/UGEVR-stack42-35c4d30
+python -B -m diagnostics.injected_stack --replay unity-stack-c6c225d96c7041678fba1743b2ad7c97
+```
+
+The injected player moves the scene quad in Update and records camera callbacks. It leaves rendering to the plugin. Three captures must show the scene/child order twice per sampled update, restored desktop state and moving geometry. Both eyes must match the submitted compositor bitmaps and the independent pose audit. The scene and child horizontal centers must be within one pixel of their expected positions under the observed view and simulator frustum. The third pair must come from generation 3 after acknowledged disable and re-enable in the same process. The player log must confirm native reference drains at disable and stop. This does not establish GPU idle.
+
+Run `unity-stack-c6c225d96c7041678fba1743b2ad7c97` used the clean Firewatch-reference package at `35c4d30` (archive SHA-256 `cce92b7a2a5da4bb7a71de61051667915e4a120c414156a77bf5c61ed44a28a1`). It submitted 793 pairs and sampled 184, 356 and 632. The three positions differed and the largest horizontal error was 0.321 pixels rounded up. Controller restoration and isolated shutdown passed. Total time was 97.504 s including 24.561 s building the player. The recorded frame audit took 0.47 s locally. Replay requires retained raw bitmaps and does not launch the player or repeat cleanup. A run without confirmed deployment restoration preserves its staged project for inspection. This controlled scene establishes neither shipped-game stack compatibility nor physical headset acceptance.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities
