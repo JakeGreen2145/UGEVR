@@ -33,6 +33,10 @@ Use `-Game OuterWilds` for the second fixture. The runner serializes access, ref
 
 After the game exits, each route checks the exact capture sequence, both submitted RGB images, camera restoration, visible UI changes and overlay geometry. The final JSON includes the number of submitted pairs checked, the range of rectangle counts, overall success, worker time, total wall time, restoration and cleanup. A nonzero exit requires inspection. Logs stay in the reported directory. If shutdown or ownership is uncertain, inspect the controller receipt and live processes before removing any preserved copy. The runner never force-kills a game or SteamVR.
 
+The worker saves its accepted OpenVR readiness probes as `session/probe-smoke-*.json`. At least two must agree on the launched process and eye geometry. The submission audit checks the 64 mm simulated separation, five-degree outward cant, applied eye transforms, pre-render view matrices and oblique UI slice for every checkpoint. It uses the capture's reported head pose and origin, so this check alone cannot establish causal head tracking.
+
+The compact result includes `maxEyeAxisErrorMm` and `maxViewAxisErrorMm` for the largest absolute error on any position axis, converted using the session's world scale. `maxSliceResidualUm` is the largest final translation residual in the scaled UI scene. Each eye must retain or improve its initial alignment. These maxima are diagnostic observations. The existing per-axis tolerances and projection checks determine acceptance.
+
 For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
 
 ### Stationary timing

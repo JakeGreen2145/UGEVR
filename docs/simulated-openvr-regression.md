@@ -2,6 +2,17 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Smoke placement replay, 2026-12-17
+
+The short runner now checks applied transforms, pre-render camera views and the UI slice alongside the submitted pixels at each checkpoint. Offline replay used nine successful smoke sessions. The original workers had logged OpenVR probes without saving separate files, so temporary replay directories used the valid probe records whose renderer and focus matched the session receipt. Source evidence remained unchanged.
+
+| Game | Runs | Submitted pairs | Maximum transform axis error (mm) | Maximum view axis error (mm) | Maximum final UI residual (µm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Firewatch | 3 | 17 | 0.000676 | 0.001271 | 1.462 |
+| Outer Wilds | 6 | 30 | 0.014335 | 0.005322 | 5.672 |
+
+All 47 pairs passed, including the Firewatch pause and unpause checkpoints. Complete submission audits took 0.37–0.54 seconds per Outer Wilds session and 1.28–2.49 seconds per Firewatch session, excluding setup. Negative controls independently displaced an eye transform, a pre-render view and a UI view by 1 mm. The audit rejected each change. Additional controls rejected a foreign renderer and inconsistent probe transforms. This replay did not launch a game, measure frame pacing or test physical tracking.
+
 ## Canvas restoration coverage in Outer Wilds, 2026-12-17
 
 Run `smoke-55bd8bf9b2e94e038d840104dc27f064` used clean revision `473861d`, archive `UGEVR-canvas139.zip` (SHA-256 `0e43edd87c06c14cbbb97271f0ae8065b39c3c51cb5f0e2884e785a00eda2e59`), simulated canted eyes, right-hand confirm and 0.625 scale. All five submitted pairs passed with a 9-pixel pressure disparity change. Both projection records matched the previous stationary overlay run at every checkpoint. No selected objects were reported destroyed and no restoration conflicts or unexpected geometry changes were recorded.

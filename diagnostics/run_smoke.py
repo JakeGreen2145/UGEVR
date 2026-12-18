@@ -42,6 +42,7 @@ class Smoke:
         self.store = store
         self.app, self.preset, self.scale, self.delay, self.route = GAMES[game]
         self.details = {"scenario": game, "passed": False, "restored": False}
+        self.probe_count = 0
 
     def command(self, *args, timeout=20):
         with (self.base/"worker.log").open("ab") as log:
@@ -73,6 +74,9 @@ class Smoke:
             probe = json.loads(self.command(PROBE, timeout=6))
             if (probe.get("valid") and probe.get("serial") == "unityvr-diagnostic-simulated-hmd-001"
                     and probe.get("focusProcess") == probe.get("lastRenderer") == self.pid):
+                self.probe_count += 1
+                with (self.folder/f"probe-smoke-{self.probe_count}.json").open("x", encoding="utf8") as out:
+                    json.dump(probe, out)
                 if previous:
                     return
                 previous = count

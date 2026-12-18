@@ -4,20 +4,37 @@ import json
 import time
 
 import numpy as np
+import yaml
 from PIL import Image
 
 if __package__:
     from .compare_ui_pass import compare
-    from .measure_simulated_eyes import completed_captures
+    from .measure_simulated_eyes import completed_captures, measure, probe_eyes
+    from .measure_slice_views import errors as slice_errors
     from .verify_firewatch_continue import check_pause, movement
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
     from compare_ui_pass import compare
-    from measure_simulated_eyes import completed_captures
+    from measure_simulated_eyes import completed_captures, measure, probe_eyes
+    from measure_slice_views import errors as slice_errors
     from verify_firewatch_continue import check_pause, movement
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
+
+
+def check_placement(data, details, eyes):
+    """Evaluate both the applied eye poses and what Unity actually rendered."""
+    require(details["applicationFocused"] is True, "Game lost focus")
+    maxima = []
+    for render_view, label in ((False, "eye transform"), (True, "pre-render view")):
+        error, failed = measure(data, eyes, render_view=render_view, canted=True)
+        require(not failed.any(), f"Incorrect {label} on axes {np.flatnonzero(failed).tolist()}")
+        maxima.append(float(error.max()) / data["unitsPerMeter"] * 1000)
+    residuals = np.array(list(slice_errors(data, details["overlayCapture"], details["projectionRaw"])))
+    require(residuals.shape == (2, 2) and np.isfinite(residuals).all()
+            and (residuals[:, 1] <= residuals[:, 0]).all(), "UI alignment regressed")
+    return (*maxima, float(residuals[:, 1].max()))
 
 
 def verify_submissions(folder, game, pause=False):
@@ -30,15 +47,26 @@ def verify_submissions(folder, game, pause=False):
     images = folder / "UnityVR-evidence"
     actual = sorted(int(path.stem[8:]) for path in completed_captures(images))
     require(frames == actual, "Unexpected smoke capture sequence")
-    counts = []
-    for frame in frames:
+    pid = int(yaml.safe_load((folder/"receipt.yaml").read_bytes())["process_id"])
+    probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-smoke-*.json")]
+    eyes = probe_eyes(pid, probes)
+    counts, placement = [], []
+    for label, frame in zip(labels, frames):
         report = compare(images, frame)
         require(all(eye["changed_pixels"] for eye in report["eyes"].values()),
                 f"No visible UI at {frame}")
-        overlay = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())["overlayCapture"]
+        details = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())
+        overlay = details["overlayCapture"]
         require(not overlay["unexpectedGeometryChanges"], f"UI geometry changed at {frame}")
+        data = json.loads((images / f"capture-{frame}.json").read_bytes())
+        try:
+            placement.append(check_placement(data, details, eyes))
+        except (AssertionError, ValueError, KeyError) as exc:
+            raise ValueError(f"{label} frame {frame} placement failed: {exc}") from exc
         counts.append(overlay["rectCount"])
-    return dict(submittedPairs=len(frames), rectRange=[min(counts), max(counts)])
+    transform, view, ui = map(max, zip(*placement))
+    return dict(submittedPairs=len(frames), rectRange=[min(counts), max(counts)],
+                maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
 
 
 def selected(pixels, eye, fire):

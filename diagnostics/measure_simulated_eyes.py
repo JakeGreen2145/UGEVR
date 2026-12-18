@@ -162,13 +162,17 @@ def completed_captures(images):
     return receipts
 
 
-def audit(folder, canted=False):
-    pid = int(yaml.safe_load((folder / "receipt.yaml").read_bytes())["process_id"])
-    probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-*.json")]
+def probe_eyes(pid, probes):
     require(pid > 0 and len(probes) >= 2 and all(p["valid"] and p["serial"] == "unityvr-diagnostic-simulated-hmd-001"
             and p["focusProcess"] == p["lastRenderer"] == pid
             and len(p["eyeToHead"]) == 2 and p["eyeToHead"] == probes[0]["eyeToHead"] for p in probes),
             "Expected matching simulator probes")
+    return probes[0]["eyeToHead"]
+
+
+def audit(folder, canted=False):
+    pid = int(yaml.safe_load((folder / "receipt.yaml").read_bytes())["process_id"])
+    eyes = probe_eyes(pid, [json.loads(p.read_bytes()) for p in folder.glob("probe-*.json")])
     images = folder / "UnityVR-evidence"
     failures, errors = {}, []
     view_failures, view_errors = {}, []
@@ -186,7 +190,7 @@ def audit(folder, canted=False):
                         f"Submission mismatch at {side} frame {frame}")
         records = bounds.setdefault(frame, []) if "eyeHierarchy" in data else None
         missed, attempts, finishes = [], [], []
-        error, failed = measure(data, probes[0]["eyeToHead"], hierarchy=records, canted=canted, misses=missed,
+        error, failed = measure(data, eyes, hierarchy=records, canted=canted, misses=missed,
                                 probes=attempts, finishes=finishes)
         if finishes:
             finish_probes[frame] = finishes
@@ -198,7 +202,7 @@ def audit(folder, canted=False):
         if failed.any():
             failures[frame] = [axis for axis, bad in zip("xyz", failed) if bad]
         if "eyeViews" in data or "eyeViewReads" in data:
-            error, failed = measure(data, probes[0]["eyeToHead"], render_view=True, canted=canted)
+            error, failed = measure(data, eyes, render_view=True, canted=canted)
             view_errors.append(error)
             if failed.any():
                 view_failures[frame] = [axis for axis, bad in zip("xyz", failed) if bad]
