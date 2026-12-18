@@ -114,6 +114,27 @@ try
         var stalled = await Launch("waiting-pose");
         Require(stalled.Code == 0, "launch pending pose fixture");
         var runId = JsonSerializer.Deserialize<string>(stalled.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..]);
+        foreach (var (key, replacement, reason) in new[] {
+            ("executable", controller, "executable_mismatch"),
+            ("process_start_utc_ticks", "1", "creation_time_mismatch") })
+        {
+            // Copy the genuine heartbeat but point the session at a different image
+            // or creation time. The live controlled child must remain untouched.
+            var copy = Path.Combine(root, reason);
+            Directory.CreateDirectory(copy);
+            File.Copy(Path.Combine(stalled.Directory, "injector-status.yaml"), Path.Combine(copy, "injector-status.yaml"));
+            var lines = File.ReadAllLines(Path.Combine(stalled.Directory, "session.yaml"));
+            File.WriteAllLines(Path.Combine(copy, "session.yaml"), lines.Select(line => line.StartsWith(key + ": ")
+                ? key + ": " + JsonSerializer.Serialize(replacement) : line));
+            var snapshot = await Cli("status", "--session-dir", copy);
+            Require(snapshot.Code == 0 && Field(snapshot.Output, "process_identity", reason) &&
+                Field(snapshot.Output, "injector_status", "identity_mismatch") && Field(snapshot.Output, "runtime_ready", "false"),
+                "suppress reused heartbeat on " + reason);
+            foreach (var action in new[] { "disable", "stop" })
+                Require((await Cli(action, "--session-dir", copy, "--expected-run-id", runId)).Code == 2 &&
+                    !File.Exists(Path.Combine(copy, "command.txt")) && !File.Exists(Path.Combine(copy, "stop-request.yaml")),
+                    "refuse " + action + " on " + reason);
+        }
         foreach (var action in new[] { "disable", "stop" })
         {
             var wrong = await Cli(action, "--session-dir", stalled.Directory, "--expected-run-id", Guid.NewGuid().ToString("D"));

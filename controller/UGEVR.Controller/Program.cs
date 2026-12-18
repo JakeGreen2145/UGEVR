@@ -352,20 +352,49 @@ internal static partial class Program
         foreach (var key in new[] { "state", "executable", "process_id", "process_start_utc_ticks", "owned_process", "last_error", "cleanup_complete" }) if (!session.ContainsKey(key)) throw new FormatException("Missing session field: " + key);
         return session;
     }
+    private static string ProcessIdentity(Dictionary<string, string> session)
+    {
+        if (!int.TryParse(session["process_id"], out var pid) || pid <= 0 ||
+            !long.TryParse(session["process_start_utc_ticks"], out var ticks) || ticks <= 0)
+            return "unrecorded";
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited) return "exited";
+            if (process.StartTime.ToUniversalTime().Ticks != ticks) return "creation_time_mismatch";
+            var image = process.MainModule?.FileName;
+            if (string.IsNullOrEmpty(image)) return "unavailable";
+            return string.Equals(image, session["executable"], StringComparison.OrdinalIgnoreCase)
+                ? "matched" : "executable_mismatch";
+        }
+        catch (ArgumentException) { return "exited"; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { return "unavailable"; }
+    }
+
     private static bool IsAlive(Dictionary<string, string> session)
     {
-        if (!int.TryParse(session.GetValueOrDefault("process_id"), out var pid) || pid <= 0 || !long.TryParse(session.GetValueOrDefault("process_start_utc_ticks"), out var ticks)) return false;
-        try { using var process = Process.GetProcessById(pid); return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == ticks; }
-        catch (ArgumentException) { return false; }
+        var identity = ProcessIdentity(session);
+        if (identity is "unavailable" or "executable_mismatch" ||
+            identity == "creation_time_mismatch" && session["cleanup_complete"] != "true")
+            throw new InvalidOperationException("Cannot verify session process: " + identity);
+        return identity == "matched";
     }
+
     private static Dictionary<string, string> View(string directory)
     {
         var session = ReadSession(directory);
+        var identity = ProcessIdentity(session);
         var view = new Dictionary<string, string>(session)
         {
-            ["process_alive"] = IsAlive(session) ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
+            ["process_identity"] = identity, ["process_alive"] = identity == "matched" ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
             ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
         };
+        if (identity is "creation_time_mismatch" or "executable_mismatch" or "unavailable")
+        {
+            view["injector_status"] = identity == "unavailable" ? "identity_unavailable" : "identity_mismatch";
+            return view;
+        }
         var path = Path.Combine(directory, "injector-status.yaml");
         try
         {
@@ -562,7 +591,12 @@ internal static partial class Program
         using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline) : null;
         using (var lease = await CommandLease(directory, "command.lock", deadline))
         {
-            CheckRun(ReadSession(directory), session["run_id"]);
+            var locked = ReadSession(directory);
+            CheckRun(locked, session["run_id"]);
+            if (!IsAlive(locked) || locked["process_id"] != session["process_id"] ||
+                locked["process_start_utc_ticks"] != session["process_start_utc_ticks"] ||
+                locked["executable"] != session["executable"])
+                throw new InvalidOperationException("Session process changed before command.");
             var prior = LastCommand(path);
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");

@@ -82,7 +82,13 @@ internal static class Program
         Console.WriteLine($"PID           {Display(identity.Pid)}\nUTC ticks     {Display(identity.Ticks)}");
         Console.WriteLine($"Session       {Display(view["state"])}\nCleanup done  {Display(view["cleanup_complete"])}");
         Console.WriteLine($"Files restored {Display(view.GetValueOrDefault("deployment_restored", "unknown"))}");
-        string process = MatchProcess(identity, view["process_alive"]);
+        string process = view.GetValueOrDefault("process_identity") switch
+        {
+            "executable_mismatch" => "executable mismatch",
+            "creation_time_mismatch" => "creation time mismatch",
+            "unavailable" => "identity unavailable",
+            _ => MatchProcess(identity, view["process_alive"])
+        };
         bool trusted = process == "matched" && view["injector_status"] == "fresh";
         string Field(string key) => trusted ? Display(view.GetValueOrDefault(key, "unknown")) : "unknown";
         Console.WriteLine($"Process       {process}\nInjector      {Display(view["injector_status"])} (controller heartbeat)");

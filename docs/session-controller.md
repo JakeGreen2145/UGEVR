@@ -4,6 +4,8 @@ The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 
 
 Use `launch --wait-for-render true` when the caller needs the first stereo submission. This requires a fresh, active engine and runtime snapshot with rendering active and at least one submitted pair. By default launch waits for the engine and runtime only. A render timeout returns code 4 and leaves the owned session available for status and stop. Neither mode establishes stream or headset readiness.
 
+Status reports `process_identity`. A match requires the recorded PID, creation time and executable path. A mismatch or inaccessible process suppresses readiness even with a fresh heartbeat. A live command checks again under the command lock. A provider that starts another executable needs a separate handoff mechanism. The controller does not follow another PID or infer ownership from the executable name.
+
 Use `--expected-run-id` on configure, disable and stop when acting on a previously displayed session. Pass the canonical lowercase GUID from status. A changed run refuses the action. Compare `requested_revision` with `acknowledged_revision` on a successful disable. The [console frontend](console-frontend.md) also checks live process identity and asks for confirmation.
 
 For public configuration and disable commands, a fresh injector acknowledgement can arrive while the supervisor still reports `waiting_for_injector`. If both readiness flags are true, the CLI checks up to five more times at 100 ms intervals within the original deadline. It keeps the last fresh matching acknowledgement and never promotes the supervisor state itself. A receipt can therefore still show a waiting session. The preliminary disable during stop skips this extra wait.
