@@ -88,7 +88,34 @@ def check_release_readbacks(log):
     return fresh
 
 
-def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss=False):
+def check_loading_reselection(snapshot, names):
+    """Confirm a fresh selection of the loading camera while input remained released."""
+    rows = snapshot["events"]
+    cameras = [i for i, row in enumerate(rows) if row["kind"] == "camera"]
+    require(len(cameras) == len(names) and names[-4:] == [
+        "Main Camera", "LoadingCamera", "LoadingCamera", "ActualCamera"], "Unmatched camera observations")
+    title, first, second, player = cameras[-4:]
+    ids = [rows[i]["value"] for i in cameras[-4:]]
+    require(ids[1] == ids[2] and len(set(ids)) == 3
+            and all(re.fullmatch(r"-?[1-9][0-9]*", str(value)) for value in ids),
+            "Unverified loading camera identity")
+    active = [i for i, row in enumerate(rows) if row["kind"] == "input" and row["value"] == "active"]
+    require(len(active) >= 2 and title < active[0] < first < second < player < active[1],
+            "Wrong controller handoff order")
+    span = rows[active[0]:active[1]+1]
+    require(all(row["generation"] == 1 and row["revision"] == 0 for row in span)
+            and [row["value"] for row in span if row["kind"] == "input"] == ["active", "waiting", "active"]
+            and any(row["kind"] == "input" and row["value"] == "waiting" for row in rows[active[0]+1:first]),
+            "Input remained admitted or generation changed during loading")
+    require([(row["kind"], row["value"]) for row in rows[first+1:second]] == [("session", "runtime_ready")]
+            and [(row["kind"], row["value"]) for row in rows[second+1:player]] == [("session", "rendering")]
+            and rows[first]["submitted_pairs"] < rows[second-1]["submitted_pairs"] == rows[second]["submitted_pairs"]
+            < rows[second+1]["submitted_pairs"] <= rows[player]["submitted_pairs"] < rows[active[1]]["submitted_pairs"]
+            and rows[active[1]]["ticks"] - rows[player]["ticks"] >= 2*snapshot["ticks_per_second"],
+            "Missing loading camera interruption, resumed stereo or player settling")
+
+
+def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss=False, timeline=None):
     expected = ("firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-menu-v1" if menu
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1" if pause
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1" if observed
@@ -130,6 +157,11 @@ def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss
         if not events or events[-1] != event:
             events.append(event)
     start = ("active", 0, "")
+    if timeline is not None and start in events:
+        index = events.index(start) + 2
+        if events[index:index+2] == ["LoadingCamera", "LoadingCamera"]:
+            check_loading_reselection(timeline, [event for event in events if isinstance(event, str)])
+            del events[index+1]
     require(pending is None and start in events and not any(isinstance(e, tuple) for e in events[:events.index(start)])
             and events[events.index(start)-1:] == [
         "Main Camera", start, ("complete", 0, "menu_confirm"), "LoadingCamera", "ActualCamera",

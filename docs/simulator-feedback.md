@@ -40,13 +40,24 @@ Run this from the repository root with a retained standard smoke directory and i
 
 ```powershell
 python -m diagnostics.replay_smoke smoke-088cd479bc6f4931917768ac07a298bb dist/UGEVR-camera41-f29d297
+python -m diagnostics.replay_smoke smoke-caeedb5250724cc8809210bc2b0a2e3e dist/UGEVR-camera41-f29d297
 ```
 
 The command checks the original cleanup record, matching stop identity, package and restored deployment, then repeats the input and stereo capture audits. It requires the retained image files. It never launches a game or changes the original verdict. Use the original runner for tracking interruption, timing or pause comparison variants. The replay does not repeat live navigation, pressure inputs or save hashing.
 
+Both the smoke worker and replay now use PowerShell 7 to read the module version ID (MVID) from the verified injector DLL bytes without loading the assembly. The ID must match the injector timeline for the selected run and PID. The MVID correlates the reported managed module with the package. File integrity still depends on the separate SHA-256 checks.
+
 When the injector reports callback counters, the launch receipt and terminal heartbeat must agree on the owner thread and activation. Both Update and end-of-frame counts must advance, and teardown must withdraw readiness. The Outer Wilds route also requires the title camera to give way to PlayerCamera, a neutral release for camera loss, renewed rendering and at least two seconds of settling before input returns. Each device must independently show clean removal. A tracking restart still requires its own release and explicit command receipts.
 
 On 2026-12-18, the Outer Wilds run above used Unity 2019.4.39f1 and clean injector revision `f29d297`. The original 290.934 s run reached the campfire and measured 8 px disparity change. Its verifier rejected the second input admission because it expected a single device. The retained timeline showed release at pair 3657 and readmission at 3696. The revised postflight replay took 0.979 s including Python startup and verified two admissions, both releases, 4,939 additional updates, 4,940 additional end-of-frame callbacks and five stereo checkpoints. The original report remains failed. This covers the observed simulated camera handoff. It cannot distinguish which Unity destruction or scene event caused invalidation, or establish physical gameplay.
+
+The Firewatch run above used Unity 2017.4.40f1 with the same package. The game turned 8.83 degrees and moved forward 0.966 world units. The original 184.540 s run failed its handoff audit after selecting LoadingCamera twice. The following evidence distinguished reselection from an unexpected controller restart.
+
+- The menu controller released before loading. The same camera ID (9602) appeared at pairs 3389 and 3436. Rendering went inactive and resumed at pair 3437.
+- ActualCamera appeared at pair 3462. Input remained released until pair 3559, 2.24 seconds later. The runtime generation and command revision stayed unchanged during loading.
+- After the explicit VR restart, the third admission occurred at pair 3775. Shutdown cleared readiness, input cleanup completed and all three save hashes matched.
+
+With the MVID check enabled, postflight replay took 2.546 s for Firewatch and 1.641 s for Outer Wilds including Python startup. The two original failed reports were unchanged. Both timelines reported module `ba2e41e7-eab2-413d-94f8-fc2fd48b7eaf` from the same Mono package. Firewatch passed five stereo checkpoints, four body-filter restorations and three neutral readbacks. These runs cover two pinned game builds using simulated OpenVR on Windows with D3D11. IL2CPP, late attachment, native GPU completion and physical headset acceptance remain unverified.
 
 ### Launch a short route
 

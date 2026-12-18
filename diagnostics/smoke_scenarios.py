@@ -187,7 +187,7 @@ def check_camera_recovery(snapshot, log):
 
 
 def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pause=False, tracking_f8=False,
-                          tracking_disable=False):
+                          tracking_disable=False, expected_adapter=None):
     require(not tracking_disable or (tracking_pause and not tracking_f8), "Unexpected tracking disable route")
     require(not tracking_f8 or tracking_pause, "F8 requires the long tracking interruption")
     require(not tracking_pause or (tracking_loss and game == "Firewatch"), "Unexpected tracking pause route")
@@ -198,6 +198,8 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pa
     timeline = audit_timeline(folder, dict(run=receipt["run_id"], pid=pid), input_events=inputs, snapshot_out=snapshot)
     require(timeline and not any(timeline[k] for k in ("dropped", "write_failures", "exceptions")),
             "Incomplete or faulted input timeline")
+    if expected_adapter is not None:
+        require(snapshot.get("adapter_mvid") == expected_adapter, "Running injector module differs from package")
     expected = ([(1, "active"), (1, "active"), (2, "disabled"), (3, "active"), (4, "disabled")]
                 if game == "Firewatch" else [(1, "active"), (2, "releasing"), (2, "disabled")])
     if tracking_loss:
@@ -228,8 +230,10 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pa
     metrics = dict(inputAdmissions=sum(state == "active" for _, state in inputs),
                    inputReleased=True, timelineEvents=timeline["total"])
     metrics.update(callbacks)
+    if expected_adapter is not None:
+        metrics["adapterMvid"] = expected_adapter
     if game == "Firewatch":
-        check_handoff(log, menu=True, tracking_loss=tracking_loss)
+        check_handoff(log, menu=True, tracking_loss=tracking_loss, timeline=snapshot if callbacks else None)
         check_restart_inputs(folder, require_states=True)
         metrics["neutralReadbacks"] = check_release_readbacks((folder/"release-readback.txt").read_text(encoding="utf8"))
     else:

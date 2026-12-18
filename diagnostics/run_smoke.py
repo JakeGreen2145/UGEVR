@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from uuid import UUID
 from zipfile import ZipFile
 import yaml
 
@@ -24,14 +25,45 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
-FILES = ("BepInEx/config/BepInEx.cfg", "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll",
-         "UnityVRRenderBridge.dll")
+ADAPTER = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll"
+FILES = ("BepInEx/config/BepInEx.cfg", ADAPTER, "UnityVRRenderBridge.dll")
 GAMES = {"Firewatch": ("383870", "firewatch-observed-menu-v1", "1.25", 24, firewatch),
          "OuterWilds": ("753640", "outer-wilds-right-confirm-v1", "0.625", 42, outer_wilds)}
 
 
 def hashes(paths):
     return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
+def module_mvid(image):
+    """Read CLI metadata from the exact hashed bytes without loading the assembly."""
+    local = ROOT / ".local-tools/pwsh/pwsh.exe"
+    command = """
+        $ErrorActionPreference = 'Stop'
+        $stream = [IO.MemoryStream]::new()
+        [Console]::OpenStandardInput().CopyTo($stream)
+        $stream.Position = 0
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            $metadata = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+            $metadata.GetGuid($metadata.GetModuleDefinition().Mvid).ToString('D')
+        } finally { $pe.Dispose() }
+    """
+    try:
+        result = subprocess.run([str(local) if local.is_file() else "pwsh", "-NoProfile", "-NonInteractive",
+                                 "-Command", command], input=image, capture_output=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Cannot inspect packaged injector metadata with PowerShell 7") from exc
+    return result.stdout.decode("ascii").strip()
+
+
+def packaged_adapter(package, payload):
+    image = (package / "payload" / ADAPTER).read_bytes()
+    require(hashlib.sha256(image).hexdigest() == payload.get(ADAPTER), "Injector payload hash mismatch")
+    value = module_mvid(image)
+    identifier = UUID(value)
+    require(value == str(identifier) and identifier.int != 0, "Invalid packaged injector module ID")
+    return value
 
 
 def package_identity(package):
@@ -301,6 +333,8 @@ class Smoke:
             self.stage("deployment audit")
             launch = yaml.safe_load((self.folder/"receipt.yaml").read_bytes())
             verify_restored_payload(self.folder, launch, payload)
+            self.stage("adapter identity audit")
+            adapter = packaged_adapter(self.package, payload)
             self.stage("input release audit")
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:
@@ -315,6 +349,7 @@ class Smoke:
                                                    "CAMERA selected=", "TRACKING_WAIT revision=", "EYE_BODY_FILTER ")):
                         target.write(line)
             self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid,
+                                                                expected_adapter=adapter,
                                                                 tracking_loss=self.test_tracking_loss,
                                                                 tracking_pause=self.test_tracking_pause,
                                                                 tracking_f8=self.test_tracking_f8,

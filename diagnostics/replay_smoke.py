@@ -6,7 +6,7 @@ import time
 
 import yaml
 
-from .run_smoke import GAMES, package_identity, verify_restored_payload
+from .run_smoke import GAMES, packaged_adapter, package_identity, verify_restored_payload
 from .smoke_scenarios import check_input_lifecycle, require, verify_submissions
 from .support_bundle import EVIDENCE, load_report, read_local, session_records
 from .verify_firewatch_continue import check_body_filter
@@ -33,7 +33,8 @@ def replay(run, package):
     identity, payload = package_identity(package)
     require(identity == worker["package"], "Package differs from original smoke run")
     verify_restored_payload(folder, receipt, payload)
-    metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]))
+    metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]),
+                                    expected_adapter=packaged_adapter(package, payload))
     metrics.update(verify_submissions(folder, game))
     if game == "Firewatch":
         metrics["bodyFilterRestorations"] = check_body_filter(

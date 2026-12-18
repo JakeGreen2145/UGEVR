@@ -161,7 +161,18 @@ class SmokeChecks(unittest.TestCase):
         path = folder/"tracking-returned.yaml"
         path.write_text(json.dumps(returned))
         self.assertTrue(check_input_lifecycle(folder, "Firewatch", 123, tracking_loss=True)["trackingRestartVerified"])
-        handoff.assert_called_once_with("", menu=True, tracking_loss=True)
+        handoff.assert_called_once_with("", menu=True, tracking_loss=True, timeline=None)
+        adapter = "ba2e41e7-eab2-413d-94f8-fc2fd48b7eaf"
+        for observed in (None, "32876b2a-99ce-488b-81f0-4c3d3a386f12", adapter):
+            if observed:
+                timeline["adapter_mvid"] = observed
+            (folder/"injector-timeline.yaml").write_text(json.dumps(timeline))
+            if observed == adapter:
+                metrics = check_input_lifecycle(folder, "Firewatch", 123, tracking_loss=True, expected_adapter=adapter)
+                self.assertEqual(metrics["adapterMvid"], adapter)
+            else:
+                with self.assertRaisesRegex(ValueError, "module differs"):
+                    check_input_lifecycle(folder, "Firewatch", 123, tracking_loss=True, expected_adapter=adapter)
         with self.assertRaises(ValueError):
             check_input_lifecycle(folder, "Firewatch", 123)
         for change in (dict(gameplay_input_state="active"), dict(submitted_pairs=4), dict(acknowledged_revision=2),

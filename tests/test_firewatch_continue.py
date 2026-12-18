@@ -132,6 +132,35 @@ class FirewatchContinueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 movement(sample(-90), turn, walk)
 
+    def test_loading_camera_reselection_needs_interruption_and_fresh_admission(self):
+        loading = "CAMERA selected=LoadingCamera depth=0"
+        lines = ["CAMERA selected=Main Camera depth=-1", diagnostic(0), diagnostic(0, "menu_confirm"),
+                 loading, loading, "CAMERA selected=ActualCamera depth=-1", diagnostic(1),
+                 diagnostic(1, "session_disabled"), diagnostic(2), diagnostic(2, "session_disabled")]
+        log = "\n".join(lines)
+        rows = [dict(kind=kind, value=value, generation=1, revision=0, ticks=ticks, submitted_pairs=pairs)
+                for kind, value, ticks, pairs in [
+                    ("camera", "13830", 0, 121), ("input", "active", 2200, 336),
+                    ("input", "waiting", 43888, 3389), ("camera", "9602", 43930, 3389),
+                    ("session", "runtime_ready", 45695, 3436), ("camera", "9602", 45788, 3436),
+                    ("session", "rendering", 45825, 3437), ("camera", "87812", 46721, 3462),
+                    ("input", "active", 48963, 3559)]]
+        timeline = dict(events=rows, ticks_per_second=1000)
+        check_handoff(log, timeline=timeline)
+        with self.assertRaises(ValueError):
+            check_handoff(log)
+        for index, change in ((2, dict(value="active")), (4, dict(value="rendering")),
+                              (5, dict(value="2345")), (5, dict(generation=3)), (5, dict(revision=1)),
+                              (6, dict(submitted_pairs=3436)), (8, dict(ticks=48720))):
+            altered = rows.copy()
+            altered[index] = rows[index] | change
+            with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                check_handoff(log, timeline=timeline | dict(events=altered))
+        for invalid in (log.replace(loading, loading+"\n"+loading), log.replace("menu_confirm", "camera_lost"),
+                        log.replace("resumeCount=1", "resumeCount=2")):
+            with self.assertRaises(ValueError):
+                check_handoff(invalid, timeline=timeline)
+
     def test_handoff_requires_release_before_loading_and_clean_stop(self):
         lines = ["CAMERA selected=Main Camera depth=-1", diagnostic(0), diagnostic(0),
                  diagnostic(0, "menu_confirm"), "CAMERA selected=LoadingCamera depth=0",
