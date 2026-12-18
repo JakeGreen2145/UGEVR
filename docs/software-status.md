@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint through `38a6785` plus desktop profile review.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint through `0cfbb79`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds has no qualifying named run. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -8,11 +8,13 @@ The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers
 
 | Simulated profile | Driver readback | Firewatch gameplay | Outer Wilds gameplay |
 |---|---|---|---|
-| Meta Quest 3 | Passed | Pending | Pending |
+| Meta Quest 3 | Passed | Passed | Pending |
 | Oculus Quest 2 | Passed | Passed | Pending |
 | Meta Quest 3S | Passed | Passed | Pending |
 | Valve Index | Passed | Passed | Failed at shutdown |
-| Valve Steam Frame | Passed | Pending | Pending |
+| Valve Steam Frame | Passed | Passed | Pending |
+
+Combined Firewatch replay verified 25 stereo checkpoints with the same game components, package, settings and standard route. Quest 3, Quest 3S and Steam Frame have disposable save receipts. Index and Quest 2 used earlier save hash checks. These runs predate the OpenXR host and do not qualify a new build.
 
 The [driver matrix](simulator-feedback.md#five-simulated-headset-profiles) passed on one build. The [Index Firewatch run](simulator-feedback.md#named-headset-gameplay) passed five checkpoints with input release, save checks and deployment restoration. Pending means a passing named gameplay receipt has yet to be recorded here. Earlier [two-game results](simulated-openvr-regression.md) used a separate simulated configuration.
 
@@ -31,8 +33,8 @@ The profiles exercise synthetic optics and diagnostic controller layouts. Physic
 | Area | Verified scope | Remaining work |
 |---|---|---|
 | Foundation | [Profile preview and apply](profiles.md), [console controls](console-frontend.md), [reversible installation](persistent-installation.md) and [bounded support export](support-bundle.md). The export fixture retained 128 of 4,098 events, disclosed loss and recovered after a failed write. | Extend build-specific capability reporting, readiness and recovery coverage. |
-| S1 gameplay | Simulated tracking, movement, interaction, camera restoration and [mapped controls](gameplay-input.md) in two games. | Finish the named matrices, address remaining UI, clipping and focus issues, and report timing independently. |
-| S2 engines and rendering | [Built-in, URP 7 and HDRP 7](simulator-feedback.md#standalone-built-in-camera-stack) exercised in controlled players. [OpenXR frame ordering](openxr-frame.md) used a scripted adapter. [D3D11 array copies](openxr-d3d11-transfer.md) used software rendering. | Bind the OpenXR loader and session, connect Unity rendering and handle recovery. Verify additional shipped games, IL2CPP, late attachment, D3D12 and multiple runtime families. |
+| S1 gameplay | Simulated tracking, movement, interaction, camera restoration and [mapped controls](gameplay-input.md) in two games. | Complete the Outer Wilds matrix, address remaining UI, clipping and focus issues, and report timing independently. |
+| S2 engines and rendering | [Built-in, URP 7 and HDRP 7](simulator-feedback.md#standalone-built-in-camera-stack) exercised in controlled players. [OpenXR frame ordering](openxr-frame.md) used a scripted adapter. [D3D11 array copies](openxr-d3d11-transfer.md) used software rendering. | Connect Unity rendering to the OpenXR host and verify live loader, session and recovery behavior. Verify additional shipped games, IL2CPP, late attachment, D3D12 and multiple runtime families. |
 | S3 interaction | Game-specific input adapters and selected menu transitions. | General action ownership, binding, haptics, aim, locomotion, collision and pointer UI. |
 | S4 adaptation | Saved settings and presets provide a starting point. | Reproducible profile packages, object inspection, tracked attachments, extensions and scripting. |
 | S5 performance and release | [Controlled timing experiments](simulator-feedback.md#end-of-frame-pose-wait) measure both submission throughput and game-thread costs. | Establish sustained performance, depth and effect quality, spectator behavior and repeatable release builds. |
@@ -47,8 +49,8 @@ The [compatibility inventory](compatibility-matrix.md) replayed six packaged run
 - [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) adds [frontend launch retry](console-frontend.md#retry-a-completed-launch) with explicit confirmation and a linked new receipt. Verification uses a disposable process. Live provider retry remains unverified.
 - [#61](https://github.com/JakeGreen2145/UGEVR/issues/61) owns live game runs and profile receipts. Reuse the verified distribution while comparing headset profiles.
 - [#40](https://github.com/JakeGreen2145/UGEVR/issues/40) adds [capture correlation](injector-session-protocol.md#stereo-capture-correlation-v1) with offline verification. The existing gameplay distribution predates this metadata.
-- [#43](https://github.com/JakeGreen2145/UGEVR/issues/43) has a [D3D11 session owner](openxr-d3d11-session.md) tested with scripted events and WARP. [Loader binding and instance negotiation](openxr-d3d11-instance.md) passed injected dispatch checks. The [managed eye handoff](openxr-d3d11-handoff.md) passed scripted prediction and CPU pixel readback. The [managed render host](openxr-d3d11-host.md) supports optional development packaging outside the game payload. Live loader use, Unity scheduling and runtime qualification remain open.
-- [#44](https://github.com/JakeGreen2145/UGEVR/issues/44) has [D3D12 transfer and fence lifetime checks](d3d12-transfer.md) under WARP. The [OpenVR submission adapter](openvr-d3d12-submission.md) passed scripted compositor checks. The [OpenXR D3D12 frame adapter](openxr-d3d12-frame.md) passed scripted release and delayed retirement checks. Unity queue integration and live compositor release remain open.
+- [#43](https://github.com/JakeGreen2145/UGEVR/issues/43) has a [D3D11 session owner](openxr-d3d11-session.md) tested with scripted events and WARP. [Loader binding and instance negotiation](openxr-d3d11-instance.md) passed injected dispatch checks. The [managed eye handoff](openxr-d3d11-handoff.md) passed scripted prediction and CPU pixel readback. The [managed render host](openxr-d3d11-host.md) supports optional development packaging outside the game payload. The [stereo conversion](openxr-stereo.md) passed known-transform checks with all five profile fixtures. Calibration uses the stereo midpoint. Live loader use, Unity scheduling and runtime qualification remain open.
+- [#44](https://github.com/JakeGreen2145/UGEVR/issues/44) has [D3D12 transfer and fence lifetime checks](d3d12-transfer.md) under WARP. The [OpenVR submission adapter](openvr-d3d12-submission.md) passed scripted compositor checks. The [OpenXR D3D12 frame adapter](openxr-d3d12-frame.md) passed scripted release and delayed retirement checks. The [D3D12 session owner](openxr-d3d12-session.md) passed event, restart and deferred resource retirement tests. Unity queue integration and live compositor release remain open.
 - [#45](https://github.com/JakeGreen2145/UGEVR/issues/45) rejects stale packets during [paired input admission](gameplay-input.md). Paired gameplay refuses competing Input System gamepads. Automatic handoff and game consumption still need evidence.
 - [#52](https://github.com/JakeGreen2145/UGEVR/issues/52) supports [settings ZIP import and export](profile-packages.md) with build matching and separate personal settings. A local rollback receipt restores the previous shared settings after a replacement. Migration and executable activation remain open.
 
