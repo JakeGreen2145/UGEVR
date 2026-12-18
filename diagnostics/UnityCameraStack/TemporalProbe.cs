@@ -7,6 +7,7 @@ public sealed partial class StackProbe
 {
     readonly RenderTexture[] lastWrite=new RenderTexture[2];
     readonly RenderTexture[] lastRead=new RenderTexture[2];
+    readonly int[] temporalCameraIds=new int[2];
     readonly object[] oldHistory=new object[2];
 
     partial void EnableTemporal()
@@ -43,6 +44,12 @@ public sealed partial class StackProbe
 
     partial void VerifyTemporal()
     {
+        if(injected && temporalCameraIds[0]!=hdEyes[0].GetInstanceID())
+        {
+            Require(temporalCameraIds[1]!=hdEyes[1].GetInstanceID(),"Only one history camera changed");
+            for(int eye=0;eye<2;eye++) temporalCameraIds[eye]=hdEyes[eye].GetInstanceID();
+            temporalPairs=0;
+        }
         int sample=(temporalPairs+1)%8+1;
         for(int eye=0;eye<2;eye++)
         {
@@ -59,11 +66,15 @@ public sealed partial class StackProbe
                     "TAA textures did not alternate");
             lastWrite[eye]=write;
             lastRead[eye]=read;
-            CheckTemporalPixels(eye,ReadEye(eye));
+            if(!injected) CheckTemporalPixels(eye,ReadEye(eye));
         }
         Require(lastWrite[0]!=lastWrite[1] && lastRead[0]!=lastRead[1] &&
                 lastWrite[0]!=lastRead[1] && lastRead[0]!=lastWrite[1],"TAA textures crossed eyes");
         ++temporalPairs;
+        if(injected)
+            Debug.Log("STACK_TAA "+gameFrame+" "+temporalPairs+" "+
+                      lastRead[0].GetInstanceID()+" "+lastWrite[0].GetInstanceID()+" "+
+                      lastRead[1].GetInstanceID()+" "+lastWrite[1].GetInstanceID());
     }
 
     void CheckTemporalPixels(int eye,Color32[] colors)

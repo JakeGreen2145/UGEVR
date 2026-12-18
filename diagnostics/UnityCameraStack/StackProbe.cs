@@ -97,6 +97,7 @@ public sealed partial class StackProbe : MonoBehaviour
                 var clear=data.GetField("clearColorMode");
                 clear.SetValue(extra,Enum.Parse(clear.FieldType,"Color"));
                 data.GetField("backgroundColorHDR").SetValue(extra,Color.black);
+                if(injected) EnableTemporal();
                 hdHistory=asset.Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDCamera",true).GetMethod("GetOrCreate");
                 hands.enabled=false;
                 scene.cullingMask |= 1<<9;
@@ -268,6 +269,11 @@ public sealed partial class StackProbe : MonoBehaviour
                     restored &= !hdMismatch && hdEyes[0]!=null && hdEyes[1]!=null &&
                         hdEyes[0].targetTexture==null && hdEyes[1].targetTexture==null &&
                         histories[0]!=null && histories[1]!=null && !ReferenceEquals(histories[0],histories[1]);
+                    if(restored)
+                    {
+                        try { VerifyTemporal(); }
+                        catch(Exception error) { Fail(error); return; }
+                    }
                     if(restored) Debug.Log("STACK_HD "+gameFrame+" "+hdEyes[0].GetInstanceID()+" "+hdEyes[1].GetInstanceID());
                 }
                 Debug.Log("STACK_FRAME "+gameFrame+" "+ticks+" "+order+" "+restored);

@@ -16,7 +16,51 @@ from .run_smoke import ROOT, PROBE, check_deployed_files, package_identity, veri
 from .smoke_scenarios import capture, require
 
 
-def verify(folder, log, universal=False, overlay=False, hd=False):
+def verify_temporal(log, frames, cameras):
+    rows = re.findall(r"^STACK_TAA (\d+) (\d+) (-?\d+) (-?\d+) (-?\d+) (-?\d+)", log, re.M)
+    require(len(rows) == len(frames) == len(cameras), "Missing TAA receipts")
+    groups = []
+    previous_frame = 0
+    for row in rows:
+        frame, pair, *textures = map(int, row)
+        require(frame > previous_frame and frame in cameras and frame in frames and
+                frames[frame][1:] == ("BEBE", "True"), "Unexpected TAA frame")
+        previous_frame = frame
+        ids = cameras[frame]
+        require(len(set(ids)) == 2 and 0 not in ids and len(set(textures)) == 4 and 0 not in textures,
+                "Missing or shared TAA cameras or textures")
+        if not groups or ids != groups[-1][0]:
+            if groups:
+                require(set(ids).isdisjoint(groups[0][0]) and set(textures).isdisjoint(groups[0][1]),
+                        "Stale TAA resources after restart")
+            groups.append([ids, textures, 0])
+        group = groups[-1]
+        require(pair == group[2]+1, "TAA pair skipped or repeated")
+        if pair > 1:
+            a, b, c, d = group[1]
+            require(textures == [b, a, d, c], "TAA read/write rotation changed")
+        group[1:] = [textures, pair]
+    counts = [group[2] for group in groups]
+    require(len(counts) == 2 and min(counts) >= 8, "Expected a full TAA cycle on both sides of restart")
+    return counts
+
+
+def check_temporal_marker(channel, points, half_size):
+    # Canted views tilt the vertical bounds with depth. Interpolate the
+    # projected top and bottom edges across the two projected x coordinates.
+    height, width = channel.shape
+    left, right = [width*.5*(1+p[0]/-p[2]) for p in points]
+    require(0 < left < right < width, "TAA marker outside the eye")
+    x = np.arange(width)+.5
+    y = np.arange(height)[:, None]+.5
+    top, bottom = [np.interp(x, [left, right],
+                  [height*.5*(1-(p[1]+side*half_size)/-p[2]) for p in points]) for side in (1, -1)]
+    distance = np.maximum(np.maximum(left-x, x-right), np.maximum(top-y, y-bottom))
+    require((distance < -2).any() and (channel[distance < -2] > 128).all(), "TAA marker core missing")
+    require(not (channel[distance > 2] > 128).any(), "TAA marker leaked outside projected edges")
+
+
+def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False):
     report = audit(folder, canted=True)
     require(report["passed"] and report["render_view"]["passed"] and report["stereo_pairs"] == 3,
             "Expected three verified stereo submissions")
@@ -31,6 +75,8 @@ def verify(folder, log, universal=False, overlay=False, hd=False):
     hd_samples = re.findall(r"^STACK_HD (\d+) (-?\d+) (-?\d+)", log, re.M)
     cameras = {int(frame): (int(left), int(right)) for frame, left, right in hd_samples}
     require(len(cameras) == len(hd_samples) and bool(cameras) == hd, "Inconsistent HDRP evidence")
+    require(temporal == ("STACK_TAA " in log) and (not temporal or hd), "Inconsistent TAA evidence")
+    temporal_counts = verify_temporal(log, frames, cameras) if temporal else None
     previous = 0
     for i, generation in enumerate((1, 1, 3)):
         number = int((folder/f"stack{i}.frame").read_text())
@@ -55,20 +101,25 @@ def verify(folder, log, universal=False, overlay=False, hd=False):
         for eye in range(2):
             with Image.open(images/f"eye-{eye}-{d['frame']}.png") as image:
                 red, green, blue = np.moveaxis(np.asarray(image.convert("RGB")), 2, 0)
-            require(not (blue > 200).any(), "Unrelated blue layer reached an eye")
+            require(not (blue > (128 if temporal else 200)).any(), "Unrelated blue layer reached an eye")
             view = np.asarray(d["eyeViews"][eye])
-            for mask, x, z in ((red > 200, -.5+(tick % 61)/240, 2), (green > 200, .125, .5)):
-                _, cols = np.where(mask)
+            for channel, x, z in ((red, -.5+(tick % 61)/240, 2), (green, .125, .5)):
+                _, cols = np.where(channel > 200)
                 require(len(cols) > 20, "Missing scene or viewmodel pixels")
                 # The isolated driver supplies symmetric unit tangents. Project
                 # both vertical edges to account for perspective under cant.
                 points = [view @ [x+side*z/16, 0, z, 1] for side in (-1, 1)]
+                if temporal:
+                    check_temporal_marker(channel, points, z/16)
                 expected = red.shape[1]*.5*(1+np.mean([p[0]/-p[2] for p in points]))
                 errors.append(abs((cols.min()+cols.max()+1)/2-expected))
     require(len(offsets) == 1 and len(positions) > 1 and len(errors) == 12 and max(errors) <= 1,
             f"Unexpected simulation advance or image error {errors}")
-    return dict(pairs=3, generations=[1, 1, 3], nativeReferenceDrains=drains,
+    metrics = dict(pairs=3, generations=[1, 1, 3], nativeReferenceDrains=drains,
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
+    if temporal:
+        metrics["temporalPairsByGeneration"] = temporal_counts
+    return metrics
 
 
 def run(name, package, universal=False, overlay=False, hd=False):
@@ -143,8 +194,8 @@ def run(name, package, universal=False, overlay=False, hd=False):
                     and stop["cleanup_complete"] == stop["deployment_restored"] == "true", "Player cleanup incomplete")
             verify_restored_payload(folder, {"executable": str(exe)}, payload)
             (base/"restored").touch(exist_ok=False)
-    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay, hd)
-    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay, highDefinition=hd,
+    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay, hd, temporal=hd)
+    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay, highDefinition=hd, temporal=hd,
                   workerMs=round((time.monotonic()-start)*1000))
     (base/"result.json").write_text(json.dumps(result))
 
@@ -156,7 +207,7 @@ if __name__ == "__main__":
         log = (base/"player.log").read_text(encoding="utf-8", errors="replace")
         result = json.loads((base/"result.json").read_bytes())
         metrics = verify(base/"session", log, result.get("universal", False), result.get("overlay", False),
-                         result.get("highDefinition", False))
+                         result.get("highDefinition", False), result.get("temporal", False))
         print(json.dumps(dict(scope="recorded frames", metrics=metrics)))
     elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay", "--high-definition")):
         run(sys.argv[1], Path(sys.argv[2]), sys.argv[-1] in ("--universal", "--universal-overlay"),

@@ -64,6 +64,33 @@ class StackAuditChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "HDRP cameras"):
                 verify(self.folder, bad, hd=True)
 
+    def test_canted_taa_requires_continuous_rotation_and_clean_restart(self):
+        log = self.log.split("STACK_FRAME")[0]
+        for start, camera, texture in ((5, 10, 100), (66, 20, 200)):
+            for offset in range(32):
+                frame = start+offset
+                a = texture+offset%2
+                b = texture+1-offset%2
+                log += (f"STACK_TAA {frame} {offset+1} {a} {b} {a+2} {b+2}\n"
+                        f"STACK_HD {frame} {camera} {camera+1}\nSTACK_FRAME {frame} {frame-4} BEBE True\n")
+        def replay(text):
+            return verify(self.folder, text, hd=True, temporal=True)
+        self.assertEqual(replay(log)["temporalPairsByGeneration"], [32, 32])
+        for bad in (log.replace("STACK_TAA 5 ", "MISSING 5 "), log.replace(" 100 101 102 103", " 100 101 102 101"),
+                    log.replace(" 101 100 103 102", " 100 101 102 103"), log.replace("STACK_TAA 6 2", "STACK_TAA 6 3"),
+                    log.replace(" 200 201 202 203", " 100 101 102 103")):
+            with self.assertRaisesRegex(ValueError, "TAA"):
+                replay(bad)
+        path = self.images/"eye-1-1.png"
+        for color, reason in (((0,0,0), "core missing"), ((150,0,0), "leaked")):
+            with Image.open(path) as image:
+                original = image.copy()
+                image.putpixel((104 if color[0] == 0 else 120, 128), color)
+                image.save(path)
+            with self.assertRaisesRegex(ValueError, reason):
+                replay(log)
+            original.save(path)
+
     def test_overlay_requires_one_complete_stack_per_eye(self):
         self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEHFBEHF"), True, True)["pairs"], 3)
         for order in ("BEBE", "BEHFBE", "BHFEBHFE", "BEHFHFBEHF"):
