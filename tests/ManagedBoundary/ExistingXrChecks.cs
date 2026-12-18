@@ -52,13 +52,28 @@ internal static class ExistingXrChecks
         var assembly = AssemblyBuilder.DefineDynamicAssembly(
             new AssemblyName("UnityEngine.VRModule"), AssemblyBuilderAccess.RunAndCollect);
         var module = assembly.DefineDynamicModule("fixture");
+        var legacy = module.DefineType("UnityEngine.VR.VRSettings", TypeAttributes.Public);
+        var stub = legacy.DefineMethod("get_isDeviceActive", MethodAttributes.Public | MethodAttributes.Static,
+            typeof(bool), Type.EmptyTypes).GetILGenerator();
+        stub.Emit(OpCodes.Newobj, typeof(NotSupportedException).GetConstructor(Type.EmptyTypes));
+        stub.Emit(OpCodes.Throw);
+        legacy.CreateType();
+        bool refused = false;
+        try { ExistingXr.RequireInactive(); }
+        catch (InvalidOperationException error) when (error.InnerException != null &&
+            error.Message.Contains("UnityEngine.VR.VRSettings.isDeviceActive")) { refused = true; }
+        if (!refused) throw new Exception("Unreadable legacy-only XR was admitted.");
+
         var settings = module.DefineType("UnityEngine.XR.XRSettings", TypeAttributes.Public);
+        var device = settings.DefineField("Active",typeof(bool),FieldAttributes.Public | FieldAttributes.Static);
         var getter = settings.DefineMethod("get_isDeviceActive", MethodAttributes.Public | MethodAttributes.Static,
             typeof(bool), Type.EmptyTypes);
         var body = getter.GetILGenerator();
-        body.Emit(OpCodes.Ldc_I4_1);
+        body.Emit(OpCodes.Ldsfld, device);
         body.Emit(OpCodes.Ret);
-        settings.CreateType();
+        var modern = settings.CreateType();
+        ExistingXr.RequireInactive(); // Modern inactive plus the obsolete throwing alias.
+        modern.GetField("Active").SetValue(null,true);
         try { ExistingXr.RequireInactive(); }
         catch (InvalidOperationException error) when (error.InnerException == null &&
             error.Message.Contains("UnityEngine.XR.XRSettings.isDeviceActive")) { return; }

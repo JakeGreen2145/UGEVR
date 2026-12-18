@@ -9,7 +9,17 @@ namespace Ugevr
     {
         internal static void RequireInactive()
         {
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            var loaded=AppDomain.CurrentDomain.GetAssemblies();
+            // Unity 2017.4 and 2019.4 ship both names. Their old VRSettings
+            // getter is a throwing migration stub, even on a flat player.
+            if(!CheckModules(loaded,"UnityEngine.XR.XRSettings"))
+                CheckModules(loaded,"UnityEngine.VR.VRSettings");
+        }
+
+        static bool CheckModules(Assembly[] loaded,string nameOfSettings)
+        {
+            bool observed=false;
+            foreach (Assembly assembly in loaded)
             {
                 string name = assembly.GetName().Name;
                 if (name != "UnityEngine" && name != "UnityEngine.XRModule" &&
@@ -17,21 +27,21 @@ namespace Ugevr
 
                 // A facade may forward these types to an optional, unloaded assembly.
                 Module module = assembly.ManifestModule;
-                CheckSettings(module.GetType("UnityEngine.XR.XRSettings", false, false));
-                CheckSettings(module.GetType("UnityEngine.VR.VRSettings", false, false));
+                observed|=CheckSettings(module.GetType(nameOfSettings, false, false));
             }
+            return observed;
         }
 
-        internal static void CheckSettings(Type settings)
+        internal static bool CheckSettings(Type settings)
         {
-            if (settings == null) return;
+            if (settings == null) return false;
             bool active;
             try
             {
                 var getter = settings.GetMethod("get_isDeviceActive",
                     BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly,
                     null, Type.EmptyTypes, null);
-                if (getter == null) return;
+                if (getter == null) return false;
                 if (getter.ReturnType != typeof(bool) || getter.ContainsGenericParameters)
                     throw new InvalidOperationException("Unexpected Unity XR device getter signature.");
                 active = (bool)getter.Invoke(null, null);
@@ -44,6 +54,7 @@ namespace Ugevr
             if (active)
                 throw new InvalidOperationException(settings.FullName +
                     ".isDeviceActive reports an active Unity XR device. Refusing to start a second XR runtime.");
+            return true;
         }
     }
 }

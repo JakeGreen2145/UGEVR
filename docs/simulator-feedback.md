@@ -34,6 +34,12 @@ For two new smoke reports, run `python diagnostics/smoke_evidence.py smoke-REFER
 
 The worker hashes the executable, UnityPlayer.dll, globalgamemanagers, Assembly-CSharp.dll and UnityEngine.CoreModule.dll before launch. It compares the executable hash with the controller receipt. Profile identity covers resolved launch settings, presets and layer revisions. Route identity covers reported Unity version and runtime, requested D3D11 graphics and smoke switches. These fingerprints omit other game assets, driver versions and physical devices. An experimental result describes a successful simulator report with the relevant metrics and cleanup. It cannot establish full build equivalence, graphics API selection, support in another game or physical behavior.
 
+### Observe Outer Wilds anti-aliasing
+
+Add `-ObserveOuterAA` to the Outer Wilds smoke command to opt into the build-specific adapter and capture its effect selection. This writes only the staged injector configuration. It never changes the game's anti-aliasing preference. The game's `AntiAliasType` values are NONE, FXAA and SMAA (0, 1 and 2). The inspected post-processing library uses Fxaa, Smaa and Taa (0, 1 and 2). In particular a saved option of 2 cannot establish TAA use.
+
+At each before-UI checkpoint the adapter reads the three components' active flags after each scene render, before restoring the desktop TAA slot. The capture records a method only when both eyes agree. The audit rejects missing, ambiguous, conflicting or unreadable observations. The ordered `aaMethods` list follows the expedition, walk, roast, partial-pressure and full-pressure captures. `taaCheckpoints` counts sampled pairs with active isolated TAA. `taaHistoryPairs` is the cumulative number of committed TAA render pairs through the last sample. It does not count compositor presentations. A successful scenario with both counts at zero verifies the inactive path only. These flags cannot prove shader execution or image quality.
+
 ### Replay a completed smoke audit
 
 Run this from the repository root with a retained standard smoke directory and its original extracted distribution. Keep the adjacent archive if the original report recorded its hash.

@@ -6,7 +6,7 @@ The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 
 
 Only the first UGEVR injector in the current Mono application domain can start a session. A duplicate logs a warning and never takes over the session files or runtime. This reservation survives failed initialization and component destruction. Keep one installation and restart the player to retry.
 
-Before OpenVR initialization, the injector checks loaded Unity modules for the public static `XRSettings.isDeviceActive` and legacy `VRSettings.isDeviceActive` getters. An active device or a getter that fails to execute produces an `initialization_error`. Use a player configured for flat-screen startup. The injector leaves the game's XR state alone. Missing getters provide no evidence either way. This check cannot detect other application domains, native-only XR clients or devices activated later.
+Before OpenVR initialization, the injector checks loaded Unity modules for the public static `XRSettings.isDeviceActive` getter. Only if no current getter exists does it try `VRSettings.isDeviceActive`. Some Unity builds retain the legacy name as a stub that always throws. An active device or a failed read of the selected API produces an `initialization_error`. Use a player configured for flat-screen startup. The injector leaves the game's XR state alone. Missing getters provide no evidence either way. This check cannot detect other application domains, native-only XR clients or devices activated later.
 
 The Mono injector binds its managed thread in `Awake`. A fresh `status` reports five fields together. Older injectors omit the group. Partial or inconsistent reports invalidate the heartbeat.
 
