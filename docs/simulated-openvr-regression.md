@@ -2,6 +2,21 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch GPU intervals, 2026-12-17
+
+The simulated Firewatch smoke run `179105b86d7645ce8ee565f0a1af05b2` used clean commit `ebe0890` and `UGEVR-span145.zip` (SHA-256 `96731ff4dce81d155e149b65757eb7424672d3537f60be681d341c9f655e061b`). With canted views and scale 1.25, seven submitted stereo checkpoints passed, including pause and resume. The runner observed ten neutral input samples, verified three save hashes, stopped the runtime and removed the staged copy in 212.28 seconds overall.
+
+After resume, all 25 sampled pairs fit the 11.11 ms budget for eye rendering alone. All 25 exceeded it across the [full timestamp span](simulator-feedback.md#gpu-intervals-around-eye-rendering). The interval before the left scene had a median of 11.81 ms and accounted for a median 69.8% of each pair's span. The gap between eyes was zero at timestamp resolution and the final gap never exceeded 0.0021 ms. These intervals include possible idle time. They cannot identify how much time the desktop camera consumed.
+
+| Stationary measurement | Samples | Median ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Both eyes | 25 | 5.39 | 6.21 |
+| After pose callback to before submission | 25 | 16.87 | 18.54 |
+| SteamVR client interval | 366 | 18.93 | 22.80 |
+| SteamVR total render GPU | 366 | 17.25 | 23.24 |
+
+Every SteamVR record exceeded budget on both measures. The run passed timing data validation and failed the 90 Hz comparison.
+
 ## Stationary timing replay, 2026-12-17
 
 All eight recorded smoke windows passed compositor data checks and failed the [sampled 90 Hz comparison](simulator-feedback.md#stationary-timing). Across three Firewatch and five Outer Wilds windows, all 2,208 revisited SteamVR records exceeded 11.11 ms for both client interval and total render GPU time. The table gives 95th percentiles in milliseconds for the two latest sessions on the same `UGEVR-views141.zip` build.

@@ -83,6 +83,18 @@ The worker reports `metrics.timing`. The `valid` flag describes the compositor w
 
 Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
+### GPU intervals around eye rendering
+
+With `-MeasureTiming`, builds from `ebe0890` also report `gpuSpan` using eight ordered D3D11 timestamps for one submitted pair. The original four eye intervals keep their definitions. Three additional intervals cover the rest of the span.
+
+| Field | Start marker | End marker |
+| --- | --- | --- |
+| `beforeEyesMedianMs` | After the pose callback | Before the left scene |
+| `betweenEyesMedianMs` | After the left UI | Before the right scene |
+| `afterEyesMedianMs` | After the right UI | Before the submit callback |
+
+The analyzer sums all seven intervals per pair before calculating `medianMs`, `p95Ms` and `overBudget`. This supplementary span has its own budget count. It includes any GPU idle time between markers and excludes the pose wait and the submit calls themselves. An interval cannot identify which draw or CPU wait caused a delay. Older eye-only logs yield a null span. A window mixing old and new sample formats fails verification.
+
 ## Release or significant shared runtime changes
 
 Use the [six-launch regression](simulated-openvr-regression.md) for three independent launches per game from one package. Keep stereo, UI, timing data quality, performance budget and hardware verdicts separate. The short routes omit the full axis sweeps, pause menu, elevator and timing windows.
