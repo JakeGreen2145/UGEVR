@@ -1,0 +1,57 @@
+#pragma once
+#include <cstdint>
+#include <optional>
+
+namespace ugevr::openxr {
+
+struct Frame {
+    uint64_t generation;
+    uint64_t number;
+    int64_t displayTime; // Predicted XrTime, shared by view location and composition.
+};
+
+// Serialized calls on the session owner. Return original XrResult values.
+// One acquired image contains both eyes. Retain located views through EndFrame.
+struct Adapter {
+    virtual ~Adapter() = default;
+    virtual int32_t WaitFrame(int64_t& displayTime, bool& shouldRender) noexcept = 0;
+    virtual int32_t BeginFrame() noexcept = 0;
+    virtual int32_t LocateStereo(const Frame&, bool& valid) noexcept = 0;
+    virtual int32_t Acquire(uint32_t& index) noexcept = 0;
+    virtual int32_t WaitImage(int64_t timeoutNs) noexcept = 0;
+    virtual bool WriteStereo(const Frame&, uint32_t index) noexcept = 0;
+    virtual int32_t Release() noexcept = 0;
+    virtual int32_t EndFrame(const Frame&, bool includeProjection) noexcept = 0;
+};
+
+enum class Outcome {
+    Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
+    AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
+    EndFailed, LossPending, Submitted
+};
+
+struct Report {
+    Frame frame;
+    Outcome outcome = Outcome::Inactive;
+    std::optional<int32_t> wait, begin, locate, acquire, imageWait, retry, release, end;
+    bool imageOutstanding = false;
+    bool teardownRequired = false;
+};
+
+// One instance per running session generation, after a successful xrBeginSession.
+class FrameLoop final {
+public:
+    FrameLoop(Adapter& adapter, uint64_t generation) noexcept
+        : runtime(adapter), generationId(generation) {}
+    FrameLoop(const FrameLoop&) = delete;
+    FrameLoop& operator=(const FrameLoop&) = delete;
+    void Stop() noexcept { stopped = true; }
+    Report Run(uint64_t generation, uint64_t number) noexcept;
+private:
+    Adapter& runtime;
+    const uint64_t generationId;
+    uint64_t lastFrame = 0;
+    bool stopped = false;
+};
+
+}
