@@ -3,8 +3,48 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from PIL import Image
+
+from diagnostics.run_smoke import Smoke, desktop_size
 from diagnostics.smoke_timing import measure
 from diagnostics.verify_simulated_gameplay import stationary_timing
+
+
+class DesktopTimingTests(unittest.TestCase):
+    def test_restoration_must_match_original_fullscreen_state(self):
+        with TemporaryDirectory() as temp:
+            run = Smoke("Firewatch", Path(temp), Path(), Path(), True, True, True)
+            probe = run.root/"desktop-probe"
+            probe.mkdir(parents=True)
+            (probe/"original").write_text("3840x2160 fullscreen=True")
+            (probe/"ready").write_text("1280x720 fullscreen=False")
+            run.desktop_mode("resize", "ready")
+            self.assertTrue((probe/"resize").exists())
+            (probe/"restored").write_text("3840x2160 fullscreen=False")
+            with self.assertRaisesRegex(ValueError, "Unexpected desktop mode"):
+                run.desktop_mode("restore", "restored")
+            self.assertTrue((probe/"restore").exists())
+
+    def test_resize_requires_timed_firewatch_pause_route(self):
+        for game, pause, timing in (("OuterWilds", True, True), ("Firewatch", False, True),
+                                    ("Firewatch", True, False)):
+            with self.subTest(game=game, pause=pause, timing=timing), self.assertRaises(ValueError):
+                Smoke(game, Path(), Path(), Path(), pause, timing, resize_for_timing=True)
+
+    def test_observed_window_size_and_reversion(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for label in ("walk", "pause", "unpause", "timed"):
+                Image.new("1", (1280, 720)).save(folder/f"desktop-{label}.png")
+            self.assertEqual(desktop_size(folder, True), "1280x720")
+            Image.new("1", (3840, 2160)).save(folder/"desktop-timed.png")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                desktop_size(folder, True)
+            for label in ("walk", "pause", "unpause"):
+                Image.new("1", (3840, 2160)).save(folder/f"desktop-{label}.png")
+            self.assertEqual(desktop_size(folder, False), "3840x2160")
+            with self.assertRaisesRegex(ValueError, "1280x720"):
+                desktop_size(folder, True)
 
 
 class SmokeTimingTests(unittest.TestCase):

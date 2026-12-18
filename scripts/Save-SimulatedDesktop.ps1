@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$SessionDirectory,
-    [Parameter(Mandatory)][ValidateSet('active','disabled','resumed','walk','pause','unpause')][string]$Checkpoint
+    [Parameter(Mandatory)][ValidateSet('active','disabled','resumed','walk','pause','unpause','timed')][string]$Checkpoint
 )
 # Capture only the owned Unity player client area. Never sample the desktop,
 # which can include other windows even when the game is the foreground app.

@@ -83,6 +83,14 @@ The worker reports `metrics.timing`. The `valid` flag describes the compositor w
 
 Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
+### Firewatch desktop resolution experiment
+
+Add `-ResizeForTiming` to a Firewatch smoke run with both `-PauseComparison` and `-MeasureTiming`. Use only the disposable test profile. The launch arguments alone do not guarantee the requested desktop size. Read `worker.metrics.desktopSize` for the actual window dimensions during the pause comparison.
+
+The runner compiles `diagnostics/DesktopTimingProbe.cs` into the staged game with the Windows .NET Framework compiler. The probe requests a 1280 × 720 window through Unity after walking. The walk stereo capture predates the resize. Pause, resume and stationary timing follow it. The runner checks client dimensions at walk, pause, resume and after measurement. It requests the original dimensions and fullscreen state before stopping the controller, even after a scenario failure. Inspect `desktopOriginal`, `desktopReady` and `desktopRestored` on the worker. Each transition has a ten-second timeout. The probe also requests restoration after 90 seconds if Unity is still updating. A crash can prevent restoration.
+
+The probe is absent from the distribution. Keep the archive, save, headset simulation and eye scale fixed when comparing runs. Window mode and resolution may both change, so this comparison cannot isolate pixel cost.
+
 ### GPU intervals around eye rendering
 
 With `-MeasureTiming`, builds from `ebe0890` also report `gpuSpan` using eight ordered D3D11 timestamps for one submitted pair. The original four eye intervals keep their definitions. Three additional intervals cover the rest of the span.

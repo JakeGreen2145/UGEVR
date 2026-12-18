@@ -147,11 +147,23 @@ def check_menu_row(bright, label):
         require(resume > 150 and save < 40, f"Expected Resume at {label}")
 
 
-def check_pause(folder, pid, walk, log, *, menu_start=None):
+def check_windowed_pause(bright):
+    # At 720p the lower menu text rasterizes differently. Keep the unchanged
+    # heading and Resume selection independent of the lower text count.
+    check_menu_row(bright, "pause")
+    require(2100 < bright[:390].sum() < 2450 and 3000 < bright[390:].sum() < 4200,
+            "Unexpected 720p pause menu regions")
+
+
+def check_pause(folder, pid, walk, log, *, menu_start=None, windowed_probe=False):
     """Check left A, Rewired readback and the fixed elevator scene in both eyes."""
     images = folder / "UnityVR-evidence"
     readings = re.findall(r"REWIRED_READBACK .*?readbackFailedFields=0 .*?ownedRawAxis6=([01]) systemRawPause=([01]) ", log)
     menu = menu_start is not None
+    if windowed_probe:
+        require(not menu, "Windowed probe only supports pause and resume")
+        with Image.open(folder/"desktop-pause.png") as desktop:
+            require(desktop.size == (1280, 720), "Expected 720p pause window")
     expected = [("0", "0")] + [("1", "1"), ("0", "0")] * (1 if menu else 2)
     require([state for state, _ in groupby(readings)] == expected, "Unexpected Pause holds or release")
     frames = [walk["frame"]]
@@ -192,7 +204,10 @@ def check_pause(folder, pid, walk, log, *, menu_start=None):
             pixels.append(int(bright.sum()))
             if menu and label in labels[:-1]:
                 check_menu_row(bright, label)
-        require(max(pixels[0], pixels[-1]) < 100 and all(3500 < count < 5800 for count in pixels[1:-1]),
+            if windowed_probe and label == "pause":
+                check_windowed_pause(bright)
+        require(max(pixels[0], pixels[-1]) < 100 and
+                (windowed_probe or all(3500 < count < 5800 for count in pixels[1:-1])),
                 f"Expected menu highlights only during pause in eye {eye}")
         counts.append(pixels)
     return dict(frames=frames[1:], highlight_pixels=counts, held_samples=held_samples)

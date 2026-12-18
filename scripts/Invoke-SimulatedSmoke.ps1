@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Store,
     [switch]$PauseComparison,
-    [switch]$MeasureTiming
+    [switch]$MeasureTiming,
+    [switch]$ResizeForTiming
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
@@ -17,6 +18,7 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
+    if($ResizeForTiming -and !($PauseComparison -and $MeasureTiming)){throw 'Resize requires pause comparison and timing'}
     if($PauseComparison -and $Game -ne 'Firewatch'){throw 'Pause comparison requires Firewatch'}
     try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
     if (!$owned -or (Get-Process Firewatch,OuterWilds,vrmonitor,vrserver,vrcompositor -ErrorAction SilentlyContinue)) {
@@ -43,11 +45,22 @@ try {
     if(!$copy.WaitForExit(300000)){ $copy.Kill(); $copy.WaitForExit(); throw 'Staging timeout' }
     $copy.Refresh()
     if($copy.ExitCode -ge 8 -or !(Test-Path -LiteralPath "$root/$Game.exe")){throw 'Staging failed'}
+    if($ResizeForTiming){
+        $managed=Join-Path $root 'Firewatch_Data\Managed'
+        $plugin=Join-Path $root 'BepInEx\plugins\DesktopTimingProbe.dll'
+        if(Test-Path -LiteralPath $plugin){throw 'Unexpected desktop probe in fixture'}
+        $null=New-Item -ItemType Directory -Path "$root/desktop-probe"
+        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /nostdlib /noconfig `
+            "/r:$managed\mscorlib.dll,$managed\System.dll,$managed\UnityEngine.dll,$managed\UnityEngine.CoreModule.dll,$root\BepInEx\core\BepInEx.dll" `
+            "/out:$plugin" "$repo\diagnostics\DesktopTimingProbe.cs" *> "$base/probe-build.log"
+        if($LASTEXITCODE){throw 'Desktop timing probe build failed'}
+    }
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -StartMonitorWithSlowShutdown *> "$base/start.log"
     $started=$true
     $options=@()
     if($PauseComparison){$options+='--pause-comparison'}
     if($MeasureTiming){$options+='--measure-timing'}
+    if($ResizeForTiming){$options+='--resize-for-timing'}
     & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
     $result.worker=Get-Content -LiteralPath "$base/result.json" -Raw | ConvertFrom-Json

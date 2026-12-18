@@ -27,8 +27,26 @@ def hashes(paths):
     return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
+def desktop_size(folder, resized):
+    from PIL import Image
+    labels = ["walk", "pause", "unpause"]
+    if resized:
+        labels.append("timed")
+    sizes = set()
+    for label in labels:
+        with Image.open(folder/f"desktop-{label}.png") as window:
+            sizes.add(window.size)
+    require(len(sizes) == 1, "Desktop size changed between checkpoints")
+    width, height = sizes.pop()
+    require(not resized or (width, height) == (1280, 720), "Expected 1280x720 desktop")
+    return f"{width}x{height}"
+
+
 class Smoke:
-    def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False):
+    def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
+                 resize_for_timing=False):
+        require(not resize_for_timing or (measure_timing and pause_comparison), "Resize requires pause comparison and timing")
+        self.resize_for_timing = resize_for_timing
         self.measure_timing = measure_timing
         require(not pause_comparison or game == "Firewatch", "Pause comparison requires Firewatch")
         self.pause_comparison = pause_comparison
@@ -83,6 +101,24 @@ class Smoke:
                 previous = count
         raise TimeoutError("Expected advancing stereo frames and simulated focus")
 
+    def desktop_mode(self, request, response):
+        self.details["stage"] = "desktop " + request
+        probe = self.root/"desktop-probe"
+        (probe/request).touch(exist_ok=False)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (probe/response).exists():
+                mode = (probe/response).read_text()
+                if mode:
+                    original = (probe/"original").read_text()
+                    self.details["desktopOriginal"] = original
+                    self.details["desktop" + response.title()] = mode
+                    require(mode == (original if request == "restore" else "1280x720 fullscreen=False"),
+                            "Unexpected desktop mode")
+                    return
+            time.sleep(0.1)
+        raise TimeoutError("Desktop mode timeout during " + request)
+
     def launch(self):
         self.details["stage"] = "launch"
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
@@ -108,6 +144,8 @@ class Smoke:
         if self.measure_timing:
             self.ready()
             self.script("Measure-SimulatedTiming", "-Checkpoint", self.checkpoint, "-EyeTimingLog", self.log)
+            if self.resize_for_timing:
+                self.script("Save-SimulatedDesktop", "-Checkpoint", "timed")
 
     @property
     def checkpoint(self):
@@ -168,7 +206,13 @@ class Smoke:
             try:
                 self.launch()
             finally:
-                self.stop(baseline)
+                try:
+                    if self.resize_for_timing and (self.root/"desktop-probe/resize").exists():
+                        stage = self.details["stage"]
+                        self.desktop_mode("restore", "restored")
+                        self.details["stage"] = stage
+                finally:
+                    self.stop(baseline)
             self.details["stage"] = "input release audit"
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:
@@ -190,6 +234,7 @@ class Smoke:
             if self.pause_comparison:
                 self.details["stage"] = "pause comparison"
                 panel = check_panel(self.folder)
+                self.details["metrics"]["desktopSize"] = desktop_size(self.folder, self.resize_for_timing)
                 (self.base/"panel.json").write_text(json.dumps(panel), encoding="utf8")
                 self.details["metrics"]["maxCoverageDelta"] = panel["maxCoverageDelta"]
             self.details.update(passed=True, stage="done")
@@ -205,6 +250,7 @@ if __name__ == "__main__":
     parser.add_argument("game", choices=GAMES)
     parser.add_argument("--pause-comparison", action="store_true")
     parser.add_argument("--measure-timing", action="store_true")
+    parser.add_argument("--resize-for-timing", action="store_true")
     for key in ("base", "package", "store"):
         parser.add_argument(key, type=Path)
     raise SystemExit(0 if Smoke(**vars(parser.parse_args())).run() else 1)

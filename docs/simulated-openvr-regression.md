@@ -2,6 +2,22 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch desktop mode comparison, 2026-12-17
+
+Run `b8258942991047968126b2e927c127c6` repeated the Firewatch route below with the same archive, simulated headset, 1.25 scale and 1565 × 1565 eyes. The [staged probe](simulator-feedback.md#firewatch-desktop-resolution-experiment) changed 3840 × 2160 fullscreen to a 1280 × 720 window after walking. Four client captures confirmed the smaller size. Positions after resume differed by less than 0.01 game units. All seven stereo checkpoints passed. The runner verified 11 neutral readbacks, restored fullscreen and deployment, checked three save hashes, stopped SteamVR and removed the staged copy in 164.41 seconds overall.
+
+| Stationary interval in ms | 4K fullscreen median | 720p window median | 4K p95 | 720p p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Before first eye | 11.81 | 5.12 | 13.19 | 7.30 |
+| Both eyes | 5.39 | 8.17 | 6.21 | 9.48 |
+| Full timestamp span | 16.87 | 13.44 | 18.54 | 15.26 |
+| SteamVR total render GPU | 17.25 | 15.42 | 23.24 | 19.49 |
+| SteamVR client interval | 18.93 | 19.82 | 22.80 | 24.73 |
+
+All 23 full spans and 348 client intervals missed 11.11 ms. The smaller window reduced the observed pre-eye interval but did not improve client cadence. Resolution and presentation mode changed together, with one observation window each. Keep shipping defaults unchanged.
+
+Two earlier attempts stopped before timing. Windows resizing left the game at 4K (`d567151c`). Unity resizing succeeded but changed lower-menu highlight counts (`ad69f76b`). The 720p route now checks the upper and lower regions separately and verifies Resume selection. The fresh run counted 5,997 and 5,731 highlighted pixels while paused and zero before and after. The original route retains its existing thresholds.
+
 ## Firewatch GPU intervals, 2026-12-17
 
 The simulated Firewatch smoke run `179105b86d7645ce8ee565f0a1af05b2` used clean commit `ebe0890` and `UGEVR-span145.zip` (SHA-256 `96731ff4dce81d155e149b65757eb7424672d3537f60be681d341c9f655e061b`). With canted views and scale 1.25, seven submitted stereo checkpoints passed, including pause and resume. The runner observed ten neutral input samples, verified three save hashes, stopped the runtime and removed the staged copy in 212.28 seconds overall.

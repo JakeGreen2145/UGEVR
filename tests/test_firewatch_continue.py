@@ -5,7 +5,7 @@ import numpy as np
 from diagnostics.verify_root_eyes import check_root
 
 from diagnostics.verify_firewatch_continue import (check_handoff, check_menu_row, check_recenter_log,
-                                                   check_release_readbacks, movement)
+                                                   check_release_readbacks, check_windowed_pause, movement)
 
 
 def sample(yaw, x=0, z=0):
@@ -59,6 +59,23 @@ class FirewatchContinueTests(unittest.TestCase):
                             (save | resume, "pause"), (load, "menuUp")):
             with self.assertRaises(ValueError):
                 check_menu_row(mask, label)
+
+    def test_windowed_pause_requires_both_regions_and_resume(self):
+        mask = np.zeros((650, 570), dtype=bool)
+        mask[25:35, :195] = True
+        mask[202:204, 210:350] = True
+        mask[410:420, :350] = True
+        check_windowed_pause(mask)
+        for start, end in ((25, 35), (202, 204), (410, 420)):
+            missing = mask.copy()
+            missing[start:end] = False
+            with self.assertRaises(ValueError):
+                check_windowed_pause(missing)
+        # Preserve the total bright count while moving the selection to Save.
+        mask[243:245] = mask[202:204]
+        mask[202:204] = False
+        with self.assertRaisesRegex(ValueError, "Resume"):
+            check_windowed_pause(mask)
 
     def test_root_eye_restoration_requires_each_eye_in_order(self):
         pair = "ROOT_EYE_RESTORED eye=0\nROOT_EYE_RESTORED eye=1\n"

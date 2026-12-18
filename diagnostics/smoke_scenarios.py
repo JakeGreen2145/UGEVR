@@ -215,13 +215,17 @@ def firewatch(run):
     walk = pose("walk")
     metrics = movement(pose("resumed"), pose("turn"), walk)
     if run.pause_comparison:
+        if run.resize_for_timing:
+            run.desktop_mode("resize", "ready")
         run.script("Save-SimulatedDesktop", "-Checkpoint", "walk")
         for label in ("pause", "unpause"):
             run.ready()
             run.script("Test-SimulatedFirewatchPause", "-Checkpoint", label)
             capture(run.folder, label)
             run.script("Save-SimulatedDesktop", "-Checkpoint", label)
-        metrics["pause"] = check_pause(run.folder, run.pid, walk, run.log.read_text(errors="replace"))
+        run.details["stage"] = "pause input and highlights"
+        metrics["pause"] = check_pause(run.folder, run.pid, walk, run.log.read_text(errors="replace"),
+                                       windowed_probe=run.resize_for_timing)
     # The stationary timing window already spans several one-second reports.
     run.release_offset = run.log.stat().st_size
     if not run.measure_timing:
