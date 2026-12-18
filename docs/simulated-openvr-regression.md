@@ -2,6 +2,22 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds stationary overlay timings, 2026-12-17
+
+Run `smoke-02848e09aee446a58d43835594d3e914` used clean revision `e114db7`, archive `UGEVR-stages137.zip` (SHA-256 `3485778adcf7f71c39d67d101a279aa0de267ab88e4a50be1f9254ec1a66c026`), canted simulated eyes, right-hand confirm and 0.625 scale. All five submitted pairs passed. The pressure change produced 7 pixels of disparity. Both projection records at all five checkpoints matched the earlier focused run on `24d637c`. The worker took 144.81 seconds, 297.01 seconds with staging and shutdown. Deployment restored, all six save hashes matched, SteamVR stopped gracefully and the test copy was removed. All 20 BMPs went to X:.
+
+The [stationary timing report](simulator-feedback.md#stationary-timing) matched 16 campfire samples by generation and frame with no skipped slots. Times below are elapsed milliseconds. For each frame, subtract the two named subintervals from the enclosing stage to obtain the remainder. Each column reports its own median.
+
+| Stage | Total | First subinterval | Second subinterval | Remainder |
+| --- | ---: | --- | --- | ---: |
+| Preparation | 5.49 | Inventory 2.75 | Panel preparation 2.25 | 0.51 |
+| Eye rendering | 8.97 | Scene cameras 5.54 | UI cameras 1.80 | 1.64 |
+| Restoration | 5.87 | Rectangle restoration 1.06 | Final rectangle verification 0.99 | 3.82 |
+
+The two rectangle loops together took a median 2.08 ms. The larger 3.82 ms remainder includes canvas property restoration, layout rebuilds, camera restoration and other cleanup. This run cannot attribute that time to one operation. Preserve both geometry checks when investigating that remainder.
+
+All 237 client intervals were valid and above 11.11 ms, with median 29.98 ms and p95 33.98 ms. All 16 pose observation to submit intervals exceeded budget (median 20.31 ms), as did 14 of 16 combined eye GPU samples (median 12.31 ms). Scene and UI GPU medians were 7.96 and 3.90 ms. GPU work can overlap main-thread intervals. This instrumented run establishes a breakdown only.
+
 ## Per-pair eye calibration, 2026-12-17
 
 Revision `bbe3d08` reads projection tangents and eye-to-head transforms once per eye before panel preparation. A pair with full-view coverage and both depth slices now requests two projections and two transforms instead of six and four. Scene and UI frusta still use their own near and far planes. The independent capture diagnostic still reads the live runtime. The managed OpenVR fixture checked asymmetric frusta, canted rotations, calibration changes between pairs, invalid inputs and zero warm allocations for the two-eye snapshot. All 3,639 managed checks passed, both reference builds compiled and the 14 placement replay checks passed. The matrix129b timing replay retained its expected rejection.

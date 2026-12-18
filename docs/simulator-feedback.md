@@ -37,6 +37,16 @@ For the Firewatch elevator pause panel only, add `-PauseComparison`. This captur
 
 ### Stationary timing
 
+For builds with overlay timing enabled, `overlayMedianMs` gives a breakdown for the same generation and frame IDs as the GPU samples. Older logs have a null breakdown. The parser rejects incomplete fields, mixed coverage in one window and subintervals that exceed the enclosing stage.
+
+| Parent stage | Measured work inside it |
+| --- | --- |
+| Preparation | `inventoryMs` covers construction of the overlay scope and its snapshots. `panelMs` covers common panel preparation. |
+| Eyes | `sceneWallMs` and `uiWallMs` each cover the two camera calls through their return. UI timing includes clearing the target reference. |
+| Restoration | `rectRestoreMs` covers checking and restoring rectangles. `rectVerifyMs` covers checking them again after the final desktop rebuild. Both exclude the canvas rebuilds themselves. |
+
+These are elapsed main-thread times. Other work in each parent stage is outside these subintervals. Compute totals or differences per frame before reducing them to medians.
+
 The timing report includes `tickToSubmitMedianMs` and `tickToSubmitOverBudget` for the main-thread interval from observing the pose to just before issuing the submit event. Each correlated row combines preparation, both eye renders, restoration and submit texture setup. Compare the over-budget count with `eyeSamples`. This wall time can include engine waits and overlap the GPU timestamps.
 
 Add `-MeasureTiming` to sample the stationary view after the last gameplay action. Outer Wilds uses the campfire after the full trigger sample. Firewatch uses the elevator after walking or unpausing. The runner enables GPU markers, verifies focus and waits for increasing stereo submissions before measuring. It captures 15 compositor probes with history separately from image requests. It retains the eye timing window and main-thread timing rows in the session for offline replay.
