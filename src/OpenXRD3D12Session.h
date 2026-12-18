@@ -1,0 +1,70 @@
+#pragma once
+#include "OpenXRD3D12Frame.h"
+#include <memory>
+
+namespace ugevr::openxr {
+
+struct D3D12SessionDispatch {
+    PFN_xrGetD3D12GraphicsRequirementsKHR requirements;
+    PFN_xrCreateSession create;
+    PFN_xrCreateReferenceSpace createSpace;
+    PFN_xrCreateSwapchain createColor;
+    PFN_xrPollEvent poll;
+    PFN_xrBeginSession begin;
+    PFN_xrEndSession end;
+    PFN_xrDestroySwapchain destroyColor;
+    PFN_xrDestroySpace destroySpace;
+    PFN_xrDestroySession destroy;
+    D3D12Dispatch frames;
+};
+
+enum class D3D12Restart { None, Session, Device, Instance, Exit };
+enum class D3D12Stage { None, Configuration, Requirements, Device, Session, Space, Color,
+                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame };
+
+struct D3D12SessionStatus {
+    XrSessionState state = XR_SESSION_STATE_UNKNOWN;
+    uint64_t generation = 0; // Zero disables frame dispatch.
+    bool draining = false;
+    std::optional<d3d12::Result> fence;
+    bool stopped = false;
+    D3D12Restart restart = D3D12Restart::None;
+    D3D12Stage reason = D3D12Stage::None;
+    std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
+};
+
+// Serialized, non-reentrant owner of one session on a dedicated borrowed instance.
+// Keep the monotonic counter alive across replacement owners.
+class D3D12Session final {
+public:
+    D3D12Session(D3D12SessionDispatch, uint64_t& lastGeneration) noexcept;
+    ~D3D12Session();
+    D3D12Session(const D3D12Session&) = delete;
+    D3D12Session& operator=(const D3D12Session&) = delete;
+
+    [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D12Device*, ID3D12CommandQueue*, uint32_t width,
+                              uint32_t height, DXGI_FORMAT);
+    // Advance pending retirement, then consume at most one event. False also while draining.
+    [[nodiscard]] bool Poll();
+    [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
+    // False while GPU work is unaccounted for. Retry on a later owner tick.
+    [[nodiscard]] bool Stop() noexcept;
+    // Reap a destroyed owner's resources on this same thread before instance teardown.
+    [[nodiscard]] static bool Collect(XrInstance, D3D12SessionStatus&) noexcept;
+    const D3D12SessionStatus& Status() const noexcept { return status; }
+
+private:
+    void Transition(XrSessionState);
+    bool Drain() noexcept;
+    bool Retire(D3D12Stage, std::optional<XrResult> = {}, D3D12Restart = D3D12Restart::Session) noexcept;
+
+    const D3D12SessionDispatch xr;
+    uint64_t& counter;
+    D3D12SessionStatus status{};
+    XrInstance instance{};
+    struct Resources;
+    std::unique_ptr<Resources> resources;
+    static thread_local Resources* retired;
+};
+
+}
