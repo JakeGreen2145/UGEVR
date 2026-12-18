@@ -50,10 +50,11 @@ namespace Ugevr
         public bool Started {get {return started && !finished;}}
         public bool Complete {get {return finished;}}
         internal bool RepeatResume;
-        bool resumeConsumed,focusRestartRequested;
-        // Focus alone must never recreate a virtual device. Only an explicit
+        bool resumeConsumed,restartRequested;
+        // Focus or tracking alone must never recreate a device. Only an explicit
         // disable can arm recovery, including while neutral release drains.
-        internal bool FocusRestartAvailable {get {return sessionInput && RepeatResume && started && ending && Reason=="focus_lost" && CanResume;}}
+        bool Interrupted {get {return Reason=="focus_lost" || Reason=="tracking_lost";}}
+        internal bool RestartAvailable {get {return sessionInput && RepeatResume && started && ending && Interrupted && CanResume;}}
         public int ResumeCount {get;private set;}
         public bool Resumed {get {return ResumeCount!=0;}}
         internal bool CanResume {get {return !resumeConsumed && (!Resumed || (sessionInput && RepeatResume && ResumeCount<Int32.MaxValue));}}
@@ -127,7 +128,7 @@ namespace Ugevr
         internal OpenVrDualGamepadDiagnostic ResumeOnce(double now)
         {
             if(!CanResume || !finished || !ReleaseObserved ||
-               (Reason!="session_disabled" && !(focusRestartRequested && FocusRestartAvailable && RemoveAttempts==1)) ||
+               (Reason!="session_disabled" && !(restartRequested && RestartAvailable && RemoveAttempts==1)) ||
                pad==null || !pad.CleanupConfirmed || !Finite(now) || now<lastTick || Expired(now))
                 return null;
             resumeConsumed=true;
@@ -236,16 +237,23 @@ namespace Ugevr
         void Remove()
         {if(pad!=null && pad.NeedsCleanup) for(int i=0;i<2 && pad.NeedsCleanup;++i) {++RemoveAttempts;try {pad.Remove();}catch {}}Finish();}
         void Finish() {finished=true;Status=pad!=null && pad.NeedsCleanup?"cleanup_unconfirmed":"complete";}
+        internal void TrackingLost(ulong runtimeGeneration,double now)
+        {
+            if(!sessionInput || !RepeatResume || !Started || ending) return;
+            if(!Finite(now) || now<lastTick) {End("clock_invalid",lastTick,true);return;}
+            lastTick=now;
+            End(runtimeGeneration==generation?"tracking_lost":"runtime_generation_changed",now,false);
+        }
         public void Pause(string reason,double now)
         {
-            focusRestartRequested=reason=="session_disabled" && FocusRestartAvailable && Finite(now) && now>=lastTick;
-            if(focusRestartRequested) {lastTick=now;return;}
-            if(Reason=="focus_lost") resumeConsumed=true;
+            restartRequested=reason=="session_disabled" && RestartAvailable && Finite(now) && now>=lastTick;
+            if(restartRequested) {lastTick=now;return;}
+            if(Interrupted) resumeConsumed=true;
             if(finished) return;
             if(retryPending) {Cancel(reason,now);return;}
             if(started) End(reason,now,reason!="session_disabled");
             else {ResetAdmission();Reason=reason;Status="waiting_neutral";}
         }
-        public void Cancel(string reason,double now) {focusRestartRequested=false;if(Reason=="focus_lost") resumeConsumed=true;if(finished) return;if(started) End(reason,now,true);else {Reason=reason;finished=true;Status="complete";}}
+        public void Cancel(string reason,double now) {restartRequested=false;if(Interrupted) resumeConsumed=true;if(finished) return;if(started) End(reason,now,true);else {Reason=reason;finished=true;Status="complete";}}
     }
 }

@@ -83,6 +83,52 @@ static class RewiredFiveChecks
     }
     static void Admit(RewiredFiveInputDiagnostic d)
     {d.Tick(true,true,1,Sample(0),0);d.Tick(true,true,1,Sample(.01),.01);d.Tick(true,true,1,Sample(.02),.02);}
+    static void CheckTrackingRecovery(Action<bool,string> check)
+    {
+        foreach(string mode in new[]{"restart","changed","cleanup","release","fault","cancel","clock","generation","disabled","timed"})
+        {
+            int adds=0;
+            var device=new Backend();
+            var feed=new RewiredFiveInputDiagnostic(()=>++adds==1?device:new Backend(),5,.2,"refuse",sessionInput:mode!="timed")
+                {RepeatResume=mode!="disabled"};
+            Admit(feed);
+            var held=Sample(.03,2);held.Right.Trigger=1;
+            feed.Tick(true,true,1,held,.03);
+            check(device.Values.Trigger==1,"Rewired trigger held before tracking interruption");
+            device.Preserve=mode=="cleanup";
+            device.ThrowSet=mode=="release";
+            if(mode=="fault") device.FaultReason="public_state_failed";
+            feed.TrackingLost(mode=="generation"?2UL:1UL,mode=="clock"?.01:.04);
+            feed.Tick(false,true,1,default,.05);
+            check(feed.Complete && device.Values.Trigger==0 && device.Removes>=1 &&
+                feed.ResumeOnce(.06)==null && feed.TakeExpiryRecovery(.06)==null,
+                "Tracking loss releases input without auto restart "+mode);
+            feed.Tick(true,true,1,Sample(.07,3),.07);
+            if(mode=="cancel") feed.Cancel("game_lifecycle_end",.08);
+            feed.DisableForResume(.09);
+            var next=feed.ResumeOnce(.1);
+            if(mode!="restart" && mode!="changed")
+            {
+                check(next==null,"Unsafe tracking restart refused "+mode);
+                continue;
+            }
+            check(next!=null && feed.ResumeOnce(.11)==null,"Only one replacement per explicit restart");
+            held=Sample(.12,3);held.Right.Trigger=1;
+            next.Tick(true,true,2,held,.12);
+            check(adds==1 && next.NeutralReads==0,"No held trigger replay after tracking loss");
+            for(int i=0;i<3;i++)
+            {
+                double now=.13+i*.01;
+                var neutral=Sample(now,4);
+                if(mode=="changed") neutral.Right.Identity="replacement";
+                next.Tick(true,true,2,neutral,now);
+                if(i<2) check(adds==1,"Tracking restart requires three neutral reads");
+            }
+            check(mode=="changed"?next.Complete && adds==1:next.Started && adds==2,
+                "Tracking recovery checks original identity "+mode);
+            next.Cancel("test_end",.2);
+        }
+    }
     static void CheckExpiredSourceRecovery(Action<bool,string> check)
     {
         foreach(var scenario in new[]{"expired","before_tick","clock","lifecycle","timed","single","held","changed"})
@@ -205,6 +251,7 @@ static class RewiredFiveChecks
 
     public static void Run(Action<bool,string> check)
     {
+        CheckTrackingRecovery(check);
         CheckExpiredSourceRecovery(check);
         CheckSameGenerationRecovery(check);
         var chordBackend=new Backend();

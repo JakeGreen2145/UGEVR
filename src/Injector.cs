@@ -1376,6 +1376,10 @@ public class Injector : BaseUnityPlugin
         poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;
         renderActivity.Interrupt(); phase=0;
+        // Release paired gameplay controls before the next Update can mistake
+        // a transient tracking gap for a permanent session stop.
+        if(gameplayGamepad && gamepadBinding.Dual!=null) gamepadBinding.Dual.TrackingLost(generation,InputClock());
+        if(rewiredFiveDiagnostic!=null) rewiredFiveDiagnostic.TrackingLost(generation,InputClock());
         if (disposition==PoseCallbackDisposition.PauseTracking)
         {
             SetEnabled(false);

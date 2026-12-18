@@ -101,6 +101,7 @@ static class GamepadBindingChecks
         check(binding.Dual.Resumed && binding.Dual.Status=="active" && Hub.Adds==2,"Recovered session gamepad retains lifetime");
         binding.Tick(true,false,2,651);Hub.NormalUpdate();binding.Tick(true,false,2,651.1);
         check(binding.Complete && binding.Dual.ReleaseObserved && binding.Dual.Reason=="focus_lost","Session gamepad releases on focus loss");
+        foreach(bool tracking in new[]{false,true})
         foreach(string mode in new[]{"restart","draining","changed","lost_packet","timeout","unconfirmed","disabled","timed","cancelled","fault"})
         {
             Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:mode!="timed");
@@ -108,18 +109,22 @@ static class GamepadBindingChecks
             for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
             f.Pair.Left.Y=.8;binding.Tick(true,true,1,.3);Hub.NormalUpdate();
             var previous=binding.Dual;
-            binding.Tick(true,false,1,.4);
+            bool trackedRelease=tracking && mode!="timed" && mode!="disabled";
+            if(tracking) previous.TrackingLost(1,.4);
+            if(!trackedRelease) binding.Tick(!tracking,tracking,1,.4);
             if(mode=="draining")binding.Pause("session_disabled",.45);
             if(mode=="unconfirmed")Hub.RemoveAlwaysThrow=true;
             if(mode!="timeout")Hub.NormalUpdate();
-            binding.Tick(true,false,1,mode=="timeout"?2.5:.5);
-            check(previous.Complete && previous.Reason=="focus_lost" && (mode=="draining" || previous.ResumeOnce(2.6)==null),
-                "Focus loss cannot rearm on its own "+mode);
+            binding.Tick(!tracking,tracking,1,mode=="timeout"?2.5:.5);
+            string reason=trackedRelease?"tracking_lost":tracking?"session_disabled":"focus_lost";
+            check(previous.Complete && previous.Reason==reason &&
+                (mode=="draining" || reason=="session_disabled" || previous.ResumeOnce(2.6)==null),
+                "Interrupted input requires explicit restart "+reason+" "+mode);
             if(mode!="draining")
             {
                 binding.RequestDualResume();
                 binding.Tick(true,true,1,2.6);
-                check(binding.Dual==previous && Hub.Adds==1,"Regaining focus alone cannot re-admit "+mode);
+                check(binding.Dual==previous && Hub.Adds==1,"Regaining focus or tracking alone cannot re-admit "+mode);
                 if(mode=="cancelled")binding.Cancel("component_disabled",2.7);
                 if(mode=="fault")binding.Pause("vr_failure",2.7);
                 binding.Pause("session_disabled",2.8);
@@ -137,7 +142,7 @@ static class GamepadBindingChecks
             if(mode=="restart" || mode=="draining")
                 check(Hub.Adds==2 && binding.DualFeedState=="active" && binding.Dual.ResumeCount==1 && binding.Dual.Queues==0,
                     "Explicit restart restores a released session without replay "+mode);
-            else check(Hub.Adds==1 && binding.DualFeedState!="active","Unsafe focus recovery refused "+mode);
+            else check(Hub.Adds==1 && binding.DualFeedState!="active","Unsafe input recovery refused "+reason+" "+mode);
             binding.Cancel("test_end",3.5);
         }
         Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:true);

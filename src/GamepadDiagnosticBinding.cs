@@ -136,7 +136,7 @@ namespace Ugevr
             if(!OwnerThread()) return;
             resumePending=false;
             disabledBySession=reason=="session_disabled" && Dual!=null &&
-                ((Dual.Started && !Releasing && Dual.CanResume) || Dual.FocusRestartAvailable);
+                ((Dual.Started && !Releasing && Dual.CanResume) || Dual.RestartAvailable);
             if(CancelDual!=null)CancelDual.Pause(reason,now);
             else if(Single!=null) Single.Pause(reason,now);
             else if(Dual!=null) Dual.Pause(reason,now);

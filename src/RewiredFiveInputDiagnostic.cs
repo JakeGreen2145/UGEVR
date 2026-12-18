@@ -24,7 +24,7 @@ namespace Ugevr
         ulong candidateGeneration,generation;
         double startedAt,lastTick,nextReadback;
         bool started,finished,hasTick;
-        bool resumeRequested,neutralRequested,expiredSourceRemoved;
+        bool resumeRequested,neutralRequested,expiredSourceRemoved,trackingRemoved;
         internal bool RepeatResume;
         bool validatedExpiry;
         int confirmQueuedAt=-1;
@@ -92,6 +92,17 @@ namespace Ugevr
             };
         }
 
+        internal void TrackingLost(ulong runtimeGeneration,double now)
+        {
+            if(!sessionInput || !RepeatResume || !Started) return;
+            if(!Finite(now) || now<lastTick) {Cancel("clock_invalid",lastTick);return;}
+            lastTick=now;
+            if(runtimeGeneration!=generation) {Cancel("runtime_generation_changed",now);return;}
+            Cancel("tracking_lost",now);
+            trackingRemoved=neutralRequested && RemoveAttempts==1 && CleanupFailure==null &&
+                Failure==null && !backend.NeedsCleanup && String.IsNullOrEmpty(backend.FaultReason);
+        }
+
         internal void DisableForResume(double now)
         {
             bool repeat=sessionInput && RepeatResume;
@@ -107,10 +118,10 @@ namespace Ugevr
             }
             // A callback may already have neutralized an expired feed and the policy
             // removed it before the user requested disable. Never retry from Tick.
-            bool expired=repeat && expiredSourceRemoved && ResumeCount<Int32.MaxValue;
+            bool alreadyRemoved=repeat && (expiredSourceRemoved || trackingRemoved) && ResumeCount<Int32.MaxValue;
             bool eligible=Started && (!Resumed || (repeat && ResumeCount<Int32.MaxValue)) && !Expired(now);
             Cancel("session_disabled",now);
-            if(!Finite(now) || now<lastTick || !(expired || eligible)) return;
+            if(!Finite(now) || now<lastTick || !(alreadyRemoved || eligible)) return;
             lastTick=now;
             resumeRequested=neutralRequested && CleanupFailure==null && RemoveAttempts==1 && !backend.NeedsCleanup &&
                 ((Failure==null && String.IsNullOrEmpty(backend.FaultReason)) ||
@@ -226,7 +237,7 @@ namespace Ugevr
         public void Cancel(string reason,double now)
         {
             resumeRequested=false;
-            validatedExpiry=expiredSourceRemoved=false;
+            validatedExpiry=expiredSourceRemoved=trackingRemoved=false;
             if(finished) return;Reason=reason;finished=true;
             if(backend!=null)
             {
