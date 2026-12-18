@@ -139,8 +139,9 @@ def tip_measurement(left, right, canted=False):
     """Measure the blue shaded part of the marshmallow in the fixed campfire view."""
     centers, areas = [], []
     for index, eye in enumerate((left, right)):
-        # The roasting animation moves the tip vertically even at fixed pressure.
-        top, x_start = 180, 560
+        # The fully extended tip can cross x=560 in the right eye. Leave
+        # one tip width of margin while still rejecting clipped silhouettes.
+        top, x_start = 180, 520
         region = sample_region(eye, index, canted, top, 510, x_start, 770)
         r, g, b = region.astype(np.int16).transpose(2, 0, 1)
         y, x = tip_pixels((b > r + 20) & (b > g + 8) & (b > 40))

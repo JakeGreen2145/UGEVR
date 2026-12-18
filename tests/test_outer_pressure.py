@@ -104,6 +104,13 @@ class PressureChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Ambiguous"):
                 tip_measurement(self.eye(650, 58, y), self.eye(630, 58, y))
 
+    def test_full_extension_near_left_edge_of_sample(self):
+        result = tip_measurement(self.eye(567, 34), self.eye(554, 34))
+        self.assertEqual(result["disparity_px"], 13)
+        self.assertEqual(result["areas_px"], [34**2, 34**2])
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            tip_measurement(self.eye(534, 34), self.eye(520, 34))
+
     def test_stereo_tip_requires_matching_eyes(self):
         left = self.eye(650, 40)
         for invalid in (left, self.eye(630, 40, 330), self.eye(630, 20), self.eye(560, 0)):
