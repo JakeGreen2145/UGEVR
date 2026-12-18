@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
-from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_placement,
+from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
                                          check_title, selected, verify_submissions)
 from diagnostics.verify_live_tracking import fixture_rotation
 
@@ -63,6 +63,24 @@ class SmokeChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     selected(np.zeros((1, 1, 3), dtype=np.uint8), eye, fire)
 
+    def test_outer_restart_requires_fresh_same_session_and_new_pairs(self):
+        folder = self.run_case.folder
+        row = dict(run_id="test", process_id="123", injector_status="fresh", operation_result="acknowledged",
+                   acknowledged_revision="1", gameplay_input_state="disabled", rendering_active="false", submitted_pairs="42")
+        (folder/"disabled.txt").write_text(json.dumps(row))
+        row.update(acknowledged_revision="2", gameplay_input_state="waiting")
+        (folder/"enabled.txt").write_text(json.dumps(row))
+        row.update(gameplay_input_state="active", rendering_active="true", submitted_pairs="43")
+        path = folder/"resumed.txt"
+        path.write_text(json.dumps(row))
+        check_outer_restart(folder, "test", 123)
+        for bad in (dict(run_id="other"), dict(process_id="124"), dict(submitted_pairs="42"),
+                    dict(gameplay_input_state="waiting"), dict(acknowledged_revision="1"),
+                    dict(injector_status="stale"), dict(rendering_active="false")):
+            path.write_text(json.dumps(row | bad))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_outer_restart(folder, "test", 123)
+
     def test_controller_release_requires_terminal_neutral_and_single_cleanup(self):
         prefix = ("INPUT_DIAGNOSTIC profile=outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1 "
                   "resumeCount=0 resumed=False status=")
@@ -72,6 +90,17 @@ class SmokeChecks(unittest.TestCase):
                     "addFailures=0;removeFailures=0;layoutRegisters=1;layoutRemoves=1")
         log = "\n".join([prefix+"waiting_neutral", prefix+"active", prefix+"releasing", complete, complete])
         check_outer_release(log)
+        first = log.replace("reason=session_disabled", "reason=tracking_lost")
+        second = log.replace("resumeCount=0 resumed=False", "resumeCount=1 resumed=True")
+        restarted = first + "\n" + second
+        check_outer_release(restarted, tracking_loss=True)
+        for invalid in (log, first, second, second+"\n"+first, restarted+"\n"+first,
+                        restarted.replace("neutralObserved=True", "neutralObserved=False", 1),
+                        restarted.replace("tracking_lost", "session_disabled"), first+"\n"+second.replace("layoutRemoves=1", "layoutRemoves=0")):
+            with self.assertRaises(ValueError):
+                check_outer_release(invalid, tracking_loss=True)
+        with self.assertRaises(ValueError):
+            check_outer_release(restarted)
         for key in ("appliedStateSamples=32", "queues=20", "releaseAttempts=1", "layoutRemoves=1",
                     "neutralObserved=True", "removeFailures=0", "removeAttempts=1", "resumeCount=0"):
             name, value = key.split("=")
@@ -242,6 +271,14 @@ class SmokeChecks(unittest.TestCase):
         self.assertEqual(verify_submissions(folder, "OuterWilds"), dict(submittedPairs=5, raycasterHandoffs=5, rectRange=[1, 5],
                          maxEyeAxisErrorMm=.01, maxViewAxisErrorMm=.02, maxSliceResidualUm=.3))
         self.assertEqual(placement.call_count, 5)
+        for label, frame in (("partial", 4), ("full", 5)):
+            (folder/f"{label}.frame").write_text(str(frame))
+        for i, path in enumerate(completed.return_value):
+            path.write_text(json.dumps(dict(generation=1 if i == 0 else 3)))
+        self.assertEqual(verify_submissions(folder, "OuterWilds", tracking_loss=True)["submittedPairs"], 5)
+        completed.return_value[-1].write_text('{"generation":1}')
+        with self.assertRaisesRegex(ValueError, "Wrong restart generation at full"):
+            verify_submissions(folder, "OuterWilds", tracking_loss=True)
         for changed in [dict(lastRenderer=124), dict(eyeToHead=[[2], [1]])]:
             (folder/"probe-smoke-1.json").write_text(json.dumps(probe | changed))
             with self.assertRaisesRegex(ValueError, "matching simulator probes"):

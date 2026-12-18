@@ -18,8 +18,10 @@ def measure(folder, pid, checkpoint):
     window = stationary_window(folder/f"timing-{checkpoint}.json", pid, set(), True)
     history = window["history"]
     client = history["client_90hz"]
-    label = "fullBefore" if checkpoint == "camp" else (
-        "unpause" if (folder/"unpause.frame").exists() else "walk")
+    if checkpoint == "camp":
+        label = "full" if (folder/"tracking-returned.yaml").exists() else "fullBefore"
+    else:
+        label = "unpause" if (folder/"unpause.frame").exists() else "walk"
     frame = int((folder/f"{label}.frame").read_text())
     capture = json.loads((folder/"UnityVR-evidence"/f"capture-{frame}.json").read_bytes())
     eye = summarize((folder/f"eye-timing-{checkpoint}.txt").read_text().splitlines(),

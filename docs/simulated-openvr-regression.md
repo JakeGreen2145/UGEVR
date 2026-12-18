@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds tracking loss and input restart, 2026-12-17
+
+Run `a7ec1ad4a7a24ff6b17146e387a4d285` used the same clean `635e710` archive and diagnostic driver as the Firewatch run below. The [brief tracking loss route](simulator-feedback.md#brief-headset-tracking-loss) interrupted the headset for 1.2 seconds after PlayerCamera appeared and before Wake. Rendering stopped at 4,005 pairs and had resumed at 4,025 pairs with gameplay input still stopped. The initial gamepad reported neutral state and one successful device and layout removal for tracking loss.
+
+Disable and enable were acknowledged as revisions 1 and 2. The replacement gamepad became active after three neutral reads. Wake, walking, entering roasting and 40% and 100% trigger samples passed. The roasting tip disparity changed by 8 pixels on the reference grid. Five submitted stereo checkpoints passed, with the expedition capture in generation 1 and all four gameplay captures in generation 3. Shutdown confirmed neutral release and one successful removal of the replacement device and layout. All six original save hashes matched, the deployment was restored, SteamVR stopped and the staged copy was removed. All 20 raw images went to X:.
+
+The first attempt (`ca38d8f1`) reached roasting, then the pressure helper rejected the unexpected restart stage. Its cleanup passed. The new `BeforeWake` case checks the tracking return and the focused roasting capture. The successful run took 294.62 seconds including staging and shutdown. Offline input and submission replay took 0.39 seconds for Outer Wilds and 1.30 seconds for Firewatch. Replay excludes game launch and cannot exercise live recovery. Both dropouts used neutral hands and simulated tracking.
+
 ## Firewatch tracking loss and input restart, 2026-12-17
 
 The [brief tracking loss route](simulator-feedback.md#brief-headset-tracking-loss) passed in `5ebf3cb3721a4ce7ac76d46ab2513373` with clean revision `635e710`, archive `UGEVR-tracking152.zip` (SHA-256 `343d09cba86010a9a330c67cf844c62d60cf80e4e9c52a5fd91b0156af0b5479`) and the rebuilt isolated driver. After Continue the driver invalidated the headset pose for 1.2 seconds with both hand devices still connected. At 3,743 submitted pairs rendering was inactive and input stopped. At 3,785 pairs rendering was active, the pose error had cleared and input was still stopped. Neither snapshot had acknowledged a command.

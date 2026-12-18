@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$SessionDirectory,
-    [ValidateSet('Before','After')][Parameter(Mandatory)][string]$Restart,
+    [ValidateSet('Before','After','BeforeWake')][Parameter(Mandatory)][string]$Restart,
     [switch]$RepeatAfter
 )
 # Run in roasting mode on the simulated Outer Wilds profile, once on each
@@ -16,9 +16,11 @@ if ($active -notmatch '(?m)^profile_game_id: "steam:753640"\s*$' -or
 $game = Get-Process -Id $Matches[1]
 if ($game.ProcessName -ne 'OuterWilds') { throw 'Unexpected game process' }
 $before = $Restart -eq 'Before'
-if ($RepeatAfter -and ($before -or !(Test-Path -LiteralPath "$session/full.frame"))) { throw 'Expected completed post-restart samples' }
+if ($RepeatAfter -and ($Restart -ne 'After' -or !(Test-Path -LiteralPath "$session/full.frame"))) { throw 'Expected completed post-restart samples' }
 if ((Test-Path -LiteralPath "$session/resumed.txt") -eq $before) { throw 'Unexpected restart stage' }
-$checkpoint = if ($before) { 'roast' } else { 'resumed' }
+if ($Restart -eq 'BeforeWake' -and (!(Test-Path -LiteralPath "$session/tracking-returned.yaml") -or
+    (Test-Path -LiteralPath "$session/resumed.frame"))) { throw 'Expected tracking restart before Wake' }
+$checkpoint = if ($Restart -eq 'After') { 'resumed' } else { 'roast' }
 $frame = [int](Get-Content -LiteralPath "$session/$checkpoint.frame")
 $details = Get-Content -LiteralPath "$images/capture-diagnostics-$frame.json" -Raw | ConvertFrom-Json
 if ($details.selectedCamera -ne 'PlayerCamera' -or !$details.applicationFocused) { throw 'Expected focused player camera' }

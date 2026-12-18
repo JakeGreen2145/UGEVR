@@ -74,6 +74,13 @@ class SmokeTimingTests(unittest.TestCase):
             "PAIR_WALL generation=1 frame=60 unityFrames=0 poseTexturesMs=0.1 poseToTickMs=1 "
             "prepareMs=5 eyesMs=9 restoreMs=6 submitTexturesMs=0.02 ackMs=2")
 
+    def test_tracking_restart_timing_follows_post_restart_pressure(self):
+        (self.folder/"tracking-returned.yaml").touch()
+        (self.folder/"full.frame").write_text("45")
+        (self.folder/"fullBefore.frame").write_text("99")
+        result = measure(self.folder, 42, "camp")
+        self.assertEqual((result["afterCapture"], result["afterFrame"]), ("full", 45))
+
     def test_quality_separate_from_speed_and_full_matrix(self):
         result = measure(self.folder, 42, "camp")
         self.assertIsNone(result["scheduling"])

@@ -85,7 +85,9 @@ Unity GPU and wall samples must match by generation and frame after the final ca
 
 ### Brief headset tracking loss
 
-Build the diagnostic driver with `diagnostics/test-hmd-driver/build.ps1` while SteamVR is stopped. Add `-TestTrackingLoss` to the Firewatch smoke command. This flag enables a single 1.2-second invalid headset pose window in the isolated driver after Continue. Both hand devices remain connected. The driver ends the interruption on its own clock even if the worker exits.
+Build the diagnostic driver with `diagnostics/test-hmd-driver/build.ps1` while SteamVR is stopped. Add `-TestTrackingLoss` to either smoke command. The route checks the owned process, simulator identity and scene focus before triggering a single 1.2-second invalid headset pose window in the isolated driver. Both hand devices remain connected. The driver ends the interruption on its own clock even if the worker exits.
+
+Firewatch triggers the interruption after Continue and uses its existing disable and yaw recenter sequence. Outer Wilds triggers it after the player camera appears and before Wake. The runner disables and enables VR, then checks for a fresh controller acknowledgment, advancing stereo submissions and an active replacement gamepad before sending Wake. Both gamepads must each report a neutral release and successful removal of their device and layout. The subsequent campfire checks use the replacement.
 
 The route waits up to ten seconds for two snapshots. In `tracking-lost.yaml` rendering must be inactive with a pose error and stopped gameplay input. In `tracking-returned.yaml` submissions must advance while input remains stopped. Both snapshots must belong to the current process and run before the disable revision. The normal disable and enable steps then have to restore input after fresh neutral samples. The report includes `trackingRestartVerified` only on this route. Ordinary smoke runs still reject an unexpected tracking loss.
 

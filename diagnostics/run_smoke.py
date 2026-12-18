@@ -45,7 +45,6 @@ def desktop_size(folder, resized):
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
                  resize_for_timing=False, test_tracking_loss=False):
-        require(not test_tracking_loss or game == "Firewatch", "Tracking loss route requires Firewatch")
         self.test_tracking_loss = test_tracking_loss
         require(not resize_for_timing or (measure_timing and pause_comparison), "Resize requires pause comparison and timing")
         self.resize_for_timing = resize_for_timing
@@ -231,7 +230,8 @@ class Smoke:
             self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid,
                                                                 tracking_loss=self.test_tracking_loss))
             self.details["stage"] = "submission audit"
-            self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison))
+            self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
+                                                              tracking_loss=self.test_tracking_loss))
             if self.measure_timing:
                 self.audit_timing()
             if self.pause_comparison:

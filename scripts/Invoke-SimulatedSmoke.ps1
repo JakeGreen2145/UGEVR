@@ -19,7 +19,6 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
-    if($TestTrackingLoss -and $Game -ne 'Firewatch'){throw 'Tracking loss route requires Firewatch'}
     if($ResizeForTiming -and !($PauseComparison -and $MeasureTiming)){throw 'Resize requires pause comparison and timing'}
     if($PauseComparison -and $Game -ne 'Firewatch'){throw 'Pause comparison requires Firewatch'}
     try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }

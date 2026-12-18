@@ -27,22 +27,26 @@ else:
     from verify_simulated_launches import require
 
 
-def check_outer_release(log):
-    """The short campfire route owns one analog device without a VR restart."""
-    states = []
+def check_outer_release(log, *, tracking_loss=False):
+    """Require a separate clean release for each admitted analog gamepad."""
+    reasons = ["tracking_lost", "session_disabled"] if tracking_loss else ["session_disabled"]
+    states = [[] for _ in reasons]
+    current = 0
     for line in log.splitlines():
         if "INPUT_DIAGNOSTIC profile=" not in line:
             continue
         fields = dict(re.findall(r"(\w+)=(\S*)", line))
+        if tracking_loss and current == 0 and fields["resumeCount"] == "1":
+            current = 1
         require(fields["profile"] == "outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1"
-                and fields["resumeCount"] == "0" and fields["resumed"] == "False",
+                and fields["resumeCount"] == str(current) and fields["resumed"] == str(current > 0),
                 "Unexpected analog input owner or restart")
         state = fields["status"]
-        states.append(state)
+        states[current].append(state)
         if state == "complete":
             cleanup, *counts = fields["cleanup"].split(";")
             ownership = dict(x.split("=", 1) for x in counts)
-            require(fields["reason"] == "session_disabled" and fields["neutralObserved"] == "True"
+            require(fields["reason"] == reasons[current] and fields["neutralObserved"] == "True"
                     and fields["neutralReads"] == fields["requiredNeutralReads"] == "3"
                     and fields["addAttempts"] == fields["releaseAttempts"] == fields["removeAttempts"] == "1"
                     and int(fields["queues"]) > 0 and int(fields["appliedStateSamples"]) > 0
@@ -50,11 +54,12 @@ def check_outer_release(log):
                     and ownership["addFailures"] == ownership["removeFailures"] == "0"
                     and ownership["layoutRegisters"] == ownership["layoutRemoves"] == "1",
                     "Unconfirmed gamepad neutral state or cleanup")
-    sequence = [state for state, _ in groupby(states)]
-    if sequence[:1] == ["waiting_neutral"]:
-        sequence = sequence[1:]
-    require(sequence in (["active", "releasing", "complete"], ["active", "complete"]),
-            f"Unexpected analog input sequence {sequence[:8]}")
+    for index, samples in enumerate(states):
+        sequence = [state for state, _ in groupby(samples)]
+        if sequence[:1] == ["waiting_neutral"]:
+            sequence = sequence[1:]
+        require(sequence in (["active", "releasing", "complete"], ["active", "complete"]),
+                f"Unexpected analog input sequence for gamepad {index}: {sequence[:8]}")
 
 
 def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
@@ -67,8 +72,11 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
     expected = ([(1, "active"), (1, "active"), (2, "disabled"), (3, "active"), (4, "disabled")]
                 if game == "Firewatch" else [(1, "active"), (2, "releasing"), (2, "disabled")])
     if tracking_loss:
-        require(game == "Firewatch", "Unexpected tracking loss route")
-        expected.insert(2, (1, "stopped"))
+        if game == "Firewatch":
+            expected.insert(2, (1, "stopped"))
+        else:
+            expected = [(1, "active"), (1, "releasing"), (1, "stopped"), (2, "disabled"),
+                        (3, "active"), (4, "releasing"), (4, "disabled")]
         for phase, active in (("lost", False), ("returned", True)):
             state = yaml.safe_load((folder/f"tracking-{phase}.yaml").read_bytes())
             require(state["run_id"] == receipt["run_id"] and state["process_id"] == pid and
@@ -86,13 +94,32 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
                    inputReleased=True, timelineEvents=timeline["total"])
     if game == "Firewatch":
         check_handoff(log, menu=True, tracking_loss=tracking_loss)
-        if tracking_loss:
-            metrics["trackingRestartVerified"] = True
         check_restart_inputs(folder, require_states=True)
         metrics["neutralReadbacks"] = check_release_readbacks((folder/"release-readback.txt").read_text(encoding="utf8"))
     else:
-        check_outer_release(log)
+        check_outer_release(log, tracking_loss=tracking_loss)
+        if tracking_loss:
+            check_outer_restart(folder, receipt["run_id"], pid)
+    if tracking_loss:
+        metrics["trackingRestartVerified"] = True
     return metrics
+
+
+def check_outer_restart(folder, run_id, pid):
+    for label, revision, allowed in (("disabled", 1, ("disabled",)), ("enabled", 2, ("waiting", "active")),
+                                     ("resumed", 2, ("active",))):
+        row = yaml.safe_load((folder/f"{label}.txt").read_bytes())
+        require(row["run_id"] == run_id and int(row["process_id"]) == pid and row["injector_status"] == "fresh"
+                and int(row["acknowledged_revision"]) == revision and row["gameplay_input_state"] in allowed,
+                f"Unexpected Outer Wilds input at {label}")
+        if label != "resumed":
+            require(row["operation_result"] == "acknowledged", f"Unacknowledged {label}")
+        if label == "disabled":
+            require(row["rendering_active"] == "false", "Rendering did not stop")
+            stopped_at = int(row["submitted_pairs"])
+        elif label == "resumed":
+            require(row["rendering_active"] == "true" and int(row["submitted_pairs"]) > stopped_at,
+                    "No stereo recovery after restart")
 
 
 def check_placement(data, details, eyes):
@@ -139,10 +166,14 @@ def check_canvas_contexts(overlay, frame):
     return raycasters
 
 
-def verify_submissions(folder, game, pause=False):
+def pressure_labels(restarted):
+    return ("partial", "full") if restarted else ("partialBefore", "fullBefore")
+
+
+def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
     """Audit recorded frames after shutdown so no probe work affects gameplay."""
     labels = (("prime", "confirm", "resumed", "turn", "walk") if game == "Firewatch"
-              else ("expedition", "walk", "roast", "partialBefore", "fullBefore"))
+              else ("expedition", "walk", "roast", *pressure_labels(tracking_loss)))
     if pause:
         labels += ("pause", "unpause")
     frames = [int((folder / (label+".frame")).read_text()) for label in labels]
@@ -163,6 +194,9 @@ def verify_submissions(folder, game, pause=False):
         require(not overlay["unexpectedGeometryChanges"], f"UI geometry changed at {frame}")
         raycasters += check_canvas_contexts(overlay, frame)
         data = json.loads((images / f"capture-{frame}.json").read_bytes())
+        if tracking_loss:
+            expected_generation = 1 if label in ("prime", "confirm", "expedition") else 3
+            require(data["generation"] == expected_generation, f"Wrong restart generation at {label}")
         try:
             placement.append(check_placement(data, details, eyes))
         except (AssertionError, ValueError, KeyError) as exc:
@@ -283,6 +317,26 @@ def firewatch(run):
     return metrics
 
 
+def restart_outer_input(run):
+    run.script("Test-SimulatedTrackingLoss")
+    run.details["stage"] = "Outer Wilds input restart"
+    for label, args in (("disabled", ["disable"]), ("enabled", ["configure", "--enabled", "true"])):
+        result = run.command(run.controller, *args, "--session-dir", run.folder, "--timeout-seconds", 12)
+        (run.folder/f"{label}.txt").write_text(result, encoding="utf8")
+        require(yaml.safe_load(result)["operation_result"] == "acknowledged", f"Failed {label}")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        time.sleep(.5)
+        result = run.command(run.controller, "status", "--session-dir", run.folder, timeout=5)
+        if yaml.safe_load(result).get("gameplay_input_state") == "active":
+            (run.folder/"resumed.txt").write_text(result, encoding="utf8")
+            receipt = yaml.safe_load((run.folder/"receipt.yaml").read_bytes())
+            check_outer_restart(run.folder, receipt["run_id"], run.pid)
+            run.ready()
+            return
+    raise TimeoutError("Outer Wilds gamepad re-admission")
+
+
 def outer_wilds(run):
     folder = run.folder
     capture(folder, "expedition")
@@ -296,6 +350,8 @@ def outer_wilds(run):
         time.sleep(1)
     time.sleep(7)
     run.ready()
+    if run.test_tracking_loss:
+        restart_outer_input(run)
     def pulse(ms, *args):
         run.script("Send-SimulatedHands", "-Milliseconds", ms, *args)
         time.sleep(ms/1000 + 1.15)
@@ -312,9 +368,10 @@ def outer_wilds(run):
         require(np.all(region > 190, axis=2).sum() > 120, "No campfire prompt")
     pulse(280, "-A")
     capture(folder, "roast")
-    run.script("Test-SimulatedOuterPressure", "-Restart", "Before")
-    check_pressure(folder, run.pid, [("loading", 1), ("partialBefore", .4), ("fullBefore", 1)])
-    near, far = [tip_measurement(*pair(folder, k+"Before"), canted=True) for k in ("partial", "full")]
+    run.script("Test-SimulatedOuterPressure", "-Restart", "BeforeWake" if run.test_tracking_loss else "Before")
+    partial, full = pressure_labels(run.test_tracking_loss)
+    check_pressure(folder, run.pid, [("loading", 1), (partial, .4), (full, 1)])
+    near, far = [tip_measurement(*pair(folder, k), canted=True) for k in (partial, full)]
     delta = near["disparity_px"] - far["disparity_px"]
     require(delta >= 4 and min(near["areas_px"]) > 1.5*max(far["areas_px"]), "No visible extension")
     return {"disparityChangePx": float(delta)}
