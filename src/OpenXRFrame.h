@@ -27,7 +27,7 @@ struct Adapter {
 enum class Outcome {
     Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
     AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
-    EndFailed, LossPending, Submitted
+    EndFailed, LossPending, Submitted, Predicted
 };
 
 struct Report {
@@ -45,9 +45,13 @@ public:
         : runtime(adapter), generationId(generation) {}
     FrameLoop(const FrameLoop&) = delete;
     FrameLoop& operator=(const FrameLoop&) = delete;
-    void Stop() noexcept { stopped = true; }
+    void Stop() noexcept;
+    Report Predict(uint64_t generation, uint64_t number) noexcept;
+    Report Finish(const Frame&, bool render) noexcept;
     Report Run(uint64_t generation, uint64_t number) noexcept;
 private:
+    Report End(Report, bool canEnd) noexcept;
+    std::optional<Report> pending;
     Adapter& runtime;
     const uint64_t generationId;
     uint64_t lastFrame = 0;

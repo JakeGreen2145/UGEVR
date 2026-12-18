@@ -50,6 +50,8 @@ public:
     const SessionStatus& Status() const noexcept { return status; }
 
 private:
+    friend class D3D11Handoff;
+    StereoReport Observe(StereoReport) noexcept;
     void Transition(XrSessionState);
     void Invalidate() noexcept;
     void Close() noexcept;
