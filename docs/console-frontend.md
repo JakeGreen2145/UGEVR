@@ -15,7 +15,7 @@ $ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
 
 Press **R** and Enter to repeat the read. Enter alone exits. A controller read has a 20-second deadline. The first read error remains visible during refresh. Exit 0 indicates a successful read, including partial or unavailable states. Exit 2 indicates a failed read or invalid arguments.
 
-Inspection summarizes architecture, Unity, scripting backend and loader evidence. When available, it shows the adapter route, inspected input fingerprint and next step. A Mono candidate still requires runtime verification. Use the [full inspection report](installed-player-inspection.md) for individual files and missing method signatures. The frontend never executes the selected game.
+Inspection summarizes architecture, Unity, scripting backend and loader evidence. When available, it shows the adapter route, inspected input fingerprint and next step. A Mono candidate still requires runtime verification. Use the [full inspection report](installed-player-inspection.md) for individual files and missing method signatures. Inspection never executes the selected game.
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
@@ -73,14 +73,45 @@ The receipt separates disable acknowledgement, process exit, cleanup and deploym
 
 For a fresh matching profile session, the status screen also shows the render scale, tracking units, tilt, camera offset and last acknowledged command revision. See [profile preview and apply](profiles.md) to review saved changes.
 
+## Review saved settings
+
+Use the same profile store, game ID and optional session overlay as the running game. The session must own the live process and have a fresh, actively rendering injector with no pending command.
+
+```powershell
+& $ui review-profile --session-dir 'X:\Sessions\current' --game-id 'steam:383870' --storage-root 'X:\Profiles'
+```
+
+The comparison lists current and resolved values, their selected sources and which changes require a restart. The render scale in the session summary is the current allocation. The comparison shows the configured choice, which may delegate to the plugin.
+
+For a live-only change, type `APPLY` followed by a space and the displayed run ID. Enter cancels. The frontend rechecks session identity and revision. The controller recomputes the [reviewed plan](profiles.md#review-and-apply-saved-changes) under its command locks. A changed plan requires another review. Any restart requirement leaves the entire command unapplied.
+
+Exit 0 means unchanged or acknowledged. Exit 2 means cancelled, refused or unconfirmed. Exit 4 distinguishes a required restart from a pending command in the output. Inspect the session before retrying a pending operation.
+
+## Retry a completed launch
+
+Use a new session directory and select the executable again. Provide the launch options explicitly. For an already prepared player, run the following command.
+
+```powershell
+& $ui retry-launch --retry-session-dir 'X:\Sessions\previous' --session-dir 'X:\Sessions\retry' --exe 'X:\Games\Example\Example.exe' --prepared true
+```
+
+Review the prior failure, executable and new destination. For transient deployment, specify the game root, distribution root and trusted deployment script again. The frontend lists explicit replacement choices and the number of game arguments. No options are copied from the previous session.
+
+Type `RETRY` followed by a space and the displayed run ID to start once. Enter cancels. The frontend reads the process identity again and the [controller](session-controller.md#retry-a-launch-explicitly) checks the old run, cleanup, restoration, executable hash and any recorded adapter identity before creating the new session. The original receipt stays in place.
+
+Exit 0 means the requested readiness was reached. Exit 3 means the launch failed or stopped before readiness. Exit 4 means readiness timed out. Exit 2 means cancelled, refused or unconfirmed. Inspect the new session after a timeout or unconfirmed launch because the player may still be running.
+
 ## Checks and limits
 
 Run the independent process and heartbeat fixtures with PowerShell 7.
 
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
+pwsh -NoProfile -File tests/Test-FrontendRetry.ps1
+dotnet build controller/checks/UGEVR.Controller.Checks -c Release
+python tests/check_frontend_profile.py
 pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
 ```
 
-The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. The controller supports [cooperative launcher handoff](session-controller.md#launch-through-a-cooperative-provider) for prepared players. Attachment to arbitrary running processes remains unavailable. Refresh repeats a read only. Use the [session controller for explicit launch retry](session-controller.md#retry-a-launch-explicitly).
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. The controller supports [cooperative launcher handoff](session-controller.md#launch-through-a-cooperative-provider) for prepared players. Attachment to arbitrary running processes remains unavailable. Refresh repeats a read only.

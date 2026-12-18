@@ -71,6 +71,18 @@ try {
     }
     Assert (@($files | Where-Object Name -eq 'UnityVRInjector.dll').Count -eq 1) 'Distribution must contain one managed injector.'
     Assert (@($files | Where-Object Name -eq 'UnityVRRenderBridge.dll').Count -eq 1) 'Distribution must contain one native bridge.'
+    $hosts = @($files | Where-Object Name -eq 'UGEVR.OpenXR.dll')
+    Assert (@($files | Where-Object Name -eq 'openxr_loader.dll').Count -eq 0) 'Unexpected OpenXR loader.'
+    if ($manifest.ContainsKey('openxr_d3d11_host')) {
+        $relative = 'experimental/openxr-d3d11/UGEVR.OpenXR.dll'
+        Assert ($manifest.openxr_d3d11_host -ceq $relative -and $hosts.Count -eq 1 -and
+            $hosts[0].FullName -eq (Join-Path $extracted $relative)) 'OpenXR host must stay outside the game payload.'
+        foreach ($name in 'LICENSE','openxr.h','openxr_platform.h','openxr_platform_defines.h') {
+            $source = @($manifest.source_files | Where-Object path -ceq "vendor/openxr/$name")
+            Assert ($source.Count -eq 1 -and $source[0].sha256 -eq
+                (Get-FileHash -LiteralPath (Join-Path $extracted "vendor/openxr/$name")).Hash) 'OpenXR source or license mismatch.'
+        }
+    } else { Assert ($hosts.Count -eq 0) 'Undeclared OpenXR host.' }
     $config=Join-Path $extracted 'payload/BepInEx/config/BepInEx.cfg'
     if($manifest.ContainsKey('bepinex_disk_log_disabled')) {
         Assert ($manifest.bepinex_disk_log_disabled -is [bool]) 'Invalid BepInEx disk logging flag.'

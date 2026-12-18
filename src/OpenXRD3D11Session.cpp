@@ -170,7 +170,10 @@ bool D3D11Session::Poll() {
 
 StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSource& source) noexcept {
     if (!frame) return {{{generation, number, 0}}, {}, {}};
-    auto report = frame->Run(generation, number, source);
+    return Observe(frame->Run(generation, number, source));
+}
+
+StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == TransferResult::DeviceLost ? Restart::Device : Restart::Session;

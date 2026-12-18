@@ -4,7 +4,7 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal static class Program
+internal static partial class Program
 {
     static DisplayPreferences preferences = new();
 
@@ -24,7 +24,7 @@ internal static class Program
         catch (OperationCanceledException)
         {
             if (!child.HasExited) child.Kill();
-            throw new IOException(arguments[0] is "disable" or "stop" ? "Controller timed out. Inspect session status before another attempt."
+            throw new IOException(arguments[0] is "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
         return (child.ExitCode, await output);
@@ -185,7 +185,9 @@ internal static class Program
         preferences.Field("Headset image", "unverified");
         foreach (var reason in new[] { view["last_error"], view.GetValueOrDefault("injector_error") }.Distinct())
             if (!string.IsNullOrWhiteSpace(reason)) Console.WriteLine($"Reported      {Display(reason)}");
-        if (process != "matched")
+        if (view["state"] is "stopped" or "failed" && view["process_identity"] == "exited")
+            Console.WriteLine("The recorded process exited. Review cleanup before a new launch.");
+        else if (process != "matched")
             Console.WriteLine("Check process identity and access. For a cooperative provider, review the handoff receipt. Late attachment is unavailable.");
         else if (!trusted)
             Console.WriteLine("Check the selected run and injector log before refreshing.");
@@ -196,7 +198,7 @@ internal static class Program
         return identity;
     }
 
-    static long RequireActive(Dictionary<string, string> view)
+    static long RequireActive(Dictionary<string, string> view, string operation = "Disable")
     {
         var target = Identify(view);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
@@ -204,7 +206,7 @@ internal static class Program
             view["state"] != "active" || view["injector_status"] != "fresh" ||
             MatchProcess(target, view["process_alive"]) != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
-            throw new IOException("Disable requires an active owned process and a fresh matching injector.");
+            throw new IOException($"{operation} requires an active owned process and a fresh matching injector.");
         return revision;
     }
 
@@ -338,6 +340,66 @@ internal static class Program
         { return "exited or inaccessible"; }
     }
 
+    static async Task<int> RetryLaunch(string[] arguments)
+    {
+        var options = new Options(arguments);
+        if (options.Has("retry-run-id"))
+            throw new ArgumentException("Confirm the displayed run ID at the prompt.");
+        string Absolute(string key)
+        {
+            var value = options.Required(key);
+            if (!Path.IsPathFullyQualified(value) || value.Any(char.IsControl))
+                throw new ArgumentException($"Use an absolute path for --{key}.");
+            return Path.GetFullPath(value);
+        }
+        string previous = Absolute("retry-session-dir"), next = Absolute("session-dir"), exe = Absolute("exe");
+        int timeout = options.Integer("timeout-seconds", 30, 1, 300);
+        var view = await ReadStatus(previous, null);
+        var target = ShowStatus(view);
+        preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
+        if (!Guid.TryParseExact(target.Run, "D", out _) ||
+            !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
+            view["owned_process"] != "true" || view["state"] is not ("failed" or "stopped") ||
+            view["cleanup_complete"] != "true" ||
+            !(view.GetValueOrDefault("deployment_restored") == "true" ||
+              view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
+            !(view["process_identity"] is "exited" or "creation_time_mismatch" || target.Pid == "0" && target.Ticks == "0"))
+            throw new InvalidOperationException("Select the same executable and an exited owned session with confirmed cleanup and restoration.");
+        preferences.Field("New session", next);
+        bool prepared = options.Boolean("prepared", false);
+        if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
+        else
+        {
+            preferences.Field("Game root", Absolute("game-root"));
+            preferences.Field("Payload", Absolute("distribution-root"));
+            preferences.Field("Deploy script", Absolute("deployment-script"));
+        }
+        foreach (var key in new[] { "provider-exe", "storage-root", "session-config" })
+            if (options.Has(key)) preferences.Field(key, Absolute(key));
+        foreach (var path in options.All("replace-path"))
+            preferences.Field("Replace", Display(path));
+        Console.WriteLine($"Starting a new process with {options.All("game-arg").Count()} supplied game arguments. Review the command before continuing.");
+        string confirmation = "RETRY " + target.Run;
+        Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
+        if (Console.ReadLine() != confirmation)
+        {
+            Console.WriteLine("Cancelled. No launch requested.");
+            return 2;
+        }
+        // The controller validates the run again and pins the build before creating a new owner.
+        await ReadStatus(previous, target);
+        var (exit, text) = await Query(timeout + 20, ["launch", .. arguments, "--retry-run-id", target.Run]);
+        var result = FlatYaml.Parse(text);
+        if (result.TryGetValue("error", out var error)) throw new IOException(error);
+        if (result.GetValueOrDefault("retry_of_run_id") != target.Run || result["run_id"] == target.Run ||
+            !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Unconfirmed retry identity. Inspect the new session before another attempt.");
+        Console.WriteLine("New launch result");
+        ShowStatus(result);
+        if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
+        return exit;
+    }
+
     static async Task<int> Main(string[] args)
     {
         bool managing = args.FirstOrDefault() == "preferences";
@@ -356,11 +418,15 @@ internal static class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
+        bool profile = args.FirstOrDefault() == "review-profile";
+        bool retry = args.FirstOrDefault() == "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
-        if (!wait && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
+        if (!wait && !profile && !retry && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
+            Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
+            Console.WriteLine("UGEVR.Frontend retry-launch --retry-session-dir OLD --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
         }
@@ -371,6 +437,8 @@ internal static class Program
         {
             try
             {
+                if (profile) return await ReviewProfile(args[1..]);
+                if (retry) return await RetryLaunch(args[1..]);
                 if (wait)
                 {
                     var selection = await WaitForSelection(args);
@@ -391,6 +459,16 @@ internal static class Program
             catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException or ArgumentException
                 or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
+                if (profile)
+                {
+                    Console.WriteLine($"Profile review unconfirmed. {Display(e.Message)}");
+                    return 2;
+                }
+                if (retry)
+                {
+                    Console.WriteLine($"Retry unconfirmed. {Display(e.Message)}");
+                    return 2;
+                }
                 if (wait)
                 {
                     Console.WriteLine($"Session selection failed. {Display(e.Message)}");

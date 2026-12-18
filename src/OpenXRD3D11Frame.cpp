@@ -26,11 +26,24 @@ XrResult D3D11Frame::Initialize() {
 }
 
 StereoReport D3D11Frame::Run(uint64_t generation, uint64_t number, StereoSource& producer) noexcept {
-    if (images.empty()) return {{{generation, number, 0}}, {}, {}};
-    source = &producer;
+    std::array<XrView, 2> predicted{};
+    auto report = Predict(generation, number, predicted);
+    if (report.outcome != Outcome::Predicted) return {report, {}, {}};
+    return Finish(report.frame, &producer);
+}
+
+Report D3D11Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted) noexcept {
+    if (images.empty()) return {{generation, number, 0}};
+    auto report = loop.Predict(generation, number);
+    if (report.outcome == Outcome::Predicted) predicted = views;
+    return report;
+}
+
+StereoReport D3D11Frame::Finish(const Frame& frame, StereoSource* producer) noexcept {
+    source = producer;
     acquired.reset();
     transfer.reset();
-    auto report = loop.Run(generation, number);
+    auto report = loop.Finish(frame, producer != nullptr);
     source = nullptr;
     if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost) {
         report.teardownRequired = true;

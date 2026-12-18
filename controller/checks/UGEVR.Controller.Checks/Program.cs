@@ -49,7 +49,7 @@ if (args.FirstOrDefault() == "child")
     ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
-        if (handoff && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
+        if ((handoff || mode == "frontend-profile") && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
         var command = producer.Poll(DateTime.UtcNow);
         if (mode == "waiting-pose" && command is { Enabled: true, Recenter: not null })
         {

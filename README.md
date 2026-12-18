@@ -4,7 +4,7 @@ A proof-of-concept VR injector for Unity games. UGEVR renders the game's camera 
 
 The prototype uses Unity's ordinary camera and texture APIs without requiring Unity XR providers. Selected game presets enable compatibility behavior for the tested builds.
 
-The [console frontend](docs/console-frontend.md) inspects a player, displays session readiness and offers confirmed disable and graceful exit. Use [profile preview and apply](docs/profiles.md#review-and-apply-saved-changes) to review saved changes against a running session. [Profile packages](docs/profile-packages.md) transfer build-specific shared settings between stores. [Local support exports](docs/support-bundle.md) let you review selected diagnostic summaries before writing a ZIP.
+The [console frontend](docs/console-frontend.md) inspects a player, displays session readiness and offers confirmed disable, graceful exit and [explicit launch retry](docs/console-frontend.md#retry-a-completed-launch). Use [frontend profile review](docs/console-frontend.md#review-saved-settings) or the [controller commands](docs/profiles.md#review-and-apply-saved-changes) to review saved changes against a running session. [Profile packages](docs/profile-packages.md) transfer build-specific shared settings between stores. [Local support exports](docs/support-bundle.md) let you review selected diagnostic summaries before writing a ZIP.
 
 See [gameplay input](docs/gameplay-input.md) for optional paired controller mappings without a diagnostic time limit.
 
@@ -15,6 +15,8 @@ See the [software status and remaining work](docs/software-status.md) for the cu
 The development package includes the console frontend and a separate [persistent installation manager](docs/persistent-installation.md). Per-launch deployment remains the default.
 
 For development, start with [offline failure replay and single-game smoke tests](docs/simulator-feedback.md). Reserve the full six-launch regression for release candidates and significant changes to shared runtime behavior.
+
+Firewatch passed the [five-profile simulated gameplay matrix](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. The Outer Wilds Index run failed during shutdown. See [software status](docs/software-status.md) for current coverage and limits.
 
 The [shared-package smoke checks](docs/simulated-openvr-regression.md#firewatch-renderer-restoration-and-pause-2026-12-17) verified all 26 deployed files in both running games against the same archive. Firewatch passed seven stereo checkpoints including pause and resume. Outer Wilds passed five including tracking recovery and campfire interaction. These simulator results leave the [physical gameplay gate](https://github.com/JakeGreen2145/UGEVR/issues/30) open.
 
@@ -33,7 +35,7 @@ Both final runs exceeded 16,000 successful paired eye submissions. Fourteen trac
 
 An additional Steam Frame transport probe streamed Firewatch and Outer Wilds using the same development distribution. Both games reached paired eye submission, Windows SteamVR identified the launched game as its renderer, and headset runtime screenshots showed game scenes. A distinctive synthetic pose applied on the headset reached Windows with matching pose matrices. This validates the wireless runtime path; it does not validate physical sensor tracking, lens output, comfort or sustained gameplay.
 
-Later automated probes used explicitly enabled owned public InputSystem and Rewired controllers. Outer Wilds responded to ordinary Wake, movement, look, marshmallow roasting and B/Cancel exit. Firewatch responded to movement, turning, pitch and backpack pickup, which opened the elevator doors. Public movement/look readbacks matched the owned controller to original game actions. An opt-in local-pose restoration experiment passed three previously failing roasting-state comparisons in a fresh Outer Wilds run. Its default remains unchanged. Headset UI readability, broader restoration coverage and the accepted three-to-five-minute gameplay gate remain open. No full gameplay run has qualified. See the [physical probe results](docs/physical-probes.md).
+Later automated probes used explicitly enabled owned public InputSystem and Rewired controllers. Outer Wilds responded to ordinary Wake, movement, look, marshmallow roasting and B/Cancel exit. Firewatch responded to movement, turning, pitch and backpack pickup, which opened the elevator doors. Public movement/look readbacks matched the owned controller to original game actions. An opt-in local-pose restoration experiment passed three previously failing roasting-state comparisons in a fresh Outer Wilds run. Its default remains unchanged. Headset UI readability, broader restoration coverage and the accepted three-to-five-minute gameplay gate remain open. No physical gameplay run has qualified. See the [physical probe results](docs/physical-probes.md).
 
 ## Current scope
 
@@ -42,7 +44,7 @@ Later automated probes used explicitly enabled owned public InputSystem and Rewi
 - Tracking relative to the game's camera, with camera state restored after rendering.
 - F8 toggles rendering and F9 recenters when the game's legacy keyboard API is available.
 
-[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) run together under [scripted OpenXR dispatch](docs/openxr-d3d11-frame.md). [OpenXR session events](docs/openxr-d3d11-session.md) and [D3D12 transfers](docs/d3d12-transfer.md) have separate offline checks. The shipping route still uses OpenVR.
+[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) run together under [scripted OpenXR dispatch](docs/openxr-d3d11-frame.md). [OpenXR session events](docs/openxr-d3d11-session.md) and [D3D12 transfers](docs/d3d12-transfer.md) have separate offline checks. The [managed OpenXR handoff](docs/openxr-d3d11-handoff.md) and [OpenVR D3D12 submission adapter](docs/openvr-d3d12-submission.md) have passed scripted tests with CPU rendering. The [OpenXR host](docs/openxr-d3d11-host.md) is an optional development artifact outside the game payload. The shipping route still uses D3D11 and OpenVR.
 
 IL2CPP injection, D3D12, Vulkan and general motion-controller support remain outside the verified game path. The opt-in input and screen UI adapters are experimental. Rendering the desktop view and both eyes adds cost. Temporal effects and game callbacks may require adaptation.
 
