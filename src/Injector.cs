@@ -186,6 +186,7 @@ public class Injector : BaseUnityPlugin
     readonly PoseCommands poseCommands=new PoseCommands();
     float phaseStarted, nextReport, lastSubmittedAt;
     CameraLifetime cameras;
+    CameraViewport viewport;
     ulong submittedPairs;
 
     void Awake()
@@ -202,6 +203,8 @@ public class Injector : BaseUnityPlugin
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
             session.Callbacks=callbacks;
             cameras=new CameraLifetime(renderActivity);
+            viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
+                "Optional exact display,x,y,width,height in normalized desktop coordinates. Requires one perspective camera. Empty uses automatic selection. Restart required.").Value);
             session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
@@ -663,6 +666,7 @@ public class Injector : BaseUnityPlugin
         }
         if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
         TryEarlyPose();
+        if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
         if(cameraLost)
         {
@@ -1152,7 +1156,8 @@ public class Injector : BaseUnityPlugin
         {
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
-            if (session!=null) session.LastError="camera: No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.";
+            if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
+                "No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.");
             Report("CAMERA_UNAVAILABLE"); return;
         }
         if (session!=null && session.LastError.StartsWith("camera: ")) session.LastError="";
@@ -1428,6 +1433,7 @@ public class Injector : BaseUnityPlugin
         if (overlays!=null && overlays.RestorationConflicts>0) throw new InvalidOperationException("UI state could not be fully restored: "+overlays.RestorationError);
         // Scene callbacks can run inside Camera.Render. Always unwind the
         // borrowed state first, then discard both eyes before native handoff.
+        if(viewport!=null) viewport.Revalidate(cameras);
         if(!cameras.Valid(selection))
         {
             skippedSkewedPairs=0;
@@ -1701,6 +1707,7 @@ public class Injector : BaseUnityPlugin
     }
     Camera SelectCamera()
     {
+        if(viewport!=null) return viewport.Find();
         Camera camera=Camera.main;
         return CameraLifetime.DesktopCandidate(camera) ? camera : CameraLifetime.Fallback(Camera.allCameras);
     }

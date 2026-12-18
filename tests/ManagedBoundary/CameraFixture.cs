@@ -283,6 +283,13 @@ namespace UnityEngine
         public bool useJitteredProjectionMatrixForTransparentRendering;
         public bool orthographic;
         public float depth;
+        public static Camera[] DesktopCameras = new Camera[0];
+        public static int allCamerasCount { get { return DesktopCameras.Length; } }
+        public static int GetAllCameras(Camera[] buffer)
+        {
+            DesktopCameras.CopyTo(buffer, 0);
+            return DesktopCameras.Length;
+        }
         public float fieldOfView=55;
         public bool usePhysicalProperties {get;set;}
         static Camera savedCurrent;

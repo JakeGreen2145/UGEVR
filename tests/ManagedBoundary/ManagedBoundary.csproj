@@ -13,6 +13,7 @@
     <Compile Include="../../src/OuterCloudGuard.cs" Link="OuterCloudGuard.cs" />
     <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
     <Compile Include="../../src/CameraLifetime.cs" Link="CameraLifetime.cs" />
+    <Compile Include="../../src/CameraViewport.cs" Link="CameraViewport.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../src/EyeTargetRecovery.cs" Link="EyeTargetRecovery.cs" />
     <Compile Include="../../src/EyeCaptureWriter.cs" Link="EyeCaptureWriter.cs" />

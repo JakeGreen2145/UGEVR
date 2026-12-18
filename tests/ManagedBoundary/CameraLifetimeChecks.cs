@@ -14,8 +14,75 @@ internal static class CameraLifetimeChecks
         return camera;
     }
 
+    static void Viewports(Action<bool,string> assert)
+    {
+        assert(CameraViewport.Parse("") == null, "Empty viewport retains automatic discovery");
+        foreach (var invalid in new[] {"1,0,0,1", "8,0,0,1,1", "-1,0,0,1,1", "0,NaN,0,1,1",
+                                       "0,0,0,0,1", "0,0,0,1,-1", "0,0.51,0,0.5,1", "0,0,0.7,1,0.4"})
+        {
+            bool rejected = false;
+            try { CameraViewport.Parse(invalid); } catch (FormatException) { rejected = true; }
+            assert(rejected, "Reject invalid desktop viewport " + invalid);
+        }
+        var activity = new RenderActivity();
+        using var lifetime = new CameraLifetime(activity);
+        var selector = CameraViewport.Parse("1,0.5,0,0.5,1");
+        var right = Live();
+        right.targetDisplay = 1;
+        var half = right.rect = new Rect(.5f, 0, .5f, 1);
+        var left = Live();
+        left.targetDisplay = 1;
+        left.rect = new Rect(0, 0, .5f, 1);
+        left.depth = 100;
+        var other = Live();
+        other.rect = half;
+        var map = Live();
+        map.targetDisplay = 1;
+        map.rect = half;
+        var mapTarget = map.targetTexture = new RenderTexture();
+        var duplicate = Live();
+        duplicate.rect = half;
+        duplicate.targetDisplay = 1;
+        try
+        {
+            Camera.DesktopCameras = new[] {other, left, map};
+            assert(selector.Find() == null && selector.Failure.StartsWith("No eligible"),
+                   "Never fall back to another player, display or offscreen minimap");
+            Camera.DesktopCameras = new[] {left, other, map, right, left, other, map, left, other};
+            var token = lifetime.Select(selector.Find());
+            assert(lifetime.Current == right && selector.Failure == null && lifetime.Submitted(token, 0),
+                   "Choose the selected player despite higher-depth peers and a growing camera list");
+            using (new CameraState(right))
+            {
+                right.rect = new Rect(0,0,1,1);
+                right.targetTexture = new RenderTexture();
+                assert(lifetime.Valid(token), "Temporary full-eye rendering keeps the selected player");
+            }
+            selector.Revalidate(lifetime);
+            assert(lifetime.Valid(token) && right.rect.Equals(half) && right.targetTexture == null &&
+                   map.targetTexture == mapTarget && left.rect.x == 0 && other.targetDisplay == 0,
+                   "Restoration preserves split-screen and unrelated cameras");
+            Camera.DesktopCameras = new[] {duplicate, right};
+            selector.Revalidate(lifetime);
+            assert(!lifetime.Submitted(token, .1) && lifetime.TakeLoss() && !activity.Active &&
+                   selector.Failure.StartsWith("Multiple"), "Ambiguity invalidates submission and input");
+            Camera.DesktopCameras = new[] {right};
+            var next = lifetime.Select(selector.Find());
+            assert(next != token && lifetime.Submitted(next, .2), "Recover on a unique viewport with a fresh token");
+            Camera.DesktopCameras = new[] {duplicate};
+            selector.Revalidate(lifetime);
+            assert(!lifetime.Valid(next), "A different camera in the same viewport cannot inherit the pair");
+            next = lifetime.Select(selector.Find());
+            duplicate.rect = new Rect(.500001f, 0, .499999f, 1);
+            selector.Revalidate(lifetime);
+            assert(!lifetime.Valid(next), "A changed viewport cannot submit an earlier pair");
+        }
+        finally { Camera.DesktopCameras = new Camera[0]; }
+    }
+
     public static void Run(Action<bool,string> assert)
     {
+        Viewports(assert);
         int active = SceneManager.ActiveObservers, unloaded = SceneManager.UnloadObservers;
         var activity = new RenderActivity();
         using var lifetime = new CameraLifetime(activity);

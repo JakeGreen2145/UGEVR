@@ -125,6 +125,7 @@ namespace Ugevr
                     .Append(",\"renderingPath\":").Append(Text(camera.renderingPath.ToString())).Append(",\"actualRenderingPath\":").Append(Text(camera.actualRenderingPath.ToString()))
                     .Append(",\"fieldOfView\":").Append(Number(camera.fieldOfView))
                     .Append(",\"clearFlags\":").Append(Text(camera.clearFlags.ToString())).Append(",\"target\":").Append(Target(camera.targetTexture))
+                    .Append(",\"targetDisplay\":").Append(camera.targetDisplay)
                     .Append(",\"rect\":").Append(RectValue(camera.rect)).Append(",\"pixelRect\":").Append(RectValue(camera.pixelRect))
                     .Append(",\"near\":").Append(Number(camera.nearClipPlane)).Append(",\"far\":").Append(Number(camera.farClipPlane))
                     .Append(",\"stereoEnabled\":").Append(PropertyText(camera,"stereoEnabled")).Append(",\"stereoTargetEye\":").Append(PropertyText(camera,"stereoTargetEye"))
