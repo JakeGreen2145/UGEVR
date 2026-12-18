@@ -94,6 +94,36 @@ def check_placement(data, details, eyes):
     return (*maxima, float(residuals[:, 1].max()))
 
 
+def check_canvas_contexts(overlay, frame):
+    """Check the pinned smoke routes' desktop and borrowed UI components independently."""
+    roots = overlay["selectedRoots"]
+    stages = (overlay["appliedEyes"], overlay["afterRenderEyes"])
+    require(len(roots) == overlay["selectedCount"] > 0 and
+            all(len(stage) == 2 and all(len(eye) == len(roots) for eye in stage) for stage in stages),
+            f"Incomplete canvas samples at {frame}")
+    raycasters = 0
+    for i, root in enumerate(roots):
+        desktop = root["originalEngineUiContext"]
+        require(isinstance(desktop, list) and root["restoredEngineUiContext"] == desktop,
+                f"Desktop UI context not restored at {frame} root {i}")
+        expected = []
+        for component in desktop:
+            if component["type"] == "UnityEngine.UI.GraphicRaycaster":
+                require(component["eventCamera"] is None, f"Unexpected desktop event camera at {frame} root {i}")
+                component = dict(component, eventCamera="UGEVR overlay camera")
+                raycasters += 1
+            else:
+                require(component["type"] == "UnityEngine.UI.CanvasScaler" and "scaleFactor" in component,
+                        f"Unexpected canvas component at {frame} root {i}")
+            expected.append(component)
+        for phase, stage in zip(("applied", "rendered"), stages):
+            for eye, samples in enumerate(stage):
+                sample = samples[i]
+                require(sample["name"] == root["name"] and sample["engineUiContext"] == expected,
+                        f"Borrowed UI context mismatch at {frame} root {i} eye {eye} {phase}")
+    return raycasters
+
+
 def verify_submissions(folder, game, pause=False):
     """Audit recorded frames after shutdown so no probe work affects gameplay."""
     labels = (("prime", "confirm", "resumed", "turn", "walk") if game == "Firewatch"
@@ -108,6 +138,7 @@ def verify_submissions(folder, game, pause=False):
     probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-smoke-*.json")]
     eyes = probe_eyes(pid, probes)
     counts, placement = [], []
+    raycasters = 0
     for label, frame in zip(labels, frames):
         report = compare(images, frame)
         require(all(eye["changed_pixels"] for eye in report["eyes"].values()),
@@ -115,14 +146,16 @@ def verify_submissions(folder, game, pause=False):
         details = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())
         overlay = details["overlayCapture"]
         require(not overlay["unexpectedGeometryChanges"], f"UI geometry changed at {frame}")
+        raycasters += check_canvas_contexts(overlay, frame)
         data = json.loads((images / f"capture-{frame}.json").read_bytes())
         try:
             placement.append(check_placement(data, details, eyes))
         except (AssertionError, ValueError, KeyError) as exc:
             raise ValueError(f"{label} frame {frame} placement failed: {exc}") from exc
         counts.append(overlay["rectCount"])
+    require(raycasters > 0, "No raycaster handoff observed across smoke checkpoints")
     transform, view, ui = map(max, zip(*placement))
-    return dict(submittedPairs=len(frames), rectRange=[min(counts), max(counts)],
+    return dict(submittedPairs=len(frames), raycasterHandoffs=raycasters, rectRange=[min(counts), max(counts)],
                 maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
 
 

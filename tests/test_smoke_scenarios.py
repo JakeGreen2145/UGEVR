@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
-from diagnostics.smoke_scenarios import (check_input_lifecycle, check_outer_release, check_placement,
+from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_placement,
                                          check_title, selected, verify_submissions)
 from diagnostics.verify_live_tracking import fixture_rotation
 
@@ -150,6 +150,40 @@ class SmokeChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "UI alignment"):
             check_placement(data, details, eyes)
 
+    @staticmethod
+    def canvas_fixture():
+        def components(camera):
+            return [dict(type="UnityEngine.UI.CanvasScaler", scaleFactor="1"),
+                    dict(type="UnityEngine.UI.GraphicRaycaster", eventCamera=camera)]
+        def eyes():
+            return [[dict(name="Menu", engineUiContext=components("UGEVR overlay camera"))] for _ in range(2)]
+        root = dict(name="Menu", originalEngineUiContext=components(None), restoredEngineUiContext=components(None))
+        return dict(selectedCount=1, selectedRoots=[root], appliedEyes=eyes(), afterRenderEyes=eyes(),
+                    unexpectedGeometryChanges=0)
+
+    def test_borrowed_and_restored_canvas_components(self):
+        self.assertEqual(check_canvas_contexts(self.canvas_fixture(), 12), 1)
+        for stage in ("appliedEyes", "afterRenderEyes"):
+            for eye in range(2):
+                overlay = self.canvas_fixture()
+                overlay[stage][eye][0]["engineUiContext"][1]["eventCamera"] = None
+                with self.assertRaisesRegex(ValueError, f"root 0 eye {eye}"):
+                    check_canvas_contexts(overlay, 12)
+        overlay = self.canvas_fixture()
+        overlay["selectedRoots"][0]["restoredEngineUiContext"][0]["scaleFactor"] = "2"
+        with self.assertRaisesRegex(ValueError, "not restored"):
+            check_canvas_contexts(overlay, 12)
+        overlay = self.canvas_fixture()
+        overlay["afterRenderEyes"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            check_canvas_contexts(overlay, 12)
+        overlay = self.canvas_fixture()
+        for stage in ("appliedEyes", "afterRenderEyes"):
+            for eye in overlay[stage]:
+                eye[0]["engineUiContext"][0]["scaleFactor"] = "2"
+        with self.assertRaisesRegex(ValueError, "Borrowed UI context"):
+            check_canvas_contexts(overlay, 12)
+
     @patch("diagnostics.smoke_scenarios.check_placement", return_value=(.01, .02, .3))
     @patch("diagnostics.smoke_scenarios.completed_captures")
     @patch("diagnostics.smoke_scenarios.compare")
@@ -168,10 +202,10 @@ class SmokeChecks(unittest.TestCase):
             completed.return_value.append(images / f"capture-{frame}.json")
             completed.return_value[-1].write_text("{}")
             (images / f"capture-diagnostics-{frame}.json").write_text(json.dumps({
-                "overlayCapture": {"rectCount": frame, "unexpectedGeometryChanges": 0}
+                "overlayCapture": dict(self.canvas_fixture(), rectCount=frame)
             }))
         compare.return_value = {"eyes": {"left": {"changed_pixels": 1}, "right": {"changed_pixels": 2}}}
-        self.assertEqual(verify_submissions(folder, "OuterWilds"), dict(submittedPairs=5, rectRange=[1, 5],
+        self.assertEqual(verify_submissions(folder, "OuterWilds"), dict(submittedPairs=5, raycasterHandoffs=5, rectRange=[1, 5],
                          maxEyeAxisErrorMm=.01, maxViewAxisErrorMm=.02, maxSliceResidualUm=.3))
         self.assertEqual(placement.call_count, 5)
         for changed in [dict(lastRenderer=124), dict(eyeToHead=[[2], [1]])]:

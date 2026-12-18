@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch canvas context verification, 2026-12-17
+
+Run `ebfdf85a1ece4d2dba5618c27d765147` used clean revision `08856bf`, archive `UGEVR-context150.zip` (SHA-256 `636d38fb0df6de0d3a9a60a6d0010a2892ec043f0146ed47bd55326739ac782b`), canted simulated eyes, scale 1.25 and a 3840 × 2160 client. The timed pause route passed seven stereo checkpoints and ten neutral input samples. The runner verified three save hashes and deployment restoration, stopped SteamVR and removed the staged copy in 194.67 seconds overall. All 28 raw captures were on X:.
+
+The [canvas borrowing check](simulator-feedback.md#canvas-borrowing-in-smoke-captures) was added during this run and replayed after shutdown. It verified 29 root observations and three raycaster handoffs in the new session. Across 15 successful Firewatch and Outer Wilds runs, 87 checkpoints passed with 499 root observations and 272 handoffs. The original live worker report predates this additional counter.
+
+Against the 4K `179105b8` baseline, combined eye GPU p95 went from 6.21 to 5.70 ms, total render GPU p95 from 23.24 to 23.54 ms and client p95 from 22.80 to 24.89 ms. All 357 client records exceeded 11.11 ms, including the interval after both the pose call and pose readiness through second submission. All 24 eye-only samples fit the budget. This single comparison shows no end-to-end speedup. Physical UI and gameplay acceptance remain open under #32 and #30.
+
 ## Canvas context sampling, 2026-12-17
 
 The Release managed `--overlay-pair` fixture with one scaler and raycaster allocated 19,296 bytes through the second eye before scratch buffer reuse and 14,920 bytes afterwards. The scope adds eight bytes to the fixture without those components. Each sample still reads current component membership and property values into a separate immutable string. The fixture exercised scaler changes, raycaster removal, a throwing getter and escaped camera names. Both game reference builds and all 3,651 managed checks passed. The captures below predate this change.

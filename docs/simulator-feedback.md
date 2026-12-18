@@ -83,6 +83,10 @@ The worker reports `metrics.timing`. The `valid` flag describes the compositor w
 
 Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
+### Canvas borrowing in smoke captures
+
+The two pinned routes require each selected root's recorded scaler and raycaster properties to match before borrowing and after restoration. During both eye renders the raycaster's event camera must change from null to the overlay camera. The verifier checks the applied and post-render samples against the desktop snapshot, including component order and root names. It permits roots without raycasters but requires at least one handoff over the route. `raycasterHandoffs` counts one per component per checkpoint across both eyes. This checks captured settings, not actual pointer dispatch or physical readability.
+
 ### Compositor scheduling
 
 `metrics.timing.scheduling` describes SteamVR history independently of Unity samples. It is null for legacy records without compositor event offsets. Check `samples` and `incomplete` before comparing runs. Zero client intervals and second submissions that do not follow both preceding events are incomplete. Existing timing verdicts are unchanged.
