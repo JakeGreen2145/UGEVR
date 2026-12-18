@@ -15,7 +15,7 @@ $ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
 
 Press **R** and Enter to repeat the read. Enter alone exits. A controller read has a 20-second deadline. The first read error remains visible during refresh. Exit 0 indicates a successful read, including partial or unavailable states. Exit 2 indicates a failed read or invalid arguments.
 
-Inspection summarizes architecture, Unity, scripting backend and loader evidence. Use the [full inspection report](installed-player-inspection.md) for individual files. The frontend never executes the selected game.
+Inspection summarizes architecture, Unity, scripting backend and loader evidence. When available, it shows the adapter route, inspected input fingerprint and next step. A Mono candidate still requires runtime verification. Use the [full inspection report](installed-player-inspection.md) for individual files and missing method signatures. The frontend never executes the selected game.
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
@@ -83,4 +83,4 @@ pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
 ```
 
-The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff and attachment to arbitrary running processes remain open. Refresh repeats a read only. Use the [session controller for explicit launch retry](session-controller.md#retry-a-launch-explicitly).
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. The controller supports [cooperative launcher handoff](session-controller.md#launch-through-a-cooperative-provider) for prepared players. Attachment to arbitrary running processes remains unavailable. Refresh repeats a read only. Use the [session controller for explicit launch retry](session-controller.md#retry-a-launch-explicitly).

@@ -1,6 +1,6 @@
 # Installed-player inspection
 
-`inspect` reads the explicitly selected Windows executable and known adjacent Unity artifacts. It creates no session, executes no target code, initializes no VR SDK and does not require Frame Testbench. It writes no cache, configuration or repair. Existing launch and configure behavior does not depend on this report.
+`inspect` reads the explicitly selected Windows executable and known adjacent Unity artifacts. It creates no session, executes no target code, initializes no VR SDK and does not require Frame Testbench. It writes no cache, configuration or repair. The controller uses the same inspection logic during player launch.
 
 ```powershell
 scripts/UGEVR.ps1 inspect --game-exe 'X:\Games\Example\Example.exe'
@@ -8,6 +8,20 @@ scripts/UGEVR.ps1 inspect --game-exe 'X:\Games\Example\Example.exe' --format jso
 ```
 
 The default is nested YAML 1.2 with JSON-quoted strings. `--format json` serializes the same report. Both use integer `schema_version: 1`. Output is local and includes the installation root and relative artifact paths. Redirect it to a file explicitly when retention is needed.
+
+## Engine adapter preflight
+
+`engine_adapter.route` identifies the next action for the current Mono distribution. A `mono_candidate` requires a native x64 executable, complete inventory, unambiguous Mono evidence, no detected version or loader conflict and one game-owned `UnityEngine.CoreModule` with these public declarations.
+
+| Report key | Required declaration |
+| --- | --- |
+| `camera_render` | Instance `void UnityEngine.Camera.Render()` |
+| `camera_main` | Static getter `UnityEngine.Camera UnityEngine.Camera.get_main()` |
+| `object_equality` | Static `bool UnityEngine.Object.op_Equality(Object, Object)` |
+
+The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations. The current distribution refuses IL2CPP players even if matching generated wrappers exist.
+
+`inputs_sha256` covers the versioned, ordinally sorted inventory of observed relative paths, roles and file hashes excluding configuration files. Incomplete inventories have no fingerprint. This identifies inspected input bytes before deployment. It cannot certify the loaded runtime or dependencies outside the discovery scope. Review `next_step` and the artifact list before using a previously recorded fingerprint with `launch --expected-adapter-sha256 HASH`.
 
 ## Evidence and interpretation
 
@@ -32,6 +46,7 @@ The fixed root candidates are `UnityPlayer.dll`, `GameAssembly.dll`, the Mono ru
 - `winhttp.dll`, `version.dll`, `dxgi.dll`, `d3d11.dll`, `winmm.dll`, `UnityVRRenderBridge.dll` and `doorstop_config.ini`.
 - `BepInEx/core/BepInEx.dll`, `BepInEx/core/BepInEx.Preloader.dll`, `BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll` and `BepInEx/config/dev.codex.unityvrinjector.cfg`.
 - `MelonLoader/MelonLoader.dll`.
+- `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll` and `0Harmony.dll` under `BepInEx/core`.
 
 Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. It does not inspect plugins or serialized scene/resource files. Inventory completeness refers only to this documented set.
 
@@ -47,6 +62,7 @@ The report exposes these fixed bounds:
 | Elapsed work checked between I/O calls | 10 seconds |
 | PE sections / export names / version blobs | 96 / 16,384 / 4 |
 | Managed metadata / string heap | 16 MiB / 1 MiB |
+| CoreModule type definitions / methods on matching types | 65,536 / 4,096 |
 
 PE offsets, section backing, export ordinals, resource hierarchy, version blocks and metadata shapes are checked before interpretation. An OS read that blocks cannot be interrupted by the elapsed check. Artifact-count or directory-enumeration truncation sets `discovery_complete: false`; conclusions become incomplete-inventory unknowns. The command never treats the retained subset as the whole installation. Output overflow returns a small structured refusal rather than a truncated document.
 

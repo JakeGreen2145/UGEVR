@@ -78,6 +78,8 @@ The last 128 events are held in memory. A changed snapshot is serialized and rep
 
 The [installed-player inspection command](installed-player-inspection.md) reports bounded file evidence before launch without establishing runtime support.
 
+The controller checks the Mono adapter before creating a session when the player has a matching `_Data` directory or adjacent `GameAssembly.dll`, the selected payload or prepared installation has the injector DLL, or the caller supplies a game preset or `--expected-adapter-sha256 HASH`. Use the fingerprint from a reviewed inspection to reject a changed installation. Only `mono_candidate` proceeds. The supervisor repeats the check under the game directory lease before deployment or prepared startup. Receipts record `adapter_route` and `adapter_inputs_sha256`. The fingerprint describes predeployment files, so a persistent install or update can require a fresh inspection. Standalone non-player helpers without these signals do not require Unity metadata.
+
 Use [startup profiles](profiles.md#apply-at-startup) with `launch --game-id ID --storage-root PATH` and an optional `--session-config PATH`. The resolved tracking values take precedence over the tracking defaults of any render preset. Editing a profile leaves running sessions unchanged.
 
 Build with `dotnet build controller/UGEVR.Controller -c Release`. Invoke `scripts/UGEVR.ps1` or run the compiled executable directly. An extracted distribution places the controller under `controller/` and deployment scripts under `scripts/`. Only its `payload/` directory belongs in `--distribution-root`.

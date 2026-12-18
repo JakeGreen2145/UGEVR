@@ -17,6 +17,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
+                Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
@@ -47,7 +48,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256");
         bool waitForRender = o.Boolean("wait-for-render", false);
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
         var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
@@ -140,6 +141,19 @@ internal static partial class Program
             launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
         if (o.Has("retry-session-dir") || o.Has("retry-run-id"))
             CheckRetry(o, launch);
+        // Prepared non-player helpers and generic deployment fixtures have no Unity payload.
+        var parent = Path.GetDirectoryName(executable)!;
+        var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
+        string? expected = o.Has("expected-adapter-sha256") ? o.Required("expected-adapter-sha256") : null;
+        if (expected != null || o.Has("game-preset") ||
+            Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
+            File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
+            File.Exists(Path.Combine(payload, "BepInEx", "plugins", "UnityVRInjector", "UnityVRInjector.dll")))
+        {
+            var adapter = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected);
+            launch["adapter_route"] = adapter.Route;
+            launch["adapter_inputs_sha256"] = adapter.InputsSha256!;
+        }
         Directory.CreateDirectory(directory);
         // CreateNew gives simultaneous launch callers one owner of this directory.
         using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
@@ -217,6 +231,8 @@ internal static partial class Program
             Directory.CreateDirectory(lockDirectory);
             try { gameLease = new FileStream(Path.Combine(lockDirectory, leaseKey + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); leaseHeld = true; }
             catch (IOException) { throw new IOException("Another UGEVR session owns this game directory."); }
+            if (session.TryGetValue("adapter_inputs_sha256", out var expected))
+                PlayerInspection.CheckLaunch(session["executable"], session["executable_sha256"], expected);
             if (!o.Boolean("prepared", false)) await Deployment(o, directory, "Deploy", 0);
             var start = new ProcessStartInfo(session["executable"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(session["executable"])! };
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);

@@ -49,12 +49,33 @@ def native(machine=0x8664,exports=(),version=None,dll=False):
 
 def write(path,data):path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
 
+WRAPPERS = """
+namespace UnityEngine {
+    public class Camera {
+        public void Render() {}
+        public static Camera main { get { return null; } }
+    }
+    public class Object {
+        public static bool operator ==(Object left, Object right) { return ReferenceEquals(left, right); }
+        public static bool operator !=(Object left, Object right) { return !ReferenceEquals(left, right); }
+        public override bool Equals(object other) { return ReferenceEquals(this, other); }
+        public override int GetHashCode() { return base.GetHashCode(); }
+    }
+}
+"""
+WRONG_SIGNATURES = (WRAPPERS.replace('void Render()', 'void Render(int mode)')
+                   .replace('static Camera main', 'static Object main')
+                   .replace('Object left, Object right', 'Object left, int right'))
+WRAPPER_KEYS = ('camera_render', 'camera_main', 'object_equality')
+
 class Inspect(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.generated=tempfile.TemporaryDirectory(prefix='ugevr-inspect-metadata-');base=Path(cls.generated.name)
         cls.managed={}
         definitions=[('core','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1','public class EngineMarker {}'),
+                     ('wrappers','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS),
+                     ('wrong-signatures','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRONG_SIGNATURES),
                      ('conflict','UnityEngine','2022.3.1.0','2022.3.1f1','public class OtherEngineMarker {}'),
                      ('pipeline','Unity.RenderPipelines.Universal.Runtime','12.1.0.0','12.1.0','public class PipelineMarker {}'),
                      ('bep','BepInEx','5.4.0.0','5.4.0','public class LoaderMarker {}'),
@@ -92,6 +113,91 @@ class Inspect(unittest.TestCase):
     def il2cpp(self):
         write(self.root/'GameAssembly.dll',native(exports=['il2cpp_domain_get','il2cpp_runtime_invoke'],dll=True))
         write(self.data/'il2cpp_data/Metadata/global-metadata.dat',struct.pack('<II',0xfab11baf,24))
+    def adapter(self, route, *, mono=False, interop=False):
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], route)
+        self.assertRegex(adapter['inputs_sha256'], r'^[0-9a-f]{64}$')
+        self.assertEqual(adapter['aot_implementations'], 'unobserved')
+        for key, present in (('mono_wrappers', mono), ('interop_wrappers', interop)):
+            self.assertCountEqual(adapter[key]['observed'], WRAPPER_KEYS if present else [])
+            self.assertCountEqual(adapter[key]['missing'], [] if present else WRAPPER_KEYS)
+        return adapter['inputs_sha256']
+    def assert_launch_refused(self, route):
+        session = self.scope/'uncreated session'
+        distribution = self.scope/'dummy payload'
+        distribution.mkdir()
+        script = self.scope/'never-deploy.ps1'
+        script.write_text("throw 'Synthetic inspection fixture must never reach deployment.'")
+        result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                                 '--session-dir', str(session), '--game-root', str(self.root),
+                                 '--distribution-root', str(distribution), '--deployment-script', str(script),
+                                 '--timeout-seconds', '1'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('error:', result.stdout)
+        self.assertIn(route, result.stdout)
+        self.assertFalse(session.exists(), 'Refusal must precede session creation')
+    def test_engine_adapter_mono_signatures_and_preflight(self):
+        self.mono()
+        self.core()
+        self.adapter('mono_wrapper_gap')
+        self.assert_launch_refused('mono_wrapper_gap')
+        self.core('wrong-signatures')
+        self.adapter('mono_wrapper_gap')
+        self.core('wrappers')
+        self.adapter('mono_candidate', mono=True)
+    def test_engine_adapter_interop_cannot_supply_a_native_host(self):
+        self.il2cpp()
+        self.adapter('il2cpp_host_unavailable')
+        candidate = self.root/'BepInEx/interop/UnityEngine.CoreModule.dll'
+        write(candidate, self.managed['wrong-signatures'].read_bytes())
+        self.adapter('il2cpp_host_unavailable')
+        write(candidate, self.managed['wrappers'].read_bytes())
+        original = self.adapter('il2cpp_host_unavailable', interop=True)
+        self.assert_launch_refused('il2cpp_host_unavailable')
+        metadata = self.data/'il2cpp_data/Metadata/global-metadata.dat'
+        write(metadata, metadata.read_bytes() + b'new build')
+        changed = self.adapter('il2cpp_host_unavailable', interop=True)
+        self.assertNotEqual(original, changed)
+        self.assertEqual(changed, self.adapter('il2cpp_host_unavailable', interop=True))
+    def test_engine_adapter_conflicting_backends(self):
+        self.mono()
+        self.il2cpp()
+        self.assertEqual(self.cli()['engine_adapter']['route'], 'backend_conflict')
+        self.assert_launch_refused('backend_conflict')
+    def test_duplicate_core_assemblies_do_not_supply_combined_wrappers(self):
+        self.mono()
+        self.core('wrappers')
+        self.core('wrong-signatures', 'SecondCore.dll')
+        self.adapter('ambiguous_core')
+        self.assert_launch_refused('ambiguous_core')
+    @unittest.skipUnless(os.name == 'nt', 'Windows apphost fixture')
+    def test_pin_survives_launch_and_rejects_dependency_change(self):
+        # Only the local controller help command runs. No loader or game is deployed.
+        for suffix in ('.dll', '.runtimeconfig.json', '.deps.json'):
+            shutil.copy2(CLI.with_suffix(suffix), self.root)
+        shutil.copy2(CLI.with_suffix('.exe'), self.exe)
+        self.mono()
+        self.core('wrappers')
+        fingerprint = self.adapter('mono_candidate', mono=True)
+        def launch(directory):
+            return subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                                   '--game-arg', 'help', '--prepared', 'true', '--session-dir', str(directory),
+                                   '--expected-adapter-sha256', fingerprint, '--timeout-seconds', '5'],
+                                  capture_output=True, text=True, timeout=15)
+        session = self.scope/'accepted'
+        result = launch(session)
+        # Help exits without an injector. Reaching readiness would be a false positive.
+        self.assertEqual(result.returncode, 3, result.stdout)
+        self.assertIn('state: "stopped"', result.stdout)
+        self.assertIn('adapter_inputs_sha256: "' + fingerprint + '"', result.stdout)
+        self.assertIn('UGEVR launch', (session/'process-stdout.log').read_text())
+        self.core('pipeline')
+        self.assertNotEqual(self.adapter('mono_candidate', mono=True), fingerprint)
+        refused = self.scope/'rejected'
+        result = launch(refused)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('Adapter inputs changed', result.stdout)
+        self.assertFalse(refused.exists())
     def test_pe_architectures_are_file_facts_never_support(self):
         for machine,name in [(0x8664,'x64'),(0x14c,'x86'),(0xaa64,'arm64'),(0x9999,'other_or_unknown')]:
             with self.subTest(machine=machine):

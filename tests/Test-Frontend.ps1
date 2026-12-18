@@ -134,7 +134,12 @@ $previousHome=$env:UGEVR_FRONTEND_HOME
 try {
     $env:UGEVR_FRONTEND_HOME=Join-Path $folder 'isolated-preferences'
     $out = '' | & $frontend inspect $frontend | Out-String
-    Assert-Contains $out @('Engine        unconfirmed', 'Provider handoff', 'Runtime support and loader compatibility are unverified')
+    Assert-Contains $out @('Engine        unconfirmed', 'Provider handoff requires a trusted cooperative launcher',
+        'Runtime support and loader compatibility are unverified')
+    if ($out -notmatch '(?m)^Adapter route +(unknown|architecture_unsupported|managed_launcher)\r?$' -or
+        $out -notmatch '(?m)^Next step +\S' -or $out -notmatch '(?m)^Inputs SHA256 +([0-9a-f]{64}|unavailable)\r?$') {
+        throw "Missing file-only adapter evidence for the non-Unity frontend executable in $out"
+    }
     $out = '' | & $frontend inspect "$folder/missing.exe" | Out-String
     Assert-Contains $out @('Inspection refused', 'read access')
     Write-Receipt session $session
@@ -169,7 +174,8 @@ try {
     Write-Receipt injector-status $heartbeat
     $session.executable=$frontend
     Write-Receipt session $session
-    Assert-Contains (Read-SessionView) @('executable mismatch', 'Runtime ready unknown', 'Pairs so far  unknown')
+    Assert-Contains (Read-SessionView) @('executable mismatch', 'Runtime ready unknown', 'Pairs so far  unknown',
+        'review the handoff receipt', 'Late attachment is unavailable')
     $session.executable=$current.Path
     $session.process_start_utc_ticks='1'
     Write-Receipt session $session

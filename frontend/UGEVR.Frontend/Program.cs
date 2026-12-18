@@ -38,6 +38,16 @@ internal static class Program
         if (report.GetProperty("schema_version").GetInt32() != 1 || report.GetProperty("command").GetString() != "inspect")
             throw new FormatException("Unsupported inspection report.");
         Console.WriteLine("File inspection only. Runtime support and loader compatibility are unverified.");
+        bool hasAdapter = report.TryGetProperty("engine_adapter", out var adapter) &&
+                          adapter.ValueKind == JsonValueKind.Object;
+        if (hasAdapter)
+        {
+            preferences.Field("Adapter route", Display(adapter.GetProperty("route").GetString() ?? "unknown"),
+                              "Engine adapter route from file evidence");
+            preferences.Field("Inputs SHA256", Display(adapter.GetProperty("inputs_sha256").GetString() ?? "unavailable"),
+                              "Adapter input fingerprint (SHA-256)");
+            preferences.Field("Next step", Display(adapter.GetProperty("next_step").GetString() ?? "Review the inspection report."));
+        }
         if (exit != 0)
         {
             var reason = "incomplete inventory";
@@ -60,8 +70,8 @@ internal static class Program
         if (machine != "x64" || pe.GetProperty("image_kind").GetString() != "executable_image")
             Console.WriteLine("Select the x64 player executable for the startup route.");
         if (unity != "unity_content_candidate" || pe.GetProperty("managed").ValueKind != JsonValueKind.Null)
-            Console.WriteLine("Check the actual Unity player path. Provider handoff and attachment are unavailable.");
-        if (backend != "mono_content_candidate")
+            Console.WriteLine("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
+        if (!hasAdapter && backend != "mono_content_candidate")
             Console.WriteLine("Verify Mono player files before using this adapter.");
         if (loader != "no_known_artifacts_observed")
             Console.WriteLine("Review existing loader ownership before deployment. No files were replaced.");
@@ -174,7 +184,7 @@ internal static class Program
         foreach (var reason in new[] { view["last_error"], view.GetValueOrDefault("injector_error") }.Distinct())
             if (!string.IsNullOrWhiteSpace(reason)) Console.WriteLine($"Reported      {Display(reason)}");
         if (process != "matched")
-            Console.WriteLine("Check process identity and access. Provider handoff and attachment are unavailable.");
+            Console.WriteLine("Check process identity and access. For a cooperative provider, review the handoff receipt. Late attachment is unavailable.");
         else if (!trusted)
             Console.WriteLine("Check the selected run and injector log before refreshing.");
         else if (view["runtime_ready"] != "true")
