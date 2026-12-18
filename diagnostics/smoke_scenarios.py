@@ -450,6 +450,9 @@ CONTINUE_MASKS = {
 
 
 PROFILE_CONTINUE_MASKS = {
+    ("quest2", (2805, 2940), (3840, 1440)): (
+        "2b9acdac3ea4da289ccf84db7c49d215ff35889cef797e0bd3afc7f2bbafd107",
+        "9a25855dbaec16b3e66e7c1955d36c16173d431b0b67a7770ed9aefa50601f36"),
     ("index", (2205, 2450), (3840, 1440)): (
         "95d7edbc6fedfe85c65051b12e657f28581628bf14858219141d217b177c91db",
         "9d9c90faee83bfa02a3cc151a2f6480803fed3718031c150dc71b5013ead0a96"),
