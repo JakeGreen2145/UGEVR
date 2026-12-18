@@ -327,6 +327,8 @@ class Smoke:
             with config.open("x") as stream:
                 if self.game == "OuterWilds":
                     stream.write("[Compatibility]\nOuterWildsDestroyedCloudGuard = true\n")
+                    if self.hmd_profile:
+                        stream.write("OuterWildsOrderedCloudShutdown = true\n")
                     if self.observe_outer_aa:
                         stream.write("OuterWildsSeparateTaaHistory = true\n")
                 stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
@@ -362,7 +364,7 @@ class Smoke:
             self.stage("player shutdown audit")
             with self.log.open(encoding="utf8", errors="replace") as player:
                 self.details["playerShutdown"] = player_shutdown(player, self.game)
-            verify_shutdown(self.details["playerShutdown"], self.game)
+            verify_shutdown(self.details["playerShutdown"], self.game, ordered=bool(self.hmd_profile))
             self.stage("input release audit")
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:

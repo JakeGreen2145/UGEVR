@@ -115,12 +115,30 @@ verified.
 The original automated verdict was a false positive. In the retained player
 log the cloud guard was removed at line 584. Unity then cleared references
 and logged a NullReferenceException in QuantumMoon.OnDisable at lines
-600-602. The game callback had also failed in a previous unmodified control.
+600-602. A control without UGEVR or SteamVR (`ow-control96c`) recorded
+the same exception, getter, callback and assembly ID at lines 437-439.
+That control used BepInEx and a synthetic keyboard helper to enter the world.
 The earlier smoke audit only rejected unhandled exception headers. It now
 checks Unity exception lines through shutdown and records bounded cloud
 guard markers. Named Outer Wilds replay requires this evidence. The original
 report remains intact and does not qualify for the matrix. No change to
 the runtime guard or its ownership lifetime was made in this check.
+
+#### Outer Wilds ordered shutdown, separate package
+
+Build `d0e1882` adds a second opt-in to the assembly-specific guard.
+See [session compatibility](session-controller.md#test-game-presets).
+The new Outer Wilds series uses package manifest SHA-256
+`b4294f12f3aba13e8ea49fb3d5f6f77ede83d2ee64df4a6dfac7f37b87e761d1`.
+It does not inherit results from the earlier package.
+
+Index run `smoke-6dd209aa3fde40bab8913a477343fe1d` passed in 291.608 s
+and replayed in 2.022 s. The player observed the original disable callback
+at line 580, removed the guard at 584 and cleared references at 597.
+There were no Unity exceptions. The five captures matched the session
+and timeline. Stick extension changed disparity by 8.5 reference pixels.
+Input release, deployment restoration, isolated save recovery and all
+six save files passed. This is an assisted result on one specific build.
 
 For a complete game matrix use
 `python -m diagnostics.replay_smoke RUN1 PACKAGE --matrix RUN2 RUN3 RUN4 RUN5`.

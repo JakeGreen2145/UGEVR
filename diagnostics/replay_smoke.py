@@ -59,7 +59,7 @@ def replay(run, package):
     require(identity == worker["package"], "Package differs from original smoke run")
     headset = headset_identity(report)
     if "playerShutdown" in worker or (headset and game == "OuterWilds"):
-        verify_shutdown(worker.get("playerShutdown"), game)
+        verify_shutdown(worker.get("playerShutdown"), game, ordered=bool(headset))
     verify_restored_payload(folder, receipt, payload)
     metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]),
                                     expected_adapter=packaged_adapter(package, payload))

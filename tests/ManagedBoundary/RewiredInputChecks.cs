@@ -7,7 +7,7 @@ using Valve.VR;
 
 namespace UnityEngine
 {
-    public class Behaviour : Component {public bool isActiveAndEnabled=true;}
+    public class Behaviour : Component {public bool isActiveAndEnabled=true; public bool enabled=true;}
     public static class Application {public static bool isFocused=true;}
 }
 static class RewiredInputChecks

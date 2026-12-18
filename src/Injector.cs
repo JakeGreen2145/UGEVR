@@ -147,6 +147,7 @@ public class Injector : BaseUnityPlugin
     int uiFailureCaptures;
     bool active=true, runtimeReady, draining, quitting;
     OuterCloudGuard cloudGuard;
+    bool orderedCloudShutdown;
     readonly RenderActivity renderActivity=new RenderActivity();
     bool ownsBackground, oldBackground;
     bool capturesEnabled, retainGameTilt, disableOcclusionCulling, useEyeCullingMatrix, matchEyeFov;
@@ -546,6 +547,8 @@ public class Injector : BaseUnityPlugin
                 "Outer Wilds test build only. Skip QuantumMoon.OnDisable when its detached cloud has already been destroyed.").Value)
             {
                 GameCompatibility.RequireCloudGuardSupport(game);
+                orderedCloudShutdown=Config.Bind("Compatibility","OuterWildsOrderedCloudShutdown",false,
+                    "On application quit only, disable the verified QuantumMoon before scene teardown.").Value;
                 cloudGuard=OuterCloudGuard.Install(()=>active && runtimeReady && !draining && !quitting && isActiveAndEnabled,
                     message=>Logger.LogInfo(message));
             }
@@ -1894,7 +1897,15 @@ public class Injector : BaseUnityPlugin
         if(callbacks.Running && type==UnityEngine.LogType.Exception && session!=null)
             session.UnityException(condition,generation,frameId,submittedPairs);
     }
-    void OnApplicationQuit() { StopOwnedWork(); }
+    void OnApplicationQuit()
+    {
+        try
+        {
+            if(orderedCloudShutdown && cloudGuard!=null) cloudGuard.PrepareForQuit();
+        }
+        catch(Exception error) { Logger.LogError("Ordered Outer Wilds shutdown failed: "+error); }
+        finally { StopOwnedWork(); }
+    }
     void OnDestroy() { StopOwnedWork(); }
     void OnEnable()
     {

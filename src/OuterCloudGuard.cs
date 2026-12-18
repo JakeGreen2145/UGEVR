@@ -19,6 +19,8 @@ namespace Ugevr
         readonly FieldInfo field;
         readonly Func<bool> enabled;
         readonly Action<string> log;
+        Behaviour quittingMoon;
+        bool observedDisable;
 
         OuterCloudGuard(Type type,Func<bool> enabled,Action<string> log)
         {
@@ -55,10 +57,45 @@ namespace Ugevr
             return !System.Object.ReferenceEquals(cloud,null) && cloud==null;
         }
 
+        // The controller can disable VR before the process quits. This separate
+        // opt-in runs only from OnApplicationQuit, never on disable or unload.
+        internal void PrepareForQuit()
+        {
+            Type type=target.DeclaringType;
+            var moon=QuitTarget(UnityEngine.Object.FindObjectsOfType(type),type,field);
+            if(moon==null) { log("OUTER_CLOUD_GUARD quit target unavailable");return; }
+            quittingMoon=moon;
+            observedDisable=false;
+            try
+            {
+                moon.enabled=false;
+                log(observedDisable && !moon.isActiveAndEnabled
+                    ? "OUTER_CLOUD_GUARD ordered quit disable"
+                    : "OUTER_CLOUD_GUARD quit disable unconfirmed");
+            }
+            finally { quittingMoon=null; }
+        }
+
+        internal static Behaviour QuitTarget(UnityEngine.Object[] candidates,Type type,FieldInfo cloudField)
+        {
+            if(candidates.Length!=1) return null;
+            var moon=candidates[0] as Behaviour;
+            if(moon==null || moon.GetType()!=type || !moon.isActiveAndEnabled) return null;
+            var cloud=(Transform)cloudField.GetValue(moon);
+            return cloud!=null ? moon : null;
+        }
+
         static bool BeforeDisable(object __instance)
         {
             var guard=installed;
-            if(guard==null || !guard.enabled()) return true;
+            if(guard==null) return true;
+            if(System.Object.ReferenceEquals(guard.quittingMoon,__instance))
+            {
+                // Never suppress the game's callback during ordered shutdown.
+                guard.observedDisable=true;
+                return true;
+            }
+            if(!guard.enabled()) return true;
             var cloud=(Transform)guard.field.GetValue(__instance);
             if(!AlreadyDestroyed(cloud)) return true;
             guard.log("OUTER_CLOUD_GUARD skipped destroyed detached cloud");
