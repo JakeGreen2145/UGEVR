@@ -16,6 +16,8 @@ param(
     [switch]$ResizeForTiming
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/SmokeSaveIsolation.ps1"
+$saveAttempted=$false
 $repo=Split-Path $PSScriptRoot -Parent
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
@@ -24,6 +26,7 @@ $started=$false
 $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false}
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
+$saveRun=Split-Path $base -Leaf
 try {
     if($ObserveOuterAA -and $Game -ne 'OuterWilds'){throw 'Anti-aliasing observation requires Outer Wilds'}
     if($TestTrackingF8 -or $TestTrackingDisable){
@@ -48,9 +51,7 @@ try {
     if(!$setting.Trim().StartsWith('X:\UGEVR\') -or !(Test-Path -LiteralPath $setting.Trim()) -or (Get-PSDrive X).Free -lt 4GB){
         throw 'External capture storage unavailable or low.'
     }
-    $saves=if($Game -eq 'Firewatch'){'CampoSanto/Firewatch/saves'}else{'Mobius Digital/Outer Wilds/SteamSaves'}
-    $before=@(Get-ChildItem -LiteralPath "$env:USERPROFILE/AppData/LocalLow/$saves" -File -Recurse | Get-FileHash)
-    if(!$before.Count){throw 'Missing test save baseline'}
+    $null=Invoke-SmokeSaveIsolation -Action preflight -Game $Game -Run $saveRun
     if((Get-PSDrive -Name ([IO.Path]::GetPathRoot($repo).Substring(0,1))).Free -lt 24GB){throw 'Insufficient staging space'}
     $null=New-Item -ItemType Directory -Path $base
     $result.evidence=$base
@@ -84,16 +85,29 @@ try {
     if($TestTrackingF8){$options+='--test-tracking-f8'}
     if($TestTrackingDisable){$options+='--test-tracking-disable'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
+    $saveAttempted=$true
+    $result.saveIsolation=Invoke-SmokeSaveIsolation -Action prepare -Game $Game -Run $saveRun
     & python "$repo/diagnostics/smoke_watchdog.py" $WorkerTimeoutSeconds $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
     $receipt=if($exitCode -eq 124){'timeout.json'}else{'result.json'}
     $result.worker=Get-Content -LiteralPath "$base/$receipt" -Raw | ConvertFrom-Json
     if($result.worker.timedOut){throw $result.worker.failure}
     if($exitCode -or !$result.worker.passed){throw 'Scenario failed'}
+    if($result.worker.saveIsolation.run -ne $saveRun -or !$result.worker.saveIsolation.isolated -or
+       $result.worker.saveIsolation.fixture -ne $result.saveIsolation.fixture){throw 'Save isolation receipt mismatch'}
     $result.passed=$true
 } catch {
     $result.failure=$_.Exception.Message
 } finally {
+    if($saveAttempted){
+        try {
+            $result.saveRecovery=Invoke-SmokeSaveIsolation -Action restore -Game $Game -Run $saveRun
+            $result.saveHashes=$result.saveRecovery.saveHashes
+        } catch {
+            $result.saveFailure=$_.Exception.Message
+            $result.passed=$false
+        }
+    }
     if($started){
         try {
             if(Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue){throw 'Game still running'}
@@ -104,10 +118,7 @@ try {
     }
     if($result.evidence){
         try {
-            foreach($file in $before){
-                if((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash){throw 'Original save changed'}
-            }
-            $result.saveHashes=$before.Count
+            if($result.saveFailure){throw 'Preserving staged copy after save isolation failure'}
             if(Test-Path -LiteralPath $root){
                 $dir=Get-Item -LiteralPath $root
                 if($dir.FullName -ne [IO.Path]::GetFullPath($root) -or

@@ -11,7 +11,7 @@ from zipfile import ZipFile
 import yaml
 
 if __package__:
-    from . import hmd_profiles
+    from . import hmd_profiles, smoke_saves
     from .smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
     from .smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
                                  require, verify_shutdown, verify_submissions)
@@ -19,7 +19,7 @@ if __package__:
     from .verify_firewatch_continue import check_body_filter
     from .verify_simulated_launches import verify_restored_payload
 else:
-    import hmd_profiles
+    import hmd_profiles, smoke_saves
     from smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
     from smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
                                  require, verify_shutdown, verify_submissions)
@@ -233,7 +233,6 @@ class Smoke:
     def launch(self, payload):
         self.stage("fixture identity")
         components = game_components(self.root, self.game)
-        self.stage("launch")
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
                 "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
                 "--game-root", self.root, "--distribution-root", self.package/"payload",
@@ -244,6 +243,9 @@ class Smoke:
         for value in ["-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "1280",
                       "-screen-height", "720", "-logFile", self.log]:
             args.extend(["--game-arg", value])
+        self.stage("save isolation")
+        self.details["saveIsolation"] = smoke_saves.account(self.game).verify(self.base.name)
+        self.stage("launch")
         receipt = self.command(self.controller, *args, timeout=155)
         (self.folder/"receipt.yaml").write_text(receipt, encoding="utf8")
         record = yaml.safe_load(receipt)
