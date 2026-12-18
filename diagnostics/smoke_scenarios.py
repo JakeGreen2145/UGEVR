@@ -63,11 +63,20 @@ def check_outer_release(log, *, tracking_loss=False):
 
 
 def check_tracking_pause(folder, run_id, pid, pairs):
+    request = yaml.safe_load((folder/"tracking-request.txt").read_bytes())
+    require(request["run_id"] == run_id and int(request["process_id"]) == pid
+            and request["injector_status"] == "fresh" and request["operation_result"] == "pending"
+            and int(request["requested_revision"]) == 1 and int(request["acknowledged_revision"]) == 0
+            and int(request["submitted_pairs"]) == pairs and request["gameplay_input_state"] == "stopped",
+            "Expected unacknowledged recenter while tracking was lost")
+    require((folder/"input-lifecycle.txt").read_text(encoding="utf8").count(
+        "TRACKING_WAIT revision=1 recenter=position") == 1, "Injector did not queue exactly one recenter during loss")
     for phase in ("paused", "returned"):
         status = yaml.safe_load((folder/f"tracking-{phase}.yaml").read_bytes())
         require(status["run_id"] == run_id and status["process_id"] == pid and status["runtime_ready"] is True
                 and status["rendering_active"] is False and status["gameplay_input_state"] == "disabled"
-                and status["acknowledged_revision"] == 0 and status["submitted_pairs"] == pairs
+                and status["acknowledged_revision"] == 0 and "cancelled_revision" not in status
+                and status["submitted_pairs"] == pairs
                 and status["last_error"].startswith("tracking: VR paused"), f"Invalid pause snapshot at {phase}")
     probe = json.loads((folder/"tracking-probe.json").read_bytes())
     require(probe["valid"] is True and probe["connected"] is True and probe["focusProcess"] == pid
@@ -80,7 +89,7 @@ def check_tracking_pause(folder, run_id, pid, pairs):
             "Unexpected submissions or commands during tracking loss")
     seconds = (transitions[1]["ticks"] - transitions[0]["ticks"]) / timeline["ticks_per_second"]
     require(4.95 <= seconds < 6.5, "Unexpected tracking pause deadline")
-    for label, revision in (("disabled", 0), ("enabled", 1), ("resumed", 1)):
+    for label, revision in (("disabled", 0), ("enabled", 2), ("resumed", 2)):
         row = yaml.safe_load((folder/f"{label}.txt").read_bytes())
         require(row["run_id"] == run_id and int(row["process_id"]) == pid and row["injector_status"] == "fresh"
                 and int(row["acknowledged_revision"]) == revision, f"Unexpected pause revision at {label}")

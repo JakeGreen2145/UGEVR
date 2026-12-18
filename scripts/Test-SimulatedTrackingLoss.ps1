@@ -1,5 +1,6 @@
-param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause)
+param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause, [string]$Controller)
 $ErrorActionPreference='Stop'
+if ($ExpectPause -and !$Controller) { throw 'Tracking pause requires a session controller' }
 $session=(Resolve-Path -LiteralPath $SessionDirectory).ProviderPath
 $config=Get-Item -LiteralPath $env:VR_CONFIG_PATH
 $repo=Split-Path $PSScriptRoot -Parent
@@ -46,6 +47,15 @@ do {
     if (!$lost -and $state -match '(?m)^rendering_active: false\s*$' -and $state.Contains('tracking: HMD pose')) {
         $state | Set-Content -LiteralPath "$session/tracking-lost.yaml" -Encoding utf8
         $lost=$true
+        if ($ExpectPause) {
+            # A fresh five-second deadline here would outlast the 6.5 s dropout.
+            Start-Sleep -Milliseconds 1800
+            $request=& $Controller configure --session-dir $session --enabled true --recenter position --timeout-seconds 1
+            if ($LASTEXITCODE -ne 4 -or $request -notcontains 'operation_result: "pending"') {
+                throw 'Expected recenter to wait for tracking'
+            }
+            $request | Set-Content -LiteralPath "$session/tracking-request.txt" -Encoding utf8
+        }
     } elseif ($lost -and $state -match '(?m)^rendering_active: true\s*$') {
         if ($ExpectPause) { throw 'Rendering resumed before the tracking timeout' }
         $state | Set-Content -LiteralPath "$session/tracking-returned.yaml" -Encoding utf8

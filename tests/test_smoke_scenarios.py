@@ -23,8 +23,11 @@ class SmokeChecks(unittest.TestCase):
         disabled = dict(stopped, value="disabled", generation=2, ticks=5205)
         rows = {"tracking-paused.yaml": paused, "tracking-returned.yaml": paused, "tracking-probe.json": probe,
                 "injector-timeline.yaml": dict(ticks_per_second=1000, events=[stopped, disabled])}
+        rows["tracking-request.txt"] = dict(**identity, injector_status="fresh", operation_result="pending",
+            requested_revision=1, acknowledged_revision=0, submitted_pairs=70, gameplay_input_state="stopped")
+        (folder/"input-lifecycle.txt").write_text("TRACKING_WAIT revision=1 recenter=position")
         for name in ("disabled", "enabled", "resumed"):
-            rows[name+".txt"] = dict(**identity, injector_status="fresh", acknowledged_revision=int(name != "disabled"),
+            rows[name+".txt"] = dict(**identity, injector_status="fresh", acknowledged_revision=0 if name == "disabled" else 2,
                                      rendering_active="true" if name == "resumed" else "false",
                                      submitted_pairs=71 if name == "resumed" else 70)
         for name, row in rows.items():
@@ -32,6 +35,9 @@ class SmokeChecks(unittest.TestCase):
         self.assertAlmostEqual(check_tracking_pause(folder, "test", 123, 70), 5.005)
         for name, change in (("tracking-returned.yaml", dict(rendering_active=True)),
                              ("tracking-paused.yaml", dict(submitted_pairs=71)),
+                             ("tracking-paused.yaml", dict(cancelled_revision=1)),
+                             ("tracking-request.txt", dict(operation_result="acknowledged")),
+                             ("enabled.txt", dict(acknowledged_revision=1)),
                              ("tracking-probe.json", dict(valid=False)), ("tracking-probe.json", dict(focusProcess=999)),
                              ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, ticks=4200)])),
                              ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, revision=1)])),

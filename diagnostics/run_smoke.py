@@ -228,7 +228,7 @@ class Smoke:
                     self.folder/"input-lifecycle.txt").open("x", encoding="utf8") as target:
                 for line in source:
                     if any(key in line for key in ("INPUT_DIAGNOSTIC profile=", "REWIRED_DIAGNOSTIC profile=",
-                                                   "CAMERA selected=")):
+                                                   "CAMERA selected=", "TRACKING_WAIT revision=")):
                         target.write(line)
             self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid,
                                                                 tracking_loss=self.test_tracking_loss,

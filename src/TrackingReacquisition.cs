@@ -44,6 +44,13 @@ namespace Ugevr
             return PoseCallbackDisposition.ReadPose;
         }
 
+        public bool BeginCommand(bool enabled)
+        {
+            if (enabled && Recovering && !Paused) return false;
+            Reset();
+            return true;
+        }
+
         public void ConfirmValidPose()
         {
             if (Paused) throw new InvalidOperationException("Tracking is paused; explicitly retry before accepting a pose.");

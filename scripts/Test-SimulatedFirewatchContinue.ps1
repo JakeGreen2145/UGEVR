@@ -111,7 +111,7 @@ if ($CaptureDesktop) {
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint active
 }
 if ($TestTrackingLoss -or $TestTrackingPause) {
-    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session -ExpectPause:$TestTrackingPause
+    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session -ExpectPause:$TestTrackingPause -Controller $Controller
 }
 if ($TestTrackingPause) {
     # A disable command here would mask a failure to pause automatically.

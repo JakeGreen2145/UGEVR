@@ -271,6 +271,8 @@ class Program
         Assert(tracking.Observe(false,101,NativePoseCallbackStatus.InvalidPose,0)==PoseCallbackDisposition.AwaitCallback,"Errors from an unacknowledged old frame are not classified as the current pose");
         Assert(tracking.Observe(true,0,NativePoseCallbackStatus.InvalidPose,10)==PoseCallbackDisposition.RetryPose,"Successful wait with invalid HMD starts fresh-pose reacquisition");
         Assert(tracking.Recovering && !tracking.Paused,"Reacquisition retains the runtime and remains distinct from pause");
+        Assert(!tracking.BeginCommand(true) && !tracking.BeginCommand(true) && tracking.Recovering,
+            "Repeated enable and recenter requests cannot extend tracking recovery");
         Assert(tracking.Observe(true,0,NativePoseCallbackStatus.InvalidPose,12)==PoseCallbackDisposition.RetryPose,"Repeated invalid poses permit fresh frames within one deadline");
         Assert(tracking.Observe(true,0,NativePoseCallbackStatus.Success,14)==PoseCallbackDisposition.ReadPose,"A native valid result permits reading before the deadline");
         Assert(tracking.Recovering,"Native validity alone does not reset recovery before managed pose validation");
@@ -280,8 +282,7 @@ class Program
         bool prematureConfirmation=false;
         try { tracking.ConfirmValidPose(); } catch (InvalidOperationException) { prematureConfirmation=true; }
         Assert(prematureConfirmation,"Paused state cannot promote a sample into rendering or recentering");
-        tracking.Reset();
-        Assert(!tracking.Paused && !tracking.Recovering,"An explicit retry opens a fresh tracking window");
+        Assert(tracking.BeginCommand(true) && !tracking.Paused && !tracking.Recovering,"An explicit retry opens a fresh tracking window");
         Assert(tracking.Observe(true,0,NativePoseCallbackStatus.Success,20)==PoseCallbackDisposition.ReadPose,"Explicit retry can accept restored tracking");
         tracking.ConfirmValidPose();
         Assert(!tracking.Recovering,"Both valid samples complete recovery");

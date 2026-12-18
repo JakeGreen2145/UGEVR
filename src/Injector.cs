@@ -593,9 +593,11 @@ public class Injector : BaseUnityPlugin
             if (command!=null && (pending==null || command.Revision>pending.Revision))
             {
                 pending=command; poseCommands.CancelShortcut();
-                // A new explicit command can retry a paused tracking window.
-                // Reprocessing the old pending recenter must not restart it.
-                tracking.Reset(); ClearTrackingDiagnostic();
+                // A command can restart a paused session, but it cannot supply
+                // a valid pose or extend a running reacquisition deadline.
+                if (tracking.BeginCommand(command.Enabled)) ClearTrackingDiagnostic();
+                else if (command.NeedsPose)
+                    Logger.LogInfo("TRACKING_WAIT revision="+command.Revision+" recenter="+command.Recenter);
             }
             ApplyCommand();
         }
