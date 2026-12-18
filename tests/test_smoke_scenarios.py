@@ -13,6 +13,40 @@ from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
+    @patch("diagnostics.smoke_scenarios.check_release_readbacks", return_value=3)
+    @patch("diagnostics.smoke_scenarios.check_restart_inputs")
+    @patch("diagnostics.smoke_scenarios.check_handoff")
+    def test_tracking_return_requires_stopped_input_until_explicit_restart(self, handoff, restart, release):
+        folder = self.run_case.folder
+        identity = dict(run_id="test", process_id=123)
+        (folder/"receipt.yaml").write_text(json.dumps(identity))
+        for name in ("input-lifecycle.txt", "release-readback.txt"):
+            (folder/name).touch()
+        events = [dict(sequence=i, ticks=i, kind="input", value=state, generation=generation,
+                       frame=i, submitted_pairs=i, revision=0)
+                  for i, (generation, state) in enumerate(((1, "active"), (1, "waiting"), (1, "active"),
+                    (1, "stopped"), (2, "disabled"), (3, "active"), (4, "disabled")), 1)]
+        (folder/"injector-status.yaml").write_text(json.dumps(dict(**identity,
+            timeline_total=len(events), timeline_written=len(events), timeline_dropped=0, timeline_write_failures=0)))
+        timeline = dict(**identity, schema_version=1, capacity=128, clock="stopwatch", ticks_per_second=1,
+                        total=len(events), dropped=0, write_failures=0, events=events)
+        (folder/"injector-timeline.yaml").write_text(json.dumps(timeline))
+        lost = dict(**identity, rendering_active=False, gameplay_input_state="stopped",
+                    acknowledged_revision=0, submitted_pairs=4, last_error="tracking: HMD pose is invalid")
+        (folder/"tracking-lost.yaml").write_text(json.dumps(lost))
+        returned = dict(lost, rendering_active=True, submitted_pairs=5, last_error="")
+        path = folder/"tracking-returned.yaml"
+        path.write_text(json.dumps(returned))
+        self.assertTrue(check_input_lifecycle(folder, "Firewatch", 123, tracking_loss=True)["trackingRestartVerified"])
+        handoff.assert_called_once_with("", menu=True, tracking_loss=True)
+        with self.assertRaises(ValueError):
+            check_input_lifecycle(folder, "Firewatch", 123)
+        for change in (dict(gameplay_input_state="active"), dict(submitted_pairs=4), dict(acknowledged_revision=2),
+                       dict(run_id="other"), dict(process_id=456), dict(rendering_active=False)):
+            path.write_text(json.dumps(returned | change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_input_lifecycle(folder, "Firewatch", 123, tracking_loss=True)
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

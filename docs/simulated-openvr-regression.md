@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch tracking loss and input restart, 2026-12-17
+
+The [brief tracking loss route](simulator-feedback.md#brief-headset-tracking-loss) passed in `5ebf3cb3721a4ce7ac76d46ab2513373` with clean revision `635e710`, archive `UGEVR-tracking152.zip` (SHA-256 `343d09cba86010a9a330c67cf844c62d60cf80e4e9c52a5fd91b0156af0b5479`) and the rebuilt isolated driver. After Continue the driver invalidated the headset pose for 1.2 seconds with both hand devices still connected. At 3,743 submitted pairs rendering was inactive and input stopped. At 3,785 pairs rendering was active, the pose error had cleared and input was still stopped. Neither snapshot had acknowledged a command.
+
+Rewired reported one clean removal for tracking loss. An explicit disable and enable with yaw recenter admitted a replacement after three neutral reads. Firewatch turned 9.14° and moved forward 0.95 game units. All five stereo checkpoints, final neutral readbacks, release, deployment restoration and three original save hashes passed. All 20 raw images went to X:. SteamVR stopped and the staged copy was removed. Total elapsed time was 184.95 seconds including staging and shutdown.
+
+Both game reference builds passed, along with 3,771 managed checks and 56 focused Python tests. Input lifecycle replay matched six Firewatch reports and one Outer Wilds report. The managed adapters exercised held input, changed identity and cleanup failure. The live dropout was Firewatch only, with neutral hands. Physical tracking and reconnect behavior remain unverified.
+
 ## Recenter command lifecycle, 2026-12-17
 
 Run `694bb3f299164fae95ffea741e19368c` used clean revision `72edd37`, archive `UGEVR-recenter151.zip` (SHA-256 `31f3a6e7ff3fcc10c9b90823a07e112ccf4517af3202e20b60be3a8cd1cc70fa`) and the short simulated Firewatch route. Revision 1 disabled rendering and input. Revision 2 enabled VR with yaw recenter. Input initially reported waiting and then active with rendering resumed on that revision. Five submitted stereo checkpoints passed, including a 9.76° turn and 0.95 game units of forward movement. The runner observed three neutral readbacks, controller release, deployment restoration, three unchanged save hashes, runtime shutdown and staged copy removal.
