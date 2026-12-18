@@ -29,7 +29,8 @@ A private disabled camera copies camera settings once per pair. It leaves
 the original camera and its automatic or custom matrix modes alone. It
 does not clone scripts, command buffers, skybox components, image effects,
 viewmodels or overlay stacks. The producer observes pre-render state,
-rechecks selection, source and targets, detaches its callback and target and
+rechecks selection, source and both native texture identities after each draw,
+detaches its callback and target and
 restores RenderTexture.active even after exceptions. Global game callbacks
 can still affect a render. The checks cannot detect all transient changes.
 

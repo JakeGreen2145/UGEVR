@@ -83,6 +83,11 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        // A callback rebinds the right target to the just-written left resource.
+        // Never issue the second draw into the aliased texture.
+        Camera.during = c => right.pointer = left.pointer;
+        pump(Pass.Skipped,"L23");
+        right.pointer = new IntPtr(2);
         Camera.during = c => { if (c.targetTexture == right) left.pointer = new IntPtr(3); };
         pump(Pass.Skipped,"LR23");
         left.pointer = new IntPtr(1);

@@ -144,8 +144,12 @@ namespace Ugevr
                         source.farClipPlane != far || source.cullingMask != mask || source.clearFlags != clear ||
                         !source.projectionMatrix.Equals(projection) ||
                         !source.worldToCameraMatrix.Equals(worldToCamera)) return false;
+                    // A callback may have recreated either texture. Never draw the right
+                    // eye into a replacement or submit a pair from different resources.
+                    if (left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
+                        return false;
                 }
-                return left.GetNativeTexturePtr() == leftPtr && right.GetNativeTexturePtr() == rightPtr;
+                return true;
             }
             finally
             {
