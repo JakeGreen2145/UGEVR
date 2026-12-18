@@ -8,11 +8,41 @@ import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
-                                         check_title, selected, verify_submissions)
+                                         check_title, check_tracking_pause, selected, verify_submissions)
 from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
+    def test_timeout_requires_stable_pause_until_manual_enable(self):
+        folder = self.run_case.folder
+        identity = dict(run_id="test", process_id=123)
+        paused = dict(**identity, rendering_active=False, runtime_ready=True, gameplay_input_state="disabled",
+                      acknowledged_revision=0, submitted_pairs=70, last_error="tracking: VR paused")
+        probe = dict(valid=True, connected=True, focusProcess=123, serial="unityvr-diagnostic-simulated-hmd-001")
+        stopped = dict(kind="input", value="stopped", generation=1, ticks=200, revision=0, submitted_pairs=70)
+        disabled = dict(stopped, value="disabled", generation=2, ticks=5205)
+        rows = {"tracking-paused.yaml": paused, "tracking-returned.yaml": paused, "tracking-probe.json": probe,
+                "injector-timeline.yaml": dict(ticks_per_second=1000, events=[stopped, disabled])}
+        for name in ("disabled", "enabled", "resumed"):
+            rows[name+".txt"] = dict(**identity, injector_status="fresh", acknowledged_revision=int(name != "disabled"),
+                                     rendering_active="true" if name == "resumed" else "false",
+                                     submitted_pairs=71 if name == "resumed" else 70)
+        for name, row in rows.items():
+            (folder/name).write_text(json.dumps(row))
+        self.assertAlmostEqual(check_tracking_pause(folder, "test", 123, 70), 5.005)
+        for name, change in (("tracking-returned.yaml", dict(rendering_active=True)),
+                             ("tracking-paused.yaml", dict(submitted_pairs=71)),
+                             ("tracking-probe.json", dict(valid=False)), ("tracking-probe.json", dict(focusProcess=999)),
+                             ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, ticks=4200)])),
+                             ("injector-timeline.yaml", dict(events=[stopped, dict(disabled, revision=1)])),
+                             ("disabled.txt", dict(acknowledged_revision=1)),
+                             ("resumed.txt", dict(submitted_pairs=70))):
+            path = folder/name
+            path.write_text(json.dumps(rows[name] | change))
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                check_tracking_pause(folder, "test", 123, 70)
+            path.write_text(json.dumps(rows[name]))
+
     @patch("diagnostics.smoke_scenarios.check_release_readbacks", return_value=3)
     @patch("diagnostics.smoke_scenarios.check_restart_inputs")
     @patch("diagnostics.smoke_scenarios.check_handoff")

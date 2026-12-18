@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch automatic tracking pause, 2026-12-17
+
+Run `69db1a69f3c04f2cb9a7edb28ab30259` used the same clean `635e710` archive as the short dropout tests and the rebuilt diagnostic driver with [a 6.5-second interruption](simulator-feedback.md#tracking-timeout-and-manual-restart). With neutral hands, the input timeline advanced from stopped to disabled in 5.0003492 seconds. At loss, automatic pause and after a separate OpenVR probe confirmed a connected, valid headset, the submitted pair count stayed at 3,640 and the command revision stayed at zero.
+
+The first command enabled VR with yaw recenter. After fresh neutral admission the player turned 9.16° and moved 0.95 game units. All five stereo checkpoints, three final neutral readbacks, device release, three original save hashes and deployment restoration passed. All 20 raw captures went to X:. SteamVR stopped and the runner removed the staged copy in 189.92 seconds overall. Both short dropout sessions also passed offline replay. This test exercised simulated pose invalidation with the runtime still connected. It does not establish physical headset or wireless reconnection behavior.
+
 ## Outer Wilds tracking loss and input restart, 2026-12-17
 
 Run `a7ec1ad4a7a24ff6b17146e387a4d285` used the same clean `635e710` archive and diagnostic driver as the Firewatch run below. The [brief tracking loss route](simulator-feedback.md#brief-headset-tracking-loss) interrupted the headset for 1.2 seconds after PlayerCamera appeared and before Wake. Rendering stopped at 4,005 pairs and had resumed at 4,025 pairs with gameplay input still stopped. The initial gamepad reported neutral state and one successful device and layout removal for tracking loss.

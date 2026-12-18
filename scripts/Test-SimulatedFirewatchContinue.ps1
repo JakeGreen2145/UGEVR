@@ -5,6 +5,7 @@ param(
     [int]$HighlightedContinueFrame,
     [switch]$CheckRecenter,
     [switch]$TestTrackingLoss,
+    [switch]$TestTrackingPause,
     [switch]$MeasureTiming,
     [switch]$CaptureDesktop,
     [switch]$MeasureEyeTiming
@@ -49,7 +50,7 @@ function Wait-ControllerAdmission([int]$ResumeCount) {
     $transition = 'status=complete resumeCount=0 reason=menu_confirm [^\r\n]*removeAttempts=1 cleanup=owned_resources_removed.*?CAMERA selected=LoadingCamera.*?CAMERA selected=ActualCamera'
     if ($ResumeCount -eq 2) {
         $transition = 'status=complete resumeCount=1 reason=session_disabled [^\r\n]*removeAttempts=1 cleanup=owned_resources_removed'
-        if ($TestTrackingLoss) { $transition=$transition.Replace('session_disabled','tracking_lost') }
+        if ($TestTrackingLoss -or $TestTrackingPause) { $transition=$transition.Replace('session_disabled','tracking_lost') }
     }
     $admission = "status=active resumeCount=$ResumeCount reason= neutralReads=3 [^\r\n]*cleanup=owned_active failureStage=none"
     do {
@@ -109,10 +110,18 @@ if ($CheckRecenter) {
 if ($CaptureDesktop) {
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint active
 }
-if ($TestTrackingLoss) {
-    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session
+if ($TestTrackingLoss -or $TestTrackingPause) {
+    & "$PSScriptRoot/Test-SimulatedTrackingLoss.ps1" -SessionDirectory $session -ExpectPause:$TestTrackingPause
 }
-Invoke-Checkpoint disabled @('disable','--timeout-seconds','12')
+if ($TestTrackingPause) {
+    # A disable command here would mask a failure to pause automatically.
+    $off = & $Controller status --session-dir $session
+    if ($LASTEXITCODE -or $off -notcontains 'gameplay_input_state: "disabled"' -or
+        $off -notcontains 'acknowledged_revision: "0"') { throw 'Expected automatic pause before enable' }
+    $off | Set-Content -LiteralPath "$session/disabled.txt" -Encoding utf8
+} else {
+    Invoke-Checkpoint disabled @('disable','--timeout-seconds','12')
+}
 if ($CaptureDesktop) {
     Start-Sleep -Seconds 2
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint disabled

@@ -62,7 +62,36 @@ def check_outer_release(log, *, tracking_loss=False):
                 f"Unexpected analog input sequence for gamepad {index}: {sequence[:8]}")
 
 
-def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
+def check_tracking_pause(folder, run_id, pid, pairs):
+    for phase in ("paused", "returned"):
+        status = yaml.safe_load((folder/f"tracking-{phase}.yaml").read_bytes())
+        require(status["run_id"] == run_id and status["process_id"] == pid and status["runtime_ready"] is True
+                and status["rendering_active"] is False and status["gameplay_input_state"] == "disabled"
+                and status["acknowledged_revision"] == 0 and status["submitted_pairs"] == pairs
+                and status["last_error"].startswith("tracking: VR paused"), f"Invalid pause snapshot at {phase}")
+    probe = json.loads((folder/"tracking-probe.json").read_bytes())
+    require(probe["valid"] is True and probe["connected"] is True and probe["focusProcess"] == pid
+            and probe["serial"] == "unityvr-diagnostic-simulated-hmd-001", "Expected valid simulated pose after timeout")
+    timeline = yaml.safe_load((folder/"injector-timeline.yaml").read_bytes())
+    transitions = [e for e in timeline["events"] if e["kind"] == "input" and e["generation"] <= 2
+                   and e["value"] in ("stopped", "disabled")]
+    require([e["value"] for e in transitions] == ["stopped", "disabled"] and
+            all(e["revision"] == 0 and e["submitted_pairs"] == pairs for e in transitions),
+            "Unexpected submissions or commands during tracking loss")
+    seconds = (transitions[1]["ticks"] - transitions[0]["ticks"]) / timeline["ticks_per_second"]
+    require(4.95 <= seconds < 6.5, "Unexpected tracking pause deadline")
+    for label, revision in (("disabled", 0), ("enabled", 1), ("resumed", 1)):
+        row = yaml.safe_load((folder/f"{label}.txt").read_bytes())
+        require(row["run_id"] == run_id and int(row["process_id"]) == pid and row["injector_status"] == "fresh"
+                and int(row["acknowledged_revision"]) == revision, f"Unexpected pause revision at {label}")
+        if label == "resumed":
+            require(row["rendering_active"] == "true" and int(row["submitted_pairs"]) > pairs,
+                    "No submissions after manual enable")
+    return seconds
+
+
+def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pause=False):
+    require(not tracking_pause or (tracking_loss and game == "Firewatch"), "Unexpected tracking pause route")
     receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
     require(int(receipt["process_id"]) == pid, "Wrong input receipt owner")
     inputs = []
@@ -77,7 +106,9 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
         else:
             expected = [(1, "active"), (1, "releasing"), (1, "stopped"), (2, "disabled"),
                         (3, "active"), (4, "releasing"), (4, "disabled")]
-        for phase, active in (("lost", False), ("returned", True)):
+        phases = ("lost",) if tracking_pause else ("lost", "returned")
+        for phase in phases:
+            active = phase == "returned"
             state = yaml.safe_load((folder/f"tracking-{phase}.yaml").read_bytes())
             require(state["run_id"] == receipt["run_id"] and state["process_id"] == pid and
                     state["rendering_active"] is active and state["gameplay_input_state"] == "stopped"
@@ -102,6 +133,8 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
             check_outer_restart(folder, receipt["run_id"], pid)
     if tracking_loss:
         metrics["trackingRestartVerified"] = True
+    if tracking_pause:
+        metrics["trackingPauseSeconds"] = check_tracking_pause(folder, receipt["run_id"], pid, pairs)
     return metrics
 
 
@@ -291,7 +324,7 @@ def firewatch(run):
     n = check_title(run.folder, True)
     run.ready()
     if run.test_tracking_loss:
-        args.append("-TestTrackingLoss")
+        args.append("-TestTrackingPause" if run.test_tracking_pause else "-TestTrackingLoss")
     run.script(script, *args, "-HighlightedContinueFrame", n, timeout=105 if run.test_tracking_loss else 95)
     def pose(label):
         frame = int((run.folder / (label+".frame")).read_text())

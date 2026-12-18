@@ -131,6 +131,7 @@ class Provider final : public vr::IServerTrackedDeviceProvider {
     DiagnosticHand left_{false},right_{true};
     std::wstring handsPath_;
     std::wstring lossRequest_;
+    bool testPause_=false;
     ULONGLONG lostUntil_=0;
 public:
     vr::EVRInitError Init(vr::IVRDriverContext* context) override {
@@ -145,6 +146,7 @@ public:
             handsPath_=std::wstring(config)+L"\\hands.txt";
             if(vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingLoss"))
                 lossRequest_=std::wstring(config)+L"\\tracking-loss.once";
+            testPause_=vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingPause");
             for(auto hand:{&left_,&right_})
                 if(!host->TrackedDeviceAdded(hand->Serial(),vr::TrackedDeviceClass_Controller,hand))
                     return vr::VRInitError_Driver_Unknown;
@@ -160,7 +162,7 @@ public:
     void RunFrame() override {
         // One bounded dropout per isolated runtime. Keep controller poses live.
         if(!lossRequest_.empty() && GetFileAttributesW(lossRequest_.c_str())!=INVALID_FILE_ATTRIBUTES) {
-            lostUntil_=GetTickCount64()+1200;
+            lostUntil_=GetTickCount64()+(testPause_?6500:1200);
             lossRequest_.clear();
         }
         hmd_.RunFrame(lostUntil_!=0 && GetTickCount64()<lostUntil_);

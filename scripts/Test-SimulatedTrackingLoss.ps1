@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$SessionDirectory)
+param([Parameter(Mandatory)][string]$SessionDirectory, [switch]$ExpectPause)
 $ErrorActionPreference='Stop'
 $session=(Resolve-Path -LiteralPath $SessionDirectory).ProviderPath
 $config=Get-Item -LiteralPath $env:VR_CONFIG_PATH
@@ -10,6 +10,7 @@ foreach ($phase in 'lost','returned') {
 }
 $driver=(Get-Content -LiteralPath "$env:VR_CONFIG_PATH/steamvr.vrsettings" -Raw | ConvertFrom-Json).driver_unityvrtest
 if (!$driver.testTrackingLoss -or !$driver.simulateHands) { throw 'Expected isolated tracking loss driver' }
+if ([bool]$driver.testTrackingPause -ne $ExpectPause.IsPresent) { throw 'Unexpected tracking loss duration' }
 $receipt=Get-Content -LiteralPath "$session/session.yaml" -Raw
 if ($receipt -notmatch '(?m)^state: "active"\s*$' -or $receipt -notmatch '(?m)^owned_process: "true"\s*$' -or
     $receipt -notmatch '(?m)^process_id: "([0-9]+)"\s*$') { throw 'Expected active owned game' }
@@ -28,11 +29,25 @@ do {
     Start-Sleep -Milliseconds 80
     try { $state=[IO.File]::ReadAllText("$session/injector-status.yaml") }
     catch [IO.IOException] { continue }
+    if ($lost -and $ExpectPause -and $state.Contains('tracking: VR paused') -and
+        $state -match "(?m)^gameplay_input_state: 'disabled'\s*$") {
+        $state | Set-Content -LiteralPath "$session/tracking-paused.yaml" -Encoding utf8
+        while ($watch.Elapsed.TotalMilliseconds -lt 7200) { Start-Sleep -Milliseconds 100 }
+        $returned=& "$repo/diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
+        if ($LASTEXITCODE -or !($returned | ConvertFrom-Json).valid) { throw 'Pose did not recover after timeout' }
+        $returned | Set-Content -LiteralPath "$session/tracking-probe.json" -Encoding utf8
+        Start-Sleep -Milliseconds 1200
+        $state=[IO.File]::ReadAllText("$session/injector-status.yaml")
+        if (!$state.Contains('tracking: VR paused')) { throw 'VR restarted without an enable command' }
+        $state | Set-Content -LiteralPath "$session/tracking-returned.yaml" -Encoding utf8
+        return
+    }
     if ($state -notmatch "(?m)^gameplay_input_state: 'stopped'\s*$") { continue }
     if (!$lost -and $state -match '(?m)^rendering_active: false\s*$' -and $state.Contains('tracking: HMD pose')) {
         $state | Set-Content -LiteralPath "$session/tracking-lost.yaml" -Encoding utf8
         $lost=$true
     } elseif ($lost -and $state -match '(?m)^rendering_active: true\s*$') {
+        if ($ExpectPause) { throw 'Rendering resumed before the tracking timeout' }
         $state | Set-Content -LiteralPath "$session/tracking-returned.yaml" -Encoding utf8
         break
     }

@@ -3,6 +3,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [switch]$ObservedLayout,
       [switch]$CantedEyes,
       [switch]$TestTrackingLoss,
+      [switch]$TestTrackingPause,
       [switch]$StartMonitorWithSlowShutdown)
 
 # Run in a dedicated PowerShell process. Its children inherit the overrides.
@@ -40,7 +41,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         # The controller owns game shutdown. Keep SteamVR from forcibly
         # terminating processes when the simulator is asked to quit.
         steamvr=@{forcedDriver='unityvrtest'; requireHmd=$true; enableHomeApp=$false; showMirrorView=$false; neverKillProcesses=$true}
-        driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=$TestTrackingLoss.IsPresent}; driver_null=@{enable=$false}
+        driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
     }
     if ($SimulateHands) {
         # Keep startup overlays from taking controller focus during an unattended run.
