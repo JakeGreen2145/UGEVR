@@ -2,6 +2,24 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch focused timing, 2026-12-17
+
+Run `smoke-b75020ef36fb4c2cb81dd93ae5aabfcd` used clean revision `036ddde`, archive `UGEVR-context135.zip` (SHA-256 `db105a4113d67c6e72e96c9992a8e3100acc05b80702aba3b2f09884f7ec4f28`), simulated canted eyes and hands, and personal scale 1.25. All five submitted pairs passed through Continue, restart, turn and walk. The view turned 9.50 degrees and advanced 0.95 world units. Overlay counts ranged from 225 to 637 rectangles. The worker took 91.52 seconds including timing, 192.14 seconds with staging and shutdown. Deployment restored, SteamVR exited gracefully, all three save hashes matched and the staged game was removed. All 20 raw BMPs went to X:.
+
+| Walk measurement | Three matrix129 runs on e2b45d4 | Focused run on 036ddde |
+| --- | ---: | ---: |
+| Client median (ms) | 19.41–19.93 | 19.78 |
+| Client p95 (ms) | 23.38–25.39 | 24.49 |
+| Client intervals within 11.11 ms | 0/1,056 | 0/351 |
+| Combined eye GPU median (ms) | 5.25–5.48 | 4.95 |
+| GPU samples above 11.11 ms | 0/71 | 0/23 |
+| Pose observation to submit event median (ms) | 11.41–12.08 | 11.66 |
+| Observation to submit samples above 11.11 ms | 48/71 | 16/23 |
+
+All 351 client intervals were valid. The 23 GPU records matched main-thread rows with zero skipped slots and no Unity frame boundary between pose request and rendering. Median request to acknowledgement was 20.45 ms. Stage medians were 5.50 ms from pose queue to observation, 2.21 ms preparation, 8.81 ms eye rendering, 0.63 ms restoration and 3.03 ms from submit event to observed acknowledgement. The client median remained inside the earlier range. These runs do not establish a frame-rate gain from reducing allocations.
+
+Offline replay computed the observation-to-submit interval per frame for both games. The Outer Wilds focused run below measured 21.65 ms median, with 15 of 15 above budget. Even excluding the time before pose observation and after submission, the main-thread path exceeded the budget in most samples in both games. This includes engine waits and can overlap GPU work. The samples do not attribute the delay to a specific callback.
+
 ## Overlay context sampling, 2026-12-17
 
 The Outer Wilds capture at frame 4799 in the focused run below contained eight original canvas contexts. The injector samples the initial scaler and raycaster properties and checks them again before and after each eye render. The managed `--overlay-pair` fixture models one root with both components, from construction through the second post-render observation, excluding disposal. With the same fixture on Release builds, warm allocations fell from 50,448 bytes on `f6c2c77` to 19,288 bytes (62%) by writing escaped fields directly to a single builder per observation and reusing the field names.

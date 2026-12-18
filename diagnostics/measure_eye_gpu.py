@@ -28,7 +28,12 @@ def wall_times(lines, expected):
     if matched.keys() != expected:
         raise ValueError("Missing main-thread observations for GPU samples")
     frames, rows = zip(*matched.values())
+    # PairTiming.PoseObserved through Submitted, immediately before issuing
+    # the submit event. Sum each frame before computing the distribution.
+    tick_to_submit = [sum(row[2:6]) for row in rows]
     return dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
+                median_tick_to_submit_ms=median(tick_to_submit),
+                tick_to_submit_over_90hz_budget=sum(t > 1000/90 for t in tick_to_submit),
                 median_ms=dict(zip(stages, map(median, zip(*rows)))),
                 median_request_to_ack_ms=median(sum(row) for row in rows))
 

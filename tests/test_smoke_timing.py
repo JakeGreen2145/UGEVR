@@ -40,6 +40,8 @@ class SmokeTimingTests(unittest.TestCase):
         self.assertEqual(result["clientOverBudget"], 14)
         self.assertEqual(result["eyeOverBudget"], 1)
         self.assertEqual(result["eyesGpuMedianMs"], 13)
+        self.assertEqual(result["tickToSubmitMedianMs"], 20.02)
+        self.assertEqual(result["tickToSubmitOverBudget"], 1)
         self.assertEqual(result["restoreMedianMs"], 6)
         with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
             stationary_timing(self.folder, 42, require_history=True)

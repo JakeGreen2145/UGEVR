@@ -21,6 +21,17 @@ class EyeGpuTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize([self.first], bad)
 
+    def test_tick_to_submit_sums_each_frame_before_taking_median(self):
+        eyes, log = [], []
+        for frame, prep, render in [(15, 1, 8), (30, 8, 1), (45, 1, 1)]:
+            eyes.append(self.first.replace("frame=15", f"frame={frame}"))
+            log.append(self.wall.replace("frame=15", f"frame={frame}")
+                       .replace("prepareMs=3 eyesMs=4 restoreMs=5 submitTexturesMs=6",
+                                f"prepareMs={prep} eyesMs={render} restoreMs=1 submitTexturesMs=2"))
+        result = summarize(eyes, log)["main_thread"]
+        self.assertEqual(result["median_tick_to_submit_ms"], 12)
+        self.assertEqual(result["tick_to_submit_over_90hz_budget"], 2)
+
     def test_paired_intervals_and_skips(self):
         second = self.first.replace("frame=15", "frame=45").replace("leftUiMs=1", "leftUiMs=5")
         result = summarize([self.first, second])

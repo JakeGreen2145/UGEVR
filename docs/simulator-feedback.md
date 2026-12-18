@@ -37,6 +37,8 @@ For the Firewatch elevator pause panel only, add `-PauseComparison`. This captur
 
 ### Stationary timing
 
+The timing report includes `tickToSubmitMedianMs` and `tickToSubmitOverBudget` for the main-thread interval from observing the pose to just before issuing the submit event. Each correlated row combines preparation, both eye renders, restoration and submit texture setup. Compare the over-budget count with `eyeSamples`. This wall time can include engine waits and overlap the GPU timestamps.
+
 Add `-MeasureTiming` to sample the stationary view after the last gameplay action. Outer Wilds uses the campfire after the full trigger sample. Firewatch uses the elevator after walking or unpausing. The runner enables GPU markers, verifies focus and waits for increasing stereo submissions before measuring. It captures 15 compositor probes with history separately from image requests. It retains the eye timing window and main-thread timing rows in the session for offline replay.
 
 ```powershell

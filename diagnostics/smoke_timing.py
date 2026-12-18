@@ -35,6 +35,8 @@ def measure(folder, pid, checkpoint):
                 zeroGpu=history["zero_gpu"], clientP95Ms=client["p95_ms"],
                 clientMedianMs=history["medians_ms"]["m_flClientFrameIntervalMs"],
                 requestToAckMedianMs=eye["main_thread"]["median_request_to_ack_ms"],
+                tickToSubmitMedianMs=eye["main_thread"]["median_tick_to_submit_ms"],
+                tickToSubmitOverBudget=eye["main_thread"]["tick_to_submit_over_90hz_budget"],
                 poseToTickMedianMs=wall["poseToTickMs"], eyesWallMedianMs=wall["eyesMs"],
                 ackMedianMs=wall["ackMs"],
                 prepareMedianMs=wall["prepareMs"], restoreMedianMs=wall["restoreMs"],
