@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$GameLog,
     [int]$HighlightedContinueFrame,
     [switch]$CheckRecenter,
+    [switch]$TestTrackingLoss,
     [switch]$MeasureTiming,
     [switch]$CaptureDesktop,
     [switch]$MeasureEyeTiming
@@ -48,6 +49,7 @@ function Wait-ControllerAdmission([int]$ResumeCount) {
     $transition = 'status=complete resumeCount=0 reason=menu_confirm [^\r\n]*removeAttempts=1 cleanup=owned_resources_removed.*?CAMERA selected=LoadingCamera.*?CAMERA selected=ActualCamera'
     if ($ResumeCount -eq 2) {
         $transition = 'status=complete resumeCount=1 reason=session_disabled [^\r\n]*removeAttempts=1 cleanup=owned_resources_removed'
+        if ($TestTrackingLoss) { $transition=$transition.Replace('session_disabled','tracking_lost') }
     }
     $admission = "status=active resumeCount=$ResumeCount reason= neutralReads=3 [^\r\n]*cleanup=owned_active failureStage=none"
     do {
@@ -106,6 +108,27 @@ if ($CheckRecenter) {
 }
 if ($CaptureDesktop) {
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint active
+}
+if ($TestTrackingLoss) {
+    $driver=(Get-Content -LiteralPath "$env:VR_CONFIG_PATH/steamvr.vrsettings" -Raw | ConvertFrom-Json).driver_unityvrtest
+    if (!$driver.testTrackingLoss -or !$driver.simulateHands) { throw 'Expected isolated tracking loss driver' }
+    $null=New-Item -ItemType File -Path "$env:VR_CONFIG_PATH/tracking-loss.once"
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $lost=$false
+    do {
+        Start-Sleep -Milliseconds 80
+        try { $state=[IO.File]::ReadAllText("$session/injector-status.yaml") }
+        catch [IO.IOException] { continue }
+        if ($state -notmatch "(?m)^gameplay_input_state: 'stopped'\s*$") { continue }
+        if (!$lost -and $state -match '(?m)^rendering_active: false\s*$' -and $state.Contains('tracking: HMD pose')) {
+            $state | Set-Content -LiteralPath "$session/tracking-lost.yaml" -Encoding utf8
+            $lost=$true
+        } elseif ($lost -and $state -match '(?m)^rendering_active: true\s*$') {
+            $state | Set-Content -LiteralPath "$session/tracking-returned.yaml" -Encoding utf8
+            break
+        }
+    } while ($watch.Elapsed.TotalSeconds -lt 10)
+    if (!(Test-Path -LiteralPath "$session/tracking-returned.yaml")) { throw 'Expected tracking loss and rendering recovery with input still stopped' }
 }
 Invoke-Checkpoint disabled @('disable','--timeout-seconds','12')
 if ($CaptureDesktop) {

@@ -63,7 +63,7 @@ def check_release_readbacks(log):
     return fresh
 
 
-def check_handoff(log, *, observed=False, pause=False, menu=False):
+def check_handoff(log, *, observed=False, pause=False, menu=False, tracking_loss=False):
     expected = ("firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-menu-v1" if menu
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1" if pause
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1" if observed
@@ -108,7 +108,7 @@ def check_handoff(log, *, observed=False, pause=False, menu=False):
     require(pending is None and start in events and not any(isinstance(e, tuple) for e in events[:events.index(start)])
             and events[events.index(start)-1:] == [
         "Main Camera", start, ("complete", 0, "menu_confirm"), "LoadingCamera", "ActualCamera",
-        ("active", 1, ""), ("complete", 1, "session_disabled"),
+        ("active", 1, ""), ("complete", 1, "tracking_lost" if tracking_loss else "session_disabled"),
         ("active", 2, ""), ("complete", 2, "session_disabled")
     ], f"Unexpected handoff {events}")
 

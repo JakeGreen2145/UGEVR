@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Store,
     [switch]$PauseComparison,
     [switch]$MeasureTiming,
+    [switch]$TestTrackingLoss,
     [switch]$ResizeForTiming
 )
 $ErrorActionPreference='Stop'
@@ -18,6 +19,7 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
+    if($TestTrackingLoss -and $Game -ne 'Firewatch'){throw 'Tracking loss route requires Firewatch'}
     if($ResizeForTiming -and !($PauseComparison -and $MeasureTiming)){throw 'Resize requires pause comparison and timing'}
     if($PauseComparison -and $Game -ne 'Firewatch'){throw 'Pause comparison requires Firewatch'}
     try { $owned=$lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
@@ -55,11 +57,12 @@ try {
             "/out:$plugin" "$repo\diagnostics\DesktopTimingProbe.cs" *> "$base/probe-build.log"
         if($LASTEXITCODE){throw 'Desktop timing probe build failed'}
     }
-    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -StartMonitorWithSlowShutdown *> "$base/start.log"
+    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -TestTrackingLoss:$TestTrackingLoss -StartMonitorWithSlowShutdown *> "$base/start.log"
     $started=$true
     $options=@()
     if($PauseComparison){$options+='--pause-comparison'}
     if($MeasureTiming){$options+='--measure-timing'}
+    if($TestTrackingLoss){$options+='--test-tracking-loss'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
     & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE

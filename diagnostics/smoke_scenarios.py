@@ -57,7 +57,7 @@ def check_outer_release(log):
             f"Unexpected analog input sequence {sequence[:8]}")
 
 
-def check_input_lifecycle(folder, game, pid):
+def check_input_lifecycle(folder, game, pid, *, tracking_loss=False):
     receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
     require(int(receipt["process_id"]) == pid, "Wrong input receipt owner")
     inputs = []
@@ -66,13 +66,28 @@ def check_input_lifecycle(folder, game, pid):
             "Incomplete or faulted input timeline")
     expected = ([(1, "active"), (1, "active"), (2, "disabled"), (3, "active"), (4, "disabled")]
                 if game == "Firewatch" else [(1, "active"), (2, "releasing"), (2, "disabled")])
+    if tracking_loss:
+        require(game == "Firewatch", "Unexpected tracking loss route")
+        expected.insert(2, (1, "stopped"))
+        for phase, active in (("lost", False), ("returned", True)):
+            state = yaml.safe_load((folder/f"tracking-{phase}.yaml").read_bytes())
+            require(state["run_id"] == receipt["run_id"] and state["process_id"] == pid and
+                    state["rendering_active"] is active and state["gameplay_input_state"] == "stopped"
+                    and state["acknowledged_revision"] == 0, f"Wrong tracking {phase} state")
+            if not active:
+                require("tracking: HMD pose" in state["last_error"], "Missing tracking fault")
+                pairs = state["submitted_pairs"]
+            else:
+                require(state["submitted_pairs"] > pairs, "Submission did not resume")
     require([event for event in inputs if event[1] != "waiting"] == expected
             and inputs[-1] == expected[-1], f"Unexpected input lifecycle {inputs[:10]}")
     log = (folder/"input-lifecycle.txt").read_text(encoding="utf8")
     metrics = dict(inputAdmissions=sum(state == "active" for _, state in inputs),
                    inputReleased=True, timelineEvents=timeline["total"])
     if game == "Firewatch":
-        check_handoff(log, menu=True)
+        check_handoff(log, menu=True, tracking_loss=tracking_loss)
+        if tracking_loss:
+            metrics["trackingRestartVerified"] = True
         check_restart_inputs(folder, require_states=True)
         metrics["neutralReadbacks"] = check_release_readbacks((folder/"release-readback.txt").read_text(encoding="utf8"))
     else:
@@ -241,7 +256,9 @@ def firewatch(run):
     run.script(script, *args)
     n = check_title(run.folder, True)
     run.ready()
-    run.script(script, *args, "-HighlightedContinueFrame", n, timeout=95)
+    if run.test_tracking_loss:
+        args.append("-TestTrackingLoss")
+    run.script(script, *args, "-HighlightedContinueFrame", n, timeout=105 if run.test_tracking_loss else 95)
     def pose(label):
         frame = int((run.folder / (label+".frame")).read_text())
         return json.loads((run.folder / "UnityVR-evidence" / f"capture-{frame}.json").read_bytes())

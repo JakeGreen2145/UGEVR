@@ -67,7 +67,7 @@ public:
         }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
         vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
-        RunFrame();
+        RunFrame(false);
         return vr::VRInitError_None;
     }
     void Deactivate() override { index_=vr::k_unTrackedDeviceIndexInvalid; }
@@ -77,7 +77,7 @@ public:
     }
     void DebugRequest(const char*,char* response,uint32_t size) override { if(response && size) response[0]=0; }
     vr::DriverPose_t GetPose() override { return pose_; }
-    void RunFrame() {
+    void RunFrame(bool trackingLost) {
         if(index_==vr::k_unTrackedDeviceIndexInvalid) return;
         std::ifstream file(TEST_HMD_POSE_PATH);
         std::string line;
@@ -104,8 +104,8 @@ public:
         pose_.qWorldFromDriverRotation.w=1; pose_.qDriverFromHeadRotation.w=1;
         pose_.qRotation=Rotation(value.yaw,value.pitch,value.roll);
         pose_.vecPosition[0]=value.x; pose_.vecPosition[1]=value.y; pose_.vecPosition[2]=value.z;
-        pose_.poseIsValid=true; pose_.deviceIsConnected=true;
-        pose_.result=vr::TrackingResult_Running_OK;
+        pose_.poseIsValid=!trackingLost; pose_.deviceIsConnected=true;
+        pose_.result=trackingLost?vr::TrackingResult_Running_OutOfRange:vr::TrackingResult_Running_OK;
         pose_.shouldApplyHeadModel=false;
         vr::VRServerDriverHost()->TrackedDevicePoseUpdated(index_,pose_,sizeof(pose_));
     }
@@ -130,6 +130,8 @@ class Provider final : public vr::IServerTrackedDeviceProvider {
     SimulatedHmd hmd_;
     DiagnosticHand left_{false},right_{true};
     std::wstring handsPath_;
+    std::wstring lossRequest_;
+    ULONGLONG lostUntil_=0;
 public:
     vr::EVRInitError Init(vr::IVRDriverContext* context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
@@ -141,6 +143,8 @@ public:
             auto length=GetEnvironmentVariableW(L"VR_CONFIG_PATH",config,MAX_PATH);
             if(!length || length>=MAX_PATH) return vr::VRInitError_Driver_Unknown;
             handsPath_=std::wstring(config)+L"\\hands.txt";
+            if(vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingLoss"))
+                lossRequest_=std::wstring(config)+L"\\tracking-loss.once";
             for(auto hand:{&left_,&right_})
                 if(!host->TrackedDeviceAdded(hand->Serial(),vr::TrackedDeviceClass_Controller,hand))
                     return vr::VRInitError_Driver_Unknown;
@@ -148,12 +152,18 @@ public:
         return vr::VRInitError_None;
     }
     void Cleanup() override {
+        lossRequest_.clear(); lostUntil_=0;
         handsPath_.clear(); left_.Deactivate(); right_.Deactivate();
         hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT();
     }
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
     void RunFrame() override {
-        hmd_.RunFrame();
+        // One bounded dropout per isolated runtime. Keep controller poses live.
+        if(!lossRequest_.empty() && GetFileAttributesW(lossRequest_.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            lostUntil_=GetTickCount64()+1200;
+            lossRequest_.clear();
+        }
+        hmd_.RunFrame(lostUntil_!=0 && GetTickCount64()<lostUntil_);
         if(!handsPath_.empty()) {
             const auto state=ReadHands(handsPath_);
             left_.Update(state); right_.Update(state);

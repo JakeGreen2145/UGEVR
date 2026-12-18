@@ -116,6 +116,12 @@ class FirewatchContinueTests(unittest.TestCase):
         check_handoff(seven, pause=True)
         nine = seven.replace("pause-v1", "pause-menu-v1").replace("channelCount=7", "channelCount=9")
         check_handoff(nine, menu=True)
+        dropout = nine.replace("reason=session_disabled", "reason=tracking_lost", 1)
+        check_handoff(dropout, menu=True, tracking_loss=True)
+        with self.assertRaises(ValueError):
+            check_handoff(dropout, menu=True)
+        with self.assertRaises(ValueError):
+            check_handoff(nine, menu=True, tracking_loss=True)
         for wrong in (seven, nine.replace("channelCount=9", "channelCount=7"), observed):
             with self.assertRaises(ValueError):
                 check_handoff(wrong, menu=True)
