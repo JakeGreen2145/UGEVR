@@ -14,6 +14,7 @@ namespace Ugevr
     {
         readonly Thread thread = Thread.CurrentThread;
         readonly Func<bool> exclusive;
+        readonly EngineCallbacks.OpenXRReservation reservation;
         readonly Scheduler scheduler;
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin = new TrackingOrigin();
@@ -46,9 +47,10 @@ namespace Ugevr
             RequireRoute();
             scale = unitsPerMeter;
             retainTilt = retainGameTilt;
-            selection = new CameraLifetime(new RenderActivity());
+            reservation = new EngineCallbacks.OpenXRReservation();
             try
             {
+                selection = new CameraLifetime(new RenderActivity());
                 Allocate(ref bootstrap, 1, 1);
                 // Linear ARGB32 requests DXGI_FORMAT_R8G8B8A8_UNORM. Native transfer
                 // still checks the actual resource descriptor before copying.
@@ -56,8 +58,9 @@ namespace Ugevr
             }
             catch
             {
-                selection.Dispose();
+                if (selection != null) selection.Dispose();
                 Retire(ref bootstrap);
+                reservation.Release();
                 throw;
             }
         }
@@ -183,6 +186,7 @@ namespace Ugevr
                 Retire(ref right);
                 Retire(ref left);
                 Retire(ref bootstrap);
+                reservation.Release();
                 Drained = true;
                 return true;
             }

@@ -37,6 +37,9 @@ static class Contract
         Host.available = Host.drained = false;
         var route = start();
         Check(Host.loaderPath == loader && textures.Count == 1 && textures[0].width == 1, "startup");
+        var injector = new EngineCallbacks();
+        Reject<InvalidOperationException>(() => start());
+        Check(!injector.StartInjector() && textures.Count == 1, "second route admitted during ownership");
         int initial = Host.takes;
         bool rejected = false;
         var worker = new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
@@ -79,6 +82,7 @@ static class Contract
         Check(!route.TryDrain() && !route.Drained, "dropped stop");
         Host.drained = Host.refuseRelease = true;
         Check(!route.TryDrain() && textures.TrueForAll(t => t && t.IsCreated()), "released before retirement");
+        Check(!injector.StartInjector(), "OpenVR admitted before verified release");
         Host.refuseRelease = false;
         Host.Status status;
         Check(route.TryDrain() && route.TryDrain() && route.Read(out status) && status.State == Host.Phase.Drained &&
@@ -128,6 +132,10 @@ static class Contract
         Check(route.Read(out status) && status.State == Host.Phase.Failed && !route.TryDrain(), "host failure");
         Host.drained = true;
         Check(route.TryDrain(), "failed host shutdown");
+        Check(injector.StartInjector() && injector.Stop(), "domain reservation leaked after drain");
+        textures.Clear();
+        Reject<InvalidOperationException>(() => start());
+        Check(textures.Count == 0, "OpenXR admitted after permanent OpenVR startup");
     }
 
     static void Main()

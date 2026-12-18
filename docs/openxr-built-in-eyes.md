@@ -9,8 +9,14 @@ is one perspective desktop camera with a full color or skybox clear.
 1. On the Unity main thread, reserve OpenXR exclusively before constructing
    the owner. Keep OpenVR disabled until drain completes. Pass a live,
    side-effect-free reservation check that returns false if OpenVR is selected,
-   starting or active. The coordinator must enforce mutual exclusion. This
-   class does not probe or start OpenVR. Supply a canonical absolute drive
+   starting or active. The owner also reserves the existing UGEVR startup
+   marker across plugin copies in this Unity domain before allocating anything.
+   Another owner or the OpenVR injector cannot start until this owner has
+   released the scheduler and retired its targets. Failed construction returns
+   the reservation after cleanup. OpenVR startup keeps its marker even after
+   disable or destruction because queued work may survive. The external check
+   still covers other domains and third-party runtime owners. This class
+   does not probe or start OpenVR. Supply a canonical absolute drive
    path to a trusted openxr_loader.dll. The coordinator establishes trust in
    the directory and file. No loader discovery or fallback runs.
 2. Construct once with
