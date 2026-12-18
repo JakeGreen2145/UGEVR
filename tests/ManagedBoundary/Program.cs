@@ -16,6 +16,13 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--session-checks")
+        {
+            var timer = Stopwatch.StartNew();
+            SessionChecks();
+            Console.WriteLine($"Session checks passed in {timer.ElapsedMilliseconds} ms ({checks} assertions)");
+            return;
+        }
         if (args.Length == 1 && args[0] == "--taa-history")
         {
             TaaHistoryChecks.Run(Assert);
@@ -64,7 +71,7 @@ class Program
             Console.WriteLine("Overlay pair checks passed: " + checks);
             return;
         }
-        if (args.Length>0 && args[0]=="producer") { Produce(args[1],args[2]); return; }
+        if (args.Length>0 && args[0]=="producer") { Produce(args[1],Convert.FromBase64String(args[2])); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
         if (args.Length == 1 && args[0] == "--replay-eyes")
         {
@@ -553,7 +560,8 @@ class Program
         var session=new InjectorSession(id,directory,4321);
         SessionCommand Poll(string body)
         {
-            ExternalProducer(directory,"run_id="+id+"\n"+body+"\n");
+            // SessionChecks covers cross-process delivery. Parser cases only need the atomic write.
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\n"+body+"\n"));
             now=now.AddSeconds(1);
             return session.Poll(now);
         }
@@ -1148,10 +1156,10 @@ class Program
         start.UseShellExecute=false; start.CreateNoWindow=true;
         using (var process=Process.Start(start)) { process.WaitForExit(); Assert(process.ExitCode==0,"External producer exited successfully"); }
     }
-    static void Produce(string directory,string base64)
+    static void Produce(string directory,byte[] content)
     {
         string target=Path.Combine(directory,"command.txt"),temporary=target+".producer.tmp";
-        File.WriteAllBytes(temporary,Convert.FromBase64String(base64));
+        File.WriteAllBytes(temporary,content);
         File.Move(temporary,target,true);
     }
     static Process ExternalStatusLock(string directory,string mode)
