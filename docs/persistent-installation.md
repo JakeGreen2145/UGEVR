@@ -42,3 +42,7 @@ Keep per-launch receipts separate. A transient restore refuses persistent genera
 Run `scripts/Test-PersistentInstallation.ps1`, `scripts/Test-InstallationRecovery.ps1` and `scripts/Test-SessionDeployment.ps1` from the source checkout. The recovery test interrupts a child process between target replacement and receipt completion.
 
 After building the [console frontend](console-frontend.md), run `scripts/Test-InstallationProcess.ps1`. Two disposable copies of the console use the same executable name in different directories. The selected process blocks installation and removal while running. The other process remains alive. These synthetic checks do not establish loader initialization, physical gameplay or compatibility with another version.
+
+## Interrupted deployment ownership
+
+The journal records `preparing` before receipt creation. Only this state can recover a missing generation receipt by discarding an untouched generation. Before game files change, the installer writes the receipt and persists `deploying`. If that receipt goes missing, Recover preserves the journal and game files. Restore the matching receipt from backup before retrying. This also applies to older interrupted `deploying` journals whose mutation history cannot be established.

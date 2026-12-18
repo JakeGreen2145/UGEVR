@@ -70,6 +70,17 @@ try {
     Invoke-Interruption Update
     Check-Files two one
     Assert ((& $manager @options -Operation Status).state -eq 'deploying') 'Missing interrupted update.'
+    $journal = Join-Path $store 'installation.yaml'
+    $before = [IO.File]::ReadAllText($journal)
+    $generation = ($before | ConvertFrom-Json).generations[-1]
+    $receipt = Join-Path $store "generations/$generation/deployment-receipt.yaml"
+    [IO.File]::Move($receipt, "$receipt.hidden")
+    $refused = $false
+    try { & $manager @options -Operation Recover }
+    catch { $refused = $_.Exception.Message -like '*Missing installation generation receipt*' }
+    Assert ($refused -and [IO.File]::ReadAllText($journal) -ceq $before) 'Recovery forgot deployed files.'
+    Check-Files two one
+    [IO.File]::Move("$receipt.hidden", $receipt)
     $recovered = & $manager @options -Operation Recover
     Assert ($recovered.state -eq 'active' -and $recovered.generation_count -eq 1) 'Lost previous generation.'
     Check-Files one one

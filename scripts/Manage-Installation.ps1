@@ -89,7 +89,7 @@ function Undo-Generation {
             Assert-Offline
             RestoreReceipt $receipt $path $game $dir
         }
-    } elseif ($record.state -ne 'deploying') {
+    } elseif ($record.state -ne 'preparing') {
         throw 'Missing installation generation receipt. No changes made.'
     }
     $record.generations = @($record.generations | Select-Object -SkipLast 1)
@@ -126,7 +126,7 @@ try {
         $record = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($journal)) -AsHashtable
         if ($record.schema_version -ne 1 -or $record.executable -ne $exe -or
             $record.executable_sha256 -ne (FileHash $exe) -or $record.generations -isnot [array] -or
-            $record.state -notin 'active','deploying','removing','rolling_back','removed' -or
+            $record.state -notin 'active','preparing','deploying','removing','rolling_back','removed' -or
             (($record.state -eq 'removed') -ne ($record.generations.Count -eq 0))) {
             throw 'Installation identity or journal invalid. Recheck the selected executable and build.'
         }
@@ -140,7 +140,7 @@ try {
     }
     if ($Operation -eq 'Status') { Get-InstallationStatus; return }
     if ($Operation -eq 'Recover') {
-        if ($record.state -in 'deploying','rolling_back') { Undo-Generation }
+        if ($record.state -in 'preparing','deploying','rolling_back') { Undo-Generation }
         while ($record.state -eq 'removing') { Undo-Generation }
         Get-InstallationStatus
         return
@@ -192,10 +192,14 @@ try {
     }
     Assert-Offline
     $record.generations += $next
-    $record.state = 'deploying'
+    $record.state = 'preparing'
     Save-Installation
     try {
-        $null = & $deploy -Operation Deploy @arguments
+        # Publish the ownership boundary after receipt creation, before touching game files.
+        $null = & $deploy -Operation Deploy @arguments -ReceiptReady {
+            $record.state = 'deploying'
+            Save-Installation
+        }
     } catch {
         $failure = $_.Exception.Message
         Undo-Generation
