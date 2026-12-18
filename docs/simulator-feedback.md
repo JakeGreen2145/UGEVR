@@ -6,6 +6,8 @@ Use the cheapest check that exercises the change. A passed smoke test covers its
 
 For command parsing, delivery and status locking, run `dotnet run --project tests/ManagedBoundary -c Release -- --session-checks`. On 2026-12-18 the median of three runs fell from 3.606 s to 1.282 s after 29 parser cases switched to the same atomic file writer in process. The dedicated cross-process delivery, status lock and contention cases still launch external helpers. The focused run retains 75 assertions. The 29 removed assertions checked only the exit status of the omitted child processes.
 
+A second measurement moved the wrong-run, unsupported-key, malformed-boolean, stale-revision and oversized inputs to that writer. The median of three runs fell from 1.196 s to 0.643 s. The current 70 assertions retain all refusals, external enable/recenter and disable delivery, locking and contention. Five more child exit checks left with the redundant launches.
+
 Restore once with `dotnet restore tests/ManagedBoundary`. Then run
 
 ```powershell

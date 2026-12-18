@@ -528,15 +528,15 @@ class Program
             Assert(consumer.AcknowledgedRevision==0,"Receive does not acknowledge actual application");
             consumer.Acknowledge(command); Assert(consumer.AcknowledgedRevision==1,"Actual apply acknowledges revision");
             Assert(consumer.Poll(now.AddSeconds(1))==null,"Repeated command has no side effect");
-            ExternalProducer(directory,"run_id="+Guid.NewGuid()+"\nrevision=2\nenabled=false\n");
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+Guid.NewGuid()+"\nrevision=2\nenabled=false\n"));
             Assert(consumer.Poll(now.AddSeconds(2))==null && consumer.LastError.Contains("run_id"),"Wrong-run command rejected");
-            ExternalProducer(directory,"run_id="+id+"\nrevision=2\nenabled=false\nexecute=anything\n");
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision=2\nenabled=false\nexecute=anything\n"));
             Assert(consumer.Poll(now.AddSeconds(3))==null && consumer.LastError.Contains("Unsupported"),"Unknown command key rejected without acknowledgment");
-            ExternalProducer(directory,"run_id="+id+"\nrevision=2\nenabled=maybe\n");
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision=2\nenabled=maybe\n"));
             Assert(consumer.Poll(now.AddSeconds(4))==null && consumer.AcknowledgedRevision==1,"Invalid boolean remains pending");
             ExternalProducer(directory,"run_id="+id+"\nrevision=2\nenabled=false\n");
             var disable=consumer.Poll(now.AddSeconds(5)); Assert(disable!=null && !disable.Enabled,"External producer disable received"); consumer.Acknowledge(disable);
-            ExternalProducer(directory,"run_id="+id+"\nrevision=1\nenabled=true\n");
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision=1\nenabled=true\n"));
             Assert(consumer.Poll(now.AddSeconds(6))==null && consumer.AcknowledgedRevision==2,"Stale revision cannot reenable");
             consumer.LastError="failure's detail\nsecond line";
             consumer.Publish(now,"2017.4.40f1",true,true,false,9,true);
@@ -549,7 +549,7 @@ class Program
             Assert(File.ReadAllText(Path.Combine(directory,"injector-status.yaml")).Contains("submitted_pairs: 10\n"),"Disabled heartbeat refreshes");
             Assert(Directory.GetFiles(directory,"*.tmp").Length==0,"Atomic status leaves no temporary files");
             ContentionChecks(consumer,directory,now);
-            ExternalProducer(directory,new string('x',4097));
+            Produce(directory,Encoding.UTF8.GetBytes(new string('x',4097)));
             Assert(consumer.Poll(now.AddSeconds(7))==null && consumer.LastError.Contains("4096"),"Oversized commands rejected");
             LiveTrackingChecks(id,directory,now);
         }
