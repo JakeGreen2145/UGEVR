@@ -174,6 +174,8 @@ internal static class Program
         {
             string Tracking(string field) => Field(view.ContainsKey("tracking_revision") ? "live_" + field : field);
             preferences.Field("Render scale", Field("render_scale"), "Rendering scale");
+            if (view.ContainsKey("pose_completion_wait_ms"))
+                preferences.Field("Pose wait (ms)", Field("pose_completion_wait_ms"), "Pose completion wait budget in milliseconds");
             preferences.Field("Units/meter", Tracking("Tracking_UnitsPerMeter"), "Game units per meter");
             preferences.Field("Keep tilt", Tracking("Tracking_RetainGamePitchAndRoll"), "Retain game pitch and roll");
             preferences.Field("Camera (mm)", Field("camera_offset"), "Camera offset in millimeters");

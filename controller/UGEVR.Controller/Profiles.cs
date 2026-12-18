@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -15,7 +15,8 @@ public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue>
 
 public static class ProfileModel
 {
-    public const string PluginScale = "plugin";
+    public const string PluginDefault = "plugin";
+    public const string PluginScale = PluginDefault;
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
@@ -23,6 +24,8 @@ public static class ProfileModel
         {
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
+            ["Rendering.PoseCompletionWaitMs"] = new("Rendering.PoseCompletionWaitMs", ProfileValueType.Milliseconds, ApplyRequirement.Restart, PluginDefault,
+                value => value == PluginDefault ? value : Ugevr.PoseCompletionBudget.Validate(value)),
             ["Tracking.CameraPreset1"] = CameraPreset(1),
             ["Tracking.CameraPreset2"] = CameraPreset(2),
             ["Tracking.CameraPreset3"] = CameraPreset(3),

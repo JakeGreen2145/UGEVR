@@ -15,7 +15,7 @@ internal static partial class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
@@ -77,6 +77,8 @@ internal static partial class Program
             ["process_id"] = "0", ["process_start_utc_ticks"] = "0", ["owned_process"] = "true", ["last_error"] = "",
             ["requested_render_scale"] = renderScale,
             ["render_scale_source"] = renderScale.Length == 0 ? "plugin" : "command_line",
+            ["requested_pose_completion_wait_ms"] = "",
+            ["pose_completion_wait_ms_source"] = "plugin",
             ["requested_render_preset"] = renderPreset,
             ["prepared_mode"] = prepared ? "true" : "false", ["deployment_restored"] = prepared ? "not_applicable" : "false",
             ["executable_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))).ToLowerInvariant(),
@@ -256,6 +258,9 @@ internal static partial class Program
                     Enumerable.Range(1,3).Select(n => session["requested_Tracking_CameraPreset" + n]));
             }
             start.Environment.Remove(Ugevr.EyeTargetSize.EnvironmentKey);
+            start.Environment.Remove(Ugevr.PoseCompletionBudget.EnvironmentKey);
+            if (session.GetValueOrDefault("requested_pose_completion_wait_ms") is { Length: > 0 } wait)
+                start.Environment[Ugevr.PoseCompletionBudget.EnvironmentKey] = Ugevr.PoseCompletionBudget.Validate(wait);
             start.Environment.Remove(Ugevr.GamePreset.EnvironmentKey);
             if (session.TryGetValue("requested_game_preset", out var gamePreset))
                 start.Environment[Ugevr.GamePreset.EnvironmentKey] = gamePreset;
@@ -559,6 +564,15 @@ internal static partial class Program
         if (preset != view.GetValueOrDefault("requested_render_preset", ""))
             throw new FormatException("Injector render preset does not match launch request.");
         if (preset.Length > 0) view["render_preset"] = preset;
+        var wait = view.GetValueOrDefault("requested_pose_completion_wait_ms", "");
+        if (producer.TryGetValue("pose_completion_wait_ms", out var appliedWait))
+        {
+            if (wait.Length != 0 && wait != appliedWait)
+                throw new FormatException("Injector applied a different pose completion wait.");
+            view["pose_completion_wait_ms"] = Ugevr.PoseCompletionBudget.Validate(appliedWait);
+        }
+        else if (wait.Length != 0)
+            throw new FormatException("Injector did not acknowledge the requested pose completion wait.");
         var requested = view.GetValueOrDefault("requested_render_scale", "");
         if (!producer.TryGetValue("render_scale", out var scale))
         {

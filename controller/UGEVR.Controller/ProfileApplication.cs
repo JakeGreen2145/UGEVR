@@ -32,6 +32,8 @@ internal static partial class Program
             (scale.Value == ProfileModel.PluginScale && session["baseline_scale"].Length > 0)
             ? new(session["baseline_scale"], source)
             : new(scale.Value == ProfileModel.PluginScale ? "" : scale.Value, scale.Source);
+        var wait = profile.Values["Rendering.PoseCompletionWaitMs"];
+        settings["pose_completion_wait_ms"] = new(wait.Value == ProfileModel.PluginDefault ? "" : wait.Value, wait.Source);
         return settings;
     }
 
@@ -79,20 +81,27 @@ internal static partial class Program
         bool changed = false, restart = false;
         foreach (var (field, setting) in SelectedSettings(view, profile))
         {
-            var key = field == "render_scale" ? "Rendering.RenderScale" : field.Replace('_', '.');
+            var key = field switch
+            {
+                "render_scale" => "Rendering.RenderScale",
+                "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
+                _ => field.Replace('_', '.')
+            };
             var descriptor = ProfileModel.Settings[key];
             string current = field switch
             {
                 "Tracking_CameraSlot" => Ugevr.CameraOffset.Parse(view["camera_offset"]).Slot,
                 "Tracking_UnitsPerMeter" or "Tracking_RetainGamePitchAndRoll" =>
                     ProfileModel.Validate(key, view.GetValueOrDefault("live_" + field, view[field])),
+                // Sessions predating this descriptor leave the plugin in control.
+                "pose_completion_wait_ms" => view.GetValueOrDefault("requested_" + field, ""),
                 _ => view["requested_" + field]
             };
             var pending = setting.Value != current;
             changed |= pending;
             restart |= pending && descriptor.Apply == ApplyRequirement.Restart;
-            plan["current_" + field] = current.Length == 0 ? ProfileModel.PluginScale : current;
-            plan["desired_" + field] = setting.Value.Length == 0 ? ProfileModel.PluginScale : setting.Value;
+            plan["current_" + field] = current.Length == 0 ? ProfileModel.PluginDefault : current;
+            plan["desired_" + field] = setting.Value.Length == 0 ? ProfileModel.PluginDefault : setting.Value;
             plan[field + "_source"] = setting.Source;
             plan[field + "_apply"] = descriptor.Apply.ToString().ToLowerInvariant();
             plan[field + "_pending"] = pending ? "true" : "false";

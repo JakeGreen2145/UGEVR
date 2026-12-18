@@ -20,6 +20,8 @@ if (args.FirstOrDefault() == "child")
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
+    if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
+    if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
     if (mode == "wrong-tracking") Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "7");
@@ -116,8 +118,65 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
 }
+async Task CheckPoseWait()
+{
+    const string key = "Rendering.PoseCompletionWaitMs";
+    string[] profile = ["--storage-root", Path.Combine(root, "pose-wait"), "--game-id", "steam:300"];
+    Task<(int Code, string Output)> SaveWait(string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key,
+            "--value", value, "--expected-revision", revision]);
+    foreach (var invalid in new[] { "16", "-1", "+1", "01", "1.0", " 1" })
+        Require((await SaveWait(invalid, "0")).Code == 2, "reject noncanonical pose wait " + invalid);
+    Require((await SaveWait("15", "0")).Code == 0, "save maximum pose wait after invalid edits");
+    var resolved = await Cli(["profile", "resolve", ..profile]);
+    Require(resolved.Code == 0 && Field(resolved.Output, "Rendering_PoseCompletionWaitMs_type", "Milliseconds")
+        && Field(resolved.Output, "Rendering_PoseCompletionWaitMs_apply", "restart"), "typed restart-only wait descriptor");
+    var child = await Launch("profile", [..profile, "--render-scale", "auto", "--render-preset", "slice-copy-tilt-v1"]);
+    Require(child.Code == 0 && Field(child.Output, "requested_pose_completion_wait_ms", "15")
+        && Field(child.Output, "pose_completion_wait_ms_source", "personal") && Field(child.Output, "pose_completion_wait_ms", "15"),
+        "preset startup acknowledges the saved pose wait");
+    Require((await SaveWait("0", "1")).Code == 0, "save explicit asynchronous polling");
+    string[] selection = [..profile, "--session-dir", child.Directory];
+    var preview = await Cli(["profile", "preview", ..selection]);
+    Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_pose_completion_wait_ms", "15")
+        && Field(preview.Output, "desired_pose_completion_wait_ms", "0"), "pose wait change requires restart");
+    var digest = JsonSerializer.Deserialize<string>(preview.Output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..]);
+    var held = await Cli(["profile", "apply", ..selection, "--expected-plan", digest]);
+    Require(held.Code == 4 && Field(held.Output, "pose_completion_wait_ms_pending", "true")
+        && !File.Exists(Path.Combine(child.Directory, "command.txt")), "hold pose wait edits without a live command");
+    Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop pose wait child");
+    var layer = Path.Combine(root, "pose-wait.txt");
+    File.WriteAllText(layer, "[Rendering]\nPoseCompletionWaitMs=12\n");
+    foreach (var mode in new[] { "legacy-pose-wait", "wrong-pose-wait" })
+    {
+        var refusal = await Launch(mode, [..profile, "--session-config", layer]);
+        Require(refusal.Code == 4 && Field(refusal.Output, "injector_status", "invalid")
+            && Field(refusal.Output, "requested_pose_completion_wait_ms", "12")
+            && Field(refusal.Output, "pose_completion_wait_ms_source", "session"),
+            "refuse missing or wrong session-layer pose wait acknowledgment " + mode);
+        Require((await Cli("stop", "--session-dir", refusal.Directory, "--force", "true")).Code == 0, "stop " + mode);
+    }
+    Require((await SaveWait("plugin", "2")).Code == 0, "restore plugin-selected wait");
+    var inherited = Environment.GetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey);
+    try
+    {
+        Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, "13");
+        var omitted = await Launch("profile", profile);
+        Require(omitted.Code == 0 && Field(omitted.Output, "requested_pose_completion_wait_ms", "")
+            && Field(omitted.Output, "pose_completion_wait_ms", "0"), "plugin default clears inherited wait");
+        Require((await Cli("stop", "--session-dir", omitted.Directory, "--force", "true")).Code == 0, "stop default wait child");
+    }
+    finally { Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, inherited); }
+}
 try
 {
+    if (args.ElementAtOrDefault(1) == "--pose-wait-only")
+    {
+        await CheckPoseWait();
+        Console.WriteLine($"Completed {checks} public pose wait checks.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--callbacks-only")
     {
         var child = await Launch("callbacks");
@@ -270,6 +329,7 @@ try
         Console.WriteLine($"Completed {checks} public recovery checks.");
         return 0;
     }
+    await CheckPoseWait();
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.
     var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;

@@ -30,6 +30,15 @@ namespace Ugevr
         public long AcknowledgedRevision;
         long cancelledRevision;
         public EyeTargetSize EyeTarget;
+        public int? PoseCompletionWaitMs { get; private set; }
+        public int ApplyStartupPoseWait(int fallback)
+        {
+            var selected = Available ? Environment.GetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey) : null;
+            var value = PoseCompletionBudget.Validate(selected ?? fallback.ToString(CultureInfo.InvariantCulture));
+            int ms = int.Parse(value, CultureInfo.InvariantCulture);
+            PoseCompletionWaitMs = ms;
+            return ms;
+        }
         public string AppliedGamePreset = "";
         public string AppliedRenderPreset = "";
         public ulong? CameraShortcutCount;
@@ -250,6 +259,8 @@ namespace Ugevr
             if (CameraShortcutCount.HasValue)
                 body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
                     "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
+            if (PoseCompletionWaitMs.HasValue)
+                body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
             body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
             if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
             if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";

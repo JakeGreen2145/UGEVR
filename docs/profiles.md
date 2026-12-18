@@ -20,7 +20,7 @@ The `current_*` and `desired_*` fields show the effective and proposed choices. 
 
 - `unchanged` leaves the command revision alone.
 - `live_pending` allows one command for units per meter, tilt and slot. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the reviewed plan. A timeout leaves the result uncertain. Check status before another preview.
-- `restart_required` means render scale or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
+- `restart_required` means render scale, the pose wait budget or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
 
 The [baseline review](profile-application.md) records the original scope and outstanding live-build checks. Desktop and headset client synchronization still needs separate validation.
 
@@ -46,6 +46,18 @@ scripts/UGEVR.ps1 status --session-dir C:\VR\sessions\example
 Omit either tracking option to keep its current value. Scale changes physical translation, eye separation, camera offsets and UI distances in game units. It leaves the render target size alone. Keep tilt enabled in Outer Wilds. Changing either value can move the view suddenly. Adjust while stationary.
 
 Look for `operation_result` equal to `acknowledged`. The launch values stay in `Tracking_*`. After the first live edit, read both active values from `live_Tracking_UnitsPerMeter` and `live_Tracking_RetainGamePitchAndRoll`. The last tracking edit has its own `tracking_revision`. Disable and resume preserve the edit. To revert, send the original values again. To keep changes across runs, save the corresponding profile settings separately.
+
+## Saved pose completion wait
+
+`Rendering.PoseCompletionWaitMs` is a restart-only integer in milliseconds. Use decimal digits from `0` through `15` without signs or leading zeros. The default `plugin` delegates to the plugin or preset and clears any inherited launch override. Explicit `0` forces asynchronous polling. Positive budgets let the injector briefly wait for the exact render-thread pose callback at the end of a Unity frame. This can improve temporal history continuity and can slow the game thread. See [pose completion wait](injector-session-protocol.md#pose-completion-wait).
+
+For a single session use a session overlay with separate lines for `[Rendering]` and `PoseCompletionWaitMs=12`. To save it in a personal profile, supply the revision returned by profile resolution.
+
+```powershell
+scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profiles --scope personal --expected-revision 1 --setting Rendering.PoseCompletionWaitMs --value 12
+```
+
+At startup the controller records the selected layer in `pose_completion_wait_ms_source`. A nonempty `requested_pose_completion_wait_ms` must match the injector's `pose_completion_wait_ms` before launch can succeed. Older injectors can run only with no explicit budget. A preview compares the saved request with the original request, so switching from delegated to explicit selection still requires a restart even if the current budget coincides.
 
 ## Saved render scale
 

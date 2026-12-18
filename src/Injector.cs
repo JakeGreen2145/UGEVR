@@ -404,8 +404,6 @@ public class Injector : BaseUnityPlugin
             {
                 poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
                     "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
-                if(poseCompletionWaitMs<0 || poseCompletionWaitMs>15)
-                    throw new ArgumentException("PoseCompletionWaitMs must be between 0 and 15.");
                 earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
                 if(!profileTracking)
                 {
@@ -563,6 +561,7 @@ public class Injector : BaseUnityPlugin
                 throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
             if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
                 throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
+            poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
                 "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
             {

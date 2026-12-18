@@ -525,6 +525,23 @@ class Program
         {
             string id=Guid.NewGuid().ToString("D");
             var consumer=new InjectorSession(id,directory,4321);
+            string oldBudget=Environment.GetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey);
+            try
+            {
+                Environment.SetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey,null);
+                Assert(consumer.ApplyStartupPoseWait(9)==9,"Missing profile wait retains plugin configuration");
+                Environment.SetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey,"16");
+                bool refused=false;
+                try { consumer.ApplyStartupPoseWait(0); } catch(FormatException) { refused=true; }
+                Assert(refused && consumer.PoseCompletionWaitMs==9,"Invalid startup wait cannot replace accepted budget");
+                Assert(new InjectorSession(null,null,4321).ApplyStartupPoseWait(4)==4,
+                       "Standalone plugin ignores inherited launch override");
+                Environment.SetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey,"0");
+                Assert(consumer.ApplyStartupPoseWait(9)==0,"Explicit zero overrides plugin wait");
+                Environment.SetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey,"15");
+                Assert(consumer.ApplyStartupPoseWait(0)==15,"Maximum wait overrides preset default");
+            }
+            finally { Environment.SetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey,oldBudget); }
             DateTime now=DateTime.UtcNow;
             ExternalProducer(directory,"run_id="+id+"\nrevision=1\nenabled=true\nrecenter=yaw\n");
             var command=consumer.Poll(now); Assert(command!=null && command.Revision==1 && command.Enabled && command.Recenter=="yaw","External producer command received");
@@ -544,6 +561,7 @@ class Program
             consumer.LastError="failure's detail\nsecond line";
             consumer.Publish(now,"2017.4.40f1",true,true,false,9,true);
             string status=File.ReadAllText(Path.Combine(directory,"injector-status.yaml"));
+            Assert(status.Contains("\npose_completion_wait_ms: 15\n"),"Status acknowledges applied startup wait");
             Assert(status.Contains("schema_version: 1\n") && status.Contains("process_id: 4321\n"),"Versioned process-associated status");
             Assert(status.Contains("run_id: '"+id+"'\n") && status.Contains("acknowledged_revision: 2\n"),"Status has actual run and acknowledgment");
             Assert(status.Contains("last_error: 'failure''s detail second line'\n"),"Diagnostic scalars cannot inject YAML keys");
