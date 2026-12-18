@@ -16,6 +16,11 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--replay-tracking")
+        {
+            TrackingReplay.Run();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--overlay-pair")
         {
             OverlayPairPreparationChecks.Run(Assert);

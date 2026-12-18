@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from diagnostics.run_smoke import Smoke, hashes
+from diagnostics.replay_tracking import check as check_tracking_replay
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
                                          check_title, check_tracking_pause, selected, verify_submissions)
 from diagnostics.verify_live_tracking import fixture_rotation
@@ -260,7 +261,8 @@ class SmokeChecks(unittest.TestCase):
                 self.run_case.stop({})
             call.assert_not_called()
 
-    def test_canted_placement_rejects_independent_pose_view_and_ui_errors(self):
+    @staticmethod
+    def canted_fixture():
         identity, zero = [0, 0, 0, 1], [0, 0, 0]
         data = dict(evidenceVersion=2, retainGameTilt=True, unitsPerMeter=1, baseRotation=identity,
                     headRotation=identity, originRotation=identity, basePosition=zero,
@@ -289,6 +291,26 @@ class SmokeChecks(unittest.TestCase):
             details["projectionRaw"].append(dict(beforeRenderCallback=projection.tolist()))
             projection[2] = np.array([basis[2, 0], 0, -basis[2, 2], -.25]) * 120
             data["sliceProjections"].append(projection.tolist())
+        return data, details, eyes
+
+    def test_tracking_replay_checks_each_production_eye_against_recorded_views(self):
+        data, _, eyes = self.canted_fixture()
+        inputs = dict(eyeToHead=eyes)
+        head = dict(position=data["headPosition"], rotation=data["headRotation"])
+        poses = [dict(position=data[f"eye{i}Position"], rotation=data[f"eye{i}Rotation"]) for i in range(2)]
+        result = dict(head=head, eyes=poses)
+        self.assertLess(check_tracking_replay(data, inputs, result), 1e-4)
+        for bad in (dict(eyes=poses[::-1]), dict(eyes=poses[:1]),
+                    dict(head=dict(head, position=[0, .001, 0])),
+                    dict(eyes=[poses[0], dict(poses[1], rotation=head["rotation"])])):
+            with self.subTest(bad=bad), self.assertRaises((ValueError, AssertionError)):
+                check_tracking_replay(data, inputs, result | bad)
+        data["eyeViews"][1][0][3] += .001
+        with self.assertRaises(ValueError):
+            check_tracking_replay(data, inputs, result)
+
+    def test_canted_placement_rejects_independent_pose_view_and_ui_errors(self):
+        data, details, eyes = self.canted_fixture()
         self.assertEqual(check_placement(data, details, eyes)[0], 0)
         data["eye1Position"][0] += .001
         with self.assertRaisesRegex(ValueError, "eye transform"):

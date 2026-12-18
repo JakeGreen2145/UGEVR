@@ -12,7 +12,17 @@ python diagnostics/replay_failures.py
 
 This compiles linked production eye refinement and replays the captured binary32 parent chains for Outer Wilds frames 7078, 6391, 6279 and 6332. It checks original positions and correction outcomes. Frame 7078 also uses two perturbed starting points. No Unity process, GPU, SteamVR or saved game is required. For the recorded negative timing control, append `--matrix129b-timing evidence/matrix129/ow-matrix129b/timing-platform.json`. A passing replay requires the original timing rejection to recur. It never changes the result of that window.
 
-Use `dotnet run --project tests/ManagedBoundary -c Release` for wider managed changes. The full suite includes replay and the six explicit input and scene policies. The controller and injector share the preset identity. Only the injector uses `GameCompatibility` to resolve scene selectors, input backend and eligibility for the optional cloud guard. Scenario navigation belongs to diagnostics.
+For changes to OpenVR conversion, recentering and stereo composition, run the recorded tracking sweep with the local Matrix129 evidence directory.
+
+```powershell
+python diagnostics/replay_tracking.py evidence/matrix129
+```
+
+This requires the original session receipts and capture JSON files plus each sweep's frame pointers, capture JSON and runtime probes. It uses no game files, raw bitmaps or running headset. The reader binds all nine sweeps to their original sessions, checks the requested poses and verifies the simulated renderer identity. The managed test executable converts each OpenVR head and eye matrix, recenters on the recorded reset pose and composes both eyes using the recorded camera anchor. The checker compares those results to Unity's transforms and pre-render views and also runs the independent matrix calculation.
+
+The six recorded launches cover Firewatch at 1.25 and Outer Wilds at 0.875 game units per meter, with retained game tilt and camera slot 2. Each sweep covers three translations, yaw, pitch, roll and reset. Three warm runs took 1.844, 1.862 and 1.898 seconds. All 63 pairs passed with maximum position error 0.0132 mm on any axis across transforms and views. Swapping eyes, shifting head X by 1 mm or changing the left view translation by 0.001 game units failed at each of three checkpoints. These are replay results from simulated poses. They establish neither live delivery nor physical headset accuracy.
+
+Use `dotnet run --project tests/ManagedBoundary -c Release` for wider managed changes. The full suite includes the Outer Wilds refinement replay and the six explicit input and scene policies. The controller and injector share the preset identity. Only the injector uses `GameCompatibility` to resolve scene selectors, input backend and eligibility for the optional cloud guard. Scenario navigation belongs to diagnostics.
 
 For overlay inventory, pair preparation and restoration edits, append `-- --overlay-pair` to the managed command. It measures allocations on the calling thread after warming the snapshot buffer. The fixture models the storage returned by Unity queries. It does not measure native Unity work or headset cadence.
 
