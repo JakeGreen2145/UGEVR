@@ -1,0 +1,110 @@
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import yaml
+
+from diagnostics import support_bundle as support
+
+
+class SupportBundleTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.run = "smoke-" + "a"*32
+        folder = self.root / self.run
+        folder.mkdir()
+        self.path = folder / "report.json"
+        self.report = dict(scenario="Firewatch", passed=False, failure="SECRET",
+                           evidence="SECRET", cleanupFailure="SECRET", runtimeStopped=True,
+                           worker=dict(restored=False, package=dict(archiveSha256="a"*64,
+                                       sourceRevision="SECRET"), metrics=dict(timing=dict(
+                                           valid=False, eyesGpuP95Ms=2.5, clientP95Ms=11,
+                                           historyFrames="SECRET", eyeSamples=True))))
+        self.path.write_text(json.dumps(self.report), encoding="utf-8-sig")
+        (folder / "SECRET.png").write_bytes(b"SECRET")
+
+    def cli(self, *args):
+        output = io.StringIO()
+        with patch.object(support, "EVIDENCE", self.root), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()), patch("socket.socket") as network, \
+                patch("socket.getaddrinfo") as lookup:
+            support.main(list(args))
+            network.assert_not_called()
+            lookup.assert_not_called()
+        return output.getvalue().strip()
+
+    def test_review_then_export_exact_inventory(self):
+        args = [self.run, "--select", "timing", "outcome"]
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertEqual(list(self.root.glob("*.zip")), [])
+        self.assertEqual(preview["manifest"]["omitted"], ["build"])
+        self.assertIn("Game name", str(preview["manifest"]["privacy"]))
+        self.assertNotIn("SECRET", str(preview))
+        self.assertNotIn(self.run, str(preview))
+        timing = preview["contents"]["timing.yaml"]
+        self.assertEqual(timing["application"]["eyesGpuP95Ms"], 2.5)
+        self.assertEqual(timing["compositor"]["clientP95Ms"], 11)
+        self.assertIsNone(timing["compositor"]["historyFrames"])
+        self.assertIsNone(timing["application"]["eyeSamples"])
+        self.assertFalse(timing["valid"])
+        self.assertIsNone(timing["streaming"])
+        outcome = preview["contents"]["outcome.yaml"]
+        self.assertEqual(outcome["failuresRecorded"], ["failure", "cleanupFailure"])
+        self.assertFalse(outcome["restored"])
+        approved = [*args, "--approve", preview["sha256"]]
+        path = self.root / self.cli(*approved)
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), preview["sha256"])
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(sorted(archive.namelist()), ["manifest.yaml", "outcome.yaml", "timing.yaml"])
+            manifest = yaml.safe_load(archive.read("manifest.yaml"))
+            self.assertEqual(manifest, preview["manifest"])
+            self.assertEqual(len(manifest["inventory"]), 2)
+            for item in manifest["inventory"]:
+                content = archive.read(item["name"])
+                self.assertEqual(len(content), item["bytes"])
+                self.assertEqual(hashlib.sha256(content).hexdigest(), item["sha256"])
+                self.assertEqual(yaml.safe_load(content), preview["contents"][item["name"]])
+        with self.assertRaises(SystemExit):
+            self.cli(*approved)
+
+    def test_build_disclosed_and_approval_bound_to_contents_and_selection(self):
+        args = [self.run, "--select", "build"]
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertIn("fingerprints", str(preview["manifest"]["privacy"]))
+        self.assertNotIn("Firewatch", str(preview))
+        self.assertIsNone(preview["contents"]["build.yaml"]["sourceRevision"])
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "outcome", "--approve", preview["sha256"])
+        self.report["worker"]["package"]["archiveSha256"] = "b"*64
+        self.path.write_text(json.dumps(self.report))
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--approve", preview["sha256"])
+        self.assertEqual(list(self.root.glob("*.zip")), [])
+
+    def test_missing_timing_and_failed_collection(self):
+        del self.report["worker"]["metrics"]
+        self.path.write_text(json.dumps(self.report))
+        args = [self.run, "--select", "timing"]
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertIsNone(preview["contents"]["timing.yaml"]["valid"])
+        for raw in (b"{", b"[]", b" " * (support.LIMIT+1), None):
+            if raw is None:
+                self.path.unlink()
+            else:
+                self.path.write_bytes(raw)
+            with self.assertRaises(SystemExit):
+                self.cli(*args, "--approve", preview["sha256"])
+        self.assertEqual(list(self.root.glob("*.zip")), [])
+
+    def test_arbitrary_sources_refused(self):
+        for run in ("../" + self.run, "//server/share", "smoke-abc"):
+            with self.assertRaises(SystemExit):
+                self.cli(run, "--select", "build")
