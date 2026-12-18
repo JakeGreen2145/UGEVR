@@ -13,7 +13,7 @@ if __package__:
     from .compare_ui_pass import compare
     from .measure_simulated_eyes import completed_captures, measure, probe_eyes
     from .measure_slice_views import errors as slice_errors
-    from .verify_firewatch_continue import check_handoff, check_pause, check_restart_inputs, movement
+    from .verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
     from .verify_simulated_gameplay import audit_timeline
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
@@ -21,7 +21,7 @@ else:
     from compare_ui_pass import compare
     from measure_simulated_eyes import completed_captures, measure, probe_eyes
     from measure_slice_views import errors as slice_errors
-    from verify_firewatch_continue import check_handoff, check_pause, check_restart_inputs, movement
+    from verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
     from verify_simulated_gameplay import audit_timeline
     from verify_outer_world import check_pressure, sample_region, tip_measurement
     from verify_simulated_launches import require
@@ -69,13 +69,15 @@ def check_input_lifecycle(folder, game, pid):
     require([event for event in inputs if event[1] != "waiting"] == expected
             and inputs[-1] == expected[-1], f"Unexpected input lifecycle {inputs[:10]}")
     log = (folder/"input-lifecycle.txt").read_text(encoding="utf8")
+    metrics = dict(inputAdmissions=sum(state == "active" for _, state in inputs),
+                   inputReleased=True, timelineEvents=timeline["total"])
     if game == "Firewatch":
         check_handoff(log, menu=True)
         check_restart_inputs(folder, require_states=True)
+        metrics["neutralReadbacks"] = check_release_readbacks((folder/"release-readback.txt").read_text(encoding="utf8"))
     else:
         check_outer_release(log)
-    return dict(inputAdmissions=sum(state == "active" for _, state in inputs),
-                inputReleased=True, timelineEvents=timeline["total"])
+    return metrics
 
 
 def check_placement(data, details, eyes):
@@ -220,6 +222,10 @@ def firewatch(run):
             capture(run.folder, label)
             run.script("Save-SimulatedDesktop", "-Checkpoint", label)
         metrics["pause"] = check_pause(run.folder, run.pid, walk, run.log.read_text(errors="replace"))
+    # The stationary timing window already spans several one-second reports.
+    run.release_offset = run.log.stat().st_size
+    if not run.measure_timing:
+        time.sleep(4)
     return metrics
 
 

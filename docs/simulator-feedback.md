@@ -41,10 +41,12 @@ The compact result includes `maxEyeAxisErrorMm` and `maxViewAxisErrorMm` for the
 
 After the game stops, the worker saves the controller and camera selection lines from the game log in `session/input-lifecycle.txt`. The input audit checks the process and run identity against the session timeline, rejects dropped events, exceptions and write failures, and requires a final disabled state. The report includes `inputAdmissions`, `inputReleased` and `timelineEvents`.
 
-- Firewatch must release its menu controller before loading, admit the gameplay controller, release it on disable, admit it again on resume and remove it at shutdown. The audit checks the four scripted pulses, restart receipts and owned resource removal.
+- Firewatch must release its menu controller before loading, admit the gameplay controller, release it on disable, admit it again on resume and remove it at shutdown. The audit checks the four scripted pulses, restart receipts and owned resource removal. After the final gameplay checkpoint it also checks the nine owned raw axes and nine corresponding public Rewired actions for neutral values while the resumed controller and map are enabled.
 - Outer Wilds must use the right-hand confirm profile without a restart. The audit requires observed neutral input and successful removal of the owned gamepad and layout after applied samples.
 
 These observations establish the injector's input lifecycle. The movement, pressure and image checks supply separate evidence of game response. Earlier short runs without the retained log cannot establish controller removal from their timelines alone.
+
+Firewatch saves the post-checkpoint controller reports in `session/release-readback.txt`. The first active sample sets a baseline because it can predate the checkpoint. The audit requires at least two newer neutral samples, rejects regressions and ignores repeated sample numbers and shutdown reports. The result includes `neutralReadbacks`. The stationary timing window provides this observation time. Untimed runs wait four seconds after the last checkpoint. The once-per-second samples cannot prove continuous neutrality between observations.
 
 For the Firewatch elevator pause panel only, add `-PauseComparison`. This captures the owned game client after walking, during Pause and after unpausing. The diagnostic verifies both submissions at all three checkpoints, compares the projected panel with the window, and writes `panel.json` beside the worker report. Replay with `python diagnostics/verify_firewatch_panel.py <evidence-directory>/session` while the raw submissions remain available. The full-height dimming thresholds apply to this specific scene and menu. See [the panel findings](s1-ui-findings.md#firewatch-pause-panel).
 

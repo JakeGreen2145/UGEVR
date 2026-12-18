@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch controller release after unpause, 2026-12-17
+
+Run `smoke-7a87a224b93744ecace980b775219ff2` used the same clean `UGEVR-views141.zip` distribution as the Outer Wilds controller run below with simulated canted eyes, personal scale 1.25, pause comparison and timing. All seven submitted stereo pairs and 12 OpenVR probes passed. The player turned 9.66 degrees and moved 0.943 world units. Pause highlights appeared in both eyes and cleared on unpause. The maximum difference in dimming coverage was 0.77 percentage points.
+
+The 25-event timeline and controller diagnostics confirmed three admissions, the menu handoff before loading, release and readmission across restart, and final resource removal. After unpause frame 5201 the [release audit](simulator-feedback.md#input-release) used sample 33 as a baseline. Samples 34–43 showed zero on all nine owned axes and nine public Rewired actions while the map and controller remained enabled. Four repeated reports of sample 43 during shutdown were excluded. These readings cannot establish uninterrupted neutrality between samples or prove what the game consumed.
+
+All 357 client intervals exceeded 11.11 ms (median 19.40 ms, p95 25.90 ms). All 24 eye GPU samples were within budget (median 5.43 ms). Pose observation to submit exceeded budget in 14 of 24 samples (median 11.51 ms). Worker time was 113.61 seconds and total time was 212.80 seconds. Deployment restored, all three save hashes matched, SteamVR stopped gracefully and the staged copy was removed. All 28 raw BMPs were on X:.
+
 ## Outer Wilds controller release and stereo placement, 2026-12-17
 
 Run `smoke-28510071f67a42c59396280cc2e2f6a4` used the same clean `UGEVR-views141.zip` distribution as the Firewatch run below with the new [input release audit](simulator-feedback.md#input-release). The canted simulator used the right-hand confirm preset and personal scale 0.625. Ten OpenVR probes agreed. All five submitted pairs passed, with 7 pixels of pressure disparity change. The largest applied transform and pre-render view axis errors were below 0.008 and 0.0034 mm respectively. The largest final UI residual was 4.131 micrometers.

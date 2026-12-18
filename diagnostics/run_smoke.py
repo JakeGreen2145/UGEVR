@@ -43,6 +43,7 @@ class Smoke:
         self.app, self.preset, self.scale, self.delay, self.route = GAMES[game]
         self.details = {"scenario": game, "passed": False, "restored": False}
         self.probe_count = 0
+        self.release_offset = None
 
     def command(self, *args, timeout=20):
         with (self.base/"worker.log").open("ab") as log:
@@ -169,6 +170,12 @@ class Smoke:
             finally:
                 self.stop(baseline)
             self.details["stage"] = "input release audit"
+            if self.release_offset is not None:
+                with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:
+                    source.seek(self.release_offset)
+                    for line in source:
+                        if b"REWIRED_DIAGNOSTIC profile=" in line or b"REWIRED_READBACK samples=" in line:
+                            target.write(line)
             with self.log.open(encoding="utf8", errors="replace") as source, (
                     self.folder/"input-lifecycle.txt").open("x", encoding="utf8") as target:
                 for line in source:

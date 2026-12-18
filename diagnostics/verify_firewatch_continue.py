@@ -24,6 +24,45 @@ else:
     from verify_simulated_launches import payload_hashes, require, verify_session
 
 
+def check_release_readbacks(log):
+    """Check the resumed controller after the final Firewatch movement/menu input."""
+    actions = ("MoveX", "MoveY", "LookX", "LookY", "ContextUse", "Confirm", "Pause", "UiX", "UiY")
+    channels = [f"ownedRawAxis{i}" for i in range(9)] + ["systemRaw"+name for name in actions]
+    previous = 0
+    fresh = 0
+    active = False
+    for line in log.splitlines():
+        if "REWIRED_DIAGNOSTIC profile=" in line:
+            fields = dict(re.findall(r"(\w+)=(\S*)", line))
+            if fields["status"] == "complete":
+                break  # Shutdown can report the last cached sample repeatedly.
+            require(fields["status"] == "active" and fields["resumeCount"] == "2"
+                    and fields["expiryRecovery"] == "False", "Lost resumed controller during release")
+            active = True
+        elif active and "REWIRED_READBACK samples=" in line:
+            active = False
+            fields = dict(re.findall(r"(\w+)=(\S*)", line))
+            count = int(fields["samples"])
+            require(count >= previous and count > 0, "Rewired readback counter regressed")
+            if count == previous:
+                continue
+            # The first log line can describe a sample taken before the checkpoint.
+            baseline = previous == 0
+            previous = count
+            if baseline:
+                continue
+            require(fields["readbackStatus"] == "sampled" and fields["channelCount"] == "9"
+                    and fields["readbackFailedFields"] == fields["readbackNonfiniteFields"] == "0"
+                    and fields["ownedMapEnabled"] == fields["ownedControllerEnabled"] == "true"
+                    and 0 <= float(fields["sampleAgeSeconds"]) <= 1,
+                    f"Unusable Rewired release sample {count}")
+            for key in channels:
+                require(float(fields.get(key, "nan")) == 0, f"Non-neutral or missing {key} at sample {count}")
+            fresh += 1
+    require(fresh >= 2, "Expected two fresh neutral Rewired samples before shutdown")
+    return fresh
+
+
 def check_handoff(log, *, observed=False, pause=False, menu=False):
     expected = ("firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-menu-v1" if menu
                 else "firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1" if pause

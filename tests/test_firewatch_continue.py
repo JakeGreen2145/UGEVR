@@ -4,7 +4,8 @@ import numpy as np
 
 from diagnostics.verify_root_eyes import check_root
 
-from diagnostics.verify_firewatch_continue import check_handoff, check_menu_row, check_recenter_log, movement
+from diagnostics.verify_firewatch_continue import (check_handoff, check_menu_row, check_recenter_log,
+                                                   check_release_readbacks, movement)
 
 
 def sample(yaw, x=0, z=0):
@@ -22,6 +23,30 @@ def diagnostic(count, reason=""):
 
 
 class FirewatchContinueTests(unittest.TestCase):
+    def test_release_needs_distinct_enabled_neutral_samples_before_cleanup(self):
+        def report(count):
+            axes = " ".join(f"ownedRawAxis{i}=0" for i in range(9))
+            actions = " ".join("systemRaw"+name+"=0" for name in
+                               "LookX LookY ContextUse MoveX MoveY Confirm Pause UiX UiY".split())
+            return (diagnostic(2)+" expiryRecovery=False\n"
+                    f"REWIRED_READBACK samples={count} sampleAgeSeconds=0.25 readbackStatus=sampled "
+                    "readbackFailedFields=0 readbackNonfiniteFields=0 ownedMapEnabled=true "
+                    f"ownedControllerEnabled=true channelCount=9 {axes} {actions}\n")
+        baseline = report(10).replace("systemRawPause=0", "systemRawPause=1")
+        complete = diagnostic(2, "session_disabled")+"\n"
+        self.assertEqual(check_release_readbacks(baseline+report(11)*2+report(12)+complete), 2)
+        with self.assertRaisesRegex(ValueError, "two fresh"):
+            check_release_readbacks(baseline+report(11)*3+complete+report(12))
+        with self.assertRaisesRegex(ValueError, "regressed"):
+            check_release_readbacks(baseline+report(11)+report(9))
+        for field in ["ownedRawAxis0", "ownedRawAxis8", "systemRawMoveY", "systemRawPause", "systemRawUiX"]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                check_release_readbacks(baseline+report(11)+report(12).replace(field+"=0", field+"=0.4"))
+        for bad in ["ownedMapEnabled=true", "ownedControllerEnabled=true", "sampleAgeSeconds=0.25",
+                    "readbackFailedFields=0", "readbackNonfiniteFields=0"]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Unusable"):
+                check_release_readbacks(baseline+report(11)+report(12).replace(bad, bad.split("=")[0]+"=2"))
+
     def test_menu_requires_exactly_one_row_in_each_direction(self):
         resume = np.zeros((650, 570), dtype=bool)
         resume[202:204, 210:350] = True
