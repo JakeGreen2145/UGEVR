@@ -99,7 +99,7 @@ Packaged run `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` used clean revision 
 
 ```powershell
 powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition
-powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-27516f8
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-9cb8073
 ```
 
 The disposable player uses Unity 2019.4.31f1, Windows Mono, D3D11, linear color and HDRP 7.7.1. Allow up to 600 seconds for the editor build. Run `unity-stack-723ba1aac84c48d39126493a5fb514a2` with the default volume failed the layer test with 3,189 red, 3,397 green and 642 blue pixels. The probe now disables post-processing and exposure in its own pipeline asset. The injector leaves the game's asset untouched. Pixel thresholds are unchanged.
@@ -123,6 +123,26 @@ Run `unity-stack-9bb62ca33d2645398866b6960c47e06f` on `5f544c4` used `EarlyPose`
 The probe samples HDRP?s shared motion buffer at both marker centers before the next camera replaces it. It compares signed horizontal and vertical values against the projected movement from the preceding Unity tick and zero for the stationary marker. The packaged route samples pair 8 and every 32 pairs thereafter in each generation. Error must stay below 0.0001 in normalized image coordinates. These checks do not quantify faint trails below threshold or cover lit materials or physical presentation.
 
 Run `unity-stack-39c102e432be44aaa5f160614f6d09d8` on clean `27516f8` passed the original image limit with a maximum error of 0.491 pixels rounded up. The controller restart separated 365 and 401 logged pairs. All 50 sampled eyes stayed within 0.00001471 normalized units of the expected motion. Of 764 transitions within generations, 732 required a reset and 32 retained history. This is a positioning remedy with limited temporal accumulation at this cadence. Exposure, motion blur and lit material quality remain unqualified. The two native reference drains, deployment restoration and isolated shutdown passed. Total time was 287.291 s including a 210.971 s build. Recorded replay took 0.700 s. Archive SHA-256 was `efaa4d2e0130975caeff419efd1cb9b100fe5b4ca96dc3e11fb2d704b8e779a2`.
+
+#### End-of-frame pose wait
+
+The packaged HDRP probe selects `PoseCompletionWaitMs = 12` in addition to early pose and frame-gap resets. Other profiles keep their current defaults. The following comparison uses one run per setting. Both runs used the same controlled HDRP scene and simulator. The 12 ms run was `unity-stack-f6dda503113f4890b83be5ce92e6bb4f` on clean `9cb8073` (archive SHA-256 `40f5dbbcb718b4def542f0347f81a877f950f7fa86e4d6fcedb790d20a4e8d48`).
+
+| Observation | Asynchronous baseline | 12 ms budget |
+| --- | ---: | ---: |
+| Submitted pair delta / active seconds | 764 / 6.955129 | 831 / 6.217543 |
+| Submitted pairs per active second | 109.847 | 133.654 |
+| Continuous history transitions | 32 / 764 | 833 / 833 |
+| Longest uninterrupted sequence in pairs | 2 | 476 |
+| Gap resets | 732 | 0 |
+| Maximum horizontal marker error, rounded up | 0.491 px | 0.817 px |
+| Added game-thread wait through last capture | Disabled | 1,356.739 ms over 596 waits |
+
+Replay sums the submitted counter changes and stopwatch durations between the first rendering event and the next runtime-ready event for each active generation. It excludes startup and the disable pause. The 12 ms run logged 835 rendered pairs and a final counter of 834 submissions. One render at disable lacked a corresponding submission count. The rate uses the observed counter deltas, excluding submissions already counted at the start of each window.
+
+Through capture 627 all 596 waits returned a matching callback, averaging 2.276 ms including dispatch. All three captures used a pose requested that Unity tick. Unity tick spans across both rendering sequences fell from 1,496 to 833 intervals, or approximately 215 to 134 per active second using the same timeline windows. These spans have slightly different endpoints from the submission counters. The added wait reduced Unity tick throughput even as more stereo pairs were submitted per second. The simulator does not establish headset latency or a general performance gain.
+
+All 52 sampled eye motion checks passed. Native references drained twice, deployment was restored and isolated shutdown passed. Total time was 301.493 s including 225.203 s building the player. Replay took 0.731 s. New wait runs require all three cumulative wait receipts. Older asynchronous captures replay without those fields.
 
 ## Affected-game integration
 

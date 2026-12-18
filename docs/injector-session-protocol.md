@@ -101,6 +101,12 @@ When the selected camera uses temporal anti-aliasing (TAA), HDRP supplies its ow
 
 When Unity advances multiple frames between eye pairs, object motion can refer to a newer frame than the retained image. The optional startup setting `[Rendering] ResetHdrpHistoryOnFrameGap = true` requests an HDRP post-processing history reset on the two private TAA cameras after each such gap. This defaults to false. A reset can also affect exposure and motion blur. At a steady one-pair-per-two-frames cadence every pair starts fresh, so there is no multi-frame smoothing. The desktop history is untouched. `EarlyPose` can shorten the gap but does not guarantee consecutive rendering.
 
+### Pose completion wait
+
+Without a render preset, `[Rendering] PoseCompletionWaitMs` accepts an integer from 0 to 15. Zero keeps asynchronous polling and is the default. A positive value allows the end-of-frame callback to consume a render-thread pose in the same Unity frame as the request. The injector checks completion first. If necessary it flushes pending graphics commands and waits once for that request's exact generation and frame. The budget applies to the native condition wait. Graphics dispatch, lock acquisition and thread scheduling can add time. A timeout keeps the same request pending. The existing tracking, camera, texture and submit checks remain in force. Pair the plugin with the corresponding native bridge.
+
+This option can stall the game thread. Capture JSON reports the configured budget, cumulative wait attempts and completions during those waits, and total measured game-thread milliseconds including the flush. Requests already complete at the first check do not count as waits. The counters span disable and resume within the same injector instance.
+
 ### Shared rendering and culling settings
 
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.

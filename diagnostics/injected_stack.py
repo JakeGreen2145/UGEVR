@@ -79,7 +79,28 @@ def check_temporal_marker(channel, points, half_size):
     require(not (channel[distance > 2] > 128).any(), "TAA marker leaked outside projected edges")
 
 
-def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False):
+def submission_rate(path):
+    timeline = yaml.safe_load(path.read_bytes())
+    require(timeline["clock"] == "stopwatch" and timeline["ticks_per_second"] > 0
+            and timeline["dropped"] == timeline["write_failures"] == 0, "Invalid cadence timeline")
+    sessions = [e for e in timeline["events"] if e["kind"] == "session"]
+    windows = [(start, stop) for start, stop in zip(sessions, sessions[1:])
+               if start["value"] == "rendering"]
+    require([a["generation"] for a, _ in windows] == [1, 3], "Missing active rendering windows")
+    pairs = ticks = 0
+    for a, b in windows:
+        require(b["value"] == "runtime_ready" and b["generation"] == a["generation"]+1 and
+                b["ticks"] > a["ticks"] and b["submitted_pairs"] > a["submitted_pairs"],
+                "Invalid active rendering interval")
+        pairs += b["submitted_pairs"]-a["submitted_pairs"]
+        ticks += b["ticks"]-a["ticks"]
+    seconds = ticks/timeline["ticks_per_second"]
+    return dict(submittedDuringWindows=pairs, activeSeconds=round(seconds, 6),
+                submittedPairsPerSecond=round(pairs/seconds, 3))
+
+
+def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False, require_wait=False):
+    require(not require_wait or temporal, "Pose wait experiment requires TAA")
     report = audit(folder, canted=True)
     require(report["passed"] and report["render_view"]["passed"] and report["stereo_pairs"] == 3,
             "Expected three verified stereo submissions")
@@ -148,11 +169,14 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
     if temporal:
         metrics.update(temporal_counts)
-        if waits:
+        if waits or require_wait:
             require(len(waits) == 3, "Missing pose wait receipt")
             attempts, hits, elapsed = waits[-1]
             metrics["poseWaitAtLastCapture"] = dict(attempts=attempts, hits=hits,
                 totalMs=round(elapsed, 3), meanMs=round(elapsed/attempts, 3) if attempts else None)
+        timeline = folder/"injector-timeline.yaml"
+        if timeline.exists() or require_wait:
+            metrics.update(submission_rate(timeline))
     return metrics
 
 
@@ -228,8 +252,8 @@ def run(name, package, universal=False, overlay=False, hd=False):
                     and stop["cleanup_complete"] == stop["deployment_restored"] == "true", "Player cleanup incomplete")
             verify_restored_payload(folder, {"executable": str(exe)}, payload)
             (base/"restored").touch(exist_ok=False)
-    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay, hd, temporal=hd)
-    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay, highDefinition=hd, temporal=hd,
+    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay, hd, temporal=hd, require_wait=hd)
+    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay, highDefinition=hd, temporal=hd, requireWait=hd,
                   workerMs=round((time.monotonic()-start)*1000))
     (base/"result.json").write_text(json.dumps(result))
 
@@ -241,7 +265,8 @@ if __name__ == "__main__":
         log = (base/"player.log").read_text(encoding="utf-8", errors="replace")
         result = json.loads((base/"result.json").read_bytes())
         metrics = verify(base/"session", log, result.get("universal", False), result.get("overlay", False),
-                         result.get("highDefinition", False), result.get("temporal", False))
+                         result.get("highDefinition", False), result.get("temporal", False),
+                         require_wait=result.get("requireWait", "poseWaitAtLastCapture" in result.get("metrics", {})))
         print(json.dumps(dict(scope="recorded frames", metrics=metrics)))
     elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay", "--high-definition")):
         run(sys.argv[1], Path(sys.argv[2]), sys.argv[-1] in ("--universal", "--universal-overlay"),

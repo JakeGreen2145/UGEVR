@@ -79,6 +79,8 @@ class StackAuditChecks(unittest.TestCase):
                         f"STACK_HD {frame} {camera} {camera+1}\nSTACK_FRAME {frame} {frame-4} BEBE True\n")
         def replay(text):
             return verify(self.folder, text, hd=True, temporal=True)
+        with self.assertRaisesRegex(ValueError, "Missing pose wait receipt"):
+            verify(self.folder, log, hd=True, temporal=True, require_wait=True)
         metrics = replay(log)
         self.assertEqual(metrics["temporalPairsByGeneration"], [32, 32])
         self.assertEqual(metrics["longestHistoryPairs"], 31)
@@ -114,6 +116,20 @@ class StackAuditChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, reason):
                 replay(log)
             original.save(path)
+
+    def test_submission_rate_excludes_restart_and_initial_pairs(self):
+        from diagnostics.injected_stack import submission_rate
+        path = self.folder/"injector-timeline.yaml"
+        events = [dict(kind="session", value=state, ticks=t, submitted_pairs=p, generation=i)
+                  for i, state, t, p in ((1, "rendering", 10, 1), (2, "runtime_ready", 30, 21),
+                                        (3, "rendering", 300, 22), (4, "runtime_ready", 310, 47))]
+        data = dict(clock="stopwatch", ticks_per_second=10, dropped=0, write_failures=0, events=events)
+        path.write_text(json.dumps(data))
+        self.assertEqual(submission_rate(path), dict(submittedDuringWindows=45, activeSeconds=3, submittedPairsPerSecond=15))
+        events[1]["ticks"] = 9
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "interval"):
+            submission_rate(path)
 
     def test_overlay_requires_one_complete_stack_per_eye(self):
         self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEHFBEHF"), True, True)["pairs"], 3)
