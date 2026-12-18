@@ -1,0 +1,205 @@
+#include "OpenXRD3D11Handoff.h"
+#include <memory>
+#include <string>
+
+namespace ugevr::openxr {
+#ifdef UGEVR_XR_SCRIPTED_HOST
+bool OpenScriptedHost(D3D11Handoff&);
+#endif
+namespace {
+using Microsoft::WRL::ComPtr;
+using Event = void (__stdcall *)(int, void*);
+enum class Phase { Created, Waiting, Running, Failed, Stopping, Drained };
+constexpr int absent = INT_MIN;
+
+struct Snapshot {
+    uint64_t generation = 0, finished = 0, abandoned = 0;
+    Phase phase = Phase::Created;
+    int tick = 0;
+    XrSessionState state{};
+    Restart restart{};
+    Stage reason{};
+    Outcome outcome{};
+    DWORD loaderError = 0;
+    int failure = absent, color = absent, space = absent, session = absent, instance = absent;
+    const char* failedCall = nullptr;
+};
+static_assert(sizeof(Snapshot) == 80 && sizeof(void*) == 8);
+
+struct Host {
+    std::wstring path;
+    ComPtr<ID3D11Texture2D> source;
+    DXGI_FORMAT format{};
+    DWORD owner = 0;
+    std::optional<D3D11Handoff> bridge;
+    Snapshot status;
+    int issued = 0;
+    bool busy = false, stopping = false;
+
+    void Observe() noexcept {
+        const auto& instance = bridge->Instance();
+        const auto& info = instance.Status();
+        status.loaderError = info.loaderError;
+        status.failedCall = info.failedCall;
+        if (info.failure) status.failure = *info.failure;
+        if (info.destroyInstance) status.instance = *info.destroyInstance;
+        if (auto s = instance.Session()) {
+            status.generation = s->generation;
+            status.state = s->state;
+            status.restart = s->restart;
+            status.reason = s->reason;
+            if (s->failure) status.failure = *s->failure;
+            if (s->destroyColor) status.color = *s->destroyColor;
+            if (s->destroySpace) status.space = *s->destroySpace;
+            if (s->destroySession) status.session = *s->destroySession;
+            if (s->restart != Restart::None) status.phase = Phase::Failed;
+        }
+        const auto& last = bridge->Last().protocol;
+        status.finished = last.frame.number;
+        status.outcome = last.outcome;
+    }
+
+    void Run(int event, uint64_t& counter) {
+        if (!event) {
+            if (bridge) {
+                if (bridge->Abandon()) ++status.abandoned;
+                bridge->Stop();
+                Observe();
+                bridge.reset();
+            }
+            source.Reset();
+            status.phase = Phase::Drained;
+            return;
+        }
+        if (event > 0) {
+            if (bridge && bridge->Complete(event)) Observe();
+            return;
+        }
+
+        status.tick = -event;
+        if (!bridge) {
+            bridge.emplace(counter);
+            ComPtr<ID3D11Device> device;
+            source->GetDevice(&device);
+            source.Reset();
+#ifdef UGEVR_XR_SCRIPTED_HOST
+            bool opened = OpenScriptedHost(*bridge);
+#else
+            bool opened = bridge->Load(path.c_str());
+#endif
+            if (!opened || !bridge->CreateSession(device.Get(), format)) {
+                status.phase = Phase::Failed;
+                Observe();
+                return;
+            }
+        }
+        if (bridge->Abandon()) ++status.abandoned;
+        // One event per checkpoint bounds work even under a continuous event stream.
+        (void)bridge->Poll();
+        auto generation = bridge->Instance().Session()->generation;
+        status.phase = generation ? Phase::Running : Phase::Waiting;
+        if (generation) (void)bridge->Predict(generation, status.tick);
+        Observe();
+    }
+};
+
+// One route per loaded plugin. The slot can only be freed after the owner
+// has destroyed the bridge. Neither event data nor managed handles are pointers.
+std::mutex gate;
+Host* slot = nullptr;
+uintptr_t identity = 0;
+uint64_t generationCounter = 0;
+
+Host* Find(void* token) noexcept {
+    return reinterpret_cast<uintptr_t>(token) == identity ? slot : nullptr;
+}
+
+void __stdcall Render(int event, void* token) noexcept {
+    std::unique_lock lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || h->status.phase == Phase::Drained ||
+        h->stopping != (event == 0) || (event && h->status.phase == Phase::Failed)) return;
+    if (event < 0 && (event < -h->issued || event >= -h->status.tick)) return;
+    if (event > 0 && !h->owner) return;
+    if (!h->owner) h->owner = GetCurrentThreadId();
+    if (h->owner != GetCurrentThreadId()) return;
+    h->busy = true;
+    lock.unlock();
+    try {
+        h->Run(event, generationCounter);
+    } catch (...) {
+        h->status.phase = Phase::Failed;
+        h->status.failedCall = "render callback";
+        h->status.failure = XR_ERROR_RUNTIME_FAILURE;
+    }
+    lock.lock();
+    h->busy = false;
+}
+}
+
+#define HOST_API extern "C" __declspec(dllexport)
+HOST_API Event UgevrXr11Event() noexcept { return Render; }
+
+HOST_API void* UgevrXr11Create(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format) noexcept {
+    if (!path || !*path || !source) return nullptr;
+    try {
+        auto h = std::make_unique<Host>();
+        h->path = path;
+        h->source = source;
+        h->format = format;
+        std::lock_guard lock(gate);
+        if (slot || identity == INTPTR_MAX) return nullptr;
+        slot = h.release();
+        return reinterpret_cast<void*>(++identity);
+    } catch (...) { return nullptr; }
+}
+
+HOST_API int UgevrXr11Tick(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->stopping || h->issued == INT_MAX ||
+        (!h->busy && h->status.phase == Phase::Failed)) return 0;
+    return -(++h->issued);
+}
+
+HOST_API int UgevrXr11Take(void* token, Prediction* output) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!output) return 0;
+    *output = {};
+    return h && !h->busy && !h->stopping && h->status.phase == Phase::Running && h->bridge->Take(*output);
+}
+
+HOST_API int UgevrXr11Queue(void* token, const Frame* id, ID3D11Texture2D* left, ID3D11Texture2D* right) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!id || !h || h->busy || h->stopping || h->status.phase != Phase::Running) return 0;
+    return h->bridge->Queue(*id, {left, right});
+}
+
+HOST_API int UgevrXr11Stop(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h) return 0;
+    h->stopping = true;
+    return 1;
+}
+
+HOST_API int UgevrXr11Read(void* token, Snapshot* output) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!output || !h || h->busy) return 0;
+    *output = h->status;
+    if (h->stopping && output->phase != Phase::Drained) output->phase = Phase::Stopping;
+    return 1;
+}
+
+HOST_API int UgevrXr11Release(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || h->status.phase != Phase::Drained) return 0;
+    slot = nullptr;
+    delete h;
+    return 1;
+}
+}

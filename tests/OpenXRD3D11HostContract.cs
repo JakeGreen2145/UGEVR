@@ -1,0 +1,118 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Host = Ugevr.OpenXRD3D11Host;
+using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
+
+class HostContract
+{
+    const string Library = "UGEVR.OpenXR.dll";
+    [DllImport(Library)] static extern void Setup(out IntPtr left, out IntPtr right);
+    [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
+    [DllImport(Library)] static extern void Fault(string value);
+    [DllImport(Library)] static extern void Finish();
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void Event(int ticket, IntPtr data);
+    static Action pending;
+    static void Issue(IntPtr callback, int ticket, IntPtr data)
+    {
+        var render = (Event)Marshal.GetDelegateForFunctionPointer(callback, typeof(Event));
+        pending = () => render(ticket, data);
+    }
+    static void Check(bool ok)
+    {
+        if (!ok) throw new Exception("D3D11 host contract failed");
+    }
+    static void Main()
+    {
+        IntPtr left, right;
+        Setup(out left, out right);
+        Prediction p;
+        Host.Status status;
+        const string path = "scripted";
+        var host = new Host(path, left, 28);
+        Check(!host.Release() && host.Tick(Issue));
+        Action first = pending;
+        Verify("", 1, 0);
+        first();
+        first();
+        Verify("CPWL", 0, 0);
+        Check(host.Take(out p) && p.Id.Generation == 1 && p.Id.Number == 1);
+        var stale = p.Id;
+        Check(host.Submit(Issue, p.Id, left, right));
+        Action late = pending;
+        var worker = new Thread(() => late());
+        worker.Start();
+        worker.Join();
+        Verify("", 1, 0);
+        Check(host.Tick(Issue));
+        pending();
+        late();
+        Verify("sPWL", 0, 0);
+        Check(host.Read(out status) && status.Abandoned == 1 && status.Finished == 1);
+        Check(host.Take(out p) && !host.Skip(Issue, stale) && host.Submit(Issue, p.Id, left, right));
+        pending();
+        pending();
+        Verify("AwRE", 0, 1);
+        Check(host.Read(out status) && status.LastOutcome == Host.Outcome.Submitted);
+        Check(host.Tick(Issue));
+        pending();
+        Check(host.Tick(Issue));
+        pending(); // never taken
+        Check(host.Take(out p) && host.Skip(Issue, p.Id));
+        pending();
+        Verify("PWLsPWLs", 0, 1);
+        Check(host.Tick(Issue));
+        pending();
+        Check(host.Take(out p) && host.Submit(Issue, p.Id, left, right));
+        Action queued = pending;
+        Check(host.Stop(Issue) && !host.Tick(Issue) && !host.Release());
+        Action drain = pending;
+        queued();
+        Verify("PWL", 1, 1);
+        drain();
+        drain();
+        Verify("sABSI", 0, 1);
+        Check(host.Read(out status) && status.State == Host.Phase.Drained && status.Abandoned == 3 &&
+            status.DestroyInstance == 0 && status.DestroySession == 0 && host.Release());
+        Check(!host.Read(out status) && !host.Release() && !host.Stop(Issue));
+
+        var next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Take(out p) && p.Id.Generation == 2 && next.Submit(Issue, p.Id, left, right));
+        first();
+        late(); // identical local ticket on the replacement
+        drain();
+        Verify("CPWL", 1, 1);
+        pending();
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Release());
+        Verify("AwREABSI", 0, 1);
+
+        next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        Action delayed = pending;
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Release());
+        delayed();
+        Verify("", 0, 1);
+
+        Fault("color");
+        next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Read(out status) && status.State == Host.Phase.Failed && status.Failure < 0 &&
+            status.RequiredRestart == Host.Restart.Session && !next.Tick(Issue));
+        Fault("cleanup");
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Read(out status) && status.DestroyInstance < 0 && status.DestroyColor == int.MinValue &&
+            status.DestroySpace == 0 && next.Release());
+        Verify("CBSI", 0, 1);
+        Finish();
+        Console.WriteLine("OpenXR D3D11 managed host passed (scripted dispatch, CPU WARP).");
+    }
+}

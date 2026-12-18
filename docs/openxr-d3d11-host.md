@@ -1,0 +1,96 @@
+# Managed OpenXR D3D11 host (#43)
+
+This opt-in x64 boundary leaves injector selection and packaging unchanged.
+Build OpenXRD3D11Host.cpp with the [handoff](openxr-d3d11-handoff.md) and
+its dependencies in UGEVR.OpenXR.dll. Compile OpenXRD3D11Host.cs and
+OpenXRD3D11Handoff.cs into the same managed assembly as the caller. Use only
+the host methods for this route. The older handoff exports expect raw pointers
+and cannot accept host tokens.
+
+## Unity caller
+
+Use one managed producer and a D3D11 render stream with a stable immediate
+context owner. Supply a trusted absolute path to openxr_loader.dll, a live
+Unity Texture2D or RenderTexture native pointer from that device, and an
+explicit matching DXGI format (28, 29, 87 or 91). Preserve the texture through
+initialization. Creation copies the path and retains the texture. The first
+executed tick binds the owner, gets the device, opens the instance and creates
+the session. One host may exist per loaded module.
+
+Example scheduling pattern, with a fresh one-shot command buffer for each
+pass and caller-provided camera and texture management:
+
+```csharp
+// Once
+var host = new OpenXRD3D11Host(path, bootstrap.GetNativeTexturePtr(), 28);
+
+// Every pass, including the first and passes without camera work
+OpenXRD3D11Host.Issue issue = commands.IssuePluginEventAndData;
+OpenXRD3D11Handoff.Prediction prediction;
+try
+{
+    if (host.Take(out prediction))
+    {
+        if (RecordBothEyes(commands, prediction))
+            host.Submit(issue, prediction.Id, left.GetNativeTexturePtr(), right.GetNativeTexturePtr());
+        else
+            host.Skip(issue, prediction.Id);
+    }
+}
+finally
+{
+    if (!host.Tick(issue)) RequestShutdown();
+    Graphics.ExecuteCommandBuffer(commands);
+}
+```
+
+Record both writes before submission. Use the [prediction layout and
+coordinate conventions](openxr-d3d11-handoff.md) and keep both targets alive
+and unchanged through completion. A successful schedule means the delegate
+returned, without proving execution or image provenance. A refused submission
+or a missing completion is covered by the next tick. Keep pumping independently
+of camera success. Each newer executed tick abandons the outstanding frame
+once with zero layers, polls one runtime event and predicts at most once for
+a running generation. This bounds outstanding work to one frame. A stalled
+render stream or blocking runtime call has no wall-clock guarantee.
+
+Negative event IDs are increasing tick numbers encoded with a minus sign.
+Positive IDs are single-use completion tickets. Zero drains after a stop
+request. Replayed ticks, stale tickets and callbacks on another thread after
+binding are ignored. Replace the host at tick exhaustion (INT_MAX). Each
+callback carries a non-recycled module-local identity. No callback retains a
+host address. Session generation also persists across replacement.
+
+## Stop and diagnostics
+
+1. Stop producing frames. Call `host.Stop(commands.IssuePluginEventAndData)`
+   and execute that command buffer on the owner stream. Admission closes
+   synchronously. Work already executing can finish. The drain abandons any
+   pending prediction, releases eye references, stops the instance and
+   destroys the handoff on the owner. Retry Stop if the event was dropped.
+2. Poll `host.Read(out status)` on subsequent passes. False means busy or
+   retired. Never spin on the render thread. In Failed or Waiting inspect
+   SessionState, Stage (native session Stage), RequiredRestart, LoaderError,
+   Failure and FailedCall (nullable ANSI literal). Failed requires explicit
+   stop. Finished and LastOutcome describe the latest resolved frame,
+   Abandoned counts deadline and shutdown skips. The snapshot is a summary,
+   not a per-call frame trace.
+3. At Drained, record DestroyColor, DestroySpace, DestroySession and
+   DestroyInstance independently. Result fields use Int32.MinValue for
+   absent and zero for XR_SUCCESS. Call `host.Release()` to retire the token.
+   Release refuses before drain. Delayed events become harmless while the
+   plugin remains loaded. Fence all queued callbacks before unloading the DLL.
+   If the owner disappears, keep the host and module resident.
+
+## Offline evidence
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-OpenXRD3D11Host.ps1
+```
+
+The script links the production DLL without executing it, then builds a
+separate scripted dispatch DLL and runs the C# caller against CPU WARP.
+Checks cover readback, skipped and missed frames, wrong-thread events,
+replacement, late callbacks, setup failure and independent teardown results.
+Unity command ordering, live loaders and runtimes, physical output, camera
+conversion, device replacement and automatic recovery remain unverified.
