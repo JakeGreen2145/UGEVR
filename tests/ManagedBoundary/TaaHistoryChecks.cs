@@ -17,9 +17,11 @@ internal static class TaaHistoryChecks
         public int m_SampleIndex;
         public bool m_ResetHistory = true;
         public int Disables;
+        public RenderTexture ReleasedTexture;
         public void OnDisable()
         {
             Disables++;
+            ReleasedTexture = m_HistoryTexture;
             m_HistoryTexture = null;
         }
     }
@@ -204,6 +206,75 @@ internal static class TaaHistoryChecks
         }
 
         Func<Vector2,Matrix4x4> foreign = _ => desktop;
+        foreach (string fault in new[] { "lost", "reset", "sample", "size", "replacement", "alias" })
+        {
+            using var history = new StereoTaaHistory(typeof(Behaviour));
+            var old = Pair(history, owner, 1, 1024, 512);
+            var left = old[0].m_HistoryTexture;
+            var right = old[1];
+            if (fault == "lost") right.m_HistoryTexture.created = false;
+            if (fault == "reset") right.m_ResetHistory = true;
+            if (fault == "sample") right.m_SampleIndex++;
+            if (fault == "size") right.m_HistoryTexture.height++;
+            if (fault == "replacement") right.m_HistoryTexture = new RenderTexture {width=1024,height=512};
+            if (fault == "alias") right.m_HistoryTexture = left;
+            var fresh = Pair(history, owner, 1, 1024, 512);
+            Released(old, fault + " between frames");
+            assert(fresh[0].m_SampleIndex == 1 && fresh[1].m_SampleIndex == 1,
+                   "Restart both sample sequences after " + fault);
+            assert(old[0].ReleasedTexture == left, "Retire the left texture exactly once");
+            if (fault == "replacement" || fault == "alias")
+                assert(right.ReleasedTexture == null, "Never release a substituted right texture");
+        }
+
+        foreach (string fault in new[] { "before-right", "right-alias", "before-commit", "delegate", "owner" })
+        {
+            using var history = new StereoTaaHistory(typeof(Behaviour));
+            var old = Pair(history, owner, 1, 1024, 512);
+            history.BeginPair(owner, camera, 1, 1024, 512);
+            for (int eye = 0; eye < 2; ++eye)
+            {
+                var stable = Projection(eye == 0 ? -.125f : .125f);
+                if (eye == 1 && fault == "before-right")
+                {
+                    old[1].m_HistoryTexture.created = false;
+                    Reject(() => history.BeginEye(1, stable), "a lost right history before borrowing");
+                    break;
+                }
+                using (history.BeginEye(eye, stable))
+                {
+                    Render(owner, stable, offset, 1024, 512);
+                    if (eye == 1 && fault == "right-alias")
+                    {
+                        old[1].m_HistoryTexture = old[0].m_HistoryTexture;
+                        Reject(history.VerifyEye, "right render aliasing the verified left texture");
+                        break;
+                    }
+                    history.VerifyEye();
+                }
+            }
+            if (fault == "before-commit") old[0].m_HistoryTexture.created = false;
+            if (fault == "delegate") owner.jitteredMatrixFunc = foreign;
+            if (fault == "owner") owner.m_Taa = new Taa { m_HistoryTexture = old[0].m_HistoryTexture };
+            Reject(history.CommitPair, fault + " at commit");
+            Released(old, fault);
+            if (fault == "right-alias")
+                assert(old[0].ReleasedTexture != null && old[1].ReleasedTexture == null,
+                       "Return an aliased eye texture to the pool exactly once");
+            if (fault == "owner")
+            {
+                assert(owner.m_Taa != game && old[0].ReleasedTexture == null,
+                       "Preserve a new desktop owner and its adopted texture");
+                owner.m_Taa = game;
+            }
+            if (fault == "delegate")
+            {
+                assert(owner.jitteredMatrixFunc == foreign, "Preserve the replacement projection delegate");
+                owner.jitteredMatrixFunc = null;
+            }
+            Restored(owner, game);
+            Pair(history, owner, 1, 1024, 512);
+        }
         owner.jitteredMatrixFunc = foreign;
         Reject(() =>
         {

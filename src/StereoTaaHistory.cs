@@ -11,6 +11,8 @@ namespace Ugevr
         readonly FieldInfo slot,project,texture,index,reset;
         readonly MethodInfo disable;
         readonly object[] eyes=new object[2];
+        readonly RenderTexture[] retained=new RenderTexture[2];
+        readonly int[] samples=new int[2];
         readonly Func<Vector2,Matrix4x4> jitter;
         object owner,desktop;
         Camera camera;
@@ -46,6 +48,18 @@ namespace Ugevr
             jitter=Project;
         }
 
+        // A verified eye can still lose its GPU allocation or have its
+        // component reset while another camera renders. Never feed one
+        // surviving history into a pair with a freshly reset sibling.
+        bool Intact(int eye)
+        {
+            var held=retained[eye];
+            return held!=null && held.IsCreated() && held.width==width && held.height==height &&
+                   held!=(RenderTexture)texture.GetValue(desktop) &&
+                   ReferenceEquals(held,texture.GetValue(eyes[eye])) &&
+                   samples[eye]==(int)index.GetValue(eyes[eye]) && !(bool)reset.GetValue(eyes[eye]);
+        }
+
         public bool BeginPair(object behaviour,Camera selected,ulong epoch,int w,int h)
         {
             if(inside || selected==null || epoch==0 || w<=0 || h<=0 || !slot.DeclaringType.IsInstanceOfType(behaviour))
@@ -54,7 +68,8 @@ namespace Ugevr
             if(current==null || project.GetValue(behaviour)!=null)
                 throw new InvalidOperationException("Temporal component unavailable or projection delegate already owned.");
             if(pending || !ReferenceEquals(owner,behaviour) || !ReferenceEquals(current,desktop) ||
-               camera!=selected || generation!=epoch || width!=w || height!=h)
+               camera!=selected || generation!=epoch || width!=w || height!=h ||
+               !Intact(0) || !Intact(1))
             {
                 Dispose();
                 owner=behaviour; desktop=current; camera=selected;
@@ -118,11 +133,17 @@ namespace Ugevr
             if(!pending || inside || discard || eye!=next || eye>1 || camera==null ||
                !ReferenceEquals(slot.GetValue(owner),desktop) || project.GetValue(owner)!=null)
                 throw new InvalidOperationException("Temporal eye order or ownership changed.");
+            if(!ReferenceEquals(retained[eye],null) && !Intact(eye))
+            {
+                Dispose();
+                throw new InvalidOperationException("Temporal history changed before eye rendering.");
+            }
             original=camera.nonJitteredProjectionMatrix;
             transparent=camera.useJitteredProjectionMatrixForTransparentRendering;
             stable=projection;
             previous=(int)index.GetValue(eyes[next]);
             previousTexture=(RenderTexture)texture.GetValue(eyes[next]);
+            retained[eye]=null;
             calls=renders=0; verified=false; inside=true;
             try
             {
@@ -146,6 +167,8 @@ namespace Ugevr
                history==(RenderTexture)texture.GetValue(eyes[1-next]) || (bool)reset.GetValue(eyes[next]) ||
                advanced!=(previous+1)%8 || (next==1 && advanced!=(int)index.GetValue(eyes[0])))
                 throw new InvalidOperationException("Temporal history missing, aliased or out of step.");
+            retained[next]=history;
+            samples[next]=advanced;
             verified=true;
         }
 
@@ -181,6 +204,12 @@ namespace Ugevr
         {
             if(!pending || inside || next!=2 || discard)
                 throw new InvalidOperationException("Both temporal eyes must complete before committing history.");
+            if(camera==null || !ReferenceEquals(slot.GetValue(owner),desktop) || project.GetValue(owner)!=null ||
+               !Intact(0) || !Intact(1))
+            {
+                Dispose();
+                throw new InvalidOperationException("Temporal history or ownership changed before pair commit.");
+            }
             pending=false;
         }
 
@@ -188,12 +217,23 @@ namespace Ugevr
         {
             var value=eyes[eye];
             eyes[eye]=null;
+            var verifiedTexture=retained[eye];
+            retained[eye]=null;
             if(value==null) return;
             var held=(RenderTexture)texture.GetValue(value);
-            // Do not return an aliased desktop texture to Unity's temporary pool.
-            if(held!=null && (held==(RenderTexture)texture.GetValue(desktop) ||
-                (eyes[1-eye]!=null && held==(RenderTexture)texture.GetValue(eyes[1-eye]))))
+            // Neither a foreign replacement nor a borrowed desktop texture
+            // belongs to the eye component's temporary pool cleanup.
+            var current=slot.GetValue(owner);
+            if(held!=null && ((!ReferenceEquals(verifiedTexture,null) && !ReferenceEquals(verifiedTexture,held)) ||
+                held==(RenderTexture)texture.GetValue(desktop) ||
+                (current!=null && held==(RenderTexture)texture.GetValue(current))))
                 texture.SetValue(value,null);
+            else if(held!=null && eyes[1-eye]!=null && held==(RenderTexture)texture.GetValue(eyes[1-eye]))
+            {
+                // Release the shared handle once, through its verified owner
+                // when known, even if the other eye failed before VerifyEye.
+                texture.SetValue(ReferenceEquals(verifiedTexture,null)?value:eyes[1-eye],null);
+            }
             disable.Invoke(value,null);
         }
 
