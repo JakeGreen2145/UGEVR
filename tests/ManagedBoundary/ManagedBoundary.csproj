@@ -22,6 +22,7 @@
     <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../src/CameraShortcuts.cs" Link="CameraShortcuts.cs" />
     <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
+    <Compile Include="../../src/StereoOptics.cs" Link="StereoOptics.cs" />
     <Compile Include="../../src/TrackingReacquisition.cs" Link="TrackingReacquisition.cs" />
     <Compile Include="../../src/RawBitmapStorage.cs" Link="RawBitmapStorage.cs" />
     <Compile Include="../../src/InjectorSession.cs" Link="InjectorSession.cs" />

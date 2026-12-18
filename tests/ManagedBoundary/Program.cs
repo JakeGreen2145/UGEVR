@@ -36,6 +36,7 @@ class Program
             }));
             return;
         }
+        StereoOpticsChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
         RawBitmapStorageChecks.Run(Assert);

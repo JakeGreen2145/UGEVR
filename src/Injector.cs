@@ -967,7 +967,7 @@ public class Injector : BaseUnityPlugin
         {
             HandleTrackingInterruption(tracking.Observe(true,0,NativePoseCallbackStatus.InvalidPose,Time.realtimeSinceStartup)); return;
         }
-        RigidPose head=Pose(hmd.mDeviceToAbsoluteTracking);
+        RigidPose head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
         if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
         if (shortcutRecenterUntil.HasValue)
@@ -1085,16 +1085,15 @@ public class Injector : BaseUnityPlugin
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
+            var optics=new StereoOptics(system);
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(fullViewCanvas))
             {
                 for(int i=0;i<2;i++)
                 {
-                    var eye=(EVREye)i;
-                    float left=0,right=0,top=0,bottom=0;
-                    system.GetProjectionRaw(eye,ref left,ref right,ref top,ref bottom);
-                    var eyePose=Pose(system.GetEyeToHeadTransform(eye));
+                    var eye=optics[i];
+                    var eyePose=eye.EyeToHead;
                     var offset=eyePose.Position;
-                    overlays.CoverEye(fullViewCanvas,EyeProjection.FromOpenVrRaw(left,right,top,bottom,1,2),
+                    overlays.CoverEye(fullViewCanvas,eye.Frustum(1,2),
                         new Position(offset.X*unitsPerMeter,offset.Y*unitsPerMeter,offset.Z*unitsPerMeter),eyePose.Rotation);
                 }
             }
@@ -1102,7 +1101,8 @@ public class Injector : BaseUnityPlugin
             if(measurePair) pairTiming.Prepared=Stopwatch.GetTimestamp();
             for (int i=0;i<2;++i)
             {
-                var eyeToHead=Pose(system.GetEyeToHeadTransform((EVREye)i));
+                var eye=optics[i];
+                var eyeToHead=eye.EyeToHead;
                 bool canted=Math.Abs(eyeToHead.Rotation.W)<0.99999999;
                 actualEyes[i]=TrackingMath.ComposeEye(anchor,head,eyeToHead,origin,unitsPerMeter,retainGameTilt);
                 Vector3 targetPosition=Vector(actualEyes[i].Position);
@@ -1125,7 +1125,7 @@ public class Injector : BaseUnityPlugin
                 if(rootScope!=null) atTranslationLimit=false;
                 camera.ResetWorldToCameraMatrix();
                 if(eyeClip!=null) eyeClip.Apply();
-                camera.projectionMatrix=Projection((EVREye)i,camera.nearClipPlane,camera.farClipPlane,eyeFov);
+                camera.projectionMatrix=Projection(eye,camera.nearClipPlane,camera.farClipPlane,eyeFov);
                 if (disableOcclusionCulling) camera.useOcclusionCulling=false;
                 camera.rect=new Rect(0,0,1,1);
                 camera.targetTexture=eyes[i];
@@ -1171,7 +1171,7 @@ public class Injector : BaseUnityPlugin
                         float near=(float)(depth*.99),far=(float)(depth*1.01);
                         overlayCamera.nearClipPlane=near;
                         overlayCamera.farClipPlane=far;
-                        overlayCamera.projectionMatrix=Projection((EVREye)i,near,far,null,normal,depth);
+                        overlayCamera.projectionMatrix=Projection(eye,near,far,null,normal,depth);
                         overlayCamera.ResetCullingMatrix();
                     }
                 }
@@ -1505,13 +1505,11 @@ public class Injector : BaseUnityPlugin
             if (candidate.enabled && candidate.targetTexture==null && !candidate.orthographic && (camera==null || candidate.depth>camera.depth)) camera=candidate;
         return camera;
     }
-    Matrix4x4 Projection(EVREye eye,float near,float far,CameraFieldOfViewScope eyeFov=null,Position sliceNormal=default(Position),double sliceDepth=0)
+    static Matrix4x4 Projection(StereoOptics.Eye eye,float near,float far,CameraFieldOfViewScope eyeFov=null,Position sliceNormal=default(Position),double sliceDepth=0)
     {
         if (Single.IsNaN(near) || Single.IsInfinity(near) || near<=0 || Single.IsNaN(far) || Single.IsInfinity(far) || far<=near)
             throw new InvalidOperationException("Camera clip distances must be finite, with 0 < near < far. Use an explicit profile remedy for invalid clipping.");
-        float left=0,right=0,top=0,bottom=0;
-        system.GetProjectionRaw(eye,ref left,ref right,ref top,ref bottom);
-        EyeFrustum bounds=EyeProjection.FromOpenVrRaw(left,right,top,bottom,near,far);
+        EyeFrustum bounds=eye.Frustum(near,far);
         if(eyeFov!=null) eyeFov.Apply(bounds);
         var projection=Matrix4x4.Frustum((float)bounds.Left,(float)bounds.Right,(float)bounds.Bottom,(float)bounds.Top,near,far);
         if(sliceDepth>0 && (sliceNormal.X!=0 || sliceNormal.Y!=0))
@@ -1525,7 +1523,6 @@ public class Injector : BaseUnityPlugin
         }
         return projection;
     }
-    static RigidPose Pose(HmdMatrix34_t m) { return TrackingMath.FromOpenVr(new double[] {m.m0,m.m1,m.m2,m.m3,m.m4,m.m5,m.m6,m.m7,m.m8,m.m9,m.m10,m.m11}); }
     static Position Position(Vector3 v) { return new Position(v.x,v.y,v.z); }
     static Orientation Rotation(Quaternion q) { return new Orientation(q.x,q.y,q.z,q.w); }
     static Vector3 Vector(Position p) { return new Vector3((float)p.X,(float)p.Y,(float)p.Z); }
