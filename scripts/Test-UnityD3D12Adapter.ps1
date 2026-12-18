@@ -1,6 +1,10 @@
-param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion)
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [string]$PluginPath)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+if ($PluginPath) {
+    $PluginPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PluginPath)
+    [void]$PSBoundParameters.Remove('PluginPath')
+}
 $tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') @PSBoundParameters
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
@@ -25,22 +29,36 @@ try {
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /I. /FeAdapter.exe d3d12.lib dxgi.lib (Join-Path $repo 'src\UnityD3D12Adapter.cpp') `
-        (Join-Path $repo 'src\D3D12Transfer.cpp') (Join-Path $repo 'tests\native\UnityD3D12AdapterContract.cpp')
-    if ($LASTEXITCODE -ne 0) { throw 'D3D12 adapter compilation failed.' }
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName 'Adapter.exe'))
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::Start($start)
-    if (-not $process.WaitForExit(30000)) {
-        $process.Kill()
-        [void]$process.WaitForExit(2000)
-        throw 'D3D12 WARP timed out.'
+    $flags = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/I.'
+    $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp')
+    if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
+    foreach ($test in 'Adapter','Plugin') {
+        # The plugin contract must resolve the DLL exports, with no implementation linked in.
+        $sources = @()
+        if ($test -eq 'Adapter') { $sources = $adapter }
+        & $tools.Compiler @flags "/Fe$test.exe" d3d12.lib dxgi.lib @sources (Join-Path $repo "tests\native\UnityD3D12${test}Contract.cpp")
+        if ($LASTEXITCODE -ne 0) { throw "D3D12 $test compilation failed." }
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName "$test.exe"))
+        $start.WorkingDirectory = $output.FullName
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $process = [Diagnostics.Process]::Start($start)
+        if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            [void]$process.WaitForExit(2000)
+            throw "D3D12 WARP $test timed out."
+        }
+        Write-Output $process.StandardOutput.ReadToEnd().Trim()
+        if ($process.ExitCode -ne 0) { throw "D3D12 WARP $test checks failed. $($process.StandardError.ReadToEnd())" }
+        $process.Dispose()
+        $process = $null
     }
-    Write-Output $process.StandardOutput.ReadToEnd().Trim()
-    if ($process.ExitCode -ne 0) { throw "D3D12 WARP adapter checks failed. $($process.StandardError.ReadToEnd())" }
+    if ($PluginPath) {
+        [IO.File]::Copy((Join-Path $output.FullName 'UgevrUnityD3D12.dll'), $PluginPath)
+    }
 } finally {
     if ($process) { $process.Dispose() }
     $env:INCLUDE = $oldInclude
