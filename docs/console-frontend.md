@@ -73,6 +73,20 @@ The receipt separates disable acknowledgement, process exit, cleanup and deploym
 
 For a fresh matching profile session, the status screen also shows the render scale, tracking units, tilt, camera offset and last acknowledged command revision. See [profile preview and apply](profiles.md) to review saved changes.
 
+## Review saved settings
+
+Use the same profile store, game ID and optional session overlay as the running game. The session must own the live process and have a fresh, actively rendering injector with no pending command.
+
+```powershell
+& $ui review-profile --session-dir 'X:\Sessions\current' --game-id 'steam:383870' --storage-root 'X:\Profiles'
+```
+
+The comparison lists current and resolved values, their selected sources and which changes require a restart. The render scale in the session summary is the current allocation. The comparison shows the configured choice, which may delegate to the plugin.
+
+For a live-only change, type `APPLY` followed by a space and the displayed run ID. Enter cancels. The frontend rechecks session identity and revision. The controller recomputes the [reviewed plan](profiles.md#review-and-apply-saved-changes) under its command locks. A changed plan requires another review. Any restart requirement leaves the entire command unapplied.
+
+Exit 0 means unchanged or acknowledged. Exit 2 means cancelled, refused or unconfirmed. Exit 4 distinguishes a required restart from a pending command in the output. Inspect the session before retrying a pending operation.
+
 ## Retry a completed launch
 
 Use a new session directory and select the executable again. Provide the launch options explicitly. For an already prepared player, run the following command.
@@ -94,6 +108,8 @@ Run the independent process and heartbeat fixtures with PowerShell 7.
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
 pwsh -NoProfile -File tests/Test-FrontendRetry.ps1
+dotnet build controller/checks/UGEVR.Controller.Checks -c Release
+python tests/check_frontend_profile.py
 pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
 ```
