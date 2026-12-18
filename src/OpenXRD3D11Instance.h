@@ -33,6 +33,7 @@ public:
     const SessionStatus* Session() const noexcept { return session ? &session->Status() : nullptr; }
 
 private:
+    friend class D3D11Handoff;
     bool Initialize(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance);
     bool Fail(const char*, XrResult) noexcept;
     uint64_t& counter;

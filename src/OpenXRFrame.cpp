@@ -14,10 +14,20 @@ bool SessionUnavailable(int32_t result) noexcept {
 }
 
 Report FrameLoop::Run(uint64_t generation, uint64_t number) noexcept {
+    auto report = Predict(generation, number);
+    return report.outcome == Outcome::Predicted ? Finish(report.frame, true) : report;
+}
+
+void FrameLoop::Stop() noexcept {
+    stopped = true;
+    if (pending) Finish(pending->frame, false);
+}
+
+Report FrameLoop::Predict(uint64_t generation, uint64_t number) noexcept {
     Report report{};
     report.frame = {generation, number, 0};
     if (stopped || !generationId) return report;
-    if (generation != generationId || number <= lastFrame) {
+    if (pending || generation != generationId || number <= lastFrame) {
         report.outcome = Outcome::Stale;
         return report;
     }
@@ -62,6 +72,32 @@ Report FrameLoop::Run(uint64_t generation, uint64_t number) noexcept {
         if (*report.locate != Success) return fail(Outcome::ViewsUnavailable, *report.locate);
         if (!valid) return Outcome::ViewsUnavailable;
 
+        return Outcome::Predicted;
+    };
+    report.outcome = render();
+    if (report.outcome != Outcome::Predicted) return End(report, canEnd);
+    pending = report;
+    return report;
+}
+
+Report FrameLoop::Finish(const Frame& frame, bool submit) noexcept {
+    if (!pending || pending->frame.generation != frame.generation ||
+        pending->frame.number != frame.number || pending->frame.displayTime != frame.displayTime)
+        return {frame, Outcome::Stale};
+    auto report = *pending;
+    pending.reset();
+    bool canEnd = true;
+    auto retire = [&] {
+        stopped = true;
+        report.teardownRequired = true;
+    };
+    auto fail = [&](Outcome reason, int32_t result) {
+        canEnd = !SessionUnavailable(result);
+        retire();
+        return reason;
+    };
+    auto render = [&]() -> Outcome {
+        if (!submit) return Outcome::Skipped;
         uint32_t index = 0;
         report.acquire = runtime.Acquire(index);
         if (*report.acquire < 0) return fail(Outcome::AcquireFailed, *report.acquire);
@@ -96,10 +132,15 @@ Report FrameLoop::Run(uint64_t generation, uint64_t number) noexcept {
     };
 
     report.outcome = render();
+    return End(report, canEnd);
+}
+
+Report FrameLoop::End(Report report, bool canEnd) noexcept {
     if (canEnd) {
         report.end = runtime.EndFrame(report.frame, report.outcome == Outcome::Submitted);
         if (*report.end != Success) {
-            retire();
+            stopped = true;
+            report.teardownRequired = true;
             if (report.outcome == Outcome::Submitted || report.outcome == Outcome::Skipped)
                 report.outcome = *report.end == LossPending ? Outcome::LossPending : Outcome::EndFailed;
         }

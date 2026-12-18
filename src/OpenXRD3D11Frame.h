@@ -55,6 +55,8 @@ public:
         : xr(api), owner(binding), loop(*this, generation) {}
     [[nodiscard]] XrResult Initialize();
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] StereoReport Finish(const Frame&, StereoSource*) noexcept;
     void Stop() noexcept { loop.Stop(); }
 private:
     int32_t WaitFrame(int64_t&, bool&) noexcept override;
