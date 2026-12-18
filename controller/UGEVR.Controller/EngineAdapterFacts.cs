@@ -7,10 +7,12 @@ namespace UGEVR.Controller;
 
 internal sealed record WrapperFacts(string[] Observed, string[] Missing, string[] Sources);
 internal sealed record EngineAdapterFacts(string Route, string NextStep, string? InputsSha256,
-    WrapperFacts MonoWrappers, WrapperFacts InteropWrappers, string[] NativeExportMarkers,
+    WrapperFacts MonoWrappers, WrapperFacts InteropWrappers, string[] NativeExportMarkers, WrapperFacts OpenxrScheduler,
     string AotImplementations = "unobserved", string NativeCallability = "unobserved")
 {
     private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
+
+    private static readonly string[] Scheduler = ["issue_plugin_event_and_data", "execute_command_buffer"];
 
     // Inspect exact public signatures only. Do not resolve dependencies or load code.
     internal static string[] Methods(MetadataReader reader, InspectionBudget budget)
@@ -18,15 +20,24 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         var found = new HashSet<string>(StringComparer.Ordinal);
         if (reader.TypeDefinitions.Count > 65536) throw new InspectionRefusal("engine_type_count_bound");
         int methods = 0;
+        TypeDefinitionHandle buffer = default;
+        var executeArguments = new HashSet<EntityHandle>();
+        int bufferTypes = 0, graphicsTypes = 0;
         foreach (var handle in reader.TypeDefinitions)
         {
             budget.Check();
             var type = reader.GetTypeDefinition(handle);
             if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public ||
-                !reader.StringComparer.Equals(type.Namespace, "UnityEngine")) continue;
-            bool camera = reader.StringComparer.Equals(type.Name, "Camera");
-            if (!camera && !reader.StringComparer.Equals(type.Name, "Object")) continue;
-            if (type.GetGenericParameters().Count != 0) continue;
+                type.GetGenericParameters().Count != 0) continue;
+            bool engine = reader.StringComparer.Equals(type.Namespace, "UnityEngine");
+            bool camera = engine && reader.StringComparer.Equals(type.Name, "Camera");
+            bool unityObject = engine && reader.StringComparer.Equals(type.Name, "Object");
+            bool graphics = engine && reader.StringComparer.Equals(type.Name, "Graphics");
+            bool commandBuffer = reader.StringComparer.Equals(type.Namespace, "UnityEngine.Rendering") &&
+                reader.StringComparer.Equals(type.Name, "CommandBuffer");
+            if (!camera && !unityObject && !graphics && !commandBuffer) continue;
+            if (commandBuffer) { buffer = handle; bufferTypes++; }
+            if (graphics) graphicsTypes++;
             foreach (var methodHandle in type.GetMethods())
             {
                 if (++methods > 4096) throw new InspectionRefusal("engine_method_count_bound");
@@ -44,12 +55,28 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 if (camera && isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "get_main") &&
                     LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
                     found.Add("camera_main");
-                if (!camera && isStatic && arguments == 2 && reader.StringComparer.Equals(method.Name, "op_Equality") &&
+                if (unityObject && isStatic && arguments == 2 && reader.StringComparer.Equals(method.Name, "op_Equality") &&
                     signature.ReadByte() == (byte)SignatureTypeCode.Boolean &&
                     LocalClass(ref signature, handle) && LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
                     found.Add("object_equality");
+                if (commandBuffer && !isStatic && arguments == 3 &&
+                    reader.StringComparer.Equals(method.Name, "IssuePluginEventAndData") &&
+                    signature.RemainingBytes == 4 && signature.ReadByte() == (byte)SignatureTypeCode.Void &&
+                    signature.ReadByte() == (byte)SignatureTypeCode.IntPtr &&
+                    signature.ReadByte() == (byte)SignatureTypeCode.Int32 &&
+                    signature.ReadByte() == (byte)SignatureTypeCode.IntPtr)
+                    found.Add("issue_plugin_event_and_data");
+                if (graphics && isStatic && arguments == 1 && reader.StringComparer.Equals(method.Name, "ExecuteCommandBuffer") &&
+                    signature.ReadByte() == (byte)SignatureTypeCode.Void && signature.ReadByte() == 0x12)
+                {
+                    var argument = signature.ReadTypeHandle();
+                    if (signature.RemainingBytes == 0) executeArguments.Add(argument);
+                }
             }
         }
+        // Type definitions may appear in either order. Require the local buffer identity.
+        if (bufferTypes != 1) found.Remove("issue_plugin_event_and_data");
+        else if (graphicsTypes == 1 && executeArguments.Contains(buffer)) found.Add("execute_command_buffer");
         return found.Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -60,15 +87,15 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
     internal static EngineAdapterFacts Describe(List<ArtifactFacts> artifacts, PeFileFacts? image,
         bool complete, bool mono, bool il2cpp, bool architectureConflict, bool versionConflict, bool loaderConflict)
     {
-        WrapperFacts Surface(string role)
+        WrapperFacts Surface(string role, string[] required)
         {
             var sources = artifacts.Where(a => a.Role == role && a.Pe?.Managed?.AssemblyName == "UnityEngine.CoreModule").ToArray();
             // Never combine partial definitions from duplicate assemblies.
-            string[] observed = sources.Length == 1 ? sources[0].Pe!.Managed!.EngineMethods : [];
-            return new(observed, Required.Except(observed).ToArray(), sources.Select(a => a.Path).ToArray());
+            string[] observed = sources.Length == 1 ? sources[0].Pe!.Managed!.EngineMethods.Intersect(required).ToArray() : [];
+            return new(observed, required.Except(observed).ToArray(), sources.Select(a => a.Path).ToArray());
         }
-        var managed = Surface("managed_inventory");
-        var generated = Surface("interop_wrapper_candidate");
+        var managed = Surface("managed_inventory", Required);
+        var generated = Surface("interop_wrapper_candidate", Required);
         var markers = artifacts.Where(a => a.Role is "mono_runtime_candidate" or "il2cpp_native_candidate")
             .SelectMany(a => a.Pe?.RetainedExportNames ?? []).Distinct().Order(StringComparer.Ordinal).ToArray();
         var (route, action) = (image, mono, il2cpp) switch
@@ -95,6 +122,6 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         string? fingerprint = complete && image != null
             ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Version = 1, Inputs = inputs })))
             : null;
-        return new(route, action, fingerprint, managed, generated, markers);
+        return new(route, action, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler));
     }
 }

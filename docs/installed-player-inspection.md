@@ -21,6 +21,8 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations. The current distribution refuses IL2CPP players even if matching generated wrappers exist.
 
+The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 scheduler](openxr-d3d11-scheduler.md) declarations separately. It requires one game-owned CoreModule for attribution. The inspector looks for public instance `void UnityEngine.Rendering.CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr)` and public static `void UnityEngine.Graphics.ExecuteCommandBuffer(CommandBuffer)` using that same local buffer type. Missing or ambiguous evidence leaves the OpenVR route decision unchanged. Both declarations still require runtime verification.
+
 `inputs_sha256` covers the versioned, ordinally sorted inventory of observed relative paths, roles and file hashes excluding configuration files. Incomplete inventories have no fingerprint. This identifies inspected input bytes before deployment. It cannot certify the loaded runtime or dependencies outside the discovery scope. Review `next_step` and the artifact list before using a previously recorded fingerprint with `launch --expected-adapter-sha256 HASH`.
 
 ## Evidence and interpretation
