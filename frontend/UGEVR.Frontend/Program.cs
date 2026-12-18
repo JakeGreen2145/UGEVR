@@ -421,7 +421,7 @@ internal static partial class Program
         bool profile = args.FirstOrDefault() == "review-profile";
         bool retry = args.FirstOrDefault() == "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
-        if (!profile && !retry && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
+        if (!wait && !profile && !retry && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
