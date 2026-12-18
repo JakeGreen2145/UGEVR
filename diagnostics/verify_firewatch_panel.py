@@ -8,10 +8,10 @@ from PIL import Image
 import yaml
 
 if __package__:
-    from .compare_ui_pass import compare
+    from .compare_ui_pass import compare, read_rgb
     from .verify_simulated_launches import require
 else:
-    from compare_ui_pass import compare
+    from compare_ui_pass import compare, read_rgb
     from verify_simulated_launches import require
 
 
@@ -35,6 +35,39 @@ def panel_sample(rgb, corners):
     return rgb[len(rgb)-1-y, x]
 
 
+def reticle_pixels(scene, final, corners, label):
+    # Undo perspective division before finding the projected panel midpoint.
+    points = np.asarray(corners, dtype=float)
+    require(points.shape == (4, 3) and np.isfinite(points).all() and
+            np.all(points[:, 2] > 0), "Invalid reticle panel")
+    x, y = np.average(points[:, :2], axis=0, weights=points[:, 2])
+    y = len(scene) - y
+    require(scene.shape == final.shape == (1565, 1565, 3) and
+            10 <= x < 1555 and 10 <= y < 1555, "Unexpected reticle geometry")
+    rows, cols = np.mgrid[int(y)-9:int(y)+10, int(x)-9:int(x)+10]
+    radius = np.hypot(cols+.5-x, rows+.5-y)
+    bright = np.all(final[rows, cols].astype(int) - scene[rows, cols] > 30, axis=2)
+    ring = bright & (radius >= 4) & (radius <= 7)
+    require(32 <= ring.sum() <= 80 and not np.any(bright & ~ring) and
+            all(np.any(ring & horizontal & vertical)
+                for horizontal in (cols+.5 < x, cols+.5 >= x)
+                for vertical in (rows+.5 < y, rows+.5 >= y)),
+            f"{label} missing or displaced Firewatch reticle")
+    return int(ring.sum())
+
+
+def check_reticles(images, frame):
+    capture = json.loads((images/f"capture-{frame}.json").read_bytes())
+    regions = capture["panelCopyRegionsBottomLeft"]
+    require(len(regions) == 2, "Expected both reticle panels")
+    counts = []
+    for i, region in enumerate(regions):
+        scene, final = (read_rgb(images/f"{name}-{i}-{frame}.png", (1565, 1565))
+                        for name in ("before-ui", "eye"))
+        counts.append(reticle_pixels(scene, final, region["corners"], f"frame {frame} eye {i}"))
+    return counts
+
+
 def dimming(before, paused):
     darker = np.all(paused < before, axis=2)
     return np.mean(darker.reshape(10, -1), axis=1).round(4).tolist()
@@ -54,7 +87,7 @@ def check(folder):
     images = folder / "UnityVR-evidence"
     record = yaml.safe_load((folder/"session.yaml").read_bytes())
     resumed = yaml.safe_load((folder/"resumed.txt").read_bytes())
-    windows, reports = {}, {}
+    windows, reports, reticles = {}, {}, {}
     last = 0
     for label in ("walk", "pause", "unpause"):
         status = yaml.safe_load((folder/f"desktop-{label}.yaml").read_bytes())
@@ -72,6 +105,8 @@ def check(folder):
         reports[label] = [eye["excluded_black_pixels"] for eye in report["eyes"].values()]
         if label == "pause":
             pause_frame = frame
+        else:
+            reticles[label] = check_reticles(images, frame)
     capture = json.loads((images/f"capture-{pause_frame}.json").read_bytes())
     eye_bands = []
     for i, region in enumerate(capture["panelCopyRegionsBottomLeft"]):
@@ -86,7 +121,7 @@ def check(folder):
                                  panel_sample(final, region["corners"])))
     window_bands = [dimming(windows[k], windows["pause"]) for k in ("walk", "unpause")]
     return dict(excludedBlack=reports, maxCoverageDelta=match_dimming(eye_bands, window_bands),
-                eyes=eye_bands, window=window_bands)
+                eyes=eye_bands, window=window_bands, reticlePixels=reticles)
 
 
 if __name__ == "__main__":

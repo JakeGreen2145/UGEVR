@@ -299,6 +299,7 @@ class Smoke:
                 self.details["metrics"]["desktopSize"] = desktop_size(self.folder, self.resize_for_timing)
                 (self.base/"panel.json").write_text(json.dumps(panel), encoding="utf8")
                 self.details["metrics"]["maxCoverageDelta"] = panel["maxCoverageDelta"]
+                self.details["metrics"]["reticlePixels"] = panel["reticlePixels"]
             self.details.update(passed=True, stage="done")
         except Exception as exc:
             self.details["failure"] = str(exc)[:400]

@@ -13,6 +13,12 @@ Two effects were distinguishable.
 
 The evidence supports keeping the pause backdrop and the existing panel crop. Coverage measures the area affected, not identical brightness or physical readability. Identifying the exact child responsible for the excluded strips would require a draw-level observation of the uncropped UI target. No runtime change is justified by this capture.
 
+## Firewatch elevator reticle
+
+In simulated run `smoke-d533ab33c99f4628890c7364026ee587` on `da61514`, the desktop walk image and both eyes at frame 4296 showed a white aiming ring and the interaction prompt. Neither eye showed exposed arms or a large dark circle in that view. Comparing the same frame before and after the UI pass put the ring at the projected panel center in each eye. These observations do not identify the earlier left-only circle or establish physical visibility.
+
+The [pause comparison](../diagnostics/verify_firewatch_panel.py) checks both eyes during walking and after unpause. For this 1565-square fixture, it counts pixels that brighten by more than 30 in every RGB channel within nine pixels of the projected center along each axis. It requires 32–80 such pixels, all at radii of 4–7 pixels and distributed across all four quadrants. The smoke report records left and right counts in `reticlePixels`. Across eight saved runs, all 32 eye images passed with 51–53 pixels each. The reticle check alone took 1.77 seconds for the batch. The complete pause check also requires matching submitted bitmaps.
+
 ## What the evidence establishes
 
 - Firewatch used active [ScreenSpaceOverlay roots](https://github.com/JakeGreen2145/UGEVR/issues/32#issuecomment-6158314193). The [separate UI pass](../src/Injector.cs#L592-L603) renders selected overlays after each game eye when isolation is enabled. It produced [readable narrative text with background effects retained](https://github.com/JakeGreen2145/UGEVR/issues/32#issuecomment-6158939784). A later [title capture](https://github.com/JakeGreen2145/UGEVR/issues/32#issuecomment-6222460617) showed both host eyes and both Frame panels, with cropping and contrast limitations.
