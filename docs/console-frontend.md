@@ -4,6 +4,8 @@ This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the publ
 
 ## Read-only views
 
+In an extracted development package use `controller/UGEVR.Frontend.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
+
 ```powershell
 dotnet build frontend/UGEVR.Frontend -c Release
 $ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
@@ -66,4 +68,4 @@ pwsh -NoProfile -File tests/Test-Frontend.ps1
 pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 ```
 
-The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection, launch retry, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection and launch retry remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.

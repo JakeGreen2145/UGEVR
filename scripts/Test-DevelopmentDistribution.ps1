@@ -83,7 +83,7 @@ try {
     } else {
         Assert ([IO.File]::ReadAllText($config) -ceq "[Chainloader]`nHideManagerGameObject = true`n") 'Invalid legacy loader configuration.'
     }
-    foreach($required in @('controller/UGEVR.Controller.exe','controller/UGEVR.Controller.dll','controller/UGEVR.Controller.runtimeconfig.json','controller/UGEVR.Controller.deps.json','scripts/Deploy-Session.ps1','scripts/UGEVR.ps1','payload/winhttp.dll','payload/.doorstop_version','vendor/BepInEx-LICENSE','vendor/Valve-OpenVR-LICENSE','vendor/DotNetHost-LICENSE.txt','vendor/DotNetHost-ThirdPartyNotices.txt')) { Assert (Test-Path -LiteralPath (Join-Path $extracted $required)) ('Required package file missing: '+$required) }
+    foreach($required in @('controller/UGEVR.Frontend.exe','controller/UGEVR.Frontend.dll','controller/UGEVR.Frontend.runtimeconfig.json','controller/UGEVR.Frontend.deps.json','controller/UGEVR.Controller.exe','controller/UGEVR.Controller.dll','controller/UGEVR.Controller.runtimeconfig.json','controller/UGEVR.Controller.deps.json','scripts/Deploy-Session.ps1','scripts/Deployment-Receipt.ps1','scripts/Manage-Installation.ps1','scripts/UGEVR.ps1','payload/winhttp.dll','payload/.doorstop_version','vendor/BepInEx-LICENSE','vendor/Valve-OpenVR-LICENSE','vendor/DotNetHost-LICENSE.txt','vendor/DotNetHost-ThirdPartyNotices.txt')) { Assert (Test-Path -LiteralPath (Join-Path $extracted $required)) ('Required package file missing: '+$required) }
     $runtime=Get-Content -Raw -LiteralPath (Join-Path $extracted 'controller/UGEVR.Controller.runtimeconfig.json') | ConvertFrom-Json
     Assert ($runtime.runtimeOptions.framework.name -eq 'Microsoft.NETCore.App' -and $runtime.runtimeOptions.framework.version -match '^10\.') 'Unexpected controller runtime requirement.'
     $help=& (Join-Path $extracted 'controller/UGEVR.Controller.exe') help
@@ -105,6 +105,17 @@ try {
     $null=& $deploy -Operation Restore -GameRoot $game -SessionDirectory $session
     Assert (@(Get-ChildItem -LiteralPath $game -Force).Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $game 'save.fixture')) -eq 'preserved') 'Extracted deployment did not restore the fixture.'
 
+    $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.exe'
+    & (Join-Path $repo 'tests/Test-Frontend.ps1') -FrontendPath $frontend
+    & (Join-Path $repo 'tests/Test-FrontendPreferences.ps1') -FrontendPath $frontend
+    $manager=Join-Path $extracted 'scripts/Manage-Installation.ps1'
+    $install=@{GameExecutable=(Join-Path $game 'Example.exe'); InstallDirectory=(Join-Path $fixture 'installation')}
+    [IO.File]::WriteAllText($install.GameExecutable,'fixture')
+    $installed=& $manager -Operation Install @install -DistributionRoot (Join-Path $extracted 'payload')
+    Assert ($installed.state -eq 'active' -and !$installed.changed_files.Count) 'Packaged installation failed.'
+    $removed=& $manager -Operation Remove @install
+    Assert ($removed.state -eq 'removed' -and @(Get-ChildItem -LiteralPath $game -Force).Count -eq 2 -and
+        [IO.File]::ReadAllText((Join-Path $game 'save.fixture')) -eq 'preserved') 'Packaged removal failed.'
     # Check hash rejection through the same reader after a controlled mutation.
     $tampered=Join-Path $extracted 'README.txt'; $original=[IO.File]::ReadAllBytes($tampered)
     [IO.File]::AppendAllText($tampered,"`ncontrolled mutation")

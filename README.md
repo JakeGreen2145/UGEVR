@@ -10,6 +10,8 @@ See [gameplay input](docs/gameplay-input.md) for optional paired controller mapp
 
 ## Validation
 
+The development package includes the console frontend and a separate [persistent installation manager](docs/persistent-installation.md). Per-launch deployment remains the default.
+
 For development, start with [offline failure replay and single-game smoke tests](docs/simulator-feedback.md). Reserve the full six-launch regression for release candidates and significant changes to shared runtime behavior.
 
 The [shared-package smoke checks](docs/simulated-openvr-regression.md#firewatch-renderer-restoration-and-pause-2026-12-17) verified all 26 deployed files in both running games against the same archive. Firewatch passed seven stereo checkpoints including pause and resume. Outer Wilds passed five including tracking recovery and campfire interaction. These simulator results leave the [physical gameplay gate](https://github.com/JakeGreen2145/UGEVR/issues/30) open.
