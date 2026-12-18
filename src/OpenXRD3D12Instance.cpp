@@ -7,7 +7,6 @@ struct D3D12Graphics {
     static constexpr auto extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
     static constexpr auto requirements = "xrGetD3D12GraphicsRequirementsKHR";
     static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-    static constexpr bool checkFormats = true;
 };
 }
 

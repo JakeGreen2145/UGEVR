@@ -6,7 +6,7 @@ int main() {
         D3D11Instance owner(counter);
         Check(!owner.Load(path) && owner.Status().loaderError == ERROR_INVALID_NAME, "reject before load");
     }
-    for (missing = 1; missing <= 25; ++missing) {
+    for (missing = 1; missing <= 26; ++missing) {
         trace.clear();
         lookups = 0;
         D3D11Instance owner(counter);

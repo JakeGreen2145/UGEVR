@@ -7,6 +7,7 @@ namespace ugevr::openxr {
 struct SessionDispatch {
     PFN_xrGetD3D11GraphicsRequirementsKHR requirements;
     PFN_xrCreateSession create;
+    PFN_xrEnumerateSwapchainFormats formats;
     PFN_xrCreateReferenceSpace createSpace;
     PFN_xrCreateSwapchain createColor;
     PFN_xrPollEvent poll;
@@ -20,7 +21,7 @@ struct SessionDispatch {
 
 enum class Restart { None, Session, Device, Instance, Exit };
 enum class Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame };
+                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats };
 
 struct SessionStatus {
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;

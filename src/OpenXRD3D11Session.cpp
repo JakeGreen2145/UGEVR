@@ -1,4 +1,5 @@
 #include "OpenXRD3D11Session.h"
+#include "OpenXRInstance.h"
 #include <new>
 
 namespace ugevr::openxr {
@@ -23,7 +24,7 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
          format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
-        !xr.requirements || !xr.create || !xr.createSpace || !xr.createColor || !xr.poll ||
+        !xr.requirements || !xr.create || !xr.formats || !xr.createSpace || !xr.createColor || !xr.poll ||
         !xr.begin || !xr.end || !xr.destroyColor || !xr.destroySpace || !xr.destroy)
         return Retire(Stage::Configuration, XR_ERROR_VALIDATION_FAILURE);
 
@@ -43,6 +44,10 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     result = xr.create(instance, &info, &session);
     if (XR_SUCCEEDED(result)) binding.session = session;
     if (result != XR_SUCCESS) return Retire(Stage::Session, result);
+
+    if (!session) return Retire(Stage::Session, XR_ERROR_RUNTIME_FAILURE);
+    result = detail::RequireFormat(xr.formats, session, format);
+    if (result != XR_SUCCESS) return Retire(Stage::Formats, result);
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
         XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
