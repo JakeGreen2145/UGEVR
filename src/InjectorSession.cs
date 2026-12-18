@@ -216,6 +216,10 @@ namespace Ugevr
         public void Acknowledge(SessionCommand command) { AcknowledgedRevision=command.Revision; LastError=""; }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
         readonly SessionTimeline timeline;
+        internal string CaptureCorrelationJson()
+        {
+            return Available ? timeline.CaptureCorrelationJson(AcknowledgedRevision) : "null";
+        }
         internal void CameraSelected(int id,ulong generation,ulong frame,ulong pairs)
         {
             if(Available) timeline.Record("camera",id.ToString(CultureInfo.InvariantCulture),generation,frame,pairs,AcknowledgedRevision);

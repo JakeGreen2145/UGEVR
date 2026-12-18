@@ -1826,6 +1826,7 @@ public class Injector : BaseUnityPlugin
     string CaptureJson(RigidPose head,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
     {
         return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
+            ",\"correlation\":"+session.CaptureCorrelationJson()+
             (outerTaa==null?"":outerTaa.CaptureJson())+
             ",\"gameFrame\":"+Time.frameCount+",\"unitsPerMeter\":"+Number(unitsPerMeter)+
             ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+poseWaitAttempts+
