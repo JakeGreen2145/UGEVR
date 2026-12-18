@@ -1,0 +1,184 @@
+#include "OpenXRD3D11Session.h"
+#include <new>
+
+namespace ugevr::openxr {
+namespace {
+bool Matches(ID3D11Device* device, const XrGraphicsRequirementsD3D11KHR& required) {
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    return device->GetFeatureLevel() >= required.minFeatureLevel &&
+        SUCCEEDED(device->GetDeviceRemovedReason()) &&
+        SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) &&
+        SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&desc)) &&
+        desc.AdapterLuid.HighPart == required.adapterLuid.HighPart &&
+        desc.AdapterLuid.LowPart == required.adapterLuid.LowPart;
+}
+}
+
+bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* graphics,
+                          uint32_t width, uint32_t height, DXGI_FORMAT format) {
+    if (instance || status.stopped || status.reason != Stage::None) return false;
+    if (!owner || !system || !graphics || !width || !height ||
+        width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+         format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
+        !xr.requirements || !xr.create || !xr.createSpace || !xr.createColor || !xr.poll ||
+        !xr.begin || !xr.end || !xr.destroyColor || !xr.destroySpace || !xr.destroy)
+        return Retire(Stage::Configuration, XR_ERROR_VALIDATION_FAILURE);
+
+    instance = owner;
+    XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
+    auto result = xr.requirements(instance, system, &requirements);
+    if (result != XR_SUCCESS) return Retire(Stage::Requirements, result);
+    if (!Matches(graphics, requirements))
+        return Retire(Stage::Device, XR_ERROR_GRAPHICS_DEVICE_INVALID, Restart::Device);
+
+    device = graphics;
+    binding.device = graphics;
+    binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    XrGraphicsBindingD3D11KHR gpu{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, graphics};
+    XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO, &gpu, 0, system};
+    XrSession session{};
+    result = xr.create(instance, &info, &session);
+    if (XR_SUCCEEDED(result)) binding.session = session;
+    if (result != XR_SUCCESS) return Retire(Stage::Session, result);
+
+    XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
+        XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
+    XrSpace space{};
+    result = xr.createSpace(session, &local, &space);
+    if (XR_SUCCEEDED(result)) binding.space = space;
+    if (result != XR_SUCCESS) return Retire(Stage::Space, result);
+
+    XrSwapchainCreateInfo color{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
+        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
+        format, 1, width, height, 1, 2, 1};
+    XrSwapchain swap{};
+    result = xr.createColor(session, &color, &swap);
+    if (XR_SUCCEEDED(result)) binding.color = swap;
+    if (result != XR_SUCCESS) return Retire(Stage::Color, result);
+    return true;
+}
+
+void D3D11Session::Invalidate() noexcept {
+    status.generation = 0;
+    if (frame) frame->Stop();
+    frame.reset();
+}
+
+void D3D11Session::Close() noexcept {
+    Invalidate();
+    if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
+    if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
+    if (binding.session) status.destroySession = xr.destroy(binding.session);
+    if (status.destroySession && XR_FAILED(*status.destroySession) && status.restart != Restart::Exit)
+        status.restart = Restart::Instance;
+    binding = {};
+    device.Reset();
+}
+
+bool D3D11Session::Retire(Stage reason, std::optional<XrResult> failure, Restart restart) noexcept {
+    status.reason = reason;
+    status.failure = failure;
+    status.restart = failure == XR_ERROR_INSTANCE_LOST ? Restart::Instance : restart;
+    Close();
+    return false;
+}
+
+void D3D11Session::Stop() noexcept {
+    status.stopped = true;
+    Close();
+}
+
+void D3D11Session::Transition(XrSessionState next) {
+    const auto previous = status.state;
+    if (previous == next && next != XR_SESSION_STATE_UNKNOWN) return;
+    status.state = next;
+    switch (next) {
+    case XR_SESSION_STATE_READY: {
+        if (frame || counter == UINT64_MAX ||
+            (previous != XR_SESSION_STATE_UNKNOWN && previous != XR_SESSION_STATE_IDLE)) break;
+        XrSessionBeginInfo info{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+        auto result = xr.begin(binding.session, &info);
+        if (result != XR_SUCCESS) {
+            Retire(Stage::Begin, result);
+            return;
+        }
+        frame.emplace(xr.frames, binding, counter + 1);
+        try {
+            result = frame->Initialize();
+        } catch (const std::bad_alloc&) {
+            result = XR_ERROR_OUT_OF_MEMORY;
+        }
+        if (result != XR_SUCCESS) Retire(Stage::Images, result);
+        else status.generation = ++counter;
+        return;
+    }
+    case XR_SESSION_STATE_SYNCHRONIZED:
+    case XR_SESSION_STATE_VISIBLE:
+    case XR_SESSION_STATE_FOCUSED:
+        if (frame) return;
+        break;
+    case XR_SESSION_STATE_IDLE:
+        if (!frame) return;
+        break;
+    case XR_SESSION_STATE_STOPPING: {
+        if (!frame) break;
+        Invalidate();
+        auto result = xr.end(binding.session);
+        if (result != XR_SUCCESS) Retire(Stage::End, result);
+        return;
+    }
+    case XR_SESSION_STATE_LOSS_PENDING:
+        Retire(Stage::State);
+        return;
+    case XR_SESSION_STATE_EXITING:
+        Retire(Stage::State, {}, Restart::Exit);
+        return;
+    default:
+        break;
+    }
+    Retire(Stage::State, XR_ERROR_CALL_ORDER_INVALID);
+}
+
+bool D3D11Session::Poll() {
+    if (!binding.session) return false;
+    XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+    auto result = xr.poll(instance, &event);
+    if (result == XR_EVENT_UNAVAILABLE) return false;
+    if (result != XR_SUCCESS) return Retire(Stage::Poll, result);
+    switch (event.type) {
+    case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+        const auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
+        if (change.session == binding.session) Transition(change.state);
+        break;
+    }
+    case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING: {
+        const auto& change = reinterpret_cast<const XrEventDataReferenceSpaceChangePending&>(event);
+        if (change.session == binding.session && change.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+            return Retire(Stage::ReferenceChange);
+        break;
+    }
+    case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
+        return Retire(Stage::Poll, {}, Restart::Instance);
+    case XR_TYPE_EVENT_DATA_EVENTS_LOST:
+        return Retire(Stage::EventsLost);
+    }
+    return binding.session != XR_NULL_HANDLE;
+}
+
+StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSource& source) noexcept {
+    if (!frame) return {{{generation, number, 0}}, {}, {}};
+    auto report = frame->Run(generation, number, source);
+    const auto& p = report.protocol;
+    if (p.teardownRequired) {
+        auto restart = report.transfer == TransferResult::DeviceLost ? Restart::Device : Restart::Session;
+        for (auto result : {p.wait, p.begin, p.locate, p.acquire, p.imageWait, p.retry, p.release, p.end})
+            if (result == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
+        Retire(Stage::Frame, {}, restart);
+    }
+    return report;
+}
+
+}
