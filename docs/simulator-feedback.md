@@ -28,6 +28,22 @@ Use `dotnet run --project tests/ManagedBoundary -c Release` for wider managed ch
 
 For overlay inventory, pair preparation and restoration edits, append `-- --overlay-pair` to the managed command. It measures allocations on the calling thread after warming the snapshot buffer. The fixture models the storage returned by Unity queries. It does not measure native Unity work or headset cadence.
 
+## Standalone Built-in camera stack
+
+Use this route after changes to `CameraViewport`, `CameraState` or `ViewmodelPass`. It requires Windows, D3D11 and an activated Unity 2019.4.31f1 editor with Windows Mono build support. Set `UGEVR_GAME_MANAGED` to the reference game's Managed directory.
+
+```powershell
+dotnet build src/UnityVRInjector.csproj -c Release -t:Rebuild
+if ($LASTEXITCODE -ne 0) { throw 'Injector build failed' }
+./scripts/Test-UnityCameraStack.ps1
+```
+
+Use `-Editor` for a different installation path or `-Injector` to check a specific DLL. The script builds a disposable project and player under `build` and retains logs and a compact result under `evidence/unity-stack-*`. Editor and player timeouts are 240 s and 60 s. It requires neither SteamVR nor game saves.
+
+The player loads the injector DLL by reflection and calls its viewport selector, camera restoration scope and viewmodel pass. It first changes the child's depth clear to a color clear during pre-render and requires rejection and restoration. For each of three Update ticks it then renders a moving red scene quad and a nearer green viewmodel quad to two independent 256 × 256 eye targets. The manual pre-render sequence must be scene, child, scene, child. Both images are read after the second draw. Each color must cover 256 pixels with horizontal center error at most 0.51 pixels relative to the analytic projection. The blue layer must be absent. A same-name offscreen camera must retain its target, mask and desktop rectangle.
+
+Run `unity-stack-17bfc9f31d344cb08b35e83782d64927` passed on Unity 2019.4.31f1 D3D11 with the Outer Wilds reference build of `2c12083` (DLL SHA-256 `8b1f55a4a1bcf274d228a6a4aa90742efbd0995ae315479e133516f521265681`). Build time was 18.389 s and player time was 2.724 s. Maximum horizontal error was 0.1921 pixels rounded up. This exercises real camera draws with fixture-supplied matrices. It bypasses plugin startup, the injector's frame loop, tracking and native submission. It cannot establish shipped-game compatibility or headset acceptance.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities
