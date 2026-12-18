@@ -69,7 +69,40 @@ passed. The 12 ms wait matched 714/1917 callbacks at a cost of 20628.616 ms
 through walk. Four checkpoints used same-tick poses. The verified manifest,
 game components, settings and standard route match the Index run.
 
-**Outer Wilds Index failed at shutdown on 2026-12-18.** The first attempt
+#### Firewatch five-profile software matrix, 2026-12-18
+
+All five live reports passed on the same 795ad9e package, profile settings
+and standard route. Combined replay verified 25 submitted checkpoints,
+the reviewed title selection, handoff, movement, neutral input and cleanup.
+It took 31.626 s summed across the five postflight checks versus 1033.630 s
+for the five passing live runs. These totals exclude title calibration and
+failed attempts. Replay reuses the recorded input and save evidence.
+
+| Profile | Live seconds | Turn (degrees) | Walk (units) | Same-tick poses | Wait hits / attempts | Save checks |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Quest 3 | 210.439 | 9.52 | 0.934 | 4/5 | 666/2029 | Isolated |
+| Quest 2 | 215.927 | 9.29 | 0.951 | 4/5 | 714/1917 | Historical hashes |
+| Quest 3S | 208.655 | 9.34 | 0.957 | 4/5 | 578/2008 | Isolated |
+| Index | 184.622 | 9.19 | 0.962 | 4/5 | 766/1856 | Historical hashes |
+| Frame | 213.987 | 9.45 | 0.972 | 3/5 | 712/2126 | Isolated |
+
+The Quest 3, Quest 3S and Frame runs also passed independent checks of
+the restored directory identity, complete original inventory, disposable
+directory identity and retained save contents. Index and Quest 2 predate
+the isolation journal. The matrix reports this distinction per profile.
+The 12 ms wait incurred 20.62 to 24.08 seconds cumulatively per run through
+the last checkpoint. This establishes neither sustained performance nor
+physical latency. All five use the diagnostic controller layout.
+
+```powershell
+python -B -m diagnostics.replay_smoke smoke-8725554afc1544088efb2d4b3b46f714 dist/UGEVR-profile38-795ad9e `
+  --matrix smoke-f776e9b60d21423fa59013ae5babeead smoke-fe94a20b608b42a1992678687667e4f3 `
+  smoke-bdd58940e6d646c8805b8fe811122600 smoke-fe907d02806541d884356ee4094daa13
+```
+
+#### Outer Wilds Index failed at shutdown on 2026-12-18
+
+The first attempt
 stopped before confirming an unreviewed title. Both 1103x1225 images at
 1280x720 showed New Expedition. The updated guard checks both arrows and
 letter groups. The subsequent run `smoke-6258c8401bec4bb7b0c25a4cd0eb697c`

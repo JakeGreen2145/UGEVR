@@ -18,6 +18,7 @@ from .verify_firewatch_continue import check_body_filter
 def save_isolation(run, report):
     """Legacy reports only counted hashes. Never infer isolation from that count."""
     worker = report["worker"]
+    require(not report.get("saveFailure"), "Reported save recovery failure")
     if not ("saveIsolation" in report or "saveIsolation" in worker or "saveRecovery" in report):
         return False
     from .smoke_saves import FIXTURES
@@ -30,7 +31,7 @@ def save_isolation(run, report):
     require(isinstance(recovery, dict) and recovery.get("run") == run
             and recovery.get("fixture") == fixture and recovery.get("restored") is True
             and type(recovery.get("saveHashes")) is int and type(report.get("saveHashes")) is int
-            and recovery["saveHashes"] == report["saveHashes"] > 0 and not report.get("saveFailure"),
+            and recovery["saveHashes"] == report["saveHashes"] > 0,
             "Missing or mismatched save recovery")
     return True
 
@@ -106,12 +107,15 @@ def replay_matrix(runs, package):
         common = candidate
         profiles[headset["profile"]] = run
     elapsed = 0
+    isolation = {}
     for profile in IDS:
         result = replay(profiles[profile], package)
         require(result["replayPassed"] and result["originalPassed"], "Incomplete profile replay")
+        isolation[profile] = result["saveIsolationVerified"]
         elapsed += result["elapsedMs"]
     return dict(scope="simulated_gameplay_matrix", scenario=common[0], manifestSha256=common[3],
-                headsetFingerprint=common[4], runs=profiles, replayPassed=True, elapsedMs=elapsed)
+                headsetFingerprint=common[4], runs=profiles, saveIsolationVerified=isolation,
+                replayPassed=True, elapsedMs=elapsed)
 
 
 if __name__ == "__main__":
