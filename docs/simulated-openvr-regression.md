@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch concurrent disable during pose loss, 2026-12-17
+
+The [controller interruption route](simulator-feedback.md#controller-disable-during-tracking-loss) passed in `smoke-fd4df07fa4b54737b07bbafd1736f9cf` with clean `da61514` package `UGEVR-disable163.zip` (SHA-256 `9cffa54abed1a72ad4c320e4d4a8c08c0459a14575ade033c85c843fa103d9ac`). Unity logged the position recenter before the second client requested disable. Revision 1 returned superseded and revision 2 acknowledged the drain. The input timeline showed 0.703 seconds from tracking stop to disable. The count stayed at 3,695 submitted pairs through confirmed pose recovery. Revision 3 enabled VR with yaw recenter and showed progress at 3,745 pairs. Gameplay input was active at the separate 3,845-pair checkpoint.
+
+All five stereo checkpoints passed. After restart the player turned 9.30 degrees and moved 0.95 game units. Cleanup verified three neutral readbacks, input release, three save hashes, deployment restoration, runtime shutdown and staged copy removal. All 20 BMPs went to X:. The worker took 91.97 seconds, 141.04 seconds overall. Offline replay distinguished this controller disable from both the F8 and automatic timeout recordings, rejecting all six mismatched modes.
+
 ## Firewatch re-enable and submission progress, 2026-12-17
 
 Run `smoke-fc6bdcb39d7f4d36a74dd7839b537e19` used clean `3388483` archive `UGEVR-resume161.zip` (SHA-256 `fdf58dee33917eda2c63c9450b7899dcadf4a2c15a25eed8b997aa2b28f40197`). F8 cancelled revision 1 during tracking loss. The [controller](session-controller.md) observed revision 2 acknowledged at 3,740 submitted pairs, the same count recorded at disable. With `configure --enabled true --recenter yaw --wait-for-render true` the successful receipt showed 3,794 pairs. The injector timeline recorded active gameplay input later at 3,858 pairs. The separate resumed checkpoint showed 3,899 pairs.

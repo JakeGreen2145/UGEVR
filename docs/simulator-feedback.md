@@ -114,6 +114,12 @@ Select `-TestTrackingF8` instead of `-TestTrackingPause` for Firewatch. This use
 
 The injector must report F8 cancellation of revision 1 before the automatic pause deadline. The cancellation must persist through pose recovery with zero acknowledgments and no further submissions. Revision 2 must clear the cancellation and restart stereo and input. The `trackingF8Seconds` metric measures input stop to disable, including the controller wait. It does not measure keyboard latency.
 
+### Controller disable during tracking loss
+
+Select `-TestTrackingDisable` alone on the Firewatch smoke command with a controller from `0ecdd5d` or later. The route uses a 6.5-second simulated dropout. It starts an eight-second position recenter request and waits up to three seconds for Unity to log receipt. With that client still running, a second client requests disable with a two-second timeout. The disable must acknowledge revision 2 and the position recenter must report revision 1 superseded. The scenario saves both receipts in `tracking-disable.txt` and `tracking-request.txt`.
+
+The input timeline must reach disabled before the automatic five-second pause. The report field `trackingDisableSeconds` measures from input stop to disable, including recenter startup. The submitted count must remain fixed through independent confirmation of pose recovery. Revision 3 then enables VR with yaw recenter and must demonstrate new submissions before the gameplay input check.
+
 ### Canvas borrowing in smoke captures
 
 Each checkpoint must report six inactive canvas validations. The injector checks before borrowing, after each scene and UI render, and after desktop restoration. Each protected canvas must have a unique instance ID, remain present and inactive, and retain its settings. The pinned Outer Wilds route requires at least one such canvas per checkpoint. Firewatch can have none. The injector queries descendants on every pass and clears the renderer list after each query.
