@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint through `4469e04` and Quest 3S masks `24ca386`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint through `38a6785` plus desktop profile review.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -43,11 +43,12 @@ The [compatibility inventory](compatibility-matrix.md) replayed six packaged run
 
 ## Current work
 
+- [#38](https://github.com/JakeGreen2145/UGEVR/issues/38) supports [desktop profile comparison and confirmed live apply](console-frontend.md#review-saved-settings). A controlled child verified acknowledgement and rejection of stale or mixed restart plans. In-headset review remains open.
 - [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) adds [frontend launch retry](console-frontend.md#retry-a-completed-launch) with explicit confirmation and a linked new receipt. Verification uses a disposable process. Live provider retry remains unverified.
 - [#61](https://github.com/JakeGreen2145/UGEVR/issues/61) owns live game runs and profile receipts. Reuse the verified distribution while comparing headset profiles.
 - [#40](https://github.com/JakeGreen2145/UGEVR/issues/40) adds [capture correlation](injector-session-protocol.md#stereo-capture-correlation-v1) with offline verification. The existing gameplay distribution predates this metadata.
 - [#43](https://github.com/JakeGreen2145/UGEVR/issues/43) has a [D3D11 session owner](openxr-d3d11-session.md) tested with scripted events and WARP. [Loader binding and instance negotiation](openxr-d3d11-instance.md) passed injected dispatch checks. The [managed eye handoff](openxr-d3d11-handoff.md) passed scripted prediction and CPU pixel readback. Live loader use, Unity scheduling and runtime qualification remain open.
-- [#44](https://github.com/JakeGreen2145/UGEVR/issues/44) has [D3D12 transfer and fence lifetime checks](d3d12-transfer.md) under WARP. The [OpenVR submission adapter](openvr-d3d12-submission.md) passed scripted compositor checks. Unity queue integration and live compositor release remain open.
+- [#44](https://github.com/JakeGreen2145/UGEVR/issues/44) has [D3D12 transfer and fence lifetime checks](d3d12-transfer.md) under WARP. The [OpenVR submission adapter](openvr-d3d12-submission.md) passed scripted compositor checks. The [OpenXR D3D12 frame adapter](openxr-d3d12-frame.md) passed scripted release and delayed retirement checks. Unity queue integration and live compositor release remain open.
 - [#45](https://github.com/JakeGreen2145/UGEVR/issues/45) rejects stale packets during [paired input admission](gameplay-input.md). Paired gameplay refuses competing Input System gamepads. Automatic handoff and game consumption still need evidence.
 - [#52](https://github.com/JakeGreen2145/UGEVR/issues/52) supports [settings ZIP import and export](profile-packages.md) with build matching and separate personal settings. A local rollback receipt restores the previous shared settings after a replacement. Migration and executable activation remain open.
 

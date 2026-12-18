@@ -4,7 +4,7 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal static class Program
+internal static partial class Program
 {
     static DisplayPreferences preferences = new();
 
@@ -24,7 +24,7 @@ internal static class Program
         catch (OperationCanceledException)
         {
             if (!child.HasExited) child.Kill();
-            throw new IOException(arguments[0] is "disable" or "stop" or "launch" ? "Controller timed out. Inspect session status before another attempt."
+            throw new IOException(arguments[0] is "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
         return (child.ExitCode, await output);
@@ -198,7 +198,7 @@ internal static class Program
         return identity;
     }
 
-    static long RequireActive(Dictionary<string, string> view)
+    static long RequireActive(Dictionary<string, string> view, string operation = "Disable")
     {
         var target = Identify(view);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
@@ -206,7 +206,7 @@ internal static class Program
             view["state"] != "active" || view["injector_status"] != "fresh" ||
             MatchProcess(target, view["process_alive"]) != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
-            throw new IOException("Disable requires an active owned process and a fresh matching injector.");
+            throw new IOException($"{operation} requires an active owned process and a fresh matching injector.");
         return revision;
     }
 
@@ -418,12 +418,14 @@ internal static class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
+        bool profile = args.FirstOrDefault() == "review-profile";
         bool retry = args.FirstOrDefault() == "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
-        if (!retry && !wait && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
+        if (!profile && !retry && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
+            Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
             Console.WriteLine("UGEVR.Frontend retry-launch --retry-session-dir OLD --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
@@ -435,6 +437,7 @@ internal static class Program
         {
             try
             {
+                if (profile) return await ReviewProfile(args[1..]);
                 if (retry) return await RetryLaunch(args[1..]);
                 if (wait)
                 {
@@ -456,6 +459,11 @@ internal static class Program
             catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException or ArgumentException
                 or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
+                if (profile)
+                {
+                    Console.WriteLine($"Profile review unconfirmed. {Display(e.Message)}");
+                    return 2;
+                }
                 if (retry)
                 {
                     Console.WriteLine($"Retry unconfirmed. {Display(e.Message)}");
