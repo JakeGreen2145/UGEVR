@@ -76,6 +76,19 @@ The first renderer build lacked the shader and post-processing references requir
 
 Packaged run `unity-stack-815aa16f42a84a01a25bd7e00ca632e7` used clean revision `7ac78bc` (archive SHA-256 `647f0a4073fc9a05bfeb5cca3dc52a4c9badf2d984a9ed01bec5d2c7f3a0424b`). The controller disabled and restarted rendering in the same player. Three captured pairs across generations 1, 1 and 3 showed three moving positions with a maximum horizontal error below 0.437 pixels. Both native reference drains passed. Deployment was restored and the isolated simulator stopped. The run took 150.774 s including a 75.093 s build. Replaying the recorded frames took 0.62 s. This covers a single URP base camera. URP overlays, post-processing, HDRP and physical headset presentation remain unverified.
 
+### Universal Render Pipeline viewmodel
+
+Use `-UniversalOverlay` in place of `-Universal` to put the green near-field object on a separate depth-clearing overlay. The base camera excludes that layer. The probe requires base begin/end followed by overlay begin/end, once per eye, and checks that the unrelated blue minimap stays out of the eye images.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -UniversalOverlay
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -UniversalOverlay -Package dist/UGEVR-overlay42-4dfdcc9
+```
+
+Run `unity-stack-e7c00936fa684254801c596601abda9f` found zero Built-in pre-render callbacks on the URP overlay. The culling check now takes its single observation from the overlay's SRP begin event. Standalone run `unity-stack-1e947ea8707a4e48aa9655e24761096e` rejected an overlay projection override and restored both cameras. Six ticks produced six pairs. The parallel centroids were within 0.193 pixels and all 393,216 canted pixel classifications matched. Build time was 79.495 s and player time was 3.721 s. The Built-in fixed-culling control remains specific to that renderer.
+
+Packaged run `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` used clean revision `4dfdcc9` (archive SHA-256 `c53cfa16935a44a909e86ce2627959901f32bd5cd0739a6564a7b9dc7be62cfb`). Three moving pairs across generations 1, 1 and 3 passed the image audit with a maximum horizontal error under 0.490 pixels. Both native reference drains, deployment restoration and isolated runtime shutdown passed. Total time was 151.605 s including the 76.376 s build. Recorded frame replay took 0.523 s. This verifies a controlled single aligned overlay without post-processing. Shipped games and physical presentation require separate evidence.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities
