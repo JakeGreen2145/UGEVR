@@ -2,6 +2,27 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Outer Wilds canvas rebuild timings, 2026-12-17
+
+Run `smoke-5c5b2b88d64d470c99dadfc99468b56d` used the clean `4ca5019` archive `UGEVR-canvas159.zip` (SHA-256 `4fdf095afb3cff06a93f2914607b800910506845373657f7be38fe19d59464fb`). Five stereo checkpoints passed, including an 8-pixel disparity change with trigger pressure. The worker took 142.95 seconds and the full run took 294.95 seconds. Deployment restoration, six save hashes, input release, SteamVR shutdown and copy removal passed. All 20 raw BMPs went to X:.
+
+The [stationary campfire measurement](simulator-feedback.md#stationary-timing) matched 15 pairs with no skipped slots. Each row gives a separate median over the same pairs.
+
+| Main-thread interval | Median ms |
+| --- | ---: |
+| Panel preparation, including rebuild | 2.21 |
+| Panel rebuild alone | 2.11 |
+| Entire restoration | 6.10 |
+| First restoration rebuild | 0.82 |
+| Final desktop rebuild | 0.44 |
+| Rectangle restoration | 1.13 |
+| Rectangle verification | 0.93 |
+| Remaining restoration work | 2.74 |
+
+The two restoration rebuilds together took 1.26 ms and accounted for 20.9% of restoration by median per-pair share. All three rebuilds together took 3.42 ms. These calls include game callbacks. No rebuild was removed. The remaining restoration work includes canvas and camera property changes and other cleanup.
+
+All 231 client intervals exceeded 11.11 ms, with median 30.78 ms and p95 36.37 ms. All 15 main-thread pose observation to submit intervals exceeded budget (median 21.21 ms), as did eight paired eye GPU intervals (median 11.49 ms). SteamVR total render GPU time had a median of 24.55 ms. This run separates costs and establishes no performance gain.
+
 ## Firewatch F8 cancellation with a pending recenter, 2026-12-17
 
 The [F8 route](simulator-feedback.md#manual-disable-during-tracking-loss) passed in `smoke-b89c4f7ae3fc443780d78bc01761fe6e` on the same clean `38d03d9` package as the automatic pause below. Unity handled a window-targeted F8 press while a position recenter was pending. Input became disabled 1.3879218 seconds after tracking stopped. The injector reported revision 1 cancelled, revision 0 acknowledged and 3,735 submitted pairs both before and after the simulated headset recovered. A new enable with yaw recenter acknowledged revision 2 and resumed gameplay. Offline replay accepted each recording only under its own pause mode.

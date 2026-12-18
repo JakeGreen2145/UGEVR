@@ -81,6 +81,17 @@ The worker reports `metrics.timing`. The `valid` flag describes the compositor w
 | `tickToSubmitP95Ms` | Sampled Unity wall time from observing the pose to issuing submission |
 | `eyesGpuP95Ms` | GPU intervals for the two scene and two UI passes summed per sampled pair |
 
+Builds from `4ca5019` include three elapsed times for `Canvas.ForceUpdateCanvases` in `overlayMedianMs`. The calls may run game callbacks. Each duration belongs to an existing stage and includes any waits on the calling thread.
+
+| Field | Location |
+| --- | --- |
+| `panelRebuildMs` | Inside `panelMs`, after moving canvases to world space |
+| `restoreRebuildMs` | After restoring canvas properties and layers, before restoring rectangles |
+| `desktopRebuildMs` | After restoring the desktop camera, before final rectangle verification |
+| `restoreOtherMs` | Remaining restoration time after subtracting both restoration rebuilds and both rectangle loops from each pair |
+
+The reader takes medians after per-pair subtraction. Older logs omit these fields. Mixed coverage within one measurement window fails validation.
+
 Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
 ### Brief headset tracking loss
