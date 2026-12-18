@@ -10,11 +10,13 @@ from zipfile import ZipFile
 import yaml
 
 if __package__:
+    from .smoke_evidence import evidence_identity, game_components
     from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
     from .verify_firewatch_continue import check_body_filter
     from .verify_simulated_launches import verify_restored_payload
 else:
+    from smoke_evidence import evidence_identity, game_components
     from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
     from verify_firewatch_continue import check_body_filter
@@ -186,6 +188,8 @@ class Smoke:
         raise TimeoutError("Desktop mode timeout during " + request)
 
     def launch(self, payload):
+        self.stage("fixture identity")
+        components = game_components(self.root, self.game)
         self.stage("launch")
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
                 "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
@@ -206,6 +210,11 @@ class Smoke:
         require(Path(record["executable"]) == self.root/(self.game+".exe"), "Unexpected game executable")
         check_deployed_files(self.root, payload)
         self.details["livePayloadVerified"] = True
+        options = {name: getattr(self, name) for name in (
+            "pause_comparison", "measure_timing", "resize_for_timing", "test_tracking_loss",
+            "test_tracking_pause", "test_tracking_f8", "test_tracking_disable")}
+        self.details["evidenceIdentity"] = evidence_identity(
+            self.game, components, self.details["package"], record, options)
         self.ready()
         time.sleep(self.delay)
         self.ready()

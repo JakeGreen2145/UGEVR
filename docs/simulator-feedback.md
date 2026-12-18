@@ -28,6 +28,14 @@ For overlay inventory, pair preparation and restoration edits, append `-- --over
 
 ## Affected-game integration
 
+### Compare recorded build and profile identities
+
+For two new smoke reports, run `python diagnostics/smoke_evidence.py smoke-REFERENCE smoke-CANDIDATE` with directory names under `evidence`. The command refuses older reports that lack the identity fields. It never updates earlier verdicts. A change to the game, component fingerprint, package manifest, profile or route sets `revalidationRequired`. Each side derives its own stereo, input release and pause-panel observations. Missing observations remain untested even if the fingerprints match.
+
+The worker hashes the executable, UnityPlayer.dll, globalgamemanagers, Assembly-CSharp.dll and UnityEngine.CoreModule.dll before launch. It compares the executable hash with the controller receipt. Profile identity covers resolved launch settings, presets and layer revisions. Route identity covers reported Unity version and runtime, requested D3D11 graphics and smoke switches. These fingerprints omit other game assets, driver versions and physical devices. An experimental result describes a successful simulator report with the relevant metrics and cleanup. It cannot establish full build equivalence, graphics API selection, support in another game or physical behavior.
+
+### Launch a short route
+
 Use a dedicated Windows PowerShell process. Close other VR clients first. Use the existing pinned test builds, isolated game profiles and saved personal render scales. This command copies a game into a new evidence directory. **Copying the executable does not isolate game saves.** The active account must already have the disposable New Expedition profile or the verified Firewatch Continue save. The command checks existing save hashes after exit. It never restores or overwrites a save backup.
 
 Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with the verifier dependencies, PowerShell 7 for deployment, SteamVR, an extracted development distribution and this workstation's configured external bitmap root. The fixtures directory contains Firewatch and OuterWilds subdirectories. Use the same populated controller storage root as the verified launch. Run only the affected game.
