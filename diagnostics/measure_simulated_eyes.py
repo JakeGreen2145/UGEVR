@@ -119,7 +119,7 @@ def axis_comparison(record, actual, expected, index, field="beforeAxis"):
                 passed_after=bool(np.allclose(actual, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL)))
 
 
-def measure(data, eyes, render_view=False, hierarchy=None, canted=False, misses=None, probes=None, finishes=None):
+def measure(data, eyes, render_view=False, hierarchy=None, canted=False, misses=None, probes=None, finishes=None, ipd_mm=64):
     require(len(eyes) == 2, "Expected two eye transforms")
     require(data["evidenceVersion"] == 2 and data["retainGameTilt"] is True,
             "Expected version 2 captures with retained game tilt")
@@ -137,7 +137,7 @@ def measure(data, eyes, render_view=False, hierarchy=None, canted=False, misses=
         flip = np.diag([1, 1, -1])
         relative = flip @ eye[:, :3] @ flip
         require(np.allclose(relative, fixture_rotation(index, canted), atol=1e-7 if canted else 0, rtol=0) and
-                np.allclose(eye[:, 3], [(2 * index - 1) * .032, 0, 0], atol=1e-7, rtol=0),
+                np.allclose(eye[:, 3], [(2 * index - 1) * ipd_mm / 2000, 0, 0], atol=1e-7, rtol=0),
                 "Unexpected simulator eye geometry")
         expected = anchor + reference @ ((delta + head @ eye[:, 3]) * scale)
         basis = reference @ head @ relative

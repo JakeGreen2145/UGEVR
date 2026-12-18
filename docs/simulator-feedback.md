@@ -29,6 +29,40 @@ The runner takes the smoke mutex and starts one isolated runtime at a time. Each
 
 On 2026-12-18 all five runtime readbacks and graceful stops passed in 74.176 s summed across sessions using driver SHA-256 `EA01C7A4E3937D1059FB370B855DAB0F5DE37D4405F4B8BF53C540136CE191EB`. An earlier exact comparison rejected 119.99999 Hz. The verifier allows less than 0.001 Hz rounding error. [Observed fields](../tests/fixtures/headset-profiles-v1.json) support offline replay. Regenerate them only from reviewed runtime observations when changing the manifest or bindings.
 
+### Named headset gameplay
+
+Add `-HmdProfile index` to the standard Firewatch smoke command. The
+game uses the existing observed Quest 2 compatibility layout for both
+diagnostic hands on every simulated headset. The worker checks the two
+model strings, joystick and two trigger axes, headset geometry and manifest
+fingerprint before scripted input. This layout differs from the standalone
+readback above. It makes no claim about vendor bindings.
+
+The same clean Firewatch distribution from 795ad9e was used for the original
+square fixture and the simulated Index on 2026-12-18. Package manifest
+SHA-256 was `ab6c22b9ccd59e02b4290fdeaac8b318e60c3fd93b6bc2ff0f58cabf96f7c105`.
+The first Index attempt stopped before confirmation. Both 2205x2450 images
+on the 3840x1440 desktop showed Continue highlighted. The reviewed masks
+reject swapped eyes and a one-pixel horizontal shift. Other named layouts
+remain unreviewed and stop before confirmation.
+
+`smoke-bdd58940e6d646c8805b8fe811122600` passed five submitted checkpoints,
+turned 9.19 degrees, walked 0.962 units and released input. All three save
+hashes, deployment restoration, shutdown and copy removal passed. Live time
+was 184.622 s and postflight replay took 3.573 s. The 12 ms budget matched
+766/1856 waits through walk, costing 20619.231 ms total. Four of five poses
+were requested that tick. This is a gameplay result with a measured wait
+cost, without a frame-rate or latency guarantee.
+
+For a complete game matrix use
+`python -m diagnostics.replay_smoke RUN1 PACKAGE --matrix RUN2 RUN3 RUN4 RUN5`.
+Supply one passing standard run per profile. The verifier reconstructs each
+route hash from the launch receipt and the selected profile, rejects any
+optional switch and compares the common Unity version, runtime, requested
+graphics API, game components, settings, package and headset manifest.
+Each route must also pass its own postflight replay. A standalone runtime
+readback cannot fill a missing game route.
+
 ## Incremental edits
 
 For command parsing, delivery and status locking, run `dotnet run --project tests/ManagedBoundary -c Release -- --session-checks`. Use the in-process atomic writer for parser fixtures, including invalid and stale inputs. Keep two external producer launches for enable/recenter and disable delivery. Windows status contention uses two additional real lock holders. The 34 parser-only child launches removed in `92a5713` and `62053a1` checked process exit in addition to the parser outcome. The two changes reduced median session time from 3.606 s to 1.282 s and then from 1.196 s to 0.643 s in separate three-run measurements.

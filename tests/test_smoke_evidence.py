@@ -53,6 +53,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(set(result["candidate"].values()), {"untested"})
         self.assertEqual(result["physical"], "untested")
 
+    def test_headset_fingerprint_changes_require_revalidation(self):
+        other = self.report()
+        other["hmdProfile"] = "index"
+        worker = other["worker"]
+        with self.assertRaisesRegex(ValueError, "Headset"):
+            compare(self.baseline, other)
+        worker["headset"] = worker["evidenceIdentity"]["headset"] = dict(
+            profile="index", package=self.package["manifestSha256"], fingerprint="b"*64)
+        self.assertEqual(compare(self.baseline, other)["changed"], ["headset"])
+        other["hmdProfile"] = "frame"
+        with self.assertRaisesRegex(ValueError, "Headset"):
+            compare(self.baseline, other)
+
     def test_pose_wait_changes_effective_profile_identity(self):
         self.receipt.update(requested_pose_completion_wait_ms="12", pose_completion_wait_ms="12",
                             pose_completion_wait_ms_source="personal")

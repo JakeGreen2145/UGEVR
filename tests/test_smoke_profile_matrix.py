@@ -1,0 +1,52 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+from diagnostics.hmd_profiles import IDS
+from diagnostics.smoke_evidence import STANDARD_SWITCHES, route_hash
+from diagnostics.replay_smoke import replay_matrix
+
+
+class ProfileMatrix(TestCase):
+    def setUp(self):
+        self.reports = {}
+        self.receipt = dict(unity_version="2017.4.40f1", runtime="openvr")
+        self.options = dict.fromkeys(STANDARD_SWITCHES, False)
+        for profile in IDS:
+            headset = dict(profile=profile, package="a"*64, fingerprint="b"*64)
+            identity = dict(route=route_hash(self.receipt, dict(self.options, hmdProfile=profile)),
+                            components="c"*64, profile="d"*64, headset=headset)
+            worker = dict(package=dict(manifestSha256=headset["package"]), evidenceIdentity=identity,
+                          stage="done", passed=True, headset=headset)
+            self.reports[profile] = dict(worker=worker, hmdProfile=profile, scenario="Firewatch", passed=True)
+
+    def audit(self):
+        with patch("diagnostics.replay_smoke.load_report", side_effect=lambda root, run: self.reports[run]), \
+             patch("diagnostics.replay_smoke.session_records", return_value=(self.receipt, {})), \
+             patch("diagnostics.replay_smoke.replay", return_value=dict(
+                 replayPassed=True, originalPassed=True, elapsedMs=20)) as replay:
+            result = replay_matrix(IDS, "distribution")
+            self.assertEqual(replay.call_count, 5)
+            self.assertEqual(result["elapsedMs"], 100)
+
+    def test_complete_and_duplicate(self):
+        self.audit()
+        self.reports["index"] = self.reports["frame"]
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.audit()
+
+    def test_mixed_distribution(self):
+        worker = self.reports["quest3"]["worker"]
+        worker["headset"]["package"] = worker["package"]["manifestSha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.audit()
+
+    def test_one_timing_variant(self):
+        self.reports["index"]["worker"]["evidenceIdentity"]["route"] = route_hash(
+            self.receipt, dict(self.options, hmdProfile="index", measure_timing=True))
+        with self.assertRaisesRegex(ValueError, "standard smoke route"):
+            self.audit()
+
+    def test_failed_original(self):
+        self.reports["index"]["passed"] = False
+        with self.assertRaisesRegex(ValueError, "Failed"):
+            self.audit()

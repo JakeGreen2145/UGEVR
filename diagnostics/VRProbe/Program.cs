@@ -123,6 +123,21 @@ try {
             return device < poses.Length && poses[device].bDeviceIsConnected
                 ? Property(ETrackedDeviceProperty.Prop_ControllerType_String, device) : "";
         }
+        object Layout(ETrackedControllerRole role) {
+            var device = vr.GetTrackedDeviceIndexForControllerRole(role);
+            if (device >= poses.Length || !poses[device].bDeviceIsConnected) return null;
+            int Axis(ETrackedDeviceProperty key) {
+                var status = ETrackedPropertyError.TrackedProp_Success;
+                int value = vr.GetInt32TrackedDeviceProperty(device, key, ref status);
+                return status == ETrackedPropertyError.TrackedProp_Success ? value : -1;
+            }
+            return new {
+                model = Property(ETrackedDeviceProperty.Prop_ModelNumber_String, device),
+                axes = new[]{Axis(ETrackedDeviceProperty.Prop_Axis0Type_Int32),
+                             Axis(ETrackedDeviceProperty.Prop_Axis1Type_Int32),
+                             Axis(ETrackedDeviceProperty.Prop_Axis2Type_Int32)}
+            };
+        }
         var error = ETrackedPropertyError.TrackedProp_Success;
         var refreshHz = vr.GetFloatTrackedDeviceProperty(0, ETrackedDeviceProperty.Prop_DisplayFrequency_Float, ref error);
         var fade = compositor?.GetCurrentFadeColor(false);
@@ -131,6 +146,7 @@ try {
             model = Property(ETrackedDeviceProperty.Prop_ModelNumber_String), valid=p.bPoseIsValid,
             connected=p.bDeviceIsConnected, trackingResult=p.eTrackingResult.ToString(),
             viewports = new[]{Viewport(EVREye.Eye_Left),Viewport(EVREye.Eye_Right)},
+            controllerLayout = new[]{Layout(ETrackedControllerRole.LeftHand), Layout(ETrackedControllerRole.RightHand)},
             refreshHz, hands = new[]{Controller(ETrackedControllerRole.LeftHand),Controller(ETrackedControllerRole.RightHand)},
             width, height, eyeOffsetX=new[]{eyeL.m3,eyeR.m3},
             eyeToHead = new[]{Matrix(eyeL),Matrix(eyeR)},

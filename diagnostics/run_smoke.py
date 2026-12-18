@@ -11,13 +11,15 @@ from zipfile import ZipFile
 import yaml
 
 if __package__:
-    from .smoke_evidence import evidence_identity, game_components
+    from . import hmd_profiles
+    from .smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
     from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
     from .verify_firewatch_continue import check_body_filter
     from .verify_simulated_launches import verify_restored_payload
 else:
-    from smoke_evidence import evidence_identity, game_components
+    import hmd_profiles
+    from smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
     from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
     from verify_firewatch_continue import check_body_filter
@@ -116,7 +118,8 @@ def desktop_size(folder, resized):
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
                  resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False,
-                 test_tracking_disable=False, observe_outer_aa=False):
+                 test_tracking_disable=False, observe_outer_aa=False, hmd_profile=None):
+        self.hmd_profile = hmd_profile
         require(not observe_outer_aa or game == "OuterWilds", "Anti-aliasing observation requires Outer Wilds")
         self.observe_outer_aa = observe_outer_aa
         require(not test_tracking_disable or (test_tracking_pause and not test_tracking_f8),
@@ -194,6 +197,10 @@ class Smoke:
             probe = json.loads(self.command(PROBE, timeout=6))
             if (probe.get("valid") and probe.get("serial") == "unityvr-diagnostic-simulated-hmd-001"
                     and probe.get("focusProcess") == probe.get("lastRenderer") == self.pid):
+                if self.hmd_profile:
+                    observed = hmd_profiles.game_probe(self.hmd_profile, self.details["package"]["manifestSha256"], probe)
+                    require(self.details.setdefault("headset", observed) == observed, "Headset changed during gameplay")
+                    self.details["evidenceIdentity"]["headset"] = observed
                 self.probe_count += 1
                 with (self.folder/f"probe-smoke-{self.probe_count}.json").open("x", encoding="utf8") as out:
                     json.dump(probe, out)
@@ -244,9 +251,9 @@ class Smoke:
         require(Path(record["executable"]) == self.root/(self.game+".exe"), "Unexpected game executable")
         check_deployed_files(self.root, payload)
         self.details["livePayloadVerified"] = True
-        options = {name: getattr(self, name) for name in (
-            "pause_comparison", "measure_timing", "resize_for_timing", "test_tracking_loss",
-            "test_tracking_pause", "test_tracking_f8", "test_tracking_disable")}
+        options = {name: getattr(self, name) for name in STANDARD_SWITCHES}
+        if self.hmd_profile:
+            options["hmdProfile"] = self.hmd_profile
         if self.observe_outer_aa:
             options["observe_outer_aa"] = True
             self.details["observeOuterAA"] = True
@@ -306,6 +313,10 @@ class Smoke:
             settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
             require(settings["steamvr"]["forcedDriver"] == "unityvrtest"
                     and settings["driver_unityvrtest"]["simulateHands"], "Simulator required")
+            driver = settings["driver_unityvrtest"]
+            slot = hmd_profiles.IDS.index(self.hmd_profile)+1 if self.hmd_profile else 0
+            require(driver.get("profileSlot", 0) == slot and driver.get("observedLayout") is True
+                    and driver.get("cantedEyes") is (not slot), "Unexpected smoke headset settings")
             self.details["package"], payload = package_identity(self.package)
             baseline = hashes(self.root / p for p in FILES)
             config = self.root/"BepInEx/config/dev.codex.unityvrinjector.cfg"
@@ -370,7 +381,8 @@ class Smoke:
             self.stage("submission audit")
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
                                                               tracking_loss=self.test_tracking_loss,
-                                                              observe_aa=self.observe_outer_aa))
+                                                              observe_aa=self.observe_outer_aa,
+                                                              headset=self.details.get("headset")))
             if self.game == "Firewatch":
                 self.details["metrics"]["bodyFilterRestorations"] = check_body_filter(
                     self.folder, (self.folder/"input-lifecycle.txt").read_text(encoding="utf8"))
@@ -394,6 +406,7 @@ class Smoke:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", choices=GAMES)
+    parser.add_argument("--hmd-profile", choices=hmd_profiles.IDS)
     parser.add_argument("--pause-comparison", action="store_true")
     parser.add_argument("--measure-timing", action="store_true")
     parser.add_argument("--observe-outer-aa", action="store_true")

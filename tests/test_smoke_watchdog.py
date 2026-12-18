@@ -85,7 +85,7 @@ while not (base/'cancel-worker').exists():
             path = case.root/name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
-        settings = dict(steamvr=dict(forcedDriver="unityvrtest"), driver_unityvrtest=dict(simulateHands=True))
+        settings = dict(steamvr=dict(forcedDriver="unityvrtest"), driver_unityvrtest=dict(simulateHands=True, observedLayout=True, cantedEyes=True))
         (self.base/"steamvr.vrsettings").write_text(json.dumps(settings))
 
         def route(payload):

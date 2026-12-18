@@ -6,8 +6,10 @@ import time
 
 import yaml
 
+from .hmd_profiles import IDS
+from .smoke_evidence import STANDARD_SWITCHES, headset_identity, route_hash
 from .run_smoke import GAMES, packaged_adapter, package_identity, verify_restored_payload
-from .smoke_scenarios import check_input_lifecycle, require, verify_submissions
+from .smoke_scenarios import check_input_lifecycle, check_title, require, verify_submissions
 from .support_bundle import EVIDENCE, load_report, read_local, session_records
 from .verify_firewatch_continue import check_body_filter
 
@@ -32,10 +34,14 @@ def replay(run, package):
             "Missing matching clean stop")
     identity, payload = package_identity(package)
     require(identity == worker["package"], "Package differs from original smoke run")
+    headset = headset_identity(report)
     verify_restored_payload(folder, receipt, payload)
     metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]),
                                     expected_adapter=packaged_adapter(package, payload))
-    if worker.get("observeOuterAA") is True:
+    if headset:
+        check_title(folder, game == "Firewatch", headset)
+        metrics.update(verify_submissions(folder, game, observe_aa=worker.get("observeOuterAA") is True, headset=headset))
+    elif worker.get("observeOuterAA") is True:
         metrics.update(verify_submissions(folder, game, observe_aa=True))
     else:
         metrics.update(verify_submissions(folder, game))
@@ -47,13 +53,46 @@ def replay(run, package):
                 elapsedMs=round((time.perf_counter()-started)*1000))
 
 
+def replay_matrix(runs, package):
+    """Accept only one complete, successful series for the same game and distribution."""
+    require(len(runs) == len(set(runs)) == len(IDS), "Expected five distinct smoke runs")
+    profiles = {}
+    common = None
+    for run in runs:
+        report = load_report(EVIDENCE, run)
+        worker = report["worker"]
+        headset = headset_identity(report)
+        require(report["passed"] is True and worker["passed"] is True and worker["stage"] == "done"
+                and headset and headset["profile"] in IDS and headset["profile"] not in profiles,
+                "Failed, missing or duplicate profile")
+        identity = worker["evidenceIdentity"]
+        receipt, _ = session_records(EVIDENCE, run, report)
+        options = dict.fromkeys(STANDARD_SWITCHES, False)
+        require(identity["route"] == route_hash(receipt, dict(options, hmdProfile=headset["profile"])),
+                "Expected standard smoke route without optional switches")
+        candidate = (report["scenario"], identity["components"], identity["profile"],
+                     headset["package"], headset["fingerprint"], route_hash(receipt, options))
+        require(common is None or common == candidate, "Mixed game, settings, package or manifest")
+        common = candidate
+        profiles[headset["profile"]] = run
+    elapsed = 0
+    for profile in IDS:
+        result = replay(profiles[profile], package)
+        require(result["replayPassed"] and result["originalPassed"], "Incomplete profile replay")
+        elapsed += result["elapsedMs"]
+    return dict(scope="simulated_gameplay_matrix", scenario=common[0], manifestSha256=common[3],
+                headsetFingerprint=common[4], runs=profiles, replayPassed=True, elapsedMs=elapsed)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", help="smoke-... directory name under evidence")
     parser.add_argument("package", type=Path, help="Original extracted distribution")
+    parser.add_argument("--matrix", nargs=4, metavar="OTHER_RUN", help="Four additional runs from the same game")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.run, args.package)))
+        print(json.dumps(replay_matrix([args.run, *args.matrix], args.package)
+                         if args.matrix else replay(args.run, args.package)))
     except (ValueError, KeyError, TypeError, OSError, yaml.YAMLError) as exc:
         print(json.dumps(dict(scope="postflight", replayPassed=False, failure=str(exc)[:400])))
         raise SystemExit(1)

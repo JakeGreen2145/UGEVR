@@ -66,6 +66,34 @@ def verify(p, fingerprint, data):
                 refreshHz=data["refreshHz"], hands=data["hands"])
 
 
+def game_probe(profile, package_hash, probe):
+    """Game scripts use the diagnostic driver's observed compatibility layout."""
+    rows, fingerprint = load()
+    row = rows[IDS.index(profile)]
+    observation = verify(row, fingerprint, probe)
+    layout = [dict(model=f"Oculus Quest2 ({side} Controller)", axes=[2, 3, 3])
+              for side in ("Left", "Right")]
+    require(probe["controllerLayout"] == layout, "Unexpected game controller layout")
+    return dict(**observation, layout="observed-v1", package=package_hash,
+                ipdMm=row["ipdMm"], cant=row["cant"])
+
+
+def game_audit(profile, package_hash, probes, expected):
+    if not profile:
+        require(expected is None and not any(str(p.get("model", "")).startswith("DIAGNOSTIC SIMULATED HMD ")
+                                             for p in probes), "Missing headset request")
+        return
+    require(len(probes) >= 4 and expected and
+            all(game_probe(profile, package_hash, p) == expected for p in probes),
+            "Missing or inconsistent headset evidence")
+
+
+def eye_size(observation, scale):
+    from decimal import Decimal, ROUND_HALF_UP
+    return tuple(int((Decimal(v)*Decimal(str(scale))).to_integral_value(rounding=ROUND_HALF_UP))
+                 for v in observation["target"])
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["generate"]:
         generate()

@@ -25,6 +25,15 @@ def game_components(root, game):
     return components
 
 
+STANDARD_SWITCHES = ("pause_comparison", "measure_timing", "resize_for_timing", "test_tracking_loss",
+                     "test_tracking_pause", "test_tracking_f8", "test_tracking_disable")
+
+
+def route_hash(receipt, options):
+    return fingerprint(dict(unity=receipt["unity_version"], runtime=receipt["runtime"],
+                            requestedGraphics="d3d11", options=options))
+
+
 def evidence_identity(game, components, package, receipt, options):
     if receipt["executable_sha256"] != components[game + ".exe"]:
         raise ValueError("Launch and fixture executable hashes differ")
@@ -39,8 +48,7 @@ def evidence_identity(game, components, package, receipt, options):
             profile[key] = receipt[key]
     # This describes the selected simulation route. It cannot certify the graphics API.
     return dict(game=game, components=fingerprint(components), package=package["manifestSha256"],
-                profile=fingerprint(profile), route=fingerprint(dict(unity=receipt["unity_version"],
-                runtime=receipt["runtime"], requestedGraphics="d3d11", options=options)))
+                profile=fingerprint(profile), route=route_hash(receipt, options))
 
 
 def capabilities(report):
@@ -65,6 +73,19 @@ def capabilities(report):
     return results
 
 
+def headset_identity(report):
+    worker = report["worker"]
+    headset = worker.get("headset")
+    if headset is None and "hmdProfile" not in report and "headset" not in (worker.get("evidenceIdentity") or {}):
+        return None
+    if (not isinstance(headset, dict) or headset != (worker.get("evidenceIdentity") or {}).get("headset")
+            or headset.get("profile") != report.get("hmdProfile") or not report.get("hmdProfile")
+            or headset.get("package") != worker["package"]["manifestSha256"]
+            or not re.fullmatch("[0-9a-f]{64}", headset.get("fingerprint", ""))):
+        raise ValueError("Headset request or package mismatch")
+    return headset
+
+
 def compare(reference, candidate):
     fields = ("game", "components", "package", "profile", "route")
 
@@ -80,6 +101,8 @@ def compare(reference, candidate):
 
     old, new = identity(reference), identity(candidate)
     changed = [key for key in fields if old[key] != new[key]]
+    if headset_identity(reference) != headset_identity(candidate):
+        changed.append("headset")
     return dict(schema_version=1, scope="simulated_smoke", changed=changed,
                 revalidationRequired=bool(changed), reference=capabilities(reference),
                 candidate=capabilities(candidate), physical="untested")

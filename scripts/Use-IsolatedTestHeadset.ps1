@@ -45,7 +45,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
     }
     if ($HmdProfile) {
-        if ($CantedEyes -or $ObservedLayout -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }
+        if ($CantedEyes -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }
         $table = Get-Content -LiteralPath "$repo/diagnostics/test-hmd-driver/profiles.json" -Raw | ConvertFrom-Json
         $slot = [array]::IndexOf($table.profiles.id, $HmdProfile.ToLowerInvariant()) + 1
         if (!$slot) { throw 'Unknown diagnostic profile' }

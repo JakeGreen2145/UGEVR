@@ -10,6 +10,7 @@ import yaml
 from PIL import Image
 
 if __package__:
+    from . import hmd_profiles
     from .compare_ui_pass import compare
     from .measure_simulated_eyes import completed_captures, measure, probe_eyes
     from .measure_slice_views import errors as slice_errors
@@ -18,6 +19,7 @@ if __package__:
     from .verify_outer_world import check_pressure, sample_region, tip_measurement
     from .verify_simulated_launches import require
 else:
+    import hmd_profiles
     from compare_ui_pass import compare
     from measure_simulated_eyes import completed_captures, measure, probe_eyes
     from measure_slice_views import errors as slice_errors
@@ -270,7 +272,7 @@ def check_outer_restart(folder, run_id, pid):
                     "No stereo recovery after restart")
 
 
-def check_placement(data, details, eyes):
+def check_placement(data, details, eyes, headset=None):
     """Evaluate both the applied eye poses and what Unity actually rendered."""
     require(details["applicationFocused"] is True, "Game lost focus")
     maxima = []
@@ -278,7 +280,9 @@ def check_placement(data, details, eyes):
     placement_failed = False
     for render_view, label in ((False, "eye transform"), (True, "pre-render view")):
         misses = []
-        error, failed = measure(data, eyes, render_view=render_view, canted=True, misses=misses)
+        error, failed = measure(data, eyes, render_view=render_view, misses=misses,
+                                canted=not headset or headset["cant"] == 5,
+                                ipd_mm=headset["ipdMm"] if headset else 64)
         mm = 1000 / data["unitsPerMeter"]
         maxima.append(float(error.max()) * mm)
         if failed.any():
@@ -292,7 +296,8 @@ def check_placement(data, details, eyes):
     if placement_failed:
         results.append("eyeHierarchy " + ("present" if "eyeHierarchy" in data else "absent"))
         raise ValueError(", ".join(results))
-    residuals = np.array(list(slice_errors(data, details["overlayCapture"], details["projectionRaw"])))
+    oblique = details["projectionRaw"] if not headset or headset["cant"] else None
+    residuals = np.array(list(slice_errors(data, details["overlayCapture"], oblique)))
     require(residuals.shape == (2, 2) and np.isfinite(residuals).all()
             and (residuals[:, 1] <= residuals[:, 0]).all(), "UI alignment regressed")
     return (*maxima, float(residuals[:, 1].max()))
@@ -371,7 +376,7 @@ def pose_wait_metrics(receipt, captures):
                 poseWaitHits=previous[1], poseWaitTotalMs=round(previous[2], 3))
 
 
-def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observe_aa=False):
+def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observe_aa=False, headset=None):
     """Audit recorded frames after shutdown so no probe work affects gameplay."""
     require(not observe_aa or game == "OuterWilds", "Anti-aliasing observation requires OuterWilds")
     labels = (("prime", "confirm", "resumed", "turn", "walk") if game == "Firewatch"
@@ -387,6 +392,8 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     captures = []
     probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-smoke-*.json")]
     eyes = probe_eyes(pid, probes)
+    hmd_profiles.game_audit(headset["profile"] if headset else None, headset["package"] if headset else None,
+                            probes, headset)
     counts, placement = [], []
     methods, history_pairs = [], 0
     raycasters = 0
@@ -410,7 +417,15 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
             expected_generation = 1 if label in ("prime", "confirm", "expedition") else 3
             require(data["generation"] == expected_generation, f"Wrong restart generation at {label}")
         try:
-            placement.append(check_placement(data, details, eyes))
+            if headset:
+                require(str(data["renderScale"]) == str(receipt["render_scale"]) and
+                        (data["eyeWidth"], data["eyeHeight"]) == hmd_profiles.eye_size(headset, receipt["render_scale"]),
+                        "Headset capture scale or dimensions changed")
+                require([[eye[k] for k in ("left", "right", "top", "bottom")] for eye in details["projectionRaw"]]
+                        == [[-1, 1, -1, 1]]*2, "Unexpected captured projection")
+                placement.append(check_placement(data, details, eyes, headset))
+            else:
+                placement.append(check_placement(data, details, eyes))
         except (AssertionError, ValueError, KeyError) as exc:
             raise ValueError(f"{label} frame {frame} placement failed: {exc}") from exc
         counts.append(overlay["rectCount"])
@@ -434,14 +449,26 @@ CONTINUE_MASKS = {
 }
 
 
-def selected(pixels, eye, fire, desktop=None):
-    w = 1565 if fire else 783
-    require(pixels.shape == (w, w, 3), "Unexpected title resolution")
-    r, g, b = pixels[int(.498*w)+1:int(.55*w)].astype(int).transpose(2, 0, 1)
+PROFILE_CONTINUE_MASKS = {
+    ("index", (2205, 2450), (3840, 1440)): (
+        "95d7edbc6fedfe85c65051b12e657f28581628bf14858219141d217b177c91db",
+        "9d9c90faee83bfa02a3cc151a2f6480803fed3718031c150dc71b5013ead0a96"),
+}
+
+
+def selected(pixels, eye, fire, desktop=None, headset=None):
+    w = h = 1565 if fire else 783
+    if headset:
+        w, h = hmd_profiles.eye_size(headset, "1.25" if fire else "0.625")
+        require(fire, "Unreviewed Outer Wilds headset title")
+    require(pixels.shape == (h, w, 3), "Unexpected title resolution")
+    r, g, b = pixels[int(.498*h)+1:int(.55*h)].astype(int).transpose(2, 0, 1)
     if fire:
         gold = (r > 205) & (g > 140) & (b < 150) & (r-b > 95)
         digest = hashlib.sha256(np.packbits(gold)).hexdigest()
-        require(desktop in CONTINUE_MASKS and digest == CONTINUE_MASKS[desktop][eye],
+        masks = (PROFILE_CONTINUE_MASKS.get((headset["profile"], (w, h), desktop))
+                 if headset else CONTINUE_MASKS.get(desktop))
+        require(masks and digest == masks[eye],
                 f"Continue selection not recognized at {desktop}, eye {eye}")
     else:
         # The projected letter boundaries are stable even when antialiasing
@@ -480,7 +507,7 @@ def pair(folder, label):
     return result
 
 
-def check_title(folder, fire):
+def check_title(folder, fire, headset=None):
     label, camera = ("prime", "Main Camera") if fire else ("expedition", "Camera")
     frame = int((folder / (label+".frame")).read_text())
     path = folder / "UnityVR-evidence" / f"capture-diagnostics-{frame}.json"
@@ -488,7 +515,7 @@ def check_title(folder, fire):
     require(details["applicationFocused"] is True and details["selectedCamera"] == camera,
             "Expected focused title camera")
     for eye, pixels in enumerate(pair(folder, label)):
-        selected(pixels, eye, fire, (details.get("screenWidth"), details.get("screenHeight")))
+        selected(pixels, eye, fire, (details.get("screenWidth"), details.get("screenHeight")), headset)
     return frame
 
 
@@ -513,7 +540,7 @@ def firewatch(run):
     args = ["-Controller", run.controller, "-GameLog", run.log]
     script = "Test-SimulatedFirewatchContinue"
     run.script(script, *args)
-    n = check_title(run.folder, True)
+    n = check_title(run.folder, True, run.details.get("headset"))
     run.ready()
     if run.test_tracking_loss:
         args.append("-TestTrackingPause" if run.test_tracking_pause else "-TestTrackingLoss")
@@ -569,7 +596,7 @@ def restart_outer_input(run):
 def outer_wilds(run):
     folder = run.folder
     capture(folder, "expedition")
-    check_title(folder, False)
+    check_title(folder, False, run.details.get("headset"))
     run.ready()
     run.script("Test-SimulatedOuterConfirm")
     end = time.monotonic()+90

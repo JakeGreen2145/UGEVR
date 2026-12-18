@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Fixtures,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Store,
+    [ValidateSet('quest3','quest2','quest3s','index','frame')][string]$HmdProfile,
     [ValidateRange(1,86400)][int]$WorkerTimeoutSeconds=600,
     [switch]$PauseComparison,
     [switch]$MeasureTiming,
@@ -67,9 +68,14 @@ try {
             "/out:$plugin" "$repo\diagnostics\DesktopTimingProbe.cs" *> "$base/probe-build.log"
         if($LASTEXITCODE){throw 'Desktop timing probe build failed'}
     }
-    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown *> "$base/start.log"
+    $headset=if($HmdProfile){@{HmdProfile=$HmdProfile}}else{@{CantedEyes=$true}}
+    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown *> "$base/start.log"
     $started=$true
     $options=@()
+    if($HmdProfile){
+        $result.hmdProfile=$HmdProfile.ToLowerInvariant()
+        $options+=@('--hmd-profile',$result.hmdProfile)
+    }
     if($ObserveOuterAA){$options+='--observe-outer-aa'}
     if($PauseComparison){$options+='--pause-comparison'}
     if($MeasureTiming){$options+='--measure-timing'}
