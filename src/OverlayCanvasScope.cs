@@ -624,46 +624,59 @@ namespace Ugevr
         static string Quote(string value)
         {
             if (value==null) return "null";
-            if (value.Length>256) value=value.Substring(0,256);
-            var text=new StringBuilder("\"");
-            foreach (char c in value)
+            var text=new StringBuilder();
+            AppendQuoted(text,value);
+            return text.ToString();
+        }
+        static void AppendQuoted(StringBuilder text,string value)
+        {
+            if(value==null) {text.Append("null");return;}
+            text.Append('"');
+            for(int i=0;i<value.Length && i<256;i++)
             {
+                char c=value[i];
                 if (c=='"' || c=='\\') text.Append('\\').Append(c);
                 else if (c<32) text.Append("\\u").Append(((int)c).ToString("x4"));
                 else text.Append(c);
             }
-            return text.Append('"').ToString();
+            text.Append('"');
         }
         static string BoundedName(string value) {return value==null?"<unnamed>":value.Substring(0,Math.Min(64,value.Length));}
         static string Number(float value) { return Single.IsNaN(value) || Single.IsInfinity(value)?"null":value.ToString("R",CultureInfo.InvariantCulture); }
+        static readonly string[] ScalerFields={"enabled","uiScaleMode","referenceResolution","screenMatchMode","matchWidthOrHeight","scaleFactor","referencePixelsPerUnit","dynamicPixelsPerUnit"};
+        static readonly string[] RaycasterFields={"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
         static string UiContext(Canvas canvas)
         {
-            var text=new StringBuilder("[");int count=0,scanned=0;
+            // Only the field names are fixed. Sample membership and values again
+            // on each side of Render, writing directly into one JSON buffer.
+            StringBuilder text=null;int scanned=0;
             foreach(Component component in canvas.GetComponents<Component>())
             {
                 if(++scanned>64) break;
                 if(component==null) continue;
                 string type=component.GetType().FullName;
                 string[] properties;
-                if(type=="UnityEngine.UI.CanvasScaler") properties=new[]{"enabled","uiScaleMode","referenceResolution","screenMatchMode","matchWidthOrHeight","scaleFactor","referencePixelsPerUnit","dynamicPixelsPerUnit"};
-                else if(type=="UnityEngine.UI.GraphicRaycaster") properties=new[]{"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
+                if(type=="UnityEngine.UI.CanvasScaler") properties=ScalerFields;
+                else if(type=="UnityEngine.UI.GraphicRaycaster") properties=RaycasterFields;
                 else continue;
-                if(count++>0) text.Append(',');text.Append("{\"type\":").Append(Quote(type));
+                if(text==null) text=new StringBuilder(512).Append('[');
+                else text.Append(',');
+                text.Append("{\"type\":\"").Append(type).Append('"');
                 foreach(string name in properties)
                 {
-                    text.Append(',').Append(Quote(name)).Append(':');
+                    text.Append(",\"").Append(name).Append("\":");
                     try
                     {
                         PropertyInfo property=component.GetType().GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
                         object value=property==null?null:property.GetValue(component,null);
                         var engineObject=value as UnityEngine.Object;
-                        text.Append(value==null?"null":Quote(engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture)));
+                        AppendQuoted(text,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
                     }
                     catch {text.Append("null");}
                 }
                 text.Append('}');
             }
-            return text.Append(']').ToString();
+            return text==null?"[]":text.Append(']').ToString();
         }
         static bool Exact(Vector2 a,Vector2 b) {return a.x==b.x && a.y==b.y;}
         static bool Exact(Vector3 a,Vector3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;}

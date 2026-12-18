@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Overlay context sampling, 2026-12-17
+
+The Outer Wilds capture at frame 4799 in the focused run below contained eight original canvas contexts. The injector samples the initial scaler and raycaster properties and checks them again before and after each eye render. The managed `--overlay-pair` fixture models one root with both components, from construction through the second post-render observation, excluding disposal. With the same fixture on Release builds, warm allocations fell from 50,448 bytes on `f6c2c77` to 19,288 bytes (62%) by writing escaped fields directly to a single builder per observation and reusing the field names.
+
+The fixture detects a scaler value change during the first eye and raycaster removal during the second. It also checks escaping and a failing property getter. All 3,631 managed checks passed and both game reference builds compiled cleanly. The fixture uses managed stand-ins for Unity components. It does not measure game frame time or predict savings across the eight live roots.
+
 ## Outer Wilds focused timing, 2026-12-17
 
 Run `smoke-62aefa2e587e4220a6d6e3eee6a3c56d` used the overlay build below with simulated canted controllers, right-hand confirmation and 0.625 personal scale. All five submitted stereo checkpoints passed, including an 8-pixel disparity change. The overlay contained 2,711–2,825 rectangles.

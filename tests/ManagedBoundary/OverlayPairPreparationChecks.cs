@@ -2,6 +2,29 @@ using System;
 using Ugevr;
 using UnityEngine;
 
+namespace UnityEngine.UI
+{
+    public sealed class CanvasScaler : Component
+    {
+        public bool enabled => true;
+        public string uiScaleMode => "ScaleWithScreenSize";
+        public string referenceResolution => "(1920, 1080)";
+        public string screenMatchMode => "MatchWidthOrHeight";
+        public float matchWidthOrHeight => .5f;
+        public float scaleFactor {get;set;}=1;
+        public float referencePixelsPerUnit => 100;
+        public float dynamicPixelsPerUnit => 1;
+    }
+    public sealed class GraphicRaycaster : Component
+    {
+        public bool enabled => true;
+        public bool ignoreReversedGraphics => true;
+        public string blockingObjects => "None";
+        public string blockingMask => throw new InvalidOperationException();
+        public Camera eventCamera {get;set;}
+    }
+}
+
 static class OverlayPairPreparationChecks
 {
     // Controlled translation coupling only. Native RectTransform layout,
@@ -44,9 +67,49 @@ static class OverlayPairPreparationChecks
             RenderChecks(check,false,true);RenderChecks(check,true,true);
             LazyFirstEyeShowsRisk(check);
             SnapshotReuse(check);
+            ContextSampling(check);
             FailureChecks(check,false);FailureChecks(check,true);ZeroAndAdmissionChecks(check);ClipChecks(check);
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();LayerMask.Name=null;}
+    }
+    static void ContextSampling(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100,name="A\"B\\C\n"};
+        var scaler=new UnityEngine.UI.CanvasScaler();
+        var raycaster=new UnityEngine.UI.GraphicRaycaster {eventCamera=camera};
+        var canvas=new Canvas {Rects=new[]{Root()},renderMode=RenderMode.ScreenSpaceOverlay,
+            AttachedComponents=new Component[]{scaler,raycaster}};
+        Canvas.Instances.Add(canvas);
+        long Pair(bool mutate)
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using var overlay=new OverlayCanvasScope(camera,1,2,false);
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            for(int eye=0;eye<2;++eye)
+            {
+                overlay.ApplyEye(eye);
+                if(mutate && eye==0) scaler.scaleFactor=2;
+                if(mutate && eye==1) canvas.AttachedComponents=new Component[]{scaler};
+                overlay.RecordAfterRender(eye);
+            }
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+            check(overlay.UnexpectedGeometryChanges==(mutate?2:0),"Observe live scaler values and raycaster removal between samples");
+            if(mutate)
+            {
+                string json=overlay.DiagnosticJson();
+                check(json.Contains("\"blockingMask\":null,\"eventCamera\":\"A\\\"B\\\\C\\u000a\"") &&
+                    json.Contains("\"scaleFactor\":\"1\"") && json.Contains("\"scaleFactor\":\"2\""),
+                    "Preserve escaped object names, getter failures and distinct scaler observations");
+            }
+            return bytes;
+        }
+        Pair(false);
+        long warm=Pair(false);
+        Console.WriteLine("One scaler and raycaster, warm pair bytes through second eye="+warm);
+        check(warm<32768,"Warm UI observations avoid per-field JSON builders across both eyes");
+        Pair(true);
+        Canvas.Instances.Clear();
     }
     static void SnapshotReuse(Action<bool,string> check)
     {
