@@ -13,13 +13,15 @@ public sealed class StackProbe : MonoBehaviour
     RenderTexture mapTarget;
     Transform moving;
     readonly RenderTexture[] targets = new RenderTexture[2];
+    readonly StackCalibration[] calibration = new StackCalibration[4];
     Texture2D pixels;
     Type state;
+    object worldMode;
     MethodInfo render, find;
     object selector;
-    bool measuring, done, faultRestored;
+    bool measuring, done, faultRestored, edgeCulled;
     string order;
-    int ticks, pairs;
+    int ticks, pairs, cantedEyes;
     float maxError;
 
     static void Require(bool ok, string message)
@@ -55,7 +57,9 @@ public sealed class StackProbe : MonoBehaviour
             Require(SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
                     "Expected D3D11");
             var dll = Assembly.LoadFrom(Path.Combine(Application.dataPath, "..", "UnityVRInjector.dll"));
+            for(int i=0;i<4;i++) calibration[i]=new StackCalibration(dll,i%2,i>=2);
             state = dll.GetType("Ugevr.CameraState", true);
+            worldMode = Enum.Parse(dll.GetType("Ugevr.CameraTransformRestoration",true),"World");
             render = dll.GetType("Ugevr.ViewmodelPass", true).GetMethod("Render");
             var viewport = dll.GetType("Ugevr.CameraViewport", true);
             selector = viewport.GetMethod("Parse").Invoke(null, new object[]{"0,0,0,0.5,1","Player,Hands"});
@@ -75,6 +79,8 @@ public sealed class StackProbe : MonoBehaviour
             moving = Quad(8, Color.red, new Vector3(0,0,2), .25f);
             Quad(9, Color.green, new Vector3(.125f,0,.5f), .0625f);
             Quad(10, Color.blue, new Vector3(0,0,.4f), .125f);
+            Quad(8, new Color(1,1,0), new Vector3(-2.32f,0,2), .125f);
+            Quad(8, Color.magenta, new Vector3(2.32f,0,2), .125f);
             for(int i=0;i<2;i++)
             {
                 targets[i] = new RenderTexture(Size,Size,24,RenderTextureFormat.ARGB32);
@@ -128,7 +134,29 @@ public sealed class StackProbe : MonoBehaviour
     {
         if(done) return;
         ++ticks;
-        moving.position = new Vector3(-.5f + .125f*(ticks-1),0,2);
+        moving.position = new Vector3(-.5f + .125f*((ticks-1)%3),0,2);
+    }
+
+    // Negative control outside the measured pair. A fixed desktop culling
+    // matrix hides the left marker despite the wider canted projection.
+    void CheckFixedCulling()
+    {
+        using ((IDisposable)Activator.CreateInstance(state,new object[]{scene}))
+        {
+            calibration[2].Apply(scene.transform);
+            scene.rect = new Rect(0,0,1,1);
+            scene.targetTexture = targets[0];
+            scene.projectionMatrix = calibration[2].Projection(.3f,100);
+            scene.Render();
+            int red=0, yellow=0;
+            foreach(var p in ReadEye(0))
+            {
+                if(p.r>200 && p.g<20) red++;
+                if(p.r>200 && p.g>200) yellow++;
+            }
+            Require(red>0 && yellow==0,"Fixed desktop culling control did not hide the edge marker");
+            edgeCulled=true;
+        }
     }
 
     void LateUpdate()
@@ -141,43 +169,48 @@ public sealed class StackProbe : MonoBehaviour
                     (Camera)selector.GetType().GetProperty("Viewmodel").GetValue(selector,null)==hands,
                     "Stack selection failed");
             if(pairs==0) CheckFault();
+            bool canted=pairs>=3;
+            var fixedCull=Matrix4x4.Perspective(55,1,.3f,100)*scene.worldToCameraMatrix;
+            if(canted) scene.cullingMatrix=fixedCull;
+            if(pairs==3) CheckFixedCulling();
             order = "";
             measuring = true;
             var desktop = scene.rect;
             var saved = hands.projectionMatrix;
-            using ((IDisposable)Activator.CreateInstance(state,new object[]{scene}))
+            using (var restore=(IDisposable)Activator.CreateInstance(state,
+                       new object[]{scene,null,worldMode,null,canted}))
             {
                 for(int i=0;i<2;i++)
                 {
-                    float x = i==0 ? -.032f : .032f;
-                    float shift = i==0 ? -.0625f : .03125f;
-                    scene.transform.position = new Vector3(x,0,0);
+                    var optics = calibration[i+(canted?2:0)];
+                    optics.Apply(scene.transform);
                     scene.rect = new Rect(0,0,1,1);
                     scene.targetTexture = targets[i];
-                    var projection = Matrix4x4.Perspective(90,1,.3f,100);
-                    projection[0,2] = shift;
-                    scene.projectionMatrix = projection;
+                    scene.projectionMatrix = optics.Projection(.3f,100);
+                    if(canted) state.GetMethod("PrepareEyeCulling").Invoke(restore,null);
                     scene.Render();
-                    var child = Matrix4x4.Perspective(90,1,hands.nearClipPlane,hands.farClipPlane);
-                    child[0,2] = shift;
+                    if(canted) state.GetMethod("VerifyEyeCulling").Invoke(restore,null);
+                    var child = optics.Projection(hands.nearClipPlane,hands.farClipPlane);
                     render.Invoke(null,new object[]{scene,hands,targets[i],scene.worldToCameraMatrix,child,0});
                     Require(hands.targetTexture==null && hands.rect.Equals(desktop) &&
                             hands.projectionMatrix==saved,"Child restoration failed");
                 }
             }
             measuring = false;
+            Require(!canted || scene.cullingMatrix==fixedCull,"Desktop culling matrix lost");
             Require(order=="SHSH" && ticks==pairs+1,"Unexpected manual camera order " + order);
             Require(scene.targetTexture==null && scene.rect.Equals(desktop) &&
-                    scene.transform.position==Vector3.zero && map.targetTexture==mapTarget &&
+                    scene.transform.position==Vector3.zero && scene.transform.rotation==Quaternion.identity &&
+                    map.targetTexture==mapTarget &&
                     map.rect.Equals(desktop) && map.cullingMask==(1<<10),"Scene or map restoration failed");
             // Read both targets only after the second draw to catch eye aliasing.
             for(int eye=0;eye<2;eye++) Measure(eye);
-            if(++pairs==3)
+            if(++pairs==6)
             {
                 done = true;
                 Debug.Log("STACK_RESULT " + JsonUtility.ToJson(new Result {
                     unity=Application.unityVersion, ticks=ticks, pairs=pairs, maxPixelError=maxError,
-                    faultRestored=faultRestored
+                    faultRestored=faultRestored, cantedEyes=cantedEyes, edgeCulled=edgeCulled
                 }));
                 Application.Quit(0);
             }
@@ -185,7 +218,7 @@ public sealed class StackProbe : MonoBehaviour
         catch(Exception e) { Fail(e); }
     }
 
-    void Measure(int eye)
+    Color32[] ReadEye(int eye)
     {
         var prior = RenderTexture.active;
         try
@@ -194,7 +227,13 @@ public sealed class StackProbe : MonoBehaviour
             pixels.ReadPixels(new Rect(0,0,Size,Size),0,0);
         }
         finally { RenderTexture.active = prior; }
-        var colors = pixels.GetPixels32();
+        return pixels.GetPixels32();
+    }
+
+    void Measure(int eye)
+    {
+        var colors = ReadEye(eye);
+        if(pairs>=3) { MeasureCanted(eye,colors); return; }
         int red=0, green=0, blue=0;
         float rx=0, gx=0;
         for(int i=0;i<colors.Length;i++)
@@ -214,12 +253,68 @@ public sealed class StackProbe : MonoBehaviour
         Require(maxError<=.51f,"Eye centroid error " + maxError);
     }
 
+    // Project world-space corners independently of Unity and injector math.
+    // D3D11 snaps vertices to 1/256 pixel before rasterizing. For example
+    // the moving red quad crosses pixel (112,111) only before that snap.
+    struct QuadBounds
+    {
+        readonly double left,right,bottomL,bottomR,topL,topR;
+        static double Snap(double value) { return Math.Round(value*256)/256; }
+
+        public QuadBounds(int sign,double x,double z,double half)
+        {
+            double angle = sign*Math.PI/36;
+            double sin=Math.Sin(angle), cos=Math.Cos(angle);
+            double l=x-half-(.014+sign*.028), r=l+2*half;
+            double zl=z*cos+l*sin, zr=z*cos+r*sin;
+            double cx=sign<0 ? 136 : 124, cy=sign<0 ? 120 : 132;
+            left=Snap(cx+128*(l*cos-z*sin)/zl);
+            right=Snap(cx+128*(r*cos-z*sin)/zr);
+            bottomL=Snap(cy+128*(-half-.0105)/zl);
+            bottomR=Snap(cy+128*(-half-.0105)/zr);
+            topL=Snap(cy+128*(half-.0105)/zl);
+            topR=Snap(cy+128*(half-.0105)/zr);
+        }
+
+        public bool Contains(double x,double y)
+        {
+            if(x<left || x>=right) return false;
+            double t=(x-left)/(right-left);
+            return y>bottomL+t*(bottomR-bottomL) && y<=topL+t*(topR-topL);
+        }
+    }
+
+    void MeasureCanted(int eye,Color32[] colors)
+    {
+        int sign = eye==0 ? -1 : 1;
+        var movingQuad=new QuadBounds(sign,-.5+.125*(pairs-3),2,.125);
+        var handQuad=new QuadBounds(sign,.125,.5,.03125);
+        var edgeQuad=new QuadBounds(sign,sign*2.32,2,.0625);
+        int mismatch=0, edge=0, red=0, green=0;
+        for(int x=0;x<Size;x++)
+        {
+            for(int y=0;y<Size;y++)
+            {
+                int expected=0;
+                if(movingQuad.Contains(x+.5,y+.5)) { expected=1; red++; }
+                if(handQuad.Contains(x+.5,y+.5)) { expected=2; green++; }
+                if(edgeQuad.Contains(x+.5,y+.5)) { expected=eye==0 ? 3 : 5; edge++; }
+                Color32 pixel = colors[y*Size+x];
+                int actual = (pixel.r>200?1:0) | (pixel.g>200?2:0) | (pixel.b>200?4:0);
+                if(actual!=expected) mismatch++;
+            }
+        }
+        Require(red>0 && green>0 && edge>0 && mismatch==0,
+                "Canted pair "+pairs+" eye "+eye+" mismatched pixels "+mismatch+" edge area "+edge);
+        cantedEyes++;
+    }
+
     [Serializable] sealed class Result
     {
         public string unity;
-        public int ticks,pairs;
+        public int ticks,pairs,cantedEyes;
         public float maxPixelError;
-        public bool faultRestored;
+        public bool faultRestored,edgeCulled;
     }
     void OnDestroy() { Camera.onPreRender -= Observe; }
     void Fail(Exception e)

@@ -12,11 +12,10 @@ namespace Ugevr
             readonly float left,right,top,bottom;
             internal readonly RigidPose EyeToHead;
 
-            internal Eye(CVRSystem runtime,EVREye side)
+            internal Eye(float left,float right,float top,float bottom,HmdMatrix34_t transform)
             {
-                left=right=top=bottom=0;
-                runtime.GetProjectionRaw(side,ref left,ref right,ref top,ref bottom);
-                EyeToHead=Pose(runtime.GetEyeToHeadTransform(side));
+                this.left=left; this.right=right; this.top=top; this.bottom=bottom;
+                EyeToHead=Pose(transform);
             }
 
             internal EyeFrustum Frustum(double near,double far)
@@ -27,10 +26,17 @@ namespace Ugevr
 
         readonly Eye left,right;
 
+        static Eye Read(CVRSystem runtime,EVREye side)
+        {
+            float l=0,r=0,t=0,b=0;
+            runtime.GetProjectionRaw(side,ref l,ref r,ref t,ref b);
+            return new Eye(l,r,t,b,runtime.GetEyeToHeadTransform(side));
+        }
+
         internal StereoOptics(CVRSystem runtime)
         {
-            left=new Eye(runtime,EVREye.Eye_Left);
-            right=new Eye(runtime,EVREye.Eye_Right);
+            left=Read(runtime,EVREye.Eye_Left);
+            right=Read(runtime,EVREye.Eye_Right);
         }
 
         internal Eye this[int index]

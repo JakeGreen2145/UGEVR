@@ -27,6 +27,7 @@ try {
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\BuildStackPlayer.cs" -Destination "$project\Assets\Editor"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackProbe.cs" -Destination "$project\Assets"
+    Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackCalibration.cs" -Destination "$project\Assets"
     Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildStackPlayer.Build') "$logs\editor.log" 240
     Copy-Item -LiteralPath $Injector -Destination "$project\Player\UnityVRInjector.dll"
     $digest=(Get-FileHash -LiteralPath "$project\Player\UnityVRInjector.dll").Hash
@@ -38,8 +39,8 @@ try {
     $lines=@(Select-String -LiteralPath "$logs\player.log" -Pattern '^STACK_RESULT (.+)$')
     if($lines.Count -ne 1){throw "Missing or duplicate player result in $logs"}
     $result=$lines[0].Matches[0].Groups[1].Value | ConvertFrom-Json
-    if($result.pairs -ne 3 -or $result.ticks -ne 3 -or $result.faultRestored -ne $true -or
-       $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
+    if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or $result.faultRestored -ne $true -or
+       $result.edgeCulled -ne $true -or $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
         throw "Invalid player result in $logs"
     }
     $report=[ordered]@{run=$run; injectorSha256=$digest; buildMs=$buildMs; playerMs=($timer.ElapsedMilliseconds-$buildMs); result=$result}
