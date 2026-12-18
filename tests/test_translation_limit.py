@@ -18,7 +18,7 @@ class TranslationLimitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid isolated"):
             axis_comparison(dict(beforeAxis=[0, np.nan, 0]), prior, expected, 1)
 
-    def test_final_retry_rejects_regression_or_mixed_probe(self):
+    def test_final_retry_requires_progress_after_axis_probe(self):
         expected = np.zeros(3)
         record = dict(beforeFinish=[21e-6, 0, 0])
         def result(x):
@@ -30,6 +30,13 @@ class TranslationLimitTests(unittest.TestCase):
         record["beforeAxis"] = [21e-6, 0, 0]
         with self.assertRaisesRegex(ValueError, "Invalid final"):
             result(6e-6)
+        record["beforeAxis"] = [21e-6, 15e-6, 0]
+        axis = axis_comparison(record, np.array([6e-6, 0, 0]), expected, 0)
+        self.assertEqual(axis["after"], result(6e-6)["before"])
+        self.assertFalse(axis["passed_after"])
+        self.assertTrue(result(6e-6)["passed_after"])
+        with self.assertRaisesRegex(ValueError, "Invalid final"):
+            result(23e-6)
 
     def test_bracket_both_signs_and_zero(self):
         for sign in (-1, 1):

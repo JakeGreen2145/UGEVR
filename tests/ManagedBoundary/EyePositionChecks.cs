@@ -69,8 +69,46 @@ static class EyePositionChecks
         }
     }
 
+    static void Sweep(Action<bool,string> check)
+    {
+        // Transfer the measured frame 4863 left-eye residual to nearby
+        // rounding phases of four recorded hierarchies. These are synthetic
+        // targets, not a reconstruction of the missing frame 4863 hierarchy.
+        var camp = OuterEyeReplay.Right6332();
+        foreach (var eye in new[] {
+            new OuterEyeReplay { localPosition = new Vector3(.00700052828f, .8857104f, .09003104f) },
+            new OuterEyeReplay(true) { localPosition = new Vector3(.00699086115f, .885760784f, .0900518298f) },
+            OuterEyeReplay.Right6279(), camp })
+        {
+            var origin = eye.localPosition;
+            int misses = 0;
+            int combined = 0;
+            for (int x = -3; x <= 3; ++x)
+            for (int y = -3; y <= 3; ++y)
+            for (int z = -3; z <= 3; ++z)
+            {
+                eye.localPosition = origin + new Vector3(x,y,z) * 7e-6f;
+                var start = eye.position;
+                var goal = new Position(start.x - 1.5644814294835108e-5,
+                                        start.y + 4.01419028295269e-8,
+                                        start.z + 2.1473722607412427e-5);
+                EyePositionRefinement.Apply(eye, goal, .875f, out _, out var axis, out var finish);
+                var actual = eye.position;
+                if (Math.Abs(actual.x-goal.X) > 2e-5 + 2e-7*Math.Abs(goal.X) ||
+                    Math.Abs(actual.y-goal.Y) > 2e-5 + 2e-7*Math.Abs(goal.Y) ||
+                    Math.Abs(actual.z-goal.Z) > 2e-5 + 2e-7*Math.Abs(goal.Z))
+                    ++misses;
+                if (axis.HasValue && finish.HasValue) ++combined;
+            }
+            check(misses == 0, $"Frame 4863 residual missed {misses} nearby targets");
+            if (eye == camp)
+                check(combined > 0, "Record both stages when an axis correction leaves a large residual");
+        }
+    }
+
     public static void Replay(Action<bool,string> check)
     {
+        Sweep(check);
         var outer = new OuterEyeReplay { localPosition = new Vector3(.00700052828f, .8857104f, .09003104f) };
         var recorded = new Vector3(-5.4423065185546875f, -.4944801330566406f, -1.1512069702148438f);
         check(outer.position.Equals(recorded), "Reproduce frame 7078 exactly");

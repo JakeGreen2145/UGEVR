@@ -101,10 +101,18 @@ def axis_comparison(record, actual, expected, index, field="beforeAxis"):
     prior = np.asarray(record[field], dtype=np.float32).astype(float)
     require(prior.shape == (3,) and np.isfinite(prior).all() and not record.get("atTranslationLimit"),
             "Invalid isolated-axis readback")
+    if field == "beforeAxis" and "beforeFinish" in record:
+        # Attribute only the first improvement to the axis search.
+        actual = np.asarray(record["beforeFinish"], dtype=np.float32).astype(float)
+        require(actual.shape == (3,) and np.isfinite(actual).all(), "Invalid final eye readback")
     before = float(np.linalg.norm(prior - expected))
     after = float(np.linalg.norm(actual - expected))
     if field == "beforeFinish":
-        require("beforeAxis" not in record and after <= before, "Invalid final eye correction")
+        require(after <= before, "Invalid final eye correction")
+        if "beforeAxis" in record:
+            axis = np.asarray(record["beforeAxis"], dtype=np.float32).astype(float)
+            require(axis.shape == (3,) and np.isfinite(axis).all() and
+                    before < np.linalg.norm(axis - expected), "Invalid final eye correction sequence")
     return dict(eye=index, before=before, after=after,
                 changed=not np.array_equal(prior, actual),
                 passed_before=bool(np.allclose(prior, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL)),

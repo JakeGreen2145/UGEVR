@@ -138,13 +138,13 @@ namespace Ugevr
                 if (!(step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)) return;
                 beforeAxis = observed;
                 if (TryStep(eye, target, local, step, before) ||
-                    ProbeSides(eye, target, local, step, before, maxError)) return;
+                    ProbeSides(eye, target, local, step, before, maxError)) break;
                 // Coupled rotation can push another coordinate over a rounding
                 // boundary at both 1x and 1.5x. Probe their midpoint once.
                 if (before > 4e-10 * units * units && before <= maxError * maxError / 1.5625f &&
                     step.sqrMagnitude <= 1f / 1.5625f)
                 {
-                    if (TryStep(eye, target, local, step * 1.25f, before)) return;
+                    if (TryStep(eye, target, local, step * 1.25f, before)) break;
                     // A rotated parent can round the dominant coordinate closer
                     // when only the other coordinates move. Cross their rounding
                     // boundary, retaining the same world and local bounds.
@@ -152,22 +152,23 @@ namespace Ugevr
                     if (remaining.sqrMagnitude > maxError * maxError) return;
                     step = parent.InverseTransformVector(remaining);
                     if (!(step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)) return;
-                    if (TryStep(eye, target, local, step, before)) return;
+                    if (TryStep(eye, target, local, step, before)) break;
                     // Doubling can skip a closer rounding cell. Retry at the
                     // original scale only above the same noise floor as ProbeSides.
-                    if (remaining.sqrMagnitude * .25f > 1e-10f * units * units)
-                        TryStep(eye, target, local, step * .5f, before);
+                    if (remaining.sqrMagnitude * .25f > 1e-10f * units * units &&
+                        TryStep(eye, target, local, step * .5f, before)) break;
                 }
                 return;
             }
 
-            // An accepted side probe or the third full step can land on
-            // another rounding plateau. Try one damped residual correction.
-            FinishStep(eye, parent, target, units, maxError, out beforeFinish);
+            // A successful axis probe can improve a secondary coordinate
+            // without moving the dominant one. Reuse the single damped
+            // correction for large residuals from that path as well.
+            FinishStep(eye, parent, target, units, maxError, beforeAxis.HasValue, out beforeFinish);
         }
 
         static void FinishStep(Transform eye, Transform parent, Position target, float units, float maxError,
-                               out Vector3? beforeFinish)
+                               bool afterAxis, out Vector3? beforeFinish)
         {
             beforeFinish = null;
             Vector3 observed = eye.position;
@@ -175,6 +176,7 @@ namespace Ugevr
             if (!(before > 2.25e-10 * units * units && before <= maxError * maxError)) return;
             Vector3 error = new Vector3((float)(target.X - observed.x), (float)(target.Y - observed.y),
                                         (float)(target.Z - observed.z));
+            if (afterAxis && DominantAxis(error).sqrMagnitude <= 4e-10 * units * units) return;
             Vector3 step = parent.InverseTransformVector(error) * .5f;
             if (!(step.sqrMagnitude > 0 && step.sqrMagnitude <= 1f)) return;
             beforeFinish = observed;
