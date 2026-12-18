@@ -43,6 +43,7 @@ The [compatibility inventory](compatibility-matrix.md) replayed six packaged run
 
 ## Current work
 
+- [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) adds [frontend launch retry](console-frontend.md#retry-a-completed-launch) with explicit confirmation and a linked new receipt. Verification uses a disposable process. Live provider retry remains unverified.
 - [#61](https://github.com/JakeGreen2145/UGEVR/issues/61) owns live game runs and profile receipts. Reuse the verified distribution while comparing headset profiles.
 - [#40](https://github.com/JakeGreen2145/UGEVR/issues/40) adds [capture correlation](injector-session-protocol.md#stereo-capture-correlation-v1) with offline verification. The existing gameplay distribution predates this metadata.
 - [#43](https://github.com/JakeGreen2145/UGEVR/issues/43) has a [D3D11 session owner](openxr-d3d11-session.md) tested with scripted events and WARP. [Loader binding and instance negotiation](openxr-d3d11-instance.md) passed injected dispatch checks. Live loader use, Unity eye production and runtime qualification remain open.
