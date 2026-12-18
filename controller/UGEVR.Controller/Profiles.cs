@@ -138,15 +138,15 @@ public sealed class ProfileStore
         CheckPath(file);
         if (Directory.Exists(file)) throw new IOException("Profile settings path is a directory.");
         if (!File.Exists(file)) return Empty();
-        return ProfileModel.Parse(ReadText(file));
+        return ProfileModel.Parse(ReadRawText(file));
     }
-    static string ReadText(string file)
+    internal static string ReadRawText(string file)
     {
         CheckPath(file);
         using var stream = OpenRead(file);
         if (stream.Length > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true), false);
-        return reader.ReadToEnd().TrimStart('\uFEFF');
+        return reader.ReadToEnd();
     }
     static FileStream OpenRead(string file)
     {
@@ -173,7 +173,7 @@ public sealed class ProfileStore
             if (Directory.Exists(directory)) throw new FormatException("Shared profile directory needs profile.yaml identity metadata.");
             return new() { ["shared_profile"] = "absent", ["build_evidence"] = "unverified" };
         }
-        return ValidateMetadata(FlatYaml.Parse(ReadText(metadata)), requestedBuild);
+        return ValidateMetadata(FlatYaml.Parse(ReadRawText(metadata).TrimStart('\uFEFF')), requestedBuild);
     }
     internal Dictionary<string, string> ValidateMetadata(Dictionary<string, string> data, string? requestedBuild)
     {
@@ -223,9 +223,10 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|import.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|import|rollback.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
         if (action is "export" or "import") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
         var store = new ProfileStore(root, o.Required("game-id"));
@@ -235,6 +236,10 @@ internal static class ProfileCli
         if (action is "export" or "import")
         {
             ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output);
+        }
+        else if (action == "rollback")
+        {
+            ProfilePackages.Rollback(store, o.Required("rollback-id"), o.Required("build-sha256"), output);
         }
         else if (action is "validate" or "resolve")
         {

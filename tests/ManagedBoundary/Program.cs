@@ -48,6 +48,14 @@ class Program
             Console.WriteLine("Eye target recovery checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--gamepad")
+        {
+            OwnedGamepadChecks.Run(Assert);
+            DualGamepadChecks.Run(Assert);
+            GamepadBindingChecks.Run(Assert);
+            Console.WriteLine("Gamepad checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);

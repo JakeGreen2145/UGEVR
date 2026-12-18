@@ -25,6 +25,7 @@ namespace Ugevr
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
         IOwnedDualGamepad pad;
+        string GameplayRefusal {get {return sessionInput && pad is PublicOwnedGamepad ? ((PublicOwnedGamepad)pad).GameplayRefusal : null;}}
         LegacyPairSample candidate,source;
         ulong candidateGeneration,generation;
         double start,lastTick,releaseDeadline,lastMoveX,lastMoveY,lastLookX,lastLookY;
@@ -59,6 +60,7 @@ namespace Ugevr
         public bool Resumed {get {return ResumeCount!=0;}}
         internal bool CanResume {get {return !resumeConsumed && (!Resumed || (sessionInput && RepeatResume && ResumeCount<Int32.MaxValue));}}
         public string CleanupStatus {get {return (pad==null?"not_created":pad.CleanupStatus)+
+            (GameplayRefusal==null?"":";gameplayRefusal="+GameplayRefusal)+
             (firstAddFailure==null?"":";firstAddCleanup="+firstAddFailure);}}
         public OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,string conflictPolicy,bool triggerConfirm=false,bool sessionInput=false,bool triggerCancel=false,bool analog=false,bool rightConfirm=false)
         {
@@ -184,13 +186,15 @@ namespace Ugevr
                 try
                 {
                     pad=factory();if(pad==null || !String.IsNullOrEmpty(pad.UnavailableReason)) {End(pad==null?"backend_unavailable":pad.UnavailableReason,now,true);return;}
-                    ++AddAttempts;pad.Add(preferOwned && !retryPending);var initial=pad.ReadDual();
+                    var backend=pad as PublicOwnedGamepad;
+                    if(sessionInput && backend!=null) backend.RequireExclusiveGameplay=true;
+                    ++AddAttempts;pad.Add(!sessionInput && preferOwned && !retryPending);var initial=pad.ReadDual();
                     if(!initial.Pad.Added || !initial.Pad.Enabled || !initial.Pad.Current || !initial.Neutral) {End("owned_device_not_ready_or_neutral",now,true);return;}
                     retryPending=false;Status="active";Reason="";
                 }
                 catch
                 {
-                    End("public_device_creation_failed",now,true);
+                    End(GameplayRefusal ?? "public_device_creation_failed",now,true);
                     // Retry only a pre-device failure. Removal must have found
                     // no layout users and confirmed the private layout is gone.
                     var failed=pad as PublicOwnedGamepad;
@@ -237,13 +241,15 @@ namespace Ugevr
                 lastSouth=south;lastEast=east;lastPause=pause;lastTrigger=trigger;
                 pad.QueueDual(button,moveX,moveY,lookX,lookY,south,east,trigger,pause);++Queues;
             }
-            catch {End("public_queue_or_read_failed",now,true);}
+            catch {End(GameplayRefusal ?? "public_queue_or_read_failed",now,true);}
         }
         void End(string reason,double now,bool immediate)
         {
             if(finished) return;if(!ending) {ending=true;Reason=reason;Status="releasing";releaseDeadline=now+2;}
             if(pad==null || !pad.NeedsCleanup) {Finish();return;}if(!pad.HasOwnedDevice) {Remove();return;}
             try {if(!pad.ReadDual().Pad.Current) immediate=true;}catch {immediate=true;}
+            // Even a queued neutral event can make this pad current again.
+            if(GameplayRefusal!=null) {Remove();return;}
             if(ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}
             if(immediate) Remove();
         }
@@ -251,6 +257,7 @@ namespace Ugevr
         {
             if(pad==null || !pad.HasOwnedDevice) {Remove();return;}
             try {var state=pad.ReadDual();if(!state.Pad.Added || !state.Pad.Current) {Remove();return;}if(state.Neutral) {ReleaseObserved=true;Remove();return;}}catch {}
+            if(GameplayRefusal!=null) {Remove();return;}
             if(now>=releaseDeadline) {if(ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}Remove();}
         }
         void Remove()

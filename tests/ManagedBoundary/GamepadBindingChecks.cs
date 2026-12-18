@@ -4,6 +4,7 @@ using System.Threading;
 using Ugevr;
 using Valve.VR;
 using Hub=UnityEngine.InputSystem.InputSystem;
+using Pad=UnityEngine.InputSystem.Gamepad;
 
 static class GamepadBindingChecks
 {
@@ -15,9 +16,9 @@ static class GamepadBindingChecks
         public LegacyPairSample Pair=new LegacyPairSample {Available=true,
             Left=new LegacyHandSample {Available=true,Index=1,Role=ETrackedControllerRole.LeftHand,Identity="invented-left",Axis0Type=2,Packet=17},
             Right=new LegacyHandSample {Available=true,Index=2,Role=ETrackedControllerRole.RightHand,Identity="invented-right",Axis0Type=2,Packet=17}};
-        public GamepadDiagnosticBinding Binding(string profile=OuterGamepadCompatibilityProfile.DualName,int neutral=3,bool activation=true,bool session=true,bool rewired=false,bool engine=false,bool sessionInput=false)
+        public GamepadDiagnosticBinding Binding(string profile=OuterGamepadCompatibilityProfile.DualName,int neutral=3,bool activation=true,bool session=true,bool rewired=false,bool engine=false,bool sessionInput=false,string policy="refuse")
         {
-            return new GamepadDiagnosticBinding(activation,session,rewired,engine,profile,5,.2,"refuse",neutral,
+            return new GamepadDiagnosticBinding(activation,session,rewired,engine,profile,5,.2,policy,neutral,
                 delegate {++SingleFactories;return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,false);},
                 delegate {++DualFactories;return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,true);},
                 delegate {++SingleReads;return Single;},delegate {++DualReads;if(ThrowPair)throw new InvalidOperationException("No private identity in reason.");return Pair;},sessionInput:sessionInput);
@@ -86,8 +87,83 @@ static class GamepadBindingChecks
             binding.Cancel("test_end",.5);
         }
     }
+    static void CheckGameplayCompetition(Action<bool,string> check)
+    {
+        const string conflict="competing_gamepad_disconnect_and_restart";
+        Hub.Reset();
+        for(int i=0;i<256;i++) Hub.Devices.Add(new UnityEngine.InputSystem.InputDevice());
+        var crowded=new Fixture().Binding(sessionInput:true);
+        for(int i=0;i<3;i++) crowded.Tick(true,true,1,i*.1);
+        check(crowded.Dual.Reason=="gamepad_inventory_unconfirmed" && Hub.Registers==0,
+            "An incomplete public inventory cannot authorize ownership");
+        foreach(string mode in new[]{"current","idle","registration","active","pending","draining","remove_failed","timed"})
+        {
+            Hub.Reset();
+            var physical=new Pad {added=true,enabled=true,layout="physical"};
+            physical.buttonWest.isPressed=mode!="idle";
+            void Connect()
+            {
+                Hub.Devices.Add(physical);
+                if(mode!="idle") physical.MakeCurrent();
+            }
+            if(mode=="current" || mode=="idle" || mode=="timed") Connect();
+            if(mode=="registration") Hub.onLayoutChange+=(name,change)=>{
+                if(change==UnityEngine.InputSystem.InputControlLayoutChange.Added) Connect();
+            };
+            var f=new Fixture();
+            var binding=f.Binding(sessionInput:mode!="timed",policy:"prefer-owned");
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            if(mode=="timed")
+            {
+                check(binding.DualFeedState=="active" && Pad.current!=physical,"Timed prefer-owned still selects its own pad");
+                binding.Cancel("end",.3);
+                check(Pad.current==physical,"Timed cleanup restores prior current");
+                continue;
+            }
+            if(mode=="current" || mode=="idle" || mode=="registration")
+            {
+                check(Hub.Registers==(mode=="registration"?1:0) && Hub.Adds==0 && Hub.Queues==0 &&
+                    Pad.current==(mode=="idle"?null:physical),"Gameplay cannot seize an existing pad "+mode);
+            }
+            else
+            {
+                f.Pair.Left.X=.1;
+                binding.Tick(true,true,1,.3);
+                check(Hub.Queues==0,"Drift sends no state");
+                f.Pair.Left.X=.85;f.Pair.Right.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+                f.Pair.Left.Packet++;f.Pair.Right.Packet++;
+                binding.Tick(true,true,1,.4);
+                check(Hub.Queues==1 && Hub.Pending[0].Item2.leftStick.x>.7f,"Deliberate VR movement reaches owned pad");
+                if(mode!="pending") Hub.NormalUpdate();
+                if(mode=="draining") binding.Pause("session_disabled",.45);
+                Connect();
+                Hub.RemoveAlwaysThrow=mode=="remove_failed";
+                binding.Tick(true,true,1,.5);
+                Hub.NormalUpdate();
+                check(Pad.current==physical && physical.buttonWest.isPressed && Hub.Queues==(mode=="draining"?2:1) &&
+                    !binding.Dual.ReleaseObserved,"Conflict never queues another event or claims release "+mode);
+                if(mode=="remove_failed")
+                {
+                    check(binding.DualFeedState=="cleanup_unconfirmed" && binding.Dual.Reason==conflict && Hub.Removes==2,
+                        "Cleanup failure retains the conflict and bounded removal attempts");
+                    continue;
+                }
+            }
+            check(binding.Complete && binding.Dual.Reason==(mode=="draining"?"session_disabled":conflict) &&
+                binding.Dual.CleanupStatus.Contains("gameplayRefusal="+conflict) &&
+                Hub.Layouts.Count==0 && Hub.DeviceObservers==0 && Hub.Devices.Count==2 && Hub.Devices.Contains(physical),
+                "Only the injector's device and layout are removed "+mode);
+            int adds=Hub.Adds;
+            Hub.RemoveDevice(physical);
+            binding.RequestDualResume();
+            f.Pair=new Fixture().Pair;
+            for(int i=6;i<10;i++) binding.Tick(true,true,1,i*.1);
+            check(binding.DualFeedState=="stopped" && Hub.Adds==adds,"Neutral input cannot reopen a refused feed "+mode);
+        }
+    }
     public static void Run(Action<bool,string> check)
     {
+        CheckGameplayCompetition(check);
         CheckInitialPacketOrder(check);
         Hub.Reset();var f=new Fixture();var binding=f.Binding("invalid",0,false,false,true,true);binding.Tick(true,true,1,0);binding.Pause("pause",.1);binding.Cancel("cancel",.2);
         check(binding.Single==null && binding.Dual==null && f.SingleFactories==0 && f.DualFactories==0 && f.SingleReads==0 && f.DualReads==0 && Hub.Registers==0,"Explicit activation off selects no policy, reader or backend even with invalid/conflicting configuration");
