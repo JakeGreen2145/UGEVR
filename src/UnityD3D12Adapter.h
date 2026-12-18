@@ -1,0 +1,34 @@
+#pragma once
+#include "D3D12Transfer.h"
+#include <IUnityGraphics.h>
+#include <optional>
+
+namespace ugevr::d3d12 {
+
+// Serialized by the host. Forward device events before Unity invalidates its tables.
+// Copy and Poll belong inside the configured render event with exclusive queue access.
+class UnityAdapter final {
+public:
+    explicit UnityAdapter(int reservedEvent) noexcept : eventId(reservedEvent) {}
+
+    // Initialize/AfterReset require a fresh owner generation and live Unity registry.
+    // Shutdown/BeforeReset consume neither argument. Ready means a binding was made.
+    Result DeviceEvent(UnityGfxDeviceEventType event, IUnityInterfaces* unity,
+                       uint64_t generation) noexcept;
+    Result Copy(int event, uint64_t generation, const Stereo& pair) noexcept;
+    Result Poll(int event, uint64_t generation) noexcept;
+
+private:
+    Result Check(int event, uint64_t generation) noexcept;
+    Result Invalidate(Result reason) noexcept;
+
+    const int eventId;
+    uint64_t lastGeneration = 0;
+    IUnityInterfaces* registry = nullptr; // borrowed until reset/shutdown
+    IUnityInterface* table = nullptr;
+    ID3D12Device* device = nullptr;       // retained by transfer
+    ID3D12CommandQueue* queue = nullptr;
+    std::optional<Transfer> transfer;
+};
+
+}
