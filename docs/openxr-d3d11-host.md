@@ -1,6 +1,9 @@
 # Managed OpenXR D3D11 host (#43)
 
-This opt-in x64 boundary leaves injector selection and packaging unchanged.
+The x64 development package can include this host with `-IncludeOpenXRHost`.
+It stays under `experimental/openxr-d3d11/`, outside the game payload.
+The build checks the eight host exports without loading the DLL. No loader
+is bundled and the injector continues to select OpenVR.
 Build OpenXRD3D11Host.cpp with the [handoff](openxr-d3d11-handoff.md) and
 its dependencies in UGEVR.OpenXR.dll. Compile OpenXRD3D11Host.cs and
 OpenXRD3D11Handoff.cs into the same managed assembly as the caller. Use only

@@ -14,9 +14,7 @@ try {
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
         'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    # Link the real loader path but execute only the scripted build.
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeProduction.dll d3d11.lib @sources
-    if ($LASTEXITCODE -ne 0) { throw 'Production host compilation failed.' }
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory (Join-Path $output.FullName 'production')
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /DUGEVR_XR_SCRIPTED_HOST /FeUGEVR.OpenXR.dll d3d11.lib @sources `
         (Join-Path $repo 'tests\native\OpenXRD3D11HostContract.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'OpenXR D3D11 host compilation failed.' }
@@ -29,6 +27,11 @@ try {
     $env:INCLUDE = $oldInclude
     $env:LIB = $oldLib
     Pop-Location
+    $production = Join-Path $output.FullName 'production'
+    if (Test-Path -LiteralPath $production) {
+        foreach ($file in (Get-Item -LiteralPath $production).GetFiles()) { Remove-Item -LiteralPath $file.FullName -Force }
+        Remove-Item -LiteralPath $production
+    }
     foreach ($file in $output.GetFiles()) { Remove-Item -LiteralPath $file.FullName -Force }
     Remove-Item -LiteralPath $output.FullName
 }
