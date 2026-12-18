@@ -134,7 +134,9 @@ class GameplayLogs(unittest.TestCase):
         self.assertEqual(report["zero_interval_records"], [zero])
         self.assertEqual(report["events"], dict(usable=2, incomplete_indices=[8, 9], poses_ready_before_call=1,
                          median_ready_minus_call_ms=-1, median_call_to_second_submit_ms=18,
-                         median_submit_call_ms=0.03))
+                         median_submit_call_ms=0.03, max_submit_call_ms=0.03,
+                         call_to_second_submit_p95_ms=18, call_to_second_submit_over_budget=2,
+                         after_both_p95_ms=17.9, after_both_over_budget=2))
         for invalid in (dict(m_nReprojectionFlags=True), dict(m_flSubmitFrameMs=-1),
                         dict(m_flNewFrameReadyMs=float("nan")), dict(m_flSystemTimeInSeconds=None)):
             with self.assertRaisesRegex(ValueError, "event timing"):

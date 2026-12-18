@@ -2,6 +2,17 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Submission timing replay, 2026-12-17
+
+Replaying five Firewatch and five Outer Wilds stationary windows took 0.11 seconds inside Python. All previously recorded metric values matched. All 2,922 revisited records had ordered [compositor events](simulator-feedback.md#compositor-scheduling). Poses were ready before the call in 2,875. Every interval from the later of the call and pose readiness to second submission exceeded 11.11 ms. The maximum reported time inside Submit was 0.105 ms.
+
+| Game | Records | Range of per-window p95 from WaitGetPoses call to second Submit |
+| --- | ---: | ---: |
+| Firewatch | 1,782 | 19.11–20.25 ms |
+| Outer Wilds | 1,140 | 31.10–35.79 ms |
+
+The recorded delays occur largely before the second submission. These offsets cannot distinguish time in the pose callback from Unity scheduling, rendering or GPU stalls.
+
 ## Firewatch desktop mode comparison, 2026-12-17
 
 Run `b8258942991047968126b2e927c127c6` repeated the Firewatch route below with the same archive, simulated headset, 1.25 scale and 1565 × 1565 eyes. The [staged probe](simulator-feedback.md#firewatch-desktop-resolution-experiment) changed 3840 × 2160 fullscreen to a 1280 × 720 window after walking. Four client captures confirmed the smaller size. Positions after resume differed by less than 0.01 game units. All seven stereo checkpoints passed. The runner verified 11 neutral readbacks, restored fullscreen and deployment, checked three save hashes, stopped SteamVR and removed the staged copy in 164.41 seconds overall.

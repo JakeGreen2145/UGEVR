@@ -76,6 +76,7 @@ class SmokeTimingTests(unittest.TestCase):
 
     def test_quality_separate_from_speed_and_full_matrix(self):
         result = measure(self.folder, 42, "camp")
+        self.assertIsNone(result["scheduling"])
         self.assertTrue(result["valid"])
         self.assertIs(result["sampledP95WithinBudget"], False)
         self.assertEqual(result["totalRenderGpuP95Ms"], 14)
@@ -91,6 +92,20 @@ class SmokeTimingTests(unittest.TestCase):
         self.assertEqual(result["restoreMedianMs"], 6)
         with self.assertRaisesRegex(ValueError, "Incomplete or unexpected"):
             stationary_timing(self.folder, 42, require_history=True)
+
+    def test_submission_events_use_same_frame_and_keep_zero_cost(self):
+        for probe in self.records:
+            for frame in probe["timingHistory"]:
+                n = frame["m_nFrameIndex"]
+                frame.update(m_flSystemTimeInSeconds=n, m_flWaitGetPosesCalledMs=-5,
+                             m_flNewPosesReadyMs=-7 if n % 2 else 0, m_flNewFrameReadyMs=8,
+                             m_flSubmitFrameMs=0.04 if n == 1 else 0, m_nReprojectionFlags=0)
+        self.path.write_text(json.dumps(self.records))
+        result = measure(self.folder, 42, "camp")["scheduling"]
+        self.assertEqual(result, dict(samples=14, incomplete=0, posesReadyBeforeCall=7,
+                                     callToSecondSubmitMedianMs=13, callToSecondSubmitP95Ms=13,
+                                     callToSecondSubmitOverBudget=14, afterCallAndReadyP95Ms=13,
+                                     afterCallAndReadyOverBudget=7, submitMedianMs=0, submitMaxMs=0.04))
 
     def test_budget_boundary_and_independent_gpu_history(self):
         for probe in self.records:

@@ -83,6 +83,14 @@ The worker reports `metrics.timing`. The `valid` flag describes the compositor w
 
 Unity GPU and wall samples must match by generation and frame after the final capture. SteamVR history uses separate frame indices. CPU and GPU work can overlap. Do not sum these percentiles or infer time spent on desktop rendering from their difference. `framesWithDrops` and `framesWithoutPresents` count history records, not physical display deadlines. The simulated check cannot qualify native performance or replace the two stationary windows per game in a full regression.
 
+### Compositor scheduling
+
+`metrics.timing.scheduling` describes SteamVR history independently of Unity samples. It is null for legacy records without compositor event offsets. Check `samples` and `incomplete` before comparing runs. Zero client intervals and second submissions that do not follow both preceding events are incomplete. Existing timing verdicts are unchanged.
+
+- `callToSecondSubmit` measures from the call to `WaitGetPoses` to the second call to `Submit` on the same SteamVR record.
+- `afterCallAndReady` starts at the later of the call and pose readiness. Poses can be ready before the call. Neither timestamp identifies when the runtime returned control to Unity.
+- `submitMedianMs` and `submitMaxMs` summarize SteamVR's reported time inside `Submit`. They do not measure the delay before the render thread processes a queued plugin event.
+
 ### Firewatch desktop resolution experiment
 
 Add `-ResizeForTiming` to a Firewatch smoke run with both `-PauseComparison` and `-MeasureTiming`. Use only the disposable test profile. The launch arguments alone do not guarantee the requested desktop size. Read `worker.metrics.desktopSize` for the actual window dimensions during the pause comparison.

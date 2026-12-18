@@ -158,7 +158,7 @@ def frame_breakdown(history):
               "m_flNewFrameReadyMs", "m_flSubmitFrameMs", "m_nReprojectionFlags")
     if not any(k in f for k in fields for f in frames):
         return result  # Legacy observations did not include event timestamps.
-    pose_offsets, render, submit = [], [], []
+    pose_offsets, render, after_ready, submit = [], [], [], []
     incomplete = []
     for f in frames:
         require(all(type(f.get(k)) in (int, float) and math.isfinite(f[k]) for k in fields)
@@ -173,12 +173,22 @@ def frame_breakdown(history):
         # SteamVR can prepare poses before the client calls WaitGetPoses.
         pose_offsets.append(poses - called)
         render.append(ready - called)
+        # Both conditions hold only after the later event. Neither offset is
+        # the return time of WaitGetPoses, so this can still include waiting.
+        after_ready.append(ready - max(called, poses))
         submit.append(f["m_flSubmitFrameMs"])
+    path = budget_90hz(render)
+    available = budget_90hz(after_ready)
     result["events"] = dict(usable=len(pose_offsets), incomplete_indices=incomplete,
                             poses_ready_before_call=sum(offset < 0 for offset in pose_offsets),
                             median_ready_minus_call_ms=median(pose_offsets) if pose_offsets else None,
                             median_call_to_second_submit_ms=median(render) if render else None,
-                            median_submit_call_ms=median(submit) if submit else None)
+                            median_submit_call_ms=median(submit) if submit else None,
+                            max_submit_call_ms=max(submit, default=None),
+                            call_to_second_submit_p95_ms=path["p95_ms"],
+                            call_to_second_submit_over_budget=path["over_budget"],
+                            after_both_p95_ms=available["p95_ms"],
+                            after_both_over_budget=available["over_budget"])
     return result
 
 

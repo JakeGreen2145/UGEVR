@@ -28,6 +28,18 @@ def measure(folder, pid, checkpoint):
             and eye["first_frame"] > capture["vrFrameId"], "Timing does not follow the gameplay checkpoint")
     wall = eye["main_thread"]["median_ms"]
     total_gpu = history["total_render_gpu_90hz"]
+    events = history["breakdown"].get("events")
+    scheduling = None
+    if events:
+        scheduling = dict(samples=events["usable"], incomplete=len(events["incomplete_indices"]),
+                          posesReadyBeforeCall=events["poses_ready_before_call"],
+                          callToSecondSubmitMedianMs=events["median_call_to_second_submit_ms"],
+                          callToSecondSubmitP95Ms=events["call_to_second_submit_p95_ms"],
+                          callToSecondSubmitOverBudget=events["call_to_second_submit_over_budget"],
+                          afterCallAndReadyP95Ms=events["after_both_p95_ms"],
+                          afterCallAndReadyOverBudget=events["after_both_over_budget"],
+                          submitMedianMs=events["median_submit_call_ms"],
+                          submitMaxMs=events["max_submit_call_ms"])
     # Independent series, with no assumed alignment between Unity and SteamVR.
     p95s = (client["p95_ms"], total_gpu["p95_ms"], eye["combined_p95_ms"],
             eye["main_thread"]["tick_to_submit_p95_ms"])
@@ -39,7 +51,7 @@ def measure(folder, pid, checkpoint):
                 totalRenderGpuMedianMs=history["medians_ms"]["m_flTotalRenderGpuMs"],
                 totalRenderGpuP95Ms=total_gpu["p95_ms"], totalRenderGpuOverBudget=total_gpu["over_budget"],
                 eyesGpuP95Ms=eye["combined_p95_ms"], tickToSubmitP95Ms=eye["main_thread"]["tick_to_submit_p95_ms"],
-                gpuSpan=eye.get("gpu_span"),
+                gpuSpan=eye.get("gpu_span"), scheduling=scheduling,
                 historyFrames=history["revisited_frames"], framesWithDrops=history["with_drops"],
                 framesWithoutPresents=history["no_presents"],
                 valid=window["passed"], latestValid=window["latest_passed"],
