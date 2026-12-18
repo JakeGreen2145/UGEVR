@@ -45,6 +45,14 @@ A missing or inconsistent selected timeline stops export. A nonzero drop count
 means earlier events are missing. A zero count cannot establish continuous
 tracking or the absence of errors between transitions.
 
+The v1 format is unchanged. A receipt can still quote its decimal process ID.
+The status and snapshot must use integer process IDs and timeline counters,
+including sequence numbers. Boolean and floating-point substitutes are rejected.
+The written count must equal the total, with exactly `max(0, total - 128)`
+drops. A successful retry can therefore report earlier write failures. If a
+timeline is unavailable, you can still review and approve other sections by
+omitting `timeline` from the selection.
+
 All selections read the smoke runner's `report.json` (maximum 256 KiB). Missing
 or invalid fields become YAML null. A missing, malformed or oversized report
 fails collection. Invalid timing windows are diagnostic only. The summary
@@ -61,3 +69,9 @@ cannot control external sync software or a concurrently modified checkout.
 Timeline review also uses the smoke audit dependencies (NumPy and Pillow).
 Run `python -m unittest discover -s tests -p test_support_bundle.py` for focused
 offline coverage of inventory, approval, privacy and failure handling.
+On Windows with the .NET Framework 4 C# compiler, the flood test compiles
+`src/SessionTimeline.cs` in a temporary directory, forces one failed flush,
+then checks the recovered snapshot through preview and approved ZIP export.
+It uses a fixture receipt and a status document built from the writer's counters.
+The test skips when the compiler is absent. It measures neither player overhead
+nor live session behavior.

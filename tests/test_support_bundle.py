@@ -2,7 +2,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -33,12 +35,15 @@ class SupportBundleTests(unittest.TestCase):
 
     def cli(self, *args):
         output = io.StringIO()
+        self.errors = io.StringIO()
         with patch.object(support, "EVIDENCE", self.root), contextlib.redirect_stdout(output), \
-                contextlib.redirect_stderr(io.StringIO()), patch("socket.socket") as network, \
+                contextlib.redirect_stderr(self.errors), patch("socket.socket") as network, \
                 patch("socket.getaddrinfo") as lookup:
-            support.main(list(args))
-            network.assert_not_called()
-            lookup.assert_not_called()
+            try:
+                support.main(list(args))
+            finally:
+                network.assert_not_called()
+                lookup.assert_not_called()
         return output.getvalue().strip()
 
     def test_review_then_export_exact_inventory(self):
@@ -146,44 +151,110 @@ class SupportBundleTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli(*args)
 
-    def test_timeline_retains_loss_and_order_without_identifiers_or_free_text(self):
+    def timeline_session(self):
         folder = self.path.parent / "session"
         folder.mkdir()
-        args = [self.run, "--select", "timeline"]
-        with self.assertRaises(SystemExit):
-            self.cli(*args)
-        identity = dict(run_id="SECRET", process_id=7654321)
-        receipt = dict(identity, executable=r"C:\SECRET\Firewatch.exe")
-        (folder/"receipt.yaml").write_text(json.dumps(receipt))
-        status = dict(identity, timeline_total=130, timeline_written=130,
-                      timeline_dropped=2, timeline_write_failures=1)
-        (folder/"injector-status.yaml").write_text(json.dumps(status))
-        events = [dict(sequence=i, ticks=i*10, kind="camera", value="SECRET", frame=i,
-                       generation=2, revision=1, submitted_pairs=i) for i in range(3, 131)]
-        events[-2].update(kind="input", value="SECRET")
-        events[-1].update(kind="input", value="disabled")
-        snapshot = dict(identity, events=events, schema_version=1, clock="stopwatch",
-                        ticks_per_second=1000, capacity=128, total=130, dropped=2, write_failures=1)
-        path = folder/"injector-timeline.yaml"
-        path.write_text(json.dumps(snapshot))
+        receipt = dict(run_id="SECRET", process_id="7654321", executable=r"C:\SECRET\Firewatch.exe")
+        (folder / "receipt.yaml").write_text(json.dumps(receipt))
+        return folder, dict(run_id=receipt["run_id"], process_id=int(receipt["process_id"]))
+
+    def test_flood_from_production_ring_through_approved_export(self):
+        compiler = Path(os.environ.get("WINDIR", "")) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+        if not compiler.is_file():
+            self.skipTest("Requires Windows .NET Framework 4 C# compiler")
+        folder, identity = self.timeline_session()
+        tests = Path(__file__).resolve().parent
+        exe = self.root / "SupportTimeline.exe"
+        subprocess.run([compiler, "/nologo", f"/out:{exe}", tests / "fixtures/SupportTimeline.cs",
+                        tests.parent / "src/SessionTimeline.cs"], check=True, timeout=30)
+        counters = subprocess.check_output([exe, folder, identity["run_id"], str(identity["process_id"])],
+                                           text=True, timeout=30)
+        total, written, dropped, failures = map(int, counters.split())
+        status = dict(identity, timeline_total=total, timeline_written=written,
+                      timeline_dropped=dropped, timeline_write_failures=failures)
+        (folder / "injector-status.yaml").write_text(json.dumps(status))
+        raw = (folder / "injector-timeline.yaml").read_bytes()
+        self.assertLessEqual(len(raw), 65536)
+        snapshot = yaml.safe_load(raw)
+        self.assertEqual(len(snapshot["events"]), 128)
+        self.assertEqual(snapshot["events"][0]["value"], "987654321")
+
+        args = [self.run, "--select", "timeline", "outcome"]
         review = self.cli(*args)
-        self.assertNotIn("SECRET", review)
-        self.assertNotIn("7654321", review)
         preview = yaml.safe_load(review)
-        approved = [*args, "--approve", preview["sha256"]]
-        with zipfile.ZipFile(self.root/self.cli(*approved)) as archive:
+        path = self.root / self.cli(*args, "--approve", preview["sha256"])
+        with zipfile.ZipFile(path) as archive:
             export = yaml.safe_load(archive.read("timeline.yaml"))
+            self.assertFalse(yaml.safe_load(archive.read("outcome.yaml"))["passed"])
+        for private in ("SECRET", "7654321", "987654321", snapshot["start_utc"], snapshot["adapter_mvid"]):
+            self.assertNotIn(private, review)
+            self.assertNotIn(private.encode(), path.read_bytes())
         self.assertEqual(export, preview["contents"]["timeline.yaml"])
-        self.assertEqual([export[k] for k in ("total", "dropped", "write_failures")], [130, 2, 1])
-        self.assertEqual([e["sequence"] for e in export["events"]], list(range(3, 131)))
-        self.assertIsNone(export["events"][-2]["value"])
-        self.assertEqual(export["events"][-1]["value"], "disabled")
-        for change in (dict(run_id="stale"), dict(process_id=99), dict(dropped=1),
-                       dict(events=events[:-1]), dict(write_failures=0)):
-            path.write_text(json.dumps(dict(snapshot, **change)))
-            with self.assertRaises(SystemExit):
-                self.cli(*args)
-        path.write_bytes(b" " * 65537)
+        self.assertEqual([export[k] for k in ("capacity", "total", "dropped", "write_failures")],
+                         [128, 4098, 3970, 1])
+        events = export["events"]
+        self.assertEqual([e["sequence"] for e in events], list(range(3971, 4099)))
+        self.assertEqual([e["frame"] for e in events[:-2]], list(range(3971, 4097)))
+        self.assertEqual([(e["kind"], e["value"]) for e in events[-2:]],
+                         [("session", "rendering"), ("input", "active")])
+
+        # Even matching publications cannot claim fewer losses than the ring allows.
+        snapshot["dropped"] = status["timeline_dropped"] = 3969
+        (folder / "injector-timeline.yaml").write_text(json.dumps(snapshot))
+        (folder / "injector-status.yaml").write_text(json.dumps(status))
         with self.assertRaises(SystemExit):
             self.cli(*args)
-        self.assertNotIn("timeline.yaml", self.cli(self.run, "--select", "outcome"))
+
+    def test_invalid_timeline_blocks_approval_but_not_independent_export(self):
+        folder, identity = self.timeline_session()
+        args = [self.run, "--select", "timeline"]
+        status = dict(identity, timeline_total=1, timeline_written=1,
+                      timeline_dropped=0, timeline_write_failures=0)
+        heartbeat = folder / "injector-status.yaml"
+        heartbeat.write_text(json.dumps(status))
+        event = dict(sequence=1, ticks=10, kind="input", value="SECRET", frame=1,
+                     generation=2, revision=1, submitted_pairs=1)
+        snapshot = dict(identity, events=[event], schema_version=1, clock="stopwatch",
+                        ticks_per_second=1000, capacity=128, total=1, dropped=0, write_failures=0)
+        path = folder / "injector-timeline.yaml"
+        with self.assertRaises(SystemExit):
+            self.cli(*args)
+        path.write_text(json.dumps(snapshot))
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertIsNone(preview["contents"]["timeline.yaml"]["events"][0]["value"])
+        approved = [*args, "--approve", preview["sha256"]]
+
+        def refused():
+            for command in (args, approved):
+                with self.assertRaises(SystemExit) as error:
+                    self.cli(*command)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("collection or export failed", self.errors.getvalue())
+                self.assertNotIn("SECRET", self.errors.getvalue())
+            self.assertEqual(list(self.root.glob("*.zip")), [])
+
+        for change in (dict(run_id="stale"), dict(process_id=99), dict(process_id=7654321.0),
+                       dict(schema_version=True), dict(dropped=1), dict(events=[]),
+                       dict(events=[dict(event, sequence=True)]), dict(write_failures=1)):
+            with self.subTest(snapshot=change):
+                path.write_text(json.dumps(dict(snapshot, **change)))
+                refused()
+        path.write_text(json.dumps(snapshot))
+        for change in (dict(timeline_written=0), dict(timeline_total=True),
+                       dict(timeline_dropped=False), dict(timeline_write_failures=0.0)):
+            with self.subTest(status=change):
+                heartbeat.write_text(json.dumps(dict(status, **change)))
+                refused()
+        heartbeat.write_text(json.dumps(status))
+        receipt = folder / "receipt.yaml"
+        original = receipt.read_bytes()
+        receipt.write_text(json.dumps(dict(identity, executable="Firewatch.exe", process_id=7654321.5)))
+        refused()
+        receipt.write_bytes(original)
+        for raw in (b"SECRET: [", b" " * 65537):
+            path.write_bytes(raw)
+            refused()
+        outcome = [self.run, "--select", "outcome"]
+        review = yaml.safe_load(self.cli(*outcome))
+        with zipfile.ZipFile(self.root / self.cli(*outcome, "--approve", review["sha256"])) as archive:
+            self.assertEqual(archive.namelist(), ["manifest.yaml", "outcome.yaml"])

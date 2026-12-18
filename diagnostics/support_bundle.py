@@ -47,10 +47,15 @@ def session_records(root, run, report):
     folder = root / run / "session"
     receipt = yaml.safe_load(read_local(root, folder / "receipt.yaml"))
     status = yaml.safe_load(read_local(root, folder / "injector-status.yaml"))
+    pid = receipt["process_id"]
+    # Controller receipts may quote the decimal PID. Never truncate a float.
+    if isinstance(pid, str) and re.fullmatch(r"[0-9]+", pid):
+        pid = int(pid)
     if (PureWindowsPath(receipt["executable"]).name != report["scenario"] + ".exe"
-            or not receipt["run_id"] or receipt["run_id"] != status["run_id"]
+            or not isinstance(receipt["run_id"], str) or not receipt["run_id"]
+            or receipt["run_id"] != status["run_id"]
             or type(status["process_id"]) is not int or status["process_id"] <= 0
-            or int(receipt["process_id"]) != status["process_id"]):
+            or type(pid) is not int or pid != status["process_id"]):
         raise ValueError("Unexpected session identity")
     return receipt, status
 
@@ -92,11 +97,15 @@ def timeline_summary(root, run, receipt, status):
 
     folder = root / run / "session"
     snapshot = yaml.safe_load(read_local(root, folder / "injector-timeline.yaml", 65536))
-    row = dict(run=receipt["run_id"], pid=int(receipt["process_id"]))
-    audit_timeline_snapshot(folder, row, status, snapshot)
     header = ("capacity", "total", "dropped", "write_failures", "ticks_per_second")
-    if any(type(snapshot[k]) is not int for k in header):
+    # The shared audit compares values. YAML true and 1.0 also compare equal to 1.
+    counters = ("timeline_total", "timeline_written", "timeline_dropped", "timeline_write_failures")
+    if (any(type(snapshot[k]) is not int for k in (*header, "schema_version", "process_id"))
+            or any(type(status[k]) is not int for k in counters)
+            or not isinstance(snapshot["events"], list)):
         raise ValueError("Invalid timeline counters")
+    row = dict(run=receipt["run_id"], pid=status["process_id"])
+    audit_timeline_snapshot(folder, row, status, snapshot)
     result = {k: snapshot[k] for k in header}
     result["events"] = []
     states = {
@@ -106,6 +115,8 @@ def timeline_summary(root, run, receipt, status):
         "exception": ("NullReferenceException", "MissingReferenceException", "other"),
     }
     for event in snapshot["events"]:
+        if type(event["sequence"]) is not int:
+            raise ValueError("Invalid timeline sequence")
         item = {k: event[k] for k in ("sequence", "ticks", "kind", "generation", "frame",
                                       "submitted_pairs", "revision")}
         if item["kind"] != "camera":
