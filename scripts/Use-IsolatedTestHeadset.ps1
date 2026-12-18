@@ -2,6 +2,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [switch]$SimulateHands,
       [switch]$ObservedLayout,
       [switch]$CantedEyes,
+      [ValidateSet('quest3','quest2','quest3s','index','frame')][string]$HmdProfile,
       [switch]$TestTrackingLoss,
       [switch]$TestTrackingPause,
       [switch]$StartMonitorWithSlowShutdown)
@@ -42,6 +43,13 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         # terminating processes when the simulator is asked to quit.
         steamvr=@{forcedDriver='unityvrtest'; requireHmd=$true; enableHomeApp=$false; showMirrorView=$false; neverKillProcesses=$true}
         driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
+    }
+    if ($HmdProfile) {
+        if ($CantedEyes -or $ObservedLayout -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }
+        $table = Get-Content -LiteralPath "$repo/diagnostics/test-hmd-driver/profiles.json" -Raw | ConvertFrom-Json
+        $slot = [array]::IndexOf($table.profiles.id, $HmdProfile.ToLowerInvariant()) + 1
+        if (!$slot) { throw 'Unknown diagnostic profile' }
+        $settings.driver_unityvrtest.profileSlot=$slot
     }
     if ($SimulateHands) {
         # Keep startup overlays from taking controller focus during an unattended run.

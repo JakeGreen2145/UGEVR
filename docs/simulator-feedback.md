@@ -1,6 +1,33 @@
 # Simulator feedback
 
-Use the cheapest check that exercises the change. A passed smoke test covers its route only. Physical sign-off remains [#30](https://github.com/JakeGreen2145/UGEVR/issues/30).
+Use the cheapest check that exercises the change. A passed smoke test covers its route only. Physical evidence is deferred under [#30](https://github.com/JakeGreen2145/UGEVR/issues/30). Software milestones proceed independently.
+
+## Five simulated headset profiles
+
+The [November 2026 Steam hardware survey](https://store.steampowered.com/hwsurvey/) sets the order for [profile manifest v1](../diagnostics/test-hmd-driver/profiles.json). Each entry cites the panel size and a selected refresh mode. The driver uses the panel dimensions for the viewport and recommendation. SteamVR scales the actual render target.
+
+| Simulated profile | Per-eye viewport | Observed render target | Observed Hz | Synthetic IPD |
+| --- | --- | --- | ---: | ---: |
+| Meta Quest 3 | 2064x2208 | 2528x2704 | 90 | 64 mm |
+| Oculus Quest 2 | 1832x1920 | 2244x2352 | 72 | 63 mm |
+| Meta Quest 3S | 1832x1920 | 2244x2352 | 90 | 68 mm |
+| Valve Index HMD | 1440x1600 | 1764x1960 | 119.99999 | 64 mm |
+| Valve Steam Frame | 2160x2160 | 2644x2644 | 90 | 66 mm |
+
+All use raw tangents (-1, 1, -1, 1), identity lens distortion and horizontal offsets of half the selected IPD. The Index case adds five degrees of outward yaw per eye. These synthetic stress cases leave vendor optics, lens profiles and user calibration unknown. Both roles use the [diagnostic controls](../diagnostics/test-hmd-driver/driver/resources/input/unityvrtest_profile.json) and [legacy binding](../diagnostics/test-hmd-driver/driver/resources/input/legacy.json). Controller type and role availability are observed. Vendor actions, physical tracking, transport, game input and latency are outside this readback.
+
+Run the full matrix for major milestones. For an incremental edit replay the fixture and use `-Profile index` or the affected profile for a live readback. Launch in a dedicated process from the repository root.
+
+```powershell
+python -B -m unittest discover -s tests -p test_hmd_profiles.py
+& ./diagnostics/test-hmd-driver/build.ps1
+dotnet build diagnostics/VRProbe -c Release
+powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1
+```
+
+The runner takes the smoke mutex and starts one isolated runtime at a time. Each simulated model embeds a SHA-256 digest of the manifest and binding files. Each session checks the same driver and probe hashes before launch and after shutdown. Inspect `probe.json` and `receipt.json` under the printed isolated directory. A failed startup, mismatch or shutdown stops the batch. Leave the profile unspecified in the original isolated setup script to preserve the 1024x1024 fixture.
+
+On 2026-12-18 all five runtime readbacks and graceful stops passed in 74.176 s summed across sessions using driver SHA-256 `EA01C7A4E3937D1059FB370B855DAB0F5DE37D4405F4B8BF53C540136CE191EB`. An earlier exact comparison rejected 119.99999 Hz. The verifier allows less than 0.001 Hz rounding error. [Observed fields](../tests/fixtures/headset-profiles-v1.json) support offline replay. Regenerate them only from reviewed runtime observations when changing the manifest or bindings.
 
 ## Incremental edits
 

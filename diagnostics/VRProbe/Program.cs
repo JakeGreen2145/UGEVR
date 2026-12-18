@@ -56,9 +56,9 @@ try {
         Environment.ExitCode = snapshot.Status == "observed" ? 0 : 3;
         return;
     }
-    string Property(ETrackedDeviceProperty property) {
+    string Property(ETrackedDeviceProperty property, uint device = 0) {
         var value = new StringBuilder(256); var error = ETrackedPropertyError.TrackedProp_Success;
-        vr.GetStringTrackedDeviceProperty(0, property, value, 256, ref error);
+        vr.GetStringTrackedDeviceProperty(device, property, value, 256, ref error);
         return value.ToString();
     }
     // Keep one background connection for a stationary window. Repeated OpenVR
@@ -113,11 +113,25 @@ try {
                 };
             }
         }
+        uint[] Viewport(EVREye eye) {
+            uint x=0,y=0,w=0,h=0;
+            OpenVR.ExtendedDisplay?.GetEyeOutputViewport(eye,ref x,ref y,ref w,ref h);
+            return new[]{x,y,w,h};
+        }
+        string Controller(ETrackedControllerRole role) {
+            var device = vr.GetTrackedDeviceIndexForControllerRole(role);
+            return device < poses.Length && poses[device].bDeviceIsConnected
+                ? Property(ETrackedDeviceProperty.Prop_ControllerType_String, device) : "";
+        }
+        var error = ETrackedPropertyError.TrackedProp_Success;
+        var refreshHz = vr.GetFloatTrackedDeviceProperty(0, ETrackedDeviceProperty.Prop_DisplayFrequency_Float, ref error);
         var fade = compositor?.GetCurrentFadeColor(false);
         return JsonSerializer.Serialize(new {
             timestamp = DateTime.UtcNow, serial = Property(ETrackedDeviceProperty.Prop_SerialNumber_String),
             model = Property(ETrackedDeviceProperty.Prop_ModelNumber_String), valid=p.bPoseIsValid,
             connected=p.bDeviceIsConnected, trackingResult=p.eTrackingResult.ToString(),
+            viewports = new[]{Viewport(EVREye.Eye_Left),Viewport(EVREye.Eye_Right)},
+            refreshHz, hands = new[]{Controller(ETrackedControllerRole.LeftHand),Controller(ETrackedControllerRole.RightHand)},
             width, height, eyeOffsetX=new[]{eyeL.m3,eyeR.m3},
             eyeToHead = new[]{Matrix(eyeL),Matrix(eyeR)},
             projectionRaw=new[]{Projection(EVREye.Eye_Left),Projection(EVREye.Eye_Right)},
