@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace UGEVR.Controller;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly CancellationTokenSource Cancellation = new();
     public static async Task<int> Main(string[] args)
@@ -15,10 +15,12 @@ internal static class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nProfile commands are offline; they do not apply settings to a game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 return 0;
             }
+            if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
+                return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
             if (args[0] == "inspect") return PlayerInspectionCli.Run(args.Skip(1).ToArray());
             var o = new Options(args.Skip(1).ToArray());
@@ -110,25 +112,20 @@ internal static class Program
             if (store.GameId.StartsWith("steam:", StringComparison.Ordinal) && o.Has("steam-app-id") &&
                 store.GameId != "steam:" + o.Required("steam-app-id"))
                 throw new ArgumentException("Profile game ID conflicts with --steam-app-id.");
-            var profile = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, launch["executable_sha256"]);
+            string? overlay = o.Has("session-config") ? o.Required("session-config") : null;
+            var profile = store.Resolve(overlay, launch["executable_sha256"]);
+            launch["profile_binding"] = ProfileBinding(store, overlay);
             launch["profile_game_id"] = store.GameId;
             launch["profile_global_revision"] = Number(profile.GlobalRevision);
             launch["profile_personal_revision"] = Number(profile.PersonalRevision);
             foreach (var entry in profile.Metadata) launch[entry.Key] = entry.Value;
-            // The preset replaces built-in defaults only. "plugin" cancels a
-            // lower profile scale and leaves the normal launch baseline intact.
-            var scale = profile.Values["Rendering.RenderScale"];
-            if (renderScale.Length == 0 && (presetId == null || scale.Value != ProfileModel.PluginScale))
+            // Preserve the pre-layer baseline for later resets, including game presets.
+            launch["baseline_scale"] = launch["requested_render_scale"];
+            launch["baseline_scale_source"] = launch["render_scale_source"];
+            foreach (var field in TrackingFields)
+                launch["baseline_" + field] = launch.GetValueOrDefault("requested_" + field, "");
+            foreach (var (field, setting) in SelectedSettings(launch, profile))
             {
-                launch["render_scale_source"] = scale.Source;
-                if (scale.Value != ProfileModel.PluginScale) launch["requested_render_scale"] = scale.Value;
-            }
-            foreach (var key in new[] { "Tracking.UnitsPerMeter", "Tracking.RetainGamePitchAndRoll",
-                         "Tracking.CameraSlot", "Tracking.CameraPreset1", "Tracking.CameraPreset2", "Tracking.CameraPreset3" })
-            {
-                var setting = profile.Values[key];
-                if (presetId != null && setting.Source == "built_in") continue;
-                var field = key.Replace('.', '_');
                 launch["requested_" + field] = setting.Value;
                 launch[field + "_source"] = setting.Source;
             }
@@ -531,7 +528,7 @@ internal static class Program
         catch (FileNotFoundException) { return (0, false); }
     }
 
-    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true)
+    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render");
         bool waitForRender = o.Boolean("wait-for-render", false);
@@ -562,6 +559,20 @@ internal static class Program
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
                 throw new InvalidOperationException("Cannot enable a stopping session.");
+            if (apply != null)
+            {
+                var plan = Preview(apply);
+                if (plan["plan_sha256"] != apply.Required("expected-plan") || plan["run_id"] != session["run_id"])
+                    throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
+                if (plan["operation_result"] != "live_pending")
+                {
+                    FlatYaml.Print(plan);
+                    return plan["operation_result"] == "unchanged" ? 0 : 4;
+                }
+                units = plan["desired_Tracking_UnitsPerMeter"];
+                tilt = plan["desired_Tracking_RetainGamePitchAndRoll"];
+                camera = Preset(session, plan["desired_Tracking_CameraSlot"]);
+            }
             long revision = prior.Revision + 1;
             FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n"
                 + (recenter is not null ? "recenter=" + recenter + "\n" : "")
@@ -604,6 +615,7 @@ internal static class Program
                         Dictionary<string,string> next;
                         try { next = View(directory); }
                         catch (Exception e) when (e is IOException or FormatException) { break; }
+                        if (next["run_id"] != session["run_id"]) throw new InvalidOperationException("Session changed during acknowledgment.");
                         if (next["injector_status"] != "fresh" ||
                             next.GetValueOrDefault("acknowledged_revision") != Number(revision)) break;
                         view = next;
@@ -615,6 +627,7 @@ internal static class Program
                          (units != null && view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != units) ||
                          (tilt != null && view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") != tilt)))
                         throw new InvalidOperationException("Acknowledged tracking settings do not match command.");
+                    if (apply != null) view["applied_plan_sha256"] = apply.Required("expected-plan");
                     if (waitForRender)
                     {
                         var pairs = ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture);

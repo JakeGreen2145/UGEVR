@@ -212,6 +212,7 @@ try
     Environment.SetEnvironmentVariable("UGEVR_CAMERA_OFFSET", "inherited-invalid");
     var overlay = Path.Combine(root, "session.txt");
     File.WriteAllText(overlay, "[Tracking]\nUnitsPerMeter=1.25\n[Rendering]\nRenderScale=0.750\n");
+    string otherRunPlan = null;
     foreach (var (gameId, number, flag) in new[] { ("steam:100", "2", "true"), ("steam:200", "3", "false") })
     {
         var store = Path.Combine(root, "store-" + number);
@@ -274,6 +275,51 @@ try
         var tiltEdit = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--retain-game-tilt","true");
         Require(tiltEdit.Code==0 && Field(tiltEdit.Output,"live_Tracking_UnitsPerMeter","1.5")
             && Field(tiltEdit.Output,"live_Tracking_RetainGamePitchAndRoll","true"),"tilt edit preserves live scale");
+        var selection = new List<string> { "--storage-root",store,"--game-id",gameId,"--session-dir",result.Directory };
+        if (number == "2") selection.AddRange(["--session-config",overlay]);
+        async Task<string> Preview(string outcome)
+        {
+            var preview = await Cli(["profile","preview",..selection]);
+            Require(preview.Code == 0 && Field(preview.Output,"operation_result",outcome),
+                "preview " + outcome + " " + (preview.Code == 0 ? "" : preview.Output));
+            return JsonSerializer.Deserialize<string>(preview.Output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..])!;
+        }
+        Task<(int Code,string Output)> Apply(string token) => Cli(["profile","apply",..selection,"--expected-plan",token]);
+        async Task Save(string setting,string value,string revision)
+        {
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+                "--setting",setting,"--value",value,"--expected-revision",revision)).Code==0,"save "+setting);
+        }
+        var priorCommand = File.ReadAllText(editPath);
+        var plan = await Preview("live_pending");
+        if (otherRunPlan != null)
+            Require((await Apply(otherRunPlan)).Code==2 && File.ReadAllText(editPath)==priorCommand,"reject another run's plan");
+        otherRunPlan = plan;
+        Require((await Cli("profile","preview","--storage-root",root,"--game-id",gameId,"--session-dir",result.Directory)).Code==2,
+            "refuse wrong store or missing session overlay");
+        await Save("Tracking.UnitsPerMeter","1.75","7");
+        Require((await Apply(plan)).Code==2 && File.ReadAllText(editPath)==priorCommand,"reject stale saved revision");
+        await Save("Rendering.RenderScale","1.5","8");
+        if (number == "3")
+        {
+            var restart = await Preview("restart_required");
+            var held = await Apply(restart);
+            Require(held.Code==4 && Field(held.Output,"render_scale_pending","true") &&
+                Field(held.Output,"current_Tracking_UnitsPerMeter","1.5") && Field(held.Output,"desired_Tracking_UnitsPerMeter","1.75")
+                && File.ReadAllText(editPath)==priorCommand,"restart blocks the whole update");
+            await Save("Rendering.RenderScale","1.25","9");
+        }
+        var currentPlan = await Preview("live_pending");
+        var applied = await Apply(currentPlan);
+        Require(applied.Code==0 && Field(applied.Output,"applied_plan_sha256",currentPlan)
+            && Field(applied.Output,"live_Tracking_UnitsPerMeter",number=="2" ? "1.25" : "1.75")
+            && Field(applied.Output,"live_Tracking_RetainGamePitchAndRoll",flag)
+            && Field(applied.Output,"camera_offset","2:0,150,0"),"acknowledge saved profile and respect overlay");
+        var committed = File.ReadAllText(editPath);
+        Require((await Apply(currentPlan)).Code==2 && File.ReadAllText(editPath)==committed,"refuse replay after acknowledgment");
+        Require((await Apply(await Preview("unchanged"))).Code==0 && File.ReadAllText(editPath)==committed,"no-op preserves command");
+        Require((await Cli("disable","--session-dir",result.Directory)).Code==0
+            && (await Cli(["profile","preview",..selection])).Code==2,"profile reload cannot enable disabled rendering");
         Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop profile child");
     }
     var scaleOptions = new[] { "--storage-root",root,"--game-id","steam:200","--session-config",overlay };

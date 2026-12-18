@@ -6,7 +6,8 @@ namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
 public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale }
-public sealed record ProfileSetting(string Name, ProfileValueType Type, string DefaultValue, Func<string, string> Validate);
+public enum ApplyRequirement { Live, Restart }
+public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
@@ -16,20 +17,20 @@ public static class ProfileModel
 {
     public const string PluginScale = "plugin";
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
-        ProfileValueType.Millimeters, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
+        ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
-            ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, PluginScale,
+            ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
             ["Tracking.CameraPreset1"] = CameraPreset(1),
             ["Tracking.CameraPreset2"] = CameraPreset(2),
             ["Tracking.CameraPreset3"] = CameraPreset(3),
-            ["Tracking.CameraSlot"] = new("Tracking.CameraSlot", ProfileValueType.CameraSlot, "0", Ugevr.CameraOffset.ValidateSlot),
-            ["Tracking.UnitsPerMeter"] = new("Tracking.UnitsPerMeter", ProfileValueType.Single, "1", value =>
+            ["Tracking.CameraSlot"] = new("Tracking.CameraSlot", ProfileValueType.CameraSlot, ApplyRequirement.Live, "0", Ugevr.CameraOffset.ValidateSlot),
+            ["Tracking.UnitsPerMeter"] = new("Tracking.UnitsPerMeter", ProfileValueType.Single, ApplyRequirement.Live, "1", value =>
                 float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && float.IsFinite(number) && number > 0
                     ? number.ToString("R", CultureInfo.InvariantCulture) : throw new FormatException("Tracking.UnitsPerMeter must be finite and positive.")),
-            ["Tracking.RetainGamePitchAndRoll"] = new("Tracking.RetainGamePitchAndRoll", ProfileValueType.Boolean, "false", value =>
+            ["Tracking.RetainGamePitchAndRoll"] = new("Tracking.RetainGamePitchAndRoll", ProfileValueType.Boolean, ApplyRequirement.Live, "false", value =>
                 bool.TryParse(value, out var flag) ? flag ? "true" : "false" : throw new FormatException("Tracking.RetainGamePitchAndRoll must be true or false."))
         });
 
@@ -232,6 +233,9 @@ internal static class ProfileCli
             foreach (var pair in resolved.Values)
             {
                 string key = pair.Key.Replace('.', '_'); output[key] = pair.Value.Value; output[key + "_source"] = pair.Value.Source;
+                var descriptor = ProfileModel.Settings[pair.Key];
+                output[key + "_apply"] = descriptor.Apply.ToString().ToLowerInvariant();
+                output[key + "_type"] = descriptor.Type.ToString();
             }
             output["global_revision"] = resolved.GlobalRevision.ToString(CultureInfo.InvariantCulture);
             output["personal_revision"] = resolved.PersonalRevision.ToString(CultureInfo.InvariantCulture);

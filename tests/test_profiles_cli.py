@@ -33,6 +33,17 @@ class Profiles(unittest.TestCase):
         self.assertEqual(child.returncode, 0 if success else 2, child.stdout)
         return {key: json.loads(value.strip()) for key, value in (line.split(":", 1) for line in child.stdout.splitlines())}
 
+    def test_application_requirements_are_visible_before_launch(self):
+        resolved = self.cli("resolve")
+        for name, kind in (("Rendering_RenderScale", "RenderScale"),
+                           ("Tracking_CameraSlot", "CameraSlot"),
+                           ("Tracking_UnitsPerMeter", "Single"),
+                           ("Tracking_RetainGamePitchAndRoll", "Boolean"),
+                           *((f"Tracking_CameraPreset{i}", "Millimeters") for i in range(1, 4))):
+            self.assertEqual(resolved[name + "_type"], kind)
+            self.assertEqual(resolved[name + "_apply"],
+                             "restart" if kind in ("RenderScale", "Millimeters") else "live")
+
     def save(self, scope, revision, key, value, **kwargs):
         return self.cli("save", "--scope", scope, "--expected-revision", revision, "--setting", key, "--value", value, **kwargs)
 

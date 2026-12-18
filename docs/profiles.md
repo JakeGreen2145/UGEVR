@@ -4,6 +4,26 @@ The controller's `profile` commands validate, resolve and edit declarative profi
 
 Profile editing and inspection report `runtime_applied: "false"`. To use the saved values, select a profile explicitly at launch. The current session can switch between the viewpoints loaded at launch. Unknown settings reject the profile.
 
+## Review and apply saved changes
+
+Use a session launched with an explicit store and game ID on a controller that supports preview. Supply the same session overlay path if one was used. In PowerShell 7, review the YAML before running the second command.
+
+```powershell
+$selection = @('--session-dir', 'C:\VR\run', '--game-id', 'steam:383870', '--storage-root', 'C:\VR\profiles')
+scripts/UGEVR.ps1 profile preview @selection
+scripts/UGEVR.ps1 profile apply @selection --expected-plan 'REVIEWED_PLAN_SHA256'
+```
+
+Replace the placeholder with the preview's 64-character digest. The controller re-resolves the same layers while holding the command leases. The digest binds the run, acknowledged revision, current camera and tracking, source selection, saved revisions and proposed settings. A different snapshot requires another review. Fresh active rendering is required. Neither operation enables a disabled session.
+
+The `current_*` and `desired_*` fields show the effective and proposed choices. Each setting reports its source, apply requirement and pending state. For render scale, `plugin` delegates the choice to the plugin and `render_scale` shows the reported allocation scale. The three preset definitions are launch values. The current slot can be `custom`. Applying a saved slot replaces any custom offset. Inspect `profile resolve` for typed descriptors without a running session.
+
+- `unchanged` leaves the command revision alone.
+- `live_pending` allows one command for units per meter, tilt and slot. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the reviewed plan. A timeout leaves the result uncertain. Check status before another preview.
+- `restart_required` means render scale or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
+
+The [baseline review](profile-application.md) records the original scope and outstanding live-build checks. Desktop and headset client synchronization still needs separate validation.
+
 ## Apply at startup
 
 **Outer Wilds needs game-relative tilt.** Both Outer Wilds `--game-preset` options retain tilt unless a profile explicitly disables it. With only a `--render-preset`, a selected profile that omits tilt defaults to false and can leave the campfire scene sideways. Use `--session-config docs/examples/OuterWilds/tracking.txt` from the repository or set `RetainGamePitchAndRoll=true` under `[Tracking]`. The [one-setting example](examples/OuterWilds/tracking.txt) preserves the scale from lower layers. The plugin’s full BepInEx configuration is a separate file and cannot be passed as a tracking profile.
