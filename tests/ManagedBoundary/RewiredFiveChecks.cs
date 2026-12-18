@@ -271,13 +271,14 @@ static class RewiredFiveChecks
         gesture=Sample(.4,5);gesture.Right.Trigger=1;
         chord.Tick(true,true,1,gesture,.4);
         check(chordBackend.Values.Trigger==1,"Rewired rearmed for gameplay");
-        for(uint i=5;i<27;i++)
+        Series.Check(check, "Rewired hold requires released trigger and fires once", 5, 27, i =>
         {
-            gesture=Sample(i*.1,i+1);gesture.Right.Pressed=2|128;
-            gesture.Right.Trigger=i<16?1:0;
-            chord.Tick(true,true,1,gesture,i*.1);
-            check(chordBackend.Values.Trigger==0 && centers==(i<24?0:1),"Rewired hold requires released trigger and fires once");
-        }
+            var held = Sample(i * .1, (uint)i + 1);
+            held.Right.Pressed = 2 | 128;
+            held.Right.Trigger = i < 16 ? 1 : 0;
+            chord.Tick(true, true, 1, held, i * .1);
+            return chordBackend.Values.Trigger == 0 && centers == (i < 24 ? 0 : 1);
+        });
         chord.Tick(true,true,1,Sample(2.7,28),2.7);
         gesture=Sample(2.8,29);gesture.Right.Pressed=2;gesture.Right.X=1;
         chord.Tick(true,false,1,gesture,2.8);

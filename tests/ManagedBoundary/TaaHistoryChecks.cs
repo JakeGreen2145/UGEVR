@@ -54,14 +54,14 @@ internal static class TaaHistoryChecks
         var owner = new Behaviour();
         var game = owner.m_Taa;
         var gameTexture = game.m_HistoryTexture;
-        void Restored(Behaviour behaviour, Taa original)
-        {
-            assert(behaviour.m_Taa == original && behaviour.jitteredMatrixFunc == null &&
-                   Same(camera.nonJitteredProjectionMatrix, desktop) && camera.useJitteredProjectionMatrixForTransparentRendering,
-                   "Restore the desktop TAA component, callback and camera fields after each eye");
-        }
+        bool DesktopRestored(Behaviour behaviour, Taa original) =>
+            behaviour.m_Taa == original && behaviour.jitteredMatrixFunc == null &&
+            Same(camera.nonJitteredProjectionMatrix, desktop) && camera.useJitteredProjectionMatrixForTransparentRendering;
 
-        void Render(Behaviour behaviour, Matrix4x4 stable, Vector2 jitter, int width, int height, bool verifyProjection = true)
+        void Restored(Behaviour behaviour, Taa original) =>
+            assert(DesktopRestored(behaviour, original), "Restore desktop TAA component, callback and camera fields");
+
+        bool RenderEye(Behaviour behaviour, Matrix4x4 stable, Vector2 jitter, int width, int height)
         {
             var taa = behaviour.m_Taa;
             camera.nonJitteredProjectionMatrix = stable;
@@ -72,52 +72,64 @@ internal static class TaaHistoryChecks
             var expected = stable;
             expected[0,2] += 2*jitter.x/width;
             expected[1,2] += 2*jitter.y/height;
-            if (verifyProjection)
-                assert(Same(projected, expected), "Scale ordered pixel offsets against each asymmetric eye projection");
             taa.m_SampleIndex=(taa.m_SampleIndex+1)%8;
             taa.m_HistoryTexture = new RenderTexture { width=width,height=height };
             taa.m_ResetHistory = false;
+            return Same(projected, expected);
+        }
+
+        void Render(Behaviour behaviour, Matrix4x4 stable, Vector2 jitter, int width, int height, bool verifyProjection = true)
+        {
+            bool matched = RenderEye(behaviour, stable, jitter, width, height);
+            if (verifyProjection) assert(matched, "Scale ordered pixel offsets against each asymmetric eye projection");
         }
 
         Taa[] Pair(StereoTaaHistory history, Behaviour behaviour, ulong generation, int width, int height,
-                   Taa[] previous = null)
+                   string scenario, Taa[] previous = null, int frames = 1)
         {
             var original = behaviour.m_Taa;
-            var priorTextures = previous == null ? null : new[] { previous[0].m_HistoryTexture, previous[1].m_HistoryTexture };
-            assert(history.BeginPair(behaviour, camera, generation, width, height), "Admit compatible TAA history owner");
             var eyes = new Taa[2];
-            int leftSample = -1;
-            for (int eye = 0; eye < 2; eye++)
+            string RenderPair()
             {
-                var stable = Projection(eye == 0 ? -.125f : .125f);
-                using (history.BeginEye(eye, stable))
+                var priorTextures = previous == null ? null : new[] { previous[0].m_HistoryTexture, previous[1].m_HistoryTexture };
+                if (!history.BeginPair(behaviour, camera, generation, width, height)) return "owner refused";
+                int leftSample = -1;
+                for (int eye = 0; eye < 2; eye++)
                 {
-                    var current = eyes[eye] = behaviour.m_Taa;
-                    assert(current != original && (eye == 0 || current != eyes[0]),
-                           "Desktop and both eye histories use distinct TAA instances");
-                    if (previous == null)
-                        assert(current.m_HistoryTexture == null, "New eye starts without a borrowed desktop texture");
-                    else
-                        assert(current == previous[eye] && priorTextures[eye] != null && current.m_HistoryTexture == priorTextures[eye],
-                               "Each eye reuses only its own committed history");
-                    if (eye == 0) leftSample = current.m_SampleIndex;
-                    else assert(current.m_SampleIndex == leftSample, "Both eyes begin with the same sample index");
-                    Render(behaviour, stable, offset, width, height);
-                    history.VerifyEye();
+                    var stable = Projection(eye == 0 ? -.125f : .125f);
+                    using (history.BeginEye(eye, stable))
+                    {
+                        var current = eyes[eye] = behaviour.m_Taa;
+                        if (current == original || (eye == 1 && current == eyes[0]))
+                            return $"eye {eye} shares a TAA instance";
+                        if (previous == null)
+                        {
+                            if (current.m_HistoryTexture != null) return $"eye {eye} borrowed an existing texture";
+                        }
+                        else if (current != previous[eye] || priorTextures[eye] == null ||
+                                 current.m_HistoryTexture != priorTextures[eye])
+                            return $"eye {eye} lost its own committed history";
+                        if (eye == 0) leftSample = current.m_SampleIndex;
+                        else if (current.m_SampleIndex != leftSample) return "initial sample indices differ";
+                        if (!RenderEye(behaviour, stable, offset, width, height)) return $"eye {eye} jitter mismatch";
+                        history.VerifyEye();
+                    }
+                    if (!DesktopRestored(behaviour, original)) return $"eye {eye} left desktop state changed";
                 }
-                Restored(behaviour, original);
+                history.CommitPair();
+                if (eyes[0].m_SampleIndex != eyes[1].m_SampleIndex) return "committed sample indices differ";
+                if (eyes[0].m_HistoryTexture == eyes[1].m_HistoryTexture) return "committed textures alias";
+                return null;
             }
-            history.CommitPair();
-            assert(eyes[0].m_SampleIndex == eyes[1].m_SampleIndex &&
-                   eyes[0].m_HistoryTexture != eyes[1].m_HistoryTexture,
-                   "Paired eyes advance together with independent texture histories");
+
+            Series.Verify(assert, scenario + " frame", 1, frames + 1, _ => RenderPair());
             return eyes;
         }
 
         void Released(Taa[] pair, string reason)
         {
-            foreach (var eye in pair)
-                assert(eye.Disables == 1 && eye.m_HistoryTexture == null, "Release retired eye history once on " + reason);
+            Series.Check(assert, "Release retired eye history once on " + reason, 0, 2,
+                         eye => pair[eye].Disables == 1 && pair[eye].m_HistoryTexture == null);
         }
 
         var replacement = new Behaviour();
@@ -125,17 +137,17 @@ internal static class TaaHistoryChecks
         Taa[] last;
         using (var history = new StereoTaaHistory(typeof(Behaviour)))
         {
-            var first = Pair(history, owner, 1, 1024, 512);
+            var first = Pair(history, owner, 1, 1024, 512, "initial pair");
             var sample = first[0].m_SampleIndex;
-            Pair(history, owner, 1, 1024, 512, first);
+            Pair(history, owner, 1, 1024, 512, "reuse", first);
             assert(first[0].m_SampleIndex == sample + 1, "Unchanged pair continues the previous sample sequence");
-            for(int frame=2;frame<8;frame++) Pair(history,owner,1,1024,512,first);
+            Pair(history, owner, 1, 1024, 512, "sample wrap", first, frames: 6);
             assert(first[0].m_SampleIndex==0 && first[1].m_SampleIndex==0,"Both eight-sample cycles wrap together");
-            var generation = Pair(history, owner, 2, 1024, 512);
+            var generation = Pair(history, owner, 2, 1024, 512, "generation change");
             Released(first, "generation change");
-            var resized = Pair(history, owner, 2, 512, 1024);
+            var resized = Pair(history, owner, 2, 512, 1024, "resize");
             Released(generation, "target resize");
-            last = Pair(history, replacement, 2, 512, 1024);
+            last = Pair(history, replacement, 2, 512, 1024, "owner replacement");
             Released(resized, "behaviour replacement");
         }
         Released(last, "disposal");
@@ -161,7 +173,7 @@ internal static class TaaHistoryChecks
         foreach(string fault in new[] { "stale", "alias", "duplicate", "missing", "drift", "size", "lost" })
         {
             using var history = new StereoTaaHistory(typeof(Behaviour));
-            var first=Pair(history,owner,1,1024,512);
+            var first = Pair(history, owner, 1, 1024, 512, "setup before " + fault);
             var old=first[0].m_HistoryTexture;
             history.BeginPair(owner,camera,1,1024,512);
             var eye=Projection(-.125f);
@@ -209,7 +221,7 @@ internal static class TaaHistoryChecks
         foreach (string fault in new[] { "lost", "reset", "sample", "size", "replacement", "alias" })
         {
             using var history = new StereoTaaHistory(typeof(Behaviour));
-            var old = Pair(history, owner, 1, 1024, 512);
+            var old = Pair(history, owner, 1, 1024, 512, "setup before " + fault);
             var left = old[0].m_HistoryTexture;
             var right = old[1];
             if (fault == "lost") right.m_HistoryTexture.created = false;
@@ -218,7 +230,7 @@ internal static class TaaHistoryChecks
             if (fault == "size") right.m_HistoryTexture.height++;
             if (fault == "replacement") right.m_HistoryTexture = new RenderTexture {width=1024,height=512};
             if (fault == "alias") right.m_HistoryTexture = left;
-            var fresh = Pair(history, owner, 1, 1024, 512);
+            var fresh = Pair(history, owner, 1, 1024, 512, "recovery after " + fault);
             Released(old, fault + " between frames");
             assert(fresh[0].m_SampleIndex == 1 && fresh[1].m_SampleIndex == 1,
                    "Restart both sample sequences after " + fault);
@@ -230,7 +242,7 @@ internal static class TaaHistoryChecks
         foreach (string fault in new[] { "before-right", "right-alias", "before-commit", "delegate", "owner" })
         {
             using var history = new StereoTaaHistory(typeof(Behaviour));
-            var old = Pair(history, owner, 1, 1024, 512);
+            var old = Pair(history, owner, 1, 1024, 512, "setup before " + fault);
             history.BeginPair(owner, camera, 1, 1024, 512);
             for (int eye = 0; eye < 2; ++eye)
             {
@@ -273,7 +285,7 @@ internal static class TaaHistoryChecks
                 owner.jitteredMatrixFunc = null;
             }
             Restored(owner, game);
-            Pair(history, owner, 1, 1024, 512);
+            Pair(history, owner, 1, 1024, 512, "recovery after " + fault);
         }
         owner.jitteredMatrixFunc = foreign;
         Reject(() =>
