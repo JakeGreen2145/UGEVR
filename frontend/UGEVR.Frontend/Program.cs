@@ -44,6 +44,14 @@ internal static partial class Program
         {
             preferences.Field("Adapter route", Display(adapter.GetProperty("route").GetString() ?? "unknown"),
                               "Engine adapter route from file evidence");
+            if (adapter.TryGetProperty("openxr_scheduler", out var scheduler))
+            {
+                var missing = scheduler.GetProperty("missing");
+                preferences.Field("OpenXR scheduler", scheduler.GetProperty("sources").GetArrayLength() != 1
+                    ? "CoreModule unavailable or ambiguous"
+                    : missing.GetArrayLength() == 0 ? "Both declarations present, runtime unverified"
+                    : "Missing " + string.Join(", ", missing.EnumerateArray().Select(item => item.GetString())));
+            }
             preferences.Field("Inputs SHA256", Display(adapter.GetProperty("inputs_sha256").GetString() ?? "unavailable"),
                               "Adapter input fingerprint (SHA-256)");
             preferences.Field("Next step", Display(adapter.GetProperty("next_step").GetString() ?? "Review the inspection report."));

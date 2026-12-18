@@ -65,6 +65,18 @@ namespace UnityEngine {
     }
 }
 """
+SCHEDULER = """
+namespace UnityEngine {
+    public static class Graphics {
+        public static void ExecuteCommandBuffer(Rendering.CommandBuffer buffer) {}
+    }
+    namespace Rendering {
+        public class CommandBuffer {
+            public void IssuePluginEventAndData(System.IntPtr callback, int id, System.IntPtr data) {}
+        }
+    }
+}
+"""
 WRONG_SIGNATURES = (WRAPPERS.replace('void Render()', 'void Render(int mode)')
                    .replace('static Camera main', 'static Object main')
                    .replace('Object left, Object right', 'Object left, int right'))
@@ -84,8 +96,10 @@ class Inspect(unittest.TestCase):
         cls.generated=tempfile.TemporaryDirectory(prefix='ugevr-inspect-metadata-');base=Path(cls.generated.name)
         cls.managed={}
         definitions=[('core','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1','public class EngineMarker {}'),
-                     ('wrappers','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS),
-                     ('wrong-signatures','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRONG_SIGNATURES),
+                     ('wrappers','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS + SCHEDULER),
+                     ('wrong-signatures','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRONG_SIGNATURES + SCHEDULER
+                        .replace('Rendering.CommandBuffer buffer', 'Object buffer').replace('int id', 'long id')),
+                     ('legacy','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS),
                      ('conflict','UnityEngine','2022.3.1.0','2022.3.1f1','public class OtherEngineMarker {}'),
                      ('pipeline','Unity.RenderPipelines.Universal.Runtime','12.1.0.0','12.1.0','public class PipelineMarker {}'),
                      ('bep','BepInEx','5.4.0.0','5.4.0','public class LoaderMarker {}'),
@@ -150,6 +164,19 @@ class Inspect(unittest.TestCase):
         self.adapter('mono_wrapper_gap')
         self.core('wrappers')
         self.adapter('mono_candidate', mono=True)
+    def test_engine_adapter_optional_scheduler(self):
+        self.mono()
+        keys = ['execute_command_buffer', 'issue_plugin_event_and_data']
+        for fixture, route, present in [('legacy', 'mono_candidate', False),
+                                        ('wrong-signatures', 'mono_wrapper_gap', False),
+                                        ('wrappers', 'mono_candidate', True)]:
+            with self.subTest(fixture=fixture):
+                self.core(fixture)
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], route)
+                facts = adapter['openxr_scheduler']
+                self.assertCountEqual(facts['observed'], keys if present else [])
+                self.assertCountEqual(facts['missing'], [] if present else keys)
     def test_persistent_install_and_update_guard(self):
         manager = ROOT/'scripts/Manage-Installation.ps1'
         store = self.scope/'installation'
