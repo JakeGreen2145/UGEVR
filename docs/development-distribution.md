@@ -65,7 +65,7 @@ Pass `payload/` to the deployment operation, not the package root. The latter al
 
 The YAML manifest has a versioned, emitted subset. `source_revision` identifies the Git commit and `source_dirty` reports modified/untracked source at packaging time. `source_files` records relative build-input names and hashes, so a development build is not falsely described as a clean commit. `files` hashes every shipped file except `distribution.yaml` itself. The manifest states that exclusion; the packaging result supplies the sibling ZIP hash. Hashes identify files, not a trusted signature.
 
-Run:
+For source-side verification, put Python 3 on PATH so the test can generate a disposable Mono player with synthetic PE and wrapper metadata. Python is only needed to build the test fixture.
 
 ```powershell
 ./scripts/Test-DevelopmentDistribution.ps1 -Archive ./dist/UGEVR-development-new.zip

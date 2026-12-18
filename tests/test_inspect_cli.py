@@ -11,7 +11,8 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 CLI=ROOT/'controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll'
-POWERSHELL=Path(os.environ.get('UGEVR_TEST_PWSH',str(Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe')))
+POWERSHELL=Path(os.environ.get('UGEVR_TEST_PWSH') or shutil.which('pwsh') or
+                Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe')
 
 def native(machine=0x8664,exports=(),version=None,dll=False):
     """Minimal valid data-only PE fixture, with export names and optional RT_VERSION.
@@ -68,6 +69,14 @@ WRONG_SIGNATURES = (WRAPPERS.replace('void Render()', 'void Render(int mode)')
                    .replace('Object left, Object right', 'Object left, int right'))
 WRAPPER_KEYS = ('camera_render', 'camera_main', 'object_equality')
 
+def build_managed(directory,name,version,info,code):
+    directory.mkdir()
+    (directory/'fixture.csproj').write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>{name}</AssemblyName><FileVersion>{version}</FileVersion><InformationalVersion>{info}</InformationalVersion><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion></PropertyGroup></Project>')
+    (directory/'Fixture.cs').write_text(code)
+    p=subprocess.run(['dotnet','build',str(directory/'fixture.csproj'),'-c','Release','--nologo'],capture_output=True,text=True,timeout=40)
+    if p.returncode:raise AssertionError(p.stdout+p.stderr)
+    return directory/'bin/Release/net10.0'/f'{name}.dll'
+
 class Inspect(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -81,12 +90,7 @@ class Inspect(unittest.TestCase):
                      ('bep','BepInEx','5.4.0.0','5.4.0','public class LoaderMarker {}'),
                      ('melon','MelonLoader','1.0.0.0','1.0.0','public class OtherLoaderMarker {}')]
         for folder,name,version,info,code in definitions:
-            directory=base/folder;directory.mkdir()
-            (directory/'fixture.csproj').write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>{name}</AssemblyName><FileVersion>{version}</FileVersion><InformationalVersion>{info}</InformationalVersion><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion></PropertyGroup></Project>')
-            (directory/'Fixture.cs').write_text(code)
-            p=subprocess.run(['dotnet','build',str(directory/'fixture.csproj'),'-c','Release','--nologo'],capture_output=True,text=True,timeout=40)
-            if p.returncode:raise AssertionError(p.stdout+p.stderr)
-            cls.managed[folder]=directory/'bin/Release/net10.0'/f'{name}.dll'
+            cls.managed[folder]=build_managed(base/folder,name,version,info,code)
         directory=base/'reference';directory.mkdir()
         hint=cls.managed['pipeline'].as_posix()
         (directory/'fixture.csproj').write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>RetainedReference</AssemblyName></PropertyGroup><ItemGroup><Reference Include="Unity.RenderPipelines.Universal.Runtime"><HintPath>{hint}</HintPath></Reference></ItemGroup></Project>')
@@ -145,6 +149,43 @@ class Inspect(unittest.TestCase):
         self.adapter('mono_wrapper_gap')
         self.core('wrappers')
         self.adapter('mono_candidate', mono=True)
+    def test_persistent_install_and_update_guard(self):
+        manager = ROOT/'scripts/Manage-Installation.ps1'
+        store = self.scope/'installation'
+        payload = self.scope/'payload'
+        plugin = Path('BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll')
+        write(payload/plugin, self.managed['reference'].read_bytes())
+        def manage(operation, refusal=None):
+            args = [str(POWERSHELL), '-NoProfile', '-NonInteractive', '-File', str(manager),
+                    '-Operation', operation, '-GameExecutable', str(self.exe), '-InstallDirectory', str(store)]
+            if operation != 'Remove':
+                args.extend(['-DistributionRoot', str(payload)])
+            result = subprocess.run(args, capture_output=True, text=True, timeout=25)
+            if refusal:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(refusal, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+        journal = store/'installation.yaml'
+        self.data.rmdir()
+        manage('Install', 'Adapter preflight refused')
+        self.assertFalse(journal.exists() or (self.root/'BepInEx').exists())
+        self.il2cpp()
+        manage('Install', 'il2cpp_host_unavailable')
+        self.assertFalse(journal.exists() or (self.root/'BepInEx').exists())
+        (self.root/'GameAssembly.dll').unlink()
+        self.mono()
+        self.core('wrappers')
+        manage('Install')
+        manage('Update')
+        before = journal.read_bytes()
+        self.core('wrong-signatures')
+        write(payload/plugin, self.managed['core'].read_bytes())
+        manage('Update', 'mono_wrapper_gap')
+        self.assertEqual(before, journal.read_bytes())
+        self.assertEqual((self.root/plugin).read_bytes(), self.managed['reference'].read_bytes())
+        manage('Remove')
+        self.assertFalse((self.root/plugin).exists())
     def test_engine_adapter_interop_cannot_supply_a_native_host(self):
         self.il2cpp()
         self.adapter('il2cpp_host_unavailable')

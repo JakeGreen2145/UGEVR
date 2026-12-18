@@ -32,6 +32,25 @@ function Assert-Offline {
         if (!$process.Path -or $process.Path -eq $exe) { throw 'Close the selected game before changing its installation.' }
     }
 }
+function Assert-PlayerAdapter {
+    # Resolve the inspector from the trusted tool tree, never from game or payload files.
+    $controller = Join-Path $PSScriptRoot '../controller/UGEVR.Controller.dll'
+    if (!(Test-Path -LiteralPath $controller -PathType Leaf)) {
+        $controller = Join-Path $PSScriptRoot '../controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll'
+    }
+    if (!(Test-Path -LiteralPath $controller -PathType Leaf)) {
+        throw 'Missing adapter inspector. Restore the distribution controller or build the Release controller.'
+    }
+    $output = & dotnet $controller inspect --game-exe $exe --format json
+    $exitCode = $LASTEXITCODE
+    $report = ($output -join "`n") | ConvertFrom-Json
+    $adapter = $report.engine_adapter
+    if ($exitCode -ne 0 -or $report.schema_version -ne 1 -or $report.command -cne 'inspect' -or
+        $report.state -cne 'completed' -or $report.selected_executable.sha256 -cne $record.executable_sha256 -or
+        $adapter.route -cne 'mono_candidate' -or $adapter.inputs_sha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw "Adapter preflight refused ($($adapter.route)). $($adapter.next_step) Inspect the selected player before installing."
+    }
+}
 function Save-Installation {
     # JSON flow mappings are a YAML 1.2 subset. Replace the whole journal atomically.
     AtomicText $journal ((ConvertTo-Json -InputObject $record -Compress -Depth 6) + "`n")
@@ -164,6 +183,13 @@ try {
     $arguments = @{ GameRoot=$game; DistributionRoot=$payload; SessionDirectory=(Get-Generation $next)
         ReplaceRelativePath=(@($owned) + $ReplaceRelativePath); InstallationGeneration=$next }
     $null = & $deploy -Operation Inspect @arguments
+    $data = [IO.Path]::GetFileNameWithoutExtension($exe) + '_Data'
+    $injector = 'BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll'
+    if ((Test-Path -LiteralPath (Join-Path $game $data)) -or
+        (Test-Path -LiteralPath (Join-Path $game 'GameAssembly.dll')) -or
+        (Test-Path -LiteralPath (Join-Path $payload $injector))) {
+        Assert-PlayerAdapter
+    }
     Assert-Offline
     $record.generations += $next
     $record.state = 'deploying'

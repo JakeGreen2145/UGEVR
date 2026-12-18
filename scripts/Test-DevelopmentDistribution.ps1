@@ -111,13 +111,16 @@ try {
     & (Join-Path $repo 'tests/Test-FrontendSelection.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-SessionSelection.ps1') -ControllerPath (Join-Path $extracted 'controller/UGEVR.Controller.dll')
     $manager=Join-Path $extracted 'scripts/Manage-Installation.ps1'
-    $install=@{GameExecutable=(Join-Path $game 'Example.exe'); InstallDirectory=(Join-Path $fixture 'installation')}
-    [IO.File]::WriteAllText($install.GameExecutable,'fixture')
+    $player=Join-Path $fixture 'mono-player'
+    & python -B (Join-Path $repo 'tests/create_install_player.py') $player
+    Assert ($LASTEXITCODE -eq 0) 'Failed to create the offline Mono player fixture.'
+    $install=@{GameExecutable=(Join-Path $player 'Example.exe'); InstallDirectory=(Join-Path $fixture 'installation')}
+    [IO.File]::WriteAllText((Join-Path $player 'save.fixture'),'preserved')
     $installed=& $manager -Operation Install @install -DistributionRoot (Join-Path $extracted 'payload')
     Assert ($installed.state -eq 'active' -and !$installed.changed_files.Count) 'Packaged installation failed.'
     $removed=& $manager -Operation Remove @install
-    Assert ($removed.state -eq 'removed' -and @(Get-ChildItem -LiteralPath $game -Force).Count -eq 2 -and
-        [IO.File]::ReadAllText((Join-Path $game 'save.fixture')) -eq 'preserved') 'Packaged removal failed.'
+    Assert ($removed.state -eq 'removed' -and @(Get-ChildItem -LiteralPath $player -Force).Count -eq 4 -and
+        [IO.File]::ReadAllText((Join-Path $player 'save.fixture')) -eq 'preserved') 'Packaged removal failed.'
     # Check hash rejection through the same reader after a controlled mutation.
     $tampered=Join-Path $extracted 'README.txt'; $original=[IO.File]::ReadAllBytes($tampered)
     [IO.File]::AppendAllText($tampered,"`ncontrolled mutation")

@@ -2,7 +2,9 @@
 
 The default [session deployment](session-deployment.md) restores owned files after exit. A persistent install leaves loader and injector files in place between launches. Use a trusted extracted development distribution and a disposable, supported Mono game copy. The loader can execute when that copy starts outside the controller. No game is started by the installer.
 
-Close the game and any launchers that might restart it. Keep one dedicated installation directory per game, outside the game and distribution directories. Keep that directory, including backups, until removal is verified. Use PowerShell 7.
+Close the game and any launchers that might restart it. Keep one dedicated installation directory per game, outside the game and distribution directories. Keep that directory, including backups, until removal is verified. Use PowerShell 7 and the .NET 10 runtime.
+
+Install and Update run the adjacent controller's [read-only player inspection](installed-player-inspection.md) for the injector payload or a target with a matching Unity data directory or GameAssembly.dll. Only a `mono_candidate` matching the selected executable hash can proceed. A refusal may leave the installation directory and lock file, but creates no generation and writes nothing into the game. File evidence cannot establish runtime support. Status, rollback, recovery and removal remain independent of this inspection and still enforce installation identity and receipt checks.
 
 ```powershell
 $manager = './scripts/Manage-Installation.ps1'
