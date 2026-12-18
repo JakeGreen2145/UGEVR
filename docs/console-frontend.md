@@ -17,6 +17,26 @@ Inspection summarizes architecture, Unity, scripting backend and loader evidence
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
+## Display preferences
+
+Choose **spacious** to leave a blank line after each field or **compact** for adjacent rows. **Expanded** labels spell out fields such as process identifier and stereo pairs submitted. **Short** labels keep the original aligned columns. The choices apply to subsequent inspection, session and recovery screens. They leave every confirmation and command unchanged.
+
+```powershell
+& $ui preferences show
+& $ui preferences save spacious expanded
+& $ui preferences reset
+```
+
+The first save creates `%LOCALAPPDATA%\UGEVR\Frontend\preferences.yaml`. Reset writes the defaults shown below if a preferences file already exists. Reading defaults creates no file. Set `UGEVR_FRONTEND_HOME` to an absolute directory to isolate settings for tests. These three flat YAML fields are the entire schema. The frontend never saves a target, session, command or automatic launch choice.
+
+```yaml
+schema_version: "1"
+spacing: "compact"
+labels: "short"
+```
+
+Save and reset use an exclusive writer lock and atomic replacement. If a preferences file is malformed, unreadable or has an unsupported schema, the frontend warns and displays built-in defaults. Preference commands return exit 2 and preserve the file. Review it and move it aside before saving a replacement.
+
 ## Disable VR for the selected run
 
 ```powershell
@@ -43,6 +63,7 @@ Run the independent process and heartbeat fixtures with PowerShell 7.
 
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
+pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
 ```
 
-The fixtures use temporary receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection, launch retry, persisted preferences, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection, launch retry, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.

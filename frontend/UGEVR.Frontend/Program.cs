@@ -6,6 +6,8 @@ namespace UGEVR.Frontend;
 
 internal static class Program
 {
+    static DisplayPreferences preferences = new();
+
     static string Display(string value) => string.Concat(value.Select(c => char.IsControl(c) ? ' ' : c));
 
     static async Task<(int Exit, string Text)> Query(params string[] arguments)
@@ -47,7 +49,10 @@ internal static class Program
         var unity = report.GetProperty("unity").GetProperty("interpretation").GetString();
         var backend = report.GetProperty("backend").GetProperty("interpretation").GetString();
         var loader = report.GetProperty("loader").GetProperty("interpretation").GetString();
-        Console.WriteLine($"Architecture  {machine}\nEngine        {unity}\nBackend       {backend}\nLoader        {loader}");
+        preferences.Field("Architecture", machine!, "Executable architecture");
+        preferences.Field("Engine", unity!, "Unity engine evidence");
+        preferences.Field("Backend", backend!, "Scripting backend evidence");
+        preferences.Field("Loader", loader!, "Loader evidence");
         if (!report.GetProperty("evidence_complete").GetBoolean())
             Console.WriteLine("Inventory incomplete. Review inaccessible or refused files in the inspect report.");
         if (machine != "x64" || pe.GetProperty("image_kind").GetString() != "executable_image")
@@ -78,10 +83,13 @@ internal static class Program
     static Identity ShowStatus(Dictionary<string, string> view)
     {
         var identity = Identify(view);
-        Console.WriteLine($"Run           {Display(identity.Run)}\nExecutable    {Display(identity.Path)}");
-        Console.WriteLine($"PID           {Display(identity.Pid)}\nUTC ticks     {Display(identity.Ticks)}");
-        Console.WriteLine($"Session       {Display(view["state"])}\nCleanup done  {Display(view["cleanup_complete"])}");
-        Console.WriteLine($"Files restored {Display(view.GetValueOrDefault("deployment_restored", "unknown"))}");
+        preferences.Field("Run", Display(identity.Run), "Game session identifier");
+        preferences.Field("Executable", Display(identity.Path), "Game executable path");
+        preferences.Field("PID", Display(identity.Pid), "Process identifier");
+        preferences.Field("UTC ticks", Display(identity.Ticks), "Process creation time in UTC ticks");
+        preferences.Field("Session", Display(view["state"]), "Game session state");
+        preferences.Field("Cleanup done", Display(view["cleanup_complete"]), "Session cleanup complete");
+        preferences.Field("Files restored", Display(view.GetValueOrDefault("deployment_restored", "unknown")), "Deployment restored");
         string process = view.GetValueOrDefault("process_identity") switch
         {
             "executable_mismatch" => "executable mismatch",
@@ -91,17 +99,23 @@ internal static class Program
         };
         bool trusted = process == "matched" && view["injector_status"] == "fresh";
         string Field(string key) => trusted ? Display(view.GetValueOrDefault(key, "unknown")) : "unknown";
-        Console.WriteLine($"Process       {process}\nInjector      {Display(view["injector_status"])} (controller heartbeat)");
-        Console.WriteLine($"Engine ready  {Field("engine_ready")}\nRuntime ready {Field("runtime_ready")}");
-        Console.WriteLine($"Rendering     {Field("rendering_active")}\nPairs so far  {Field("submitted_pairs")}");
+        preferences.Field("Process", process, "Process identity");
+        preferences.Field("Injector", Display(view["injector_status"]) + " (controller heartbeat)", "Injector status");
+        preferences.Field("Engine ready", Field("engine_ready"), "Unity engine ready");
+        preferences.Field("Runtime ready", Field("runtime_ready"), "Virtual reality runtime ready");
+        preferences.Field("Rendering", Field("rendering_active"), "Stereo rendering active");
+        preferences.Field("Pairs so far", Field("submitted_pairs"), "Stereo pairs submitted");
         if (trusted && view.ContainsKey("profile_game_id"))
         {
             string Tracking(string field) => Field(view.ContainsKey("tracking_revision") ? "live_" + field : field);
-            Console.WriteLine($"Render scale  {Field("render_scale")}\nUnits/meter   {Tracking("Tracking_UnitsPerMeter")}");
-            Console.WriteLine($"Keep tilt     {Tracking("Tracking_RetainGamePitchAndRoll")}\nCamera (mm)   {Field("camera_offset")}");
-            Console.WriteLine($"Command ack   {Field("acknowledged_revision")}");
+            preferences.Field("Render scale", Field("render_scale"), "Rendering scale");
+            preferences.Field("Units/meter", Tracking("Tracking_UnitsPerMeter"), "Game units per meter");
+            preferences.Field("Keep tilt", Tracking("Tracking_RetainGamePitchAndRoll"), "Retain game pitch and roll");
+            preferences.Field("Camera (mm)", Field("camera_offset"), "Camera offset in millimeters");
+            preferences.Field("Command ack", Field("acknowledged_revision"), "Acknowledged command revision");
         }
-        Console.WriteLine($"Stream        {Display(view["stream_status"])}\nHeadset image unverified");
+        preferences.Field("Stream", Display(view["stream_status"]), "Headset stream status");
+        preferences.Field("Headset image", "unverified");
         foreach (var reason in new[] { view["last_error"], view.GetValueOrDefault("injector_error") }.Distinct())
             if (!string.IsNullOrWhiteSpace(reason)) Console.WriteLine($"Reported      {Display(reason)}");
         if (process != "matched")
@@ -228,9 +242,9 @@ internal static class Program
         if (response.TryGetValue("error", out var error))
             throw new IOException(error);
         if (Identify(response) != target) throw new IOException("Stop receipt belongs to another process.");
-        Console.WriteLine($"Disable       {Display(response["disable_result"])}");
-        Console.WriteLine($"Cleanup done  {Display(response["cleanup_complete"])}");
-        Console.WriteLine($"Files restored {Display(response.GetValueOrDefault("deployment_restored", "unknown"))}");
+        preferences.Field("Disable", Display(response["disable_result"]), "Disable result");
+        preferences.Field("Cleanup done", Display(response["cleanup_complete"]), "Session cleanup complete");
+        preferences.Field("Files restored", Display(response.GetValueOrDefault("deployment_restored", "unknown")), "Deployment restored");
         if (exit == 4 && response["operation_result"] == "stop_pending")
         {
             Console.WriteLine("Stop pending. Inspect session status before another attempt.");
@@ -259,9 +273,26 @@ internal static class Program
 
     static async Task<int> Main(string[] args)
     {
+        bool managing = args.FirstOrDefault() == "preferences";
+        try
+        {
+            if (managing)
+            {
+                DisplayPreferences.Manage(args);
+                return 0;
+            }
+            preferences = DisplayPreferences.Load();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or JsonException or ArgumentException)
+        {
+            Console.Error.WriteLine($"Preferences unavailable. {Display(e.Message)}");
+            if (managing) return 2;
+            Console.Error.WriteLine("Using built-in display defaults.");
+        }
         if (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1]))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
+            Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
         }
         Identity? selected = null;

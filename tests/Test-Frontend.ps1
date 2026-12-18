@@ -19,7 +19,8 @@ function Write-Receipt($Name, $Fields) {
     $lines = foreach ($field in $Fields.GetEnumerator()) {
         "$($field.Key): " + (ConvertTo-Json -Compress -InputObject $field.Value)
     }
-    Set-Content -LiteralPath "$folder/$Name.yaml" -Value $lines -Encoding utf8NoBOM
+    Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
+    [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true)
 }
 function Assert-Contains($Output, $Expected) {
     foreach ($item in $Expected) {
@@ -129,7 +130,9 @@ function Test-Disable($Case, $Revision, $Expected, $ExitCode, $Retry='') {
         $child.Dispose()
     }
 }
+$previousHome=$env:UGEVR_FRONTEND_HOME
 try {
+    $env:UGEVR_FRONTEND_HOME=Join-Path $folder 'isolated-preferences'
     $out = '' | & $frontend inspect $frontend | Out-String
     Assert-Contains $out @('Engine        unconfirmed', 'Provider handoff', 'Runtime support and loader compatibility are unverified')
     $out = '' | & $frontend inspect "$folder/missing.exe" | Out-String
@@ -264,7 +267,8 @@ try {
     }
     'PASS confirmed graceful exit, ownership, cancellation and independent cleanup receipt'
 } finally {
-    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock','stop-request.yaml','completed.yaml') {
+    $env:UGEVR_FRONTEND_HOME=$previousHome
+    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock','stop-request.yaml','completed.yaml','fixture.tmp') {
         $file = Join-Path $folder $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }
