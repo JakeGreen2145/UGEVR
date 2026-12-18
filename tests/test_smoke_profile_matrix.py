@@ -2,7 +2,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from diagnostics.hmd_profiles import IDS
-from diagnostics.smoke_evidence import STANDARD_SWITCHES, route_hash
+from diagnostics.smoke_evidence import STANDARD_SWITCHES, profile_hash, route_hash
 from diagnostics.replay_smoke import replay_matrix
 
 
@@ -10,11 +10,17 @@ class ProfileMatrix(TestCase):
     def setUp(self):
         self.reports = {}
         self.receipt = dict(unity_version="2017.4.40f1", runtime="openvr")
+        self.receipt.update(dict.fromkeys((
+            "profile_game_id", "profile_global_revision", "profile_personal_revision", "shared_profile",
+            "requested_game_preset", "requested_render_preset", "requested_render_scale",
+            "requested_Tracking_UnitsPerMeter", "requested_Tracking_RetainGamePitchAndRoll",
+            "requested_Tracking_CameraPreset1", "requested_Tracking_CameraPreset2",
+            "requested_Tracking_CameraPreset3", "requested_Tracking_CameraSlot"), "1"))
         self.options = dict.fromkeys(STANDARD_SWITCHES, False)
         for profile in IDS:
             headset = dict(profile=profile, package="a"*64, fingerprint="b"*64)
             identity = dict(route=route_hash(self.receipt, dict(self.options, hmdProfile=profile)),
-                            components="c"*64, profile="d"*64, headset=headset)
+                            components="c"*64, profile=profile_hash(self.receipt), headset=headset)
             worker = dict(package=dict(manifestSha256=headset["package"]), evidenceIdentity=identity,
                           stage="done", passed=True, headset=headset)
             self.reports[profile] = dict(worker=worker, hmdProfile=profile, scenario="Firewatch", passed=True)
@@ -49,4 +55,9 @@ class ProfileMatrix(TestCase):
     def test_failed_original(self):
         self.reports["index"]["passed"] = False
         with self.assertRaisesRegex(ValueError, "Failed"):
+            self.audit()
+
+    def test_stale_profile_hash(self):
+        self.receipt["requested_Tracking_CameraSlot"] = "2"
+        with self.assertRaisesRegex(ValueError, "Profile differs"):
             self.audit()
