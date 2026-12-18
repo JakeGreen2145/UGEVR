@@ -1,0 +1,160 @@
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
+using Xr = Ugevr.OpenXRD3D11Handoff;
+using Scheduler = Ugevr.OpenXRD3D11Scheduler;
+
+namespace UnityEngine.SceneManagement
+{
+    public class Scene
+    {
+        public bool IsValid() { return true; }
+        public bool isLoaded = true;
+    }
+    static class SceneManager
+    {
+        public static Action<Scene, Scene> activeSceneChanged;
+        public static Action<Scene> sceneUnloaded;
+    }
+}
+
+namespace UnityEngine.Rendering
+{
+    public enum TextureDimension { Tex2D }
+    public enum GraphicsDeviceType { Direct3D11 }
+    public class CommandBuffer : IDisposable
+    {
+        internal string events = "";
+        public void IssuePluginEventAndData(IntPtr callback, int ticket, IntPtr data) { events += ticket; }
+        public void Clear() { events = ""; }
+        public void Dispose() {}
+    }
+}
+
+namespace UnityEngine
+{
+    static class SystemInfo { public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
+    static class Graphics
+    {
+        public static string trace = "";
+        public static void ExecuteCommandBuffer(CommandBuffer buffer) { trace += buffer.events; }
+    }
+    public class Object
+    {
+        bool destroyed;
+        public static implicit operator bool(Object o) { return o != null && !o.destroyed; }
+        public static void Destroy(Object o) { o.destroyed = true; }
+        public int GetInstanceID() { return GetHashCode(); }
+    }
+    public enum HideFlags { HideAndDontSave }
+    public enum CameraClearFlags { SolidColor, Skybox, Depth }
+    public enum StereoTargetEyeMask { Both, None }
+    public enum RenderTextureFormat { ARGB32, BGRA32 }
+    public class Texture : Object
+    {
+        public IntPtr pointer;
+        public IntPtr GetNativeTexturePtr() { return pointer; }
+    }
+    public class RenderTexture : Texture
+    {
+        public static RenderTexture active;
+        public int width = 100, height = 80, antiAliasing = 1, depth = 24;
+        public bool useMipMap, sRGB, created = true;
+        public RenderTextureFormat format;
+        public TextureDimension dimension;
+        public bool IsCreated() { return created; }
+    }
+    public class GameObject : Object
+    {
+        public HideFlags hideFlags;
+        public Scene scene = new Scene();
+        public bool activeInHierarchy = true;
+        public GameObject(string name) {}
+        public T AddComponent<T>() where T : Camera, new() { return new T { gameObject = this }; }
+    }
+    public struct Vector3
+    {
+        public float x,y,z;
+        public Vector3(float x,float y,float z) { this.x=x; this.y=y; this.z=z; }
+    }
+    public struct Quaternion
+    {
+        public float x,y,z,w;
+        public Quaternion(float x,float y,float z,float w) { this.x=x; this.y=y; this.z=z; this.w=w; }
+    }
+    public struct Rect { public Rect(float x,float y,float w,float h) {} }
+    public struct Matrix4x4
+    {
+        public float l,r,b,t,n,f;
+        public float this[int i] { get { return l; } }
+        public static Matrix4x4 Frustum(float l,float r,float b,float t,float n,float f)
+        { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f }; }
+    }
+    public class Transform
+    {
+        public Vector3 position;
+        public Quaternion rotation = new Quaternion(0,0,0,1);
+    }
+    public class Camera : Object
+    {
+        public delegate void CameraCallback(Camera c);
+        public static CameraCallback onPreRender, during;
+        public GameObject gameObject;
+        public Transform transform = new Transform();
+        public bool enabled = true, orthographic;
+        public float depth, nearClipPlane = .2f, farClipPlane = 200;
+        public int cullingMask = 15;
+        public RenderTexture targetTexture;
+        public Rect rect;
+        public Matrix4x4 projectionMatrix, worldToCameraMatrix, cullingMatrix;
+        public StereoTargetEyeMask stereoTargetEye;
+        public CameraClearFlags clearFlags;
+        public void CopyFrom(Camera source)
+        {
+            cullingMask = source.cullingMask;
+            clearFlags = source.clearFlags;
+            worldToCameraMatrix = source.worldToCameraMatrix;
+            projectionMatrix = source.projectionMatrix;
+        }
+        public void ResetWorldToCameraMatrix() { worldToCameraMatrix = new Matrix4x4(); }
+        public void ResetCullingMatrix() { cullingMatrix = projectionMatrix; }
+        public void Render()
+        {
+            RenderTexture.active = targetTexture;
+            Graphics.trace += targetTexture.pointer.ToInt32() == 1 ? "L" : "R";
+            during(this);
+            if (onPreRender != null) onPreRender(this);
+        }
+    }
+}
+
+namespace Ugevr
+{
+    static class ViewmodelPass { internal static bool BuiltIn = true; }
+
+    sealed class OpenXRD3D11Host
+    {
+        internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
+        internal enum Phase { Running, Drained }
+        internal struct Status { internal Phase State; }
+        internal static Xr.Prediction sample;
+        internal static int takes;
+        internal static bool available, drained;
+        internal OpenXRD3D11Host(string loader, IntPtr device, int format) {}
+        internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
+        internal bool Tick(Issue issue) { issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
+        internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
+        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r)
+        {
+            if (id.Number != 7 || id.Generation != 4 || id.DisplayTime != 32 || l.ToInt32()!=1 || r.ToInt32()!=2)
+                throw new Exception("wrong prediction or pointers");
+            issue(IntPtr.Zero, 1, IntPtr.Zero);
+            return true;
+        }
+        internal bool Read(out Status status)
+        { status = new Status { State = drained ? Phase.Drained : Phase.Running }; return true; }
+        internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
+        internal bool Release() { return drained; }
+    }
+}
