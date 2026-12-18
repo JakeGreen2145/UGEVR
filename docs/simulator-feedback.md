@@ -40,6 +40,14 @@ Add `-ObserveOuterAA` to the Outer Wilds smoke command to opt into the build-spe
 
 At each before-UI checkpoint the adapter reads the three components' active flags after each scene render, before restoring the desktop TAA slot. The capture records a method only when both eyes agree. The audit rejects missing, ambiguous, conflicting or unreadable observations. The ordered `aaMethods` list follows the expedition, walk, roast, partial-pressure and full-pressure captures. `taaCheckpoints` counts sampled pairs with active isolated TAA. `taaHistoryPairs` is the cumulative number of committed TAA render pairs through the last sample. It does not count compositor presentations. A successful scenario with both counts at zero verifies the inactive path only. These flags cannot prove shader execution or image quality.
 
+Each sampled TAA pair must advance the committed count. Outer Wilds smoke runs also request `CaptureEyeHierarchy` for up to 32 local transforms per eye at each checkpoint. When a position misses tolerance, the audit reports the eye, axis, measured error and limit in millimetres alongside the independent pre-render view result. Either failure rejects the checkpoint.
+
+#### Outer Wilds observation on 2026-12-18
+
+The first launch at `eca763f` stopped during XR detection on a throwing legacy Unity getter. After the getter selection fix in `70b6078`, run `smoke-9d65477bc3864985b51ff330597541a5` submitted 4,934 stereo pairs. Both eyes reported SMAA at frames 2934, 4511, 4623, 4733 and 4863. No TAA history was committed. The staged copy was removed, deployment restored, SteamVR stopped and six save hashes preserved.
+
+The route **failed** at full trigger pressure. Frame 4863 missed the left Z transform by 0.024541 mm against a 0.022998 mm limit. The pre-render view passed with 0.000018 mm maximum axis error. The original capture lacks the parent chain, so it cannot establish whether translation rounding made the requested transform unreachable. `tests/fixtures/outer-wilds-4863.json` retains the pose and eye matrices for an offline rejection test. Replaying the local postflight audit reproduced the failure in 1.61 s versus 289.19 s for the live scenario. Replay checks saved observations only.
+
 ### Replay a completed smoke audit
 
 Run this from the repository root with a retained standard smoke directory and its original extracted distribution. Keep the adjacent archive if the original report recorded its hash.

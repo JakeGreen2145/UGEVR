@@ -315,6 +315,8 @@ class Smoke:
                     if self.observe_outer_aa:
                         stream.write("OuterWildsSeparateTaaHistory = true\n")
                 stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
+                if self.game == "OuterWilds":
+                    stream.write("CaptureEyeHierarchy = true\n")
                 if self.measure_timing:
                     stream.write("MeasureEyeGpuTime = true\n")
                 if self.pause_comparison:

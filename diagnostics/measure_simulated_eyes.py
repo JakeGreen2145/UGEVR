@@ -21,6 +21,10 @@ else:
     from verify_live_tracking import fixture_rotation, require, rotation
 
 
+POSITION_ATOL = 2e-5
+POSITION_RTOL = 2e-7
+
+
 def view_center(data, index, basis):
     require(data.get("eyeViewReads") == [1, 1] and len(data.get("eyeViews", [])) == 2,
             "Expected one pre-render matrix per eye")
@@ -77,16 +81,17 @@ def check_hierarchy(record, actual, expected):
         for a, t, shifts in zip(actual, expected.astype(np.float32).astype(float), tail[:, :3].T):
             require(abs(a - t) == translation_floor(t, shifts), "Skipped reachable improvement")
     return dict(at_limit=limit, minimum_error_xyz=floors.tolist(),
-                outside_tolerance=[axis for axis, bad in zip("xyz", floors > 2e-5 + 2e-7 * abs(expected)) if bad])
+                outside_tolerance=[axis for axis, bad in zip("xyz", floors > POSITION_ATOL + POSITION_RTOL * abs(expected)) if bad])
 
 
 def missed_coordinates(actual, expected, bound, index):
     """Keep per-eye attribution even if the other eye misses the same axis."""
-    for k in np.flatnonzero(~np.isclose(actual, expected, atol=2e-5, rtol=2e-7)):
+    for k in np.flatnonzero(~np.isclose(actual, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL)):
         axis = "xyz"[k]
         floor = bound["minimum_error_xyz"][k] if bound else None
         error = float(abs(actual[k] - expected[k]))
         yield dict(eye=index, axis=axis, error=error, minimum_error=floor,
+                   tolerance=float(POSITION_ATOL + POSITION_RTOL * abs(expected[k])),
                    unreachable=bool(bound and axis in bound["outside_tolerance"]),
                    nearest=error == floor if bound else None)
 
@@ -102,8 +107,8 @@ def axis_comparison(record, actual, expected, index, field="beforeAxis"):
         require("beforeAxis" not in record and after <= before, "Invalid final eye correction")
     return dict(eye=index, before=before, after=after,
                 changed=not np.array_equal(prior, actual),
-                passed_before=bool(np.allclose(prior, expected, atol=2e-5, rtol=2e-7)),
-                passed_after=bool(np.allclose(actual, expected, atol=2e-5, rtol=2e-7)))
+                passed_before=bool(np.allclose(prior, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL)),
+                passed_after=bool(np.allclose(actual, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL)))
 
 
 def measure(data, eyes, render_view=False, hierarchy=None, canted=False, misses=None, probes=None, finishes=None):
@@ -145,7 +150,7 @@ def measure(data, eyes, render_view=False, hierarchy=None, canted=False, misses=
         if misses is not None:
             misses.extend(missed_coordinates(actual, expected, bound, index))
         errors.append(np.abs(actual - expected))
-        failed.append(~np.isclose(actual, expected, atol=2e-5, rtol=2e-7))
+        failed.append(~np.isclose(actual, expected, atol=POSITION_ATOL, rtol=POSITION_RTOL))
     return np.max(errors, axis=0), np.any(failed, axis=0)
 
 

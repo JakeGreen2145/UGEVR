@@ -274,10 +274,24 @@ def check_placement(data, details, eyes):
     """Evaluate both the applied eye poses and what Unity actually rendered."""
     require(details["applicationFocused"] is True, "Game lost focus")
     maxima = []
+    results = []
+    placement_failed = False
     for render_view, label in ((False, "eye transform"), (True, "pre-render view")):
-        error, failed = measure(data, eyes, render_view=render_view, canted=True)
-        require(not failed.any(), f"Incorrect {label} on axes {np.flatnonzero(failed).tolist()}")
-        maxima.append(float(error.max()) / data["unitsPerMeter"] * 1000)
+        misses = []
+        error, failed = measure(data, eyes, render_view=render_view, canted=True, misses=misses)
+        mm = 1000 / data["unitsPerMeter"]
+        maxima.append(float(error.max()) * mm)
+        if failed.any():
+            placement_failed = True
+            coordinates = ", ".join(
+                f"{('left', 'right')[m['eye']]} {m['axis']} {m['error'] * mm:.6f} mm "
+                f"> {m['tolerance'] * mm:.6f} mm" for m in misses)
+            results.append(f"Incorrect {label} on axes {np.flatnonzero(failed).tolist()} ({coordinates})")
+        else:
+            results.append(f"{label} passed ({maxima[-1]:.6f} mm max)")
+    if placement_failed:
+        results.append("eyeHierarchy " + ("present" if "eyeHierarchy" in data else "absent"))
+        raise ValueError(", ".join(results))
     residuals = np.array(list(slice_errors(data, details["overlayCapture"], details["projectionRaw"])))
     require(residuals.shape == (2, 2) and np.isfinite(residuals).all()
             and (residuals[:, 1] <= residuals[:, 0]).all(), "UI alignment regressed")
@@ -331,7 +345,7 @@ def check_aa(record, frame, previous_pairs):
     method, pairs = record["method"], record["historyPairs"]
     require(method in ("none", "fxaa", "smaa", "taa") and record["isolated"] is (method == "taa"),
             f"Invalid antiAliasing method or isolation at {frame}")
-    require(type(pairs) is int and pairs >= previous_pairs and (method != "taa" or pairs > 0),
+    require(type(pairs) is int and pairs >= previous_pairs and (method != "taa" or pairs > previous_pairs),
             f"Invalid antiAliasing history count at {frame}")
     return method, pairs
 

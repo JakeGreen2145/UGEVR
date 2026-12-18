@@ -353,6 +353,17 @@ class SmokeChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_tracking_replay(data, inputs, result)
 
+    def test_outer_full_pressure_transform_miss_with_passing_view(self):
+        fixture = Path(__file__).parent / "fixtures" / "outer-wilds-4863.json"
+        record = json.loads(fixture.read_bytes())
+        with self.assertRaises(ValueError) as failure:
+            check_placement(record["capture"], {"applicationFocused": True}, record["eyes"])
+        report = str(failure.exception)
+        self.assertIn("Incorrect eye transform on axes [2]", report)
+        self.assertIn("left z 0.024541 mm > 0.022998 mm", report)
+        self.assertIn("pre-render view passed (0.000018 mm max)", report)
+        self.assertIn("eyeHierarchy absent", report)
+
     def test_canted_placement_rejects_independent_pose_view_and_ui_errors(self):
         data, details, eyes = self.canted_fixture()
         self.assertEqual(check_placement(data, details, eyes)[0], 0)

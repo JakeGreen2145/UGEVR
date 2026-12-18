@@ -71,6 +71,12 @@ class SmokeAntiAliasingChecks(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "antiAliasing.* at 8"):
                 smoke.verify_submissions(self.folder, "OuterWilds", observe_aa=True)
 
+    def test_active_taa_requires_a_new_commit_per_checkpoint(self):
+        for i in range(5):
+            self.record(i, dict(method="taa", isolated=True, historyPairs=3))
+        with self.assertRaisesRegex(ValueError, "history count at 9"):
+            smoke.verify_submissions(self.folder, "OuterWilds", observe_aa=True)
+
     def test_regression_fails_even_outside_taa(self):
         for i in range(5):
             self.record(i, dict(method="fxaa", isolated=False, historyPairs=0))
