@@ -2,6 +2,22 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Per-pair eye calibration, 2026-12-17
+
+Revision `bbe3d08` reads projection tangents and eye-to-head transforms once per eye before panel preparation. A pair with full-view coverage and both depth slices now requests two projections and two transforms instead of six and four. Scene and UI frusta still use their own near and far planes. The independent capture diagnostic still reads the live runtime. The managed OpenVR fixture checked asymmetric frusta, canted rotations, calibration changes between pairs, invalid inputs and zero warm allocations for the two-eye snapshot. All 3,639 managed checks passed, both reference builds compiled and the 14 placement replay checks passed. The matrix129b timing replay retained its expected rejection.
+
+Run `smoke-55b406d39e394548bf69972083a1465c` used `UGEVR-optics136.zip` (SHA-256 `3fb0fc61b2942f41f808e71e5a8d734d8cea1de710e04e4843a64c9b225aecad`) with simulated canted eyes, right-hand confirm and Outer Wilds scale 0.625. All five submitted pairs passed, including the 8-pixel pressure disparity change. Both eyes' recorded raw tangents and pre-render projection matrices matched the earlier focused run on `24d637c` exactly at expedition, walk, roast, partialBefore and fullBefore.
+
+| Camp observation | Earlier focused run | Per-pair calibration |
+| --- | ---: | ---: |
+| Client median / p95 (ms) | 31.15 / 35.32 | 31.32 / 38.69 |
+| Client within 11.11 ms | 0/228 | 0/225 |
+| Pose observation to submit median (ms) | 21.65 | 20.69 |
+| Eye GPU median (ms) | 12.20 | 12.08 |
+| Eye GPU above 11.11 ms | 12/15 | 11/14 |
+
+All 225 intervals were valid and no GPU sampling slots were skipped. All 14 main-thread observation-to-submit samples exceeded 11.11 ms. The two builds also differ in overlay context sampling. This comparison shows no end-to-end speedup. The worker took 144.03 seconds, 296.19 seconds including staging and shutdown. Deployment restored, SteamVR exited gracefully, all six save hashes matched and the staged copy was removed. All 20 raw BMPs went to X:.
+
 ## Firewatch focused timing, 2026-12-17
 
 Run `smoke-b75020ef36fb4c2cb81dd93ae5aabfcd` used clean revision `036ddde`, archive `UGEVR-context135.zip` (SHA-256 `db105a4113d67c6e72e96c9992a8e3100acc05b80702aba3b2f09884f7ec4f28`), simulated canted eyes and hands, and personal scale 1.25. All five submitted pairs passed through Continue, restart, turn and walk. The view turned 9.50 degrees and advanced 0.95 world units. Overlay counts ranged from 225 to 637 rectangles. The worker took 91.52 seconds including timing, 192.14 seconds with staging and shutdown. Deployment restored, SteamVR exited gracefully, all three save hashes matched and the staged game was removed. All 20 raw BMPs went to X:.
