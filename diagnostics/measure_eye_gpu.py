@@ -9,9 +9,12 @@ from statistics import median
 
 def wall_times(lines, expected):
     stages = ("poseTexturesMs", "poseToTickMs", "prepareMs", "eyesMs", "restoreMs", "submitTexturesMs", "ackMs")
+    detail = ("inventoryMs", "panelMs", "sceneWallMs", "uiWallMs", "rectRestoreMs", "rectVerifyMs")
     pattern = re.compile(r".*PAIR_WALL generation=(\d+) frame=(\d+) unityFrames=(\d+)" +
-                         "".join(fr" {stage}=(\S+)" for stage in stages))
+                         "".join(fr" {stage}=(\S+)" for stage in stages) +
+                         "(?:" + "".join(fr" {stage}=(\S+)" for stage in detail) + ")?")
     matched = {}
+    breakdown = []
     for line in lines:
         if "PAIR_WALL " not in line:
             continue
@@ -21,21 +24,33 @@ def wall_times(lines, expected):
         key = int(match[1]), int(match[2])
         if key not in expected:
             continue
-        values = list(map(float, match.groups()[3:]))
+        values = [float(v) for v in match.groups()[3:] if v is not None]
         if key in matched or any(not math.isfinite(v) or v < 0 for v in values):
             raise ValueError("Duplicate or invalid main-thread timing")
-        matched[key] = int(match[3]), values
+        matched[key] = int(match[3]), values[:len(stages)]
+        parts = values[len(stages):]
+        if parts:
+            # The two subintervals within each stage do not overlap.
+            for total, first, second in zip(values[2:5], parts[::2], parts[1::2]):
+                if first + second > total + 1e-6:
+                    raise ValueError("Overlay timing exceeds its enclosing stage")
+            breakdown.append(parts)
     if matched.keys() != expected:
         raise ValueError("Missing main-thread observations for GPU samples")
     frames, rows = zip(*matched.values())
     # PairTiming.PoseObserved through Submitted, immediately before issuing
     # the submit event. Sum each frame before computing the distribution.
     tick_to_submit = [sum(row[2:6]) for row in rows]
-    return dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
+    if breakdown and len(breakdown) != len(rows):
+        raise ValueError("Mixed overlay timing coverage")
+    result = dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
                 median_tick_to_submit_ms=median(tick_to_submit),
                 tick_to_submit_over_90hz_budget=sum(t > 1000/90 for t in tick_to_submit),
                 median_ms=dict(zip(stages, map(median, zip(*rows)))),
                 median_request_to_ack_ms=median(sum(row) for row in rows))
+    if breakdown:
+        result["overlay_median_ms"] = dict(zip(detail, map(median, zip(*breakdown))))
+    return result
 
 
 def summarize(lines, log=None):

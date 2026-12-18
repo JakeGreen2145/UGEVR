@@ -41,6 +41,23 @@ class EyeGpuTests(unittest.TestCase):
         self.assertEqual(result["combined_median_ms"], 12)
         self.assertEqual(result["over_90hz_budget"], 1)
 
+    def test_optional_overlay_intervals_are_nested_and_never_double_counted(self):
+        suffix = (" inventoryMs=2 panelMs=1 sceneWallMs=3 uiWallMs=0.5"
+                  " rectRestoreMs=1 rectVerifyMs=2")
+        row = self.wall + suffix
+        result = summarize([self.first], [row])["main_thread"]
+        self.assertEqual(result["median_request_to_ack_ms"], 28)
+        self.assertEqual(result["median_tick_to_submit_ms"], 18)
+        self.assertEqual(result["overlay_median_ms"]["rectVerifyMs"], 2)
+        self.assertNotIn("overlay_median_ms", summarize([self.first], [self.wall])["main_thread"])
+        for bad in [row.rsplit(" ", 1)[0], row.replace("panelMs=1", "panelMs=2"),
+                    row.replace("uiWallMs=0.5", "uiWallMs=nan"), row.replace("rectVerifyMs=2", "rectVerifyMs=5")]:
+            with self.assertRaises(ValueError):
+                summarize([self.first], [bad])
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            summarize([self.first, self.first.replace("frame=15", "frame=30")],
+                      [row, self.wall.replace("frame=15", "frame=30")])
+
     def test_reject_bad_or_mixed_windows(self):
         second = self.first.replace("frame=15", "frame=30")
         for bad in [[], [self.first, self.first], [second, self.first], [self.first, second.replace("generation=1", "generation=2")],

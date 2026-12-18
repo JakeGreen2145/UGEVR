@@ -95,6 +95,7 @@ namespace Ugevr
         readonly bool includeLayers;
         OverlayLayerLease layerLease;
         OverlayWallTiming wallTiming;
+        internal OverlayWallTiming WallTiming {get {return wallTiming;}}
         readonly NativeUiStateDiagnostics nativeUiState;
         readonly UiPanelClipScope panelClip;
         readonly bool panelClippingRequested;
@@ -504,6 +505,7 @@ namespace Ugevr
                 foreach(string error in layerLease.Errors) Conflict(error);
             }
             Attempt(delegate { Canvas.ForceUpdateCanvases(); },"restore canvas geometry");
+            long restoreStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach (RectState state in rects)
             {
                 RectTransform rect=state.Rect;
@@ -518,6 +520,7 @@ namespace Ugevr
                 }
                 RestoreRect(state,rect);
             }
+            if(wallTiming!=null) wallTiming.RectRestoreTicks=OverlayWallTiming.Timestamp()-restoreStart;
             foreach (CanvasState state in canvases)
             {
                 if (state.Canvas==null) continue;
@@ -613,12 +616,14 @@ namespace Ugevr
             Attempt(delegate {Canvas.ForceUpdateCanvases();},"final desktop canvas rebuild");
             CaptureLayoutPhase(7);
             if(layerLease!=null) Attempt(delegate {layerLease.ValidateExclusive("after desktop restoration");},"isolated UI layer exclusivity after desktop restoration");
+            long verifyStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach(RectState state in rects)
             {
                 if(state.Rect==null) continue;
                 try { VerifyRect(state,state.Rect); }
                 catch(Exception error) { Conflict("verify final desktop rectangle "+state.DiagnosticName()+": "+error.Message); }
             }
+            if(wallTiming!=null) wallTiming.RectVerifyTicks=OverlayWallTiming.Timestamp()-verifyStart;
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
         }
         static string Quote(string value)

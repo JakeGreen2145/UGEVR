@@ -98,6 +98,8 @@ public class Injector : BaseUnityPlugin
     struct PairTiming
     {
         public long Start,PoseQueued,PoseObserved,Prepared,Rendered,Restored,Submitted;
+        public long InventoryTicks,PanelTicks;
+        public OverlayWallTiming Overlay;
         public int PoseUnityFrame,RenderUnityFrame;
         public string Report(ulong generation,ulong frame)
         {
@@ -111,7 +113,13 @@ public class Injector : BaseUnityPlugin
                 " eyesMs="+Number((Rendered-Prepared)*ms)+
                 " restoreMs="+Number((Restored-Rendered)*ms)+
                 " submitTexturesMs="+Number((Submitted-Restored)*ms)+
-                " ackMs="+Number((observed-Submitted)*ms);
+                " ackMs="+Number((observed-Submitted)*ms)+
+                (Overlay==null?"":" inventoryMs="+Number(InventoryTicks*ms)+
+                    " panelMs="+Number(PanelTicks*ms)+
+                    " sceneWallMs="+Number(Overlay.SceneTicks*ms)+
+                    " uiWallMs="+Number(Overlay.UiTicks*ms)+
+                    " rectRestoreMs="+Number(Overlay.RectRestoreTicks*ms)+
+                    " rectVerifyMs="+Number(Overlay.RectVerifyTicks*ms));
         }
     }
     PairTiming pairTiming;
@@ -1051,9 +1059,12 @@ public class Injector : BaseUnityPlugin
             cameraPoseAdmissionError=poseRequests.LastError;
             if(!String.IsNullOrEmpty(cameraPoseAdmissionError)) Logger.LogWarning("CAMERA_POSE_CAPTURE_ADMISSION "+cameraPoseAdmissionError+"; request retained, image capture deferred.");
         }
+        long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
         OverlayCanvasScope overlays=captureOverlayCanvases?new OverlayCanvasScope(camera,unitsPerMeter,overlayPlaneMeters,includeOverlayLayers,overlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:depthSlice):null;
+        if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
         if(guardedFailure!=null)guardedFailure.Bind(null,overlays);
-        if(overlays!=null && capturesEnabled) overlays.EnableWallTiming();
+        if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
+        if(measurePair && overlays!=null) pairTiming.Overlay=overlays.WallTiming;
         if(overlays!=null) overlays.SetDesktopLayoutFlush(desktopFlush);
         if (overlays!=null) overlays.SetCommonHead(TrackingMath.ComposeEye(anchor,head,new RigidPose(new Position(0,0,0),Orientation.Identity),origin,unitsPerMeter,retainGameTilt));
         if (overlays!=null && overlays.SelectedCount>0 && overlayAfterImageEffects)
@@ -1097,8 +1108,13 @@ public class Injector : BaseUnityPlugin
                         new Position(offset.X*unitsPerMeter,offset.Y*unitsPerMeter,offset.Z*unitsPerMeter),eyePose.Rotation);
                 }
             }
+            long panelStart=measurePair?Stopwatch.GetTimestamp():0;
             if(overlays!=null) overlays.PrepareForPair();
-            if(measurePair) pairTiming.Prepared=Stopwatch.GetTimestamp();
+            if(measurePair)
+            {
+                pairTiming.Prepared=Stopwatch.GetTimestamp();
+                pairTiming.PanelTicks=pairTiming.Prepared-panelStart;
+            }
             for (int i=0;i<2;++i)
             {
                 var eye=optics[i];
