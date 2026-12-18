@@ -72,6 +72,7 @@ static NativeFrameDiagnostics diag=[] { NativeFrameDiagnostics value{}; value.si
 static uint64_t waitedGeneration{}, waitedFrame{}, waitedRevision{};
 static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static bool requestedValid{}, poseReady{};
+static std::condition_variable poseCompletion;
 static DWORD renderThread{};
 static EyeGpuTiming eyeTiming;
 
@@ -193,6 +194,19 @@ EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     if(!requestedValid) { poseReady=false; Reject(BridgeStaleFrame); return; }
     if(generation!=diag.generation || frame!=diag.frame) poseReady=false;
     diag.generation=generation; diag.frame=frame;
+    poseCompletion.notify_all();
+}
+
+// Only acknowledge the callback. The caller still checks status, tracking
+// validity and the current texture revision before rendering/submitting.
+EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutMs) {
+    if(!generation || !frame || timeoutMs<0 || timeoutMs>15) return 0;
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+    std::unique_lock<std::mutex> lock(stateMutex);
+    auto current=[&]{return requestedValid && diag.generation==generation && diag.frame==frame;};
+    auto completed=[&]{return diag.completedPoseGeneration==generation && diag.completedPoseFrame==frame;};
+    if(timeoutMs) poseCompletion.wait_until(lock,deadline,[&]{return !current() || completed();});
+    return current() && completed();
 }
 EXPORT int GetNativeFrameDiagnostics(NativeFrameDiagnostics* output, uint32_t size) {
     if(!output || size<sizeof(NativeFrameDiagnostics)) return 0;
@@ -387,13 +401,17 @@ static void __stdcall RenderEvent(int eventId) {
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
+        poseCompletion.notify_all();
         { std::lock_guard<std::mutex> mirrorLock(mirrorMutex); mirrorPath.clear(); rightMirrorPath.clear(); }
         renderStage=30; return;
     }
     struct Completion {
         int event; uint64_t generation, frame;
         ~Completion() {
-            if(event==0) { diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame; }
+            if(event==0) {
+                diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
+                poseCompletion.notify_all();
+            }
             if(event==1) { diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame; }
         }
     } completion{eventId,diag.generation,diag.frame};

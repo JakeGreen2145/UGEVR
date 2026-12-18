@@ -22,6 +22,7 @@ def verify_temporal(log, frames, cameras):
     groups = []
     expected_motion = set()
     expected_resets = []
+    streak = longest = 0
     previous_frame = 0
     for row in rows:
         frame, pair, *textures = map(int, row)
@@ -29,6 +30,9 @@ def verify_temporal(log, frames, cameras):
                 frames[frame][1:] == ("BEBE", "True"), "Unexpected TAA frame")
         if pair == 1 or frame != previous_frame + 1:
             expected_resets.append(frame)
+            streak = 0
+        streak += 1
+        longest = max(longest, streak)
         previous_frame = frame
         ids = cameras[frame]
         require(len(set(ids)) == 2 and 0 not in ids and len(set(textures)) == 4 and 0 not in textures,
@@ -56,7 +60,7 @@ def verify_temporal(log, frames, cameras):
             "Missing or duplicate motion samples")
     errors = [float(error) for _, _, error in motion]
     require(all(0 <= error < .0001 for error in errors), "Invalid motion vector")
-    return dict(temporalPairsByGeneration=counts, gapResets=len(resets)-len(counts),
+    return dict(temporalPairsByGeneration=counts, longestHistoryPairs=longest, gapResets=len(resets)-len(counts),
                 continuousPairs=sum(counts)-len(resets), motionEyes=len(errors), maxMotionErrorUv=max(errors))
 
 
@@ -93,6 +97,7 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
     require(temporal == ("STACK_TAA " in log) and (not temporal or hd), "Inconsistent TAA evidence")
     temporal_counts = verify_temporal(log, frames, cameras) if temporal else None
     previous = 0
+    waits = []
     for i, generation in enumerate((1, 1, 3)):
         number = int((folder/f"stack{i}.frame").read_text())
         d = json.loads((images/f"capture-{number}.json").read_bytes())
@@ -102,6 +107,13 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
         tick, order, restored = frames[frame]
         if temporal:
             require(d.get("earlyPose") is True, "Expected EarlyPose for temporal captures")
+            if "poseCompletionWaitMs" in d:
+                attempts, hits, elapsed = d["poseWaitAttempts"], d["poseWaitHits"], d["poseWaitTotalMs"]
+                require(d["poseCompletionWaitMs"] == 12 and 0 <= hits <= attempts and
+                        np.isfinite(elapsed) and elapsed >= 0 and
+                        (not waits or all(a >= b for a, b in zip((attempts, hits, elapsed), waits[-1]))),
+                        "Invalid pose wait receipt")
+                waits.append((attempts, hits, elapsed))
         if hd:
             ids = cameras.get(frame, ())
             require(len(set(ids)) == 2 and 0 not in ids, "Missing or shared HDRP cameras")
@@ -136,6 +148,11 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
     if temporal:
         metrics.update(temporal_counts)
+        if waits:
+            require(len(waits) == 3, "Missing pose wait receipt")
+            attempts, hits, elapsed = waits[-1]
+            metrics["poseWaitAtLastCapture"] = dict(attempts=attempts, hits=hits,
+                totalMs=round(elapsed, 3), meanMs=round(elapsed/attempts, 3) if attempts else None)
     return metrics
 
 
@@ -158,7 +175,7 @@ def run(name, package, universal=False, overlay=False, hd=False):
         stream.write("[Rendering]\nCameraViewport = 0,0,0,0.5,1\n")
         if overlay:
             stream.write("CameraStack = Player,Hands\n")
-        stream.write("UseHighDefinitionCameraPass = true\nEarlyPose = true\nResetHdrpHistoryOnFrameGap = true\n" if hd else
+        stream.write("UseHighDefinitionCameraPass = true\nEarlyPose = true\nPoseCompletionWaitMs = 12\nResetHdrpHistoryOnFrameGap = true\n" if hd else
                      "UseUniversalCameraPass = true\n" if universal else
                      "CameraStack = Player,Hands\nUseEyeCullingMatrix = true\n")
         stream.write("RenderScale = 0.5\nRefineEyeView = true\n"

@@ -21,6 +21,7 @@ public class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetSubmittedFrames();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetSubmitError(int eye);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetPoseWaitError();
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int WaitForPoseCompletion(ulong generation,ulong frame,int timeoutMs);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedPoseFrame();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedPoseGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedSubmitFrame();
@@ -56,6 +57,9 @@ public class Injector : BaseUnityPlugin
     readonly OverlayCanvasScope.RectBuffer overlayRects=new OverlayCanvasScope.RectBuffer();
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     bool earlyPose,mirrorQueued;
+    int poseCompletionWaitMs;
+    int poseWaitAttempts,poseWaitHits;
+    double poseWaitTotalMs;
     int poseRequestFrame;
     readonly TrackedDevicePose_t[] poses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
     readonly TrackedDevicePose_t[] gamePoses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
@@ -398,6 +402,10 @@ public class Injector : BaseUnityPlugin
             }
             if(preset==null)
             {
+                poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
+                    "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
+                if(poseCompletionWaitMs<0 || poseCompletionWaitMs>15)
+                    throw new ArgumentException("PoseCompletionWaitMs must be between 0 and 15.");
                 earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
                 if(!profileTracking)
                 {
@@ -1130,8 +1138,29 @@ public class Injector : BaseUnityPlugin
     void Tick()
     {
         if (draining || !active || !runtimeReady) return;
-        if(phase!=1) { AdvanceToPoseRequest(); return; }
-        bool poseAcknowledged=GetCompletedPoseGeneration()==generation && GetCompletedPoseFrame()==frameId;
+        if(phase!=1)
+        {
+            AdvanceToPoseRequest();
+            if(phase!=1 || poseCompletionWaitMs==0) return;
+        }
+        bool poseAcknowledged;
+        if(poseCompletionWaitMs==0)
+            poseAcknowledged=GetCompletedPoseGeneration()==generation && GetCompletedPoseFrame()==frameId;
+        else
+        {
+            poseAcknowledged=WaitForPoseCompletion(generation,frameId,0)!=0;
+            // Spend at most one wait budget per request. A timeout leaves the
+            // same identity in flight for the next end-of-frame observation.
+            if(!poseAcknowledged && poseRequestFrame==Time.frameCount)
+            {
+                var started=Stopwatch.GetTimestamp();
+                GL.Flush();
+                poseAcknowledged=WaitForPoseCompletion(generation,frameId,poseCompletionWaitMs)!=0;
+                poseWaitTotalMs+=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
+                ++poseWaitAttempts;
+                if(poseAcknowledged) ++poseWaitHits;
+            }
+        }
         int waitError=poseAcknowledged?GetPoseWaitError():0;
         int poseBridgeStatus=poseAcknowledged?GetBridgeStatus():0;
         var disposition=tracking.Observe(poseAcknowledged,waitError,(NativePoseCallbackStatus)poseBridgeStatus,Time.realtimeSinceStartup);
@@ -1800,6 +1829,8 @@ public class Injector : BaseUnityPlugin
         return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
             (outerTaa==null?"":outerTaa.CaptureJson())+
             ",\"gameFrame\":"+Time.frameCount+",\"unitsPerMeter\":"+Number(unitsPerMeter)+
+            ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+poseWaitAttempts+
+            ",\"poseWaitHits\":"+poseWaitHits+",\"poseWaitTotalMs\":"+Number(poseWaitTotalMs)+
             ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+poseRequestFrame+
             ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+eyes[0].width+",\"eyeHeight\":"+eyes[0].height+
             (hasUncroppedUi?((copiedPanels[0].Oblique || copiedPanels[1].Oblique)?

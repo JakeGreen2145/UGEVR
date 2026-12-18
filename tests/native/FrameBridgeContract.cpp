@@ -116,7 +116,18 @@ static void CheckBitmap(HMODULE dll, ID3D11Device* device, DXGI_FORMAT format) {
 
 int main(int argc,char** argv) {
     try {
-        Check(argc==2,"pass test DLL path"); HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
+        Check(argc==2,"pass test DLL path");
+        using WaitPose=int (__cdecl*)(uint64_t,uint64_t,int);
+        // Probe the shipping ABI without invoking the compositor. The build
+        // script puts both DLLs in the same output directory.
+        std::string path=argv[1];
+        auto shippingPath=path.substr(0,path.find_last_of("/\\")+1)+"UnityVRRenderBridge.dll";
+        HMODULE shipping=LoadLibraryA(shippingPath.c_str()); Check(shipping!=nullptr,"load shipping DLL");
+        auto shippingWait=Load<WaitPose>(shipping,"WaitForPoseCompletion");
+        Check(!shippingWait(0,0,0) && !shippingWait(1,1,0),"no shipping pose before a request");
+        FreeLibrary(shipping);
+        HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
+        auto waitPose=Load<WaitPose>(dll,"WaitForPoseCompletion");
         CheckCaptureEncoder(dll);
         auto event=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetRenderEventFunc")());
         auto set=Load<void (*)(void*,void*)>(dll,"SetEyeTextures");
@@ -140,10 +151,16 @@ int main(int argc,char** argv) {
         CheckBitmap(dll,device,DXGI_FORMAT_B8G8R8A8_UNORM);
         auto* left=Texture(device); auto* right=Texture(device); set(left,right);
         frame(2,2); event(1); Check(calls(1)==0 && status()==BridgeStaleFrame,"submit without wait rejected");
-        configure(1,101,1,0,0); frame(2,3); event(0); event(1);
+        configure(1,101,1,0,0); frame(2,3); event(0);
+        Check(waitPose(2,3,0)==1 && waitError()==101,"wait failure still completes the exact pose callback");
+        event(1);
         Check(waitError()==101 && calls(1)==0,"pose wait error prevents submit");
         configure(1,0,0,0,0); frame(2,4); event(0); Check(status()==BridgeInvalidPose,"invalid pose rejected"); event(1); Check(calls(1)==0,"invalid pose never submitted");
-        configure(1,0,1,0,0); frame(2,5); event(0); event(1); Check(calls(1)==2,"one eye pair submitted");
+        configure(1,0,1,0,0); frame(2,5); event(0);
+        Check(waitPose(2,5,0)==1 && waitPose(2,5,15)==1,"poll and maximum budget observe completed pose");
+        Check(!waitPose(2,5,-1) && !waitPose(2,5,16),"invalid budgets rejected even for a completed pose");
+        Check(!waitPose(1,5,0) && !waitPose(2,4,0),"completion requires matching generation and frame");
+        event(1); Check(calls(1)==2,"one eye pair submitted");
         diagnostics(&diag,sizeof(diag)); Check(diag.submittedPairs==1 && diag.completedSubmitFrame==5 && diag.version==1,"submission diagnostics");
         event(1); Check(calls(1)==2,"duplicate submit rejected"); event(0); Check(status()==BridgeDuplicateFrame,"duplicate wait rejected");
         frame(2,6); event(0); frame(2,7); event(1); Check(calls(1)==2,"frame changed after wait rejected");
@@ -164,8 +181,15 @@ int main(int argc,char** argv) {
         left=Texture(device); set(left,left); frame(6,1); event(0); Check(status()==BridgeInvalidTextures,"same texture for both eyes rejected"); left->Release(); event(3);
         left=Texture(device); right=Texture(device); set(left,right); frame(7,1); block();
         std::atomic<bool> waitEntered{false};
-        std::thread update([&] { waitEntered=blocked(2000)!=0; frame(8,1); set(nullptr,nullptr); unblock(); });
+        bool timedOut=false;
+        std::thread update([&] {
+            waitEntered=blocked(2000)!=0;
+            timedOut=!waitPose(7,1,1);
+            frame(8,1); set(nullptr,nullptr); unblock();
+        });
         event(0); update.join(); Check(waitEntered,"wait entered"); Check(status()==BridgeStaleFrame,"update during wait invalidates completed result");
+        Check(timedOut,"blocked runtime wait cannot acknowledge a pending pose");
+        Check(!waitPose(7,1,0) && !waitPose(8,1,0),"superseded callback cannot authorize old or new identity");
         diagnostics(&diag,sizeof(diag)); Check(diag.completedPoseGeneration==7 && diag.completedPoseFrame==1,"completed wait keeps original identity");
         left->Release(); right->Release(); event(3); diagnostics(&diag,sizeof(diag)); Check(diag.completedDrainGeneration==8,"updated generation drain acknowledged");
         uint64_t before=calls(1); event(1); Check(calls(1)==before,"queued submit after drain rejected"); event(3);
@@ -174,6 +198,7 @@ int main(int argc,char** argv) {
         left=Texture(device); right=Texture(device); set(left,right);
         configure(1,0,0,0,0); frame(9,1); event(0); diagnostics(&diag,sizeof(diag));
         Check(diag.status==BridgeInvalidPose && diag.poseWaitError==0 && diag.completedPoseGeneration==9 && diag.completedPoseFrame==1,"recoverable invalid pose has an exact successful wait acknowledgment");
+        Check(waitPose(9,1,1)==1 && status()==BridgeInvalidPose,"callback completion preserves invalid pose status");
         event(1); Check(calls(1)==before,"first invalid recovery sample cannot submit");
         frame(9,2); event(0); diagnostics(&diag,sizeof(diag));
         Check(diag.status==BridgeInvalidPose && diag.completedPoseFrame==2,"fresh invalid pose acknowledgment advances without resetting runtime or textures");
@@ -225,6 +250,7 @@ int main(int argc,char** argv) {
         for(double value:span) Check(value>=0 && value<10000,"finite extended GPU interval");
         frame(9,209); event(0); mark(8);
         left->Release(); right->Release(); event(3);
+        Check(!waitPose(9,209,0),"drain invalidates matching pose completion");
         Check(!read(9,ms,4) && !read(9,span,7),"drain cancels incomplete query set");
         // Keep the producer's old pair alive across the drain, as Unity does.
         left=Texture(device); right=Texture(device);

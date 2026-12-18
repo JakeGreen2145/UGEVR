@@ -81,6 +81,17 @@ class StackAuditChecks(unittest.TestCase):
             return verify(self.folder, text, hd=True, temporal=True)
         metrics = replay(log)
         self.assertEqual(metrics["temporalPairsByGeneration"], [32, 32])
+        self.assertEqual(metrics["longestHistoryPairs"], 31)
+        for index in range(3):
+            path = self.images/f"capture-{index}.json"
+            data = json.loads(path.read_text())
+            data.update(poseCompletionWaitMs=12, poseWaitAttempts=index+1, poseWaitHits=index, poseWaitTotalMs=3*(index+1))
+            path.write_text(json.dumps(data))
+        self.assertEqual(replay(log)["poseWaitAtLastCapture"]["meanMs"], 3)
+        path.write_text(json.dumps(data | {"poseWaitHits": 4}))
+        with self.assertRaisesRegex(ValueError, "pose wait receipt"):
+            replay(log)
+        path.write_text(json.dumps(data))
         self.assertEqual((metrics["gapResets"], metrics["continuousPairs"]), (2, 60))
         with self.assertRaisesRegex(ValueError, "reset cadence"):
             replay(log.replace("STACK_TAA_RESET 37", "MISSING 37"))
