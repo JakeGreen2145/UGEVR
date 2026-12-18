@@ -42,7 +42,7 @@ Later automated probes used explicitly enabled owned public InputSystem and Rewi
 - Tracking relative to the game's camera, with camera state restored after rendering.
 - F8 toggles rendering and F9 recenters when the game's legacy keyboard API is available.
 
-[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) have offline tests. The shipping route still uses OpenVR.
+[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) run together under [scripted OpenXR dispatch](docs/openxr-d3d11-frame.md). The shipping route still uses OpenVR.
 
 IL2CPP injection, D3D12, Vulkan and general motion-controller support remain outside the verified game path. The opt-in input and screen UI adapters are experimental. Rendering the desktop view and both eyes adds cost. Temporal effects and game callbacks may require adaptation.
 
