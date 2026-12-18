@@ -36,6 +36,10 @@ Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with th
 powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store
 ```
 
+Use an unmodified extraction for `-Package`. Before launching, the worker checks the complete file list and SHA-256 values against `distribution.yaml`. When a ZIP with the same name sits beside the directory, it also compares every archived file, including the manifest. The report records `worker.package` with the source revision, dirty flag, manifest hash, payload file count and, when available, archive hash.
+
+After launch, the worker checks the game executable path and hashes each deployed payload file in the running fixture before exercising controls. `worker.livePayloadVerified` means those on-disk bytes matched. After shutdown the deployment receipt must account for the same payload, including unchanged reused files and restored replacements. Compare archive hashes before grouping runs from one package. Matching hashes establish file identity only. Compositor focus, stereo output, input and cleanup are separate checks.
+
 Use `-Game OuterWilds` for the second fixture. The runner serializes access, refuses existing games or VR sessions and uses a fresh isolated runtime. It checks increasing stereo submissions and the game's compositor focus twice. Both eyes must match the expected title selection at the pinned resolution before confirmation. A changed menu or fixture should fail closed. Inspect the failed checkpoint before recalibrating.
 
 - Firewatch at 1.25 checks Continue, controller readmission across restart, turn and forward movement.

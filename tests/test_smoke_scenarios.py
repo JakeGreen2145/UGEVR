@@ -3,10 +3,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 
-from diagnostics.run_smoke import Smoke, hashes
+from diagnostics.run_smoke import FILES, Smoke, check_deployed_files, hashes, package_identity
 from diagnostics.replay_tracking import check as check_tracking_replay
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
                                          check_title, check_tracking_pause, selected, verify_submissions)
@@ -14,6 +15,38 @@ from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
+    def test_package_and_live_payload_identity(self):
+        with TemporaryDirectory() as directory:
+            package = Path(directory)/"test.package"
+            for name in FILES:
+                path = package/"payload"/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+            record = dict(game_payload="payload", source_revision="revision", source_dirty=False,
+                          files=[dict(path=p.relative_to(package).as_posix(), sha256=h)
+                                 for p, h in hashes(package/"payload"/n for n in FILES).items()])
+            manifest = package/"distribution.yaml"
+            manifest.write_text(json.dumps(record))
+            identity, payload = package_identity(package)
+            self.assertNotIn("archiveSha256", identity)
+            self.assertEqual(len(payload), len(FILES))
+            check_deployed_files(package/"payload", payload)
+            archive = Path(directory)/"test.package.zip"
+            with ZipFile(archive, "w") as bundle:
+                for path in package.rglob("*"):
+                    if path.is_file():
+                        bundle.write(path, path.relative_to(package).as_posix())
+            self.assertEqual(package_identity(package)[0]["archiveSha256"], hashes([archive])[archive])
+            record["source_revision"] = "different"
+            manifest.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "ZIP"):
+                package_identity(package)
+            (package/"payload"/FILES[-1]).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Live deployment"):
+                check_deployed_files(package/"payload", payload)
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                package_identity(package)
+
     def tracking_evidence(self):
         folder = self.run_case.folder
         identity = dict(run_id="test", process_id=123)

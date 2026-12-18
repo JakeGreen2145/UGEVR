@@ -6,14 +6,17 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from zipfile import ZipFile
 import yaml
 
 if __package__:
     from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
+    from .verify_simulated_launches import verify_restored_payload
 else:
     from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
+    from verify_simulated_launches import verify_restored_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
@@ -25,6 +28,38 @@ GAMES = {"Firewatch": ("383870", "firewatch-observed-menu-v1", "1.25", 24, firew
 
 def hashes(paths):
     return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
+def package_identity(package):
+    manifest = (package/"distribution.yaml").read_bytes()
+    record = yaml.safe_load(manifest)
+    expected = {entry["path"]: entry["sha256"] for entry in record["files"]}
+    require(len(expected) == len(record["files"]) and record["game_payload"] == "payload",
+            "Duplicate package entry or unexpected game payload")
+    expected["distribution.yaml"] = hashlib.sha256(manifest).hexdigest()
+    actual = hashes(p for p in package.rglob("*") if p.is_file())
+    require({p.relative_to(package).as_posix(): digest for p, digest in actual.items()} == expected,
+            "Extracted distribution differs from manifest")
+    payload = {name[8:]: digest for name, digest in expected.items() if name.startswith("payload/")}
+    require(all(name in payload for name in FILES), "Missing injector payload")
+    identity = dict(sourceRevision=record["source_revision"], sourceDirty=record["source_dirty"],
+                    manifestSha256=expected["distribution.yaml"], payloadFiles=len(payload))
+    archive = package.with_name(package.name+".zip")
+    if archive.is_file():
+        with archive.open("rb") as stream, ZipFile(stream) as bundle:
+            files = [item for item in bundle.infolist() if not item.is_dir()]
+            require(len(files) == len(expected) and
+                    {item.filename: hashlib.sha256(bundle.read(item)).hexdigest() for item in files} == expected,
+                    "Distribution ZIP differs from extracted package")
+            stream.seek(0)
+            identity["archiveSha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return identity, payload
+
+
+def check_deployed_files(root, payload):
+    for name, digest in payload.items():
+        require(hashlib.sha256((root/name).read_bytes()).hexdigest() == digest,
+                f"Live deployment differs from package at {name}")
 
 
 def desktop_size(folder, resized):
@@ -129,7 +164,7 @@ class Smoke:
             time.sleep(0.1)
         raise TimeoutError("Desktop mode timeout during " + request)
 
-    def launch(self):
+    def launch(self, payload):
         self.details["stage"] = "launch"
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
                 "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
@@ -147,6 +182,9 @@ class Smoke:
         require(record["state"] == "active" and str(record["render_scale"]) == self.scale
                 and record["render_scale_source"] == "personal", "Unexpected session or profile")
         self.pid = int(record["process_id"])
+        require(Path(record["executable"]) == self.root/(self.game+".exe"), "Unexpected game executable")
+        check_deployed_files(self.root, payload)
+        self.details["livePayloadVerified"] = True
         self.ready()
         time.sleep(self.delay)
         self.ready()
@@ -201,6 +239,7 @@ class Smoke:
             settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
             require(settings["steamvr"]["forcedDriver"] == "unityvrtest"
                     and settings["driver_unityvrtest"]["simulateHands"], "Simulator required")
+            self.details["package"], payload = package_identity(self.package)
             baseline = hashes(self.root / p for p in FILES)
             config = self.root/"BepInEx/config/dev.codex.unityvrinjector.cfg"
             with config.open("x") as stream:
@@ -214,7 +253,7 @@ class Smoke:
                 if self.game == "Firewatch":
                     stream.write("[Input]\nCaptureRewiredActionReadback = true\n")
             try:
-                self.launch()
+                self.launch(payload)
             finally:
                 try:
                     if self.resize_for_timing and (self.root/"desktop-probe/resize").exists():
@@ -223,6 +262,9 @@ class Smoke:
                         self.details["stage"] = stage
                 finally:
                     self.stop(baseline)
+            self.details["stage"] = "deployment audit"
+            launch = yaml.safe_load((self.folder/"receipt.yaml").read_bytes())
+            verify_restored_payload(self.folder, launch, payload)
             self.details["stage"] = "input release audit"
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:

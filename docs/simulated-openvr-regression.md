@@ -2,6 +2,19 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Shared distribution and tracking recovery, 2026-12-17
+
+Both runs below used `UGEVR-disable163.zip` from clean revision `da61514`, SHA-256 `9cffa54abed1a72ad4c320e4d4a8c08c0459a14575ade033c85c843fa103d9ac`. The extracted files matched the manifest and ZIP. Each restored deployment receipt identified the same payload directory and matched all 26 archived payload hashes. The [new live file check](simulator-feedback.md#affected-game-integration) also verified all 26 files in the running Outer Wilds fixture. The earlier Firewatch run predates that check and relies on its deployment receipt.
+
+| Game and Unity version | Local smoke run | Scale | Recovery evidence |
+| --- | --- | ---: | --- |
+| Firewatch 2017.4.40f1 | `smoke-fd4df07fa4b54737b07bbafd1736f9cf` | 1.25 | Disable superseded a pending recenter during a 6.5-second dropout. Explicit enable restored stereo, turning and walking. |
+| Outer Wilds 2019.4.39f1 | `smoke-f1406a45815d496cb369f1038fb1e1b1` | 0.625 | After a short dropout, input stayed stopped until restart. The campfire pressure change produced 8 pixels of disparity. |
+
+Offline verification passed all ten stereo checkpoints and both input lifecycles. The two runs preserved nine original save hashes and routed 40 raw BMPs to X:. SteamVR stopped and each staged copy was removed. Outer Wilds took 142.05 seconds in the worker and 295.62 seconds overall. Each game ran once under simulation with this archive. Physical acceptance remains open.
+
+The previous `UGEVR-reuse160.zip` Outer Wilds run had the same managed injector hash but a different native bridge hash. The payload check rejected that archive against the Firewatch receipt.
+
 ## Firewatch concurrent disable during pose loss, 2026-12-17
 
 The [controller interruption route](simulator-feedback.md#controller-disable-during-tracking-loss) passed in `smoke-fd4df07fa4b54737b07bbafd1736f9cf` with clean `da61514` package `UGEVR-disable163.zip` (SHA-256 `9cffa54abed1a72ad4c320e4d4a8c08c0459a14575ade033c85c843fa103d9ac`). Unity logged the position recenter before the second client requested disable. Revision 1 returned superseded and revision 2 acknowledged the drain. The input timeline showed 0.703 seconds from tracking stop to disable. The count stayed at 3,695 submitted pairs through confirmed pose recovery. Revision 3 enabled VR with yaw recenter and showed progress at 3,745 pairs. Gameplay input was active at the separate 3,845-pair checkpoint.

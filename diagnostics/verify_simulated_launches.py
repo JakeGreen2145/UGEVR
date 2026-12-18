@@ -109,6 +109,23 @@ def camera_snapshot(record):
     return dict(start=selected, slots=slots)
 
 
+def verify_restored_payload(folder, launch, payload):
+    deployment = yaml.safe_load((folder/"deployment-receipt.yaml").read_bytes())
+    require(deployment["deployment_id"] and deployment["state"] == "restored" and PureWindowsPath(deployment["game_root"])
+            == PureWindowsPath(launch["executable"]).parent, f"{folder.name}: deployment mismatch")
+    observed = {}
+    for item in deployment["files"]:
+        path = PureWindowsPath(item["relative_path"]).as_posix()
+        observed[path] = item["deployed_sha256"]
+        require((item["owned"] is True and item["restore_state"] == "restored")
+                or (item["owned"] is False and item["restore_state"] == "reused"
+                    and item["deployed_sha256"] == item["original_sha256"]),
+                f"{folder.name}: unresolved deployment entry {path}")
+    require(len(observed) == len(deployment["files"]) and observed == payload,
+            f"{folder.name}: payload differs from archive")
+    return deployment
+
+
 def verify_session(folder, payload):
     def read(name):
         return yaml.safe_load((folder / name).read_bytes())
@@ -180,19 +197,7 @@ def verify_session(folder, payload):
     require(stop["state"] == "stopped" and stop["process_alive"] == "false" and stop["exit_code"] == "0"
             and stop["cleanup_complete"] == stop["deployment_restored"] == "true"
             and stop["disable_result"] == "acknowledged", f"{folder.name}: incomplete shutdown")
-    deployment = read("deployment-receipt.yaml")
-    require(deployment["deployment_id"] and deployment["state"] == "restored" and PureWindowsPath(deployment["game_root"])
-            == PureWindowsPath(launch["executable"]).parent, f"{folder.name}: deployment mismatch")
-    observed = {}
-    for item in deployment["files"]:
-        path = PureWindowsPath(item["relative_path"]).as_posix()
-        observed[path] = item["deployed_sha256"]
-        require((item["owned"] is True and item["restore_state"] == "restored")
-                or (item["owned"] is False and item["restore_state"] == "reused"
-                    and item["deployed_sha256"] == item["original_sha256"]),
-                f"{folder.name}: unresolved deployment entry {path}")
-    require(len(observed) == len(deployment["files"]) and observed == payload,
-            f"{folder.name}: payload differs from archive")
+    deployment = verify_restored_payload(folder, launch, payload)
     return dict(session=folder.name, run=launch["run_id"], pid=pid, start=launch["process_start_utc_ticks"],
                 deployment=deployment["deployment_id"], executable=PureWindowsPath(launch["executable"]).name,
                 game_hash=launch["executable_sha256"], unity=launch["unity_version"],
