@@ -116,7 +116,9 @@ def desktop_size(folder, resized):
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
                  resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False,
-                 test_tracking_disable=False):
+                 test_tracking_disable=False, observe_outer_aa=False):
+        require(not observe_outer_aa or game == "OuterWilds", "Anti-aliasing observation requires Outer Wilds")
+        self.observe_outer_aa = observe_outer_aa
         require(not test_tracking_disable or (test_tracking_pause and not test_tracking_f8),
                 "Controller disable requires the long interruption without F8")
         self.test_tracking_disable = test_tracking_disable
@@ -245,6 +247,9 @@ class Smoke:
         options = {name: getattr(self, name) for name in (
             "pause_comparison", "measure_timing", "resize_for_timing", "test_tracking_loss",
             "test_tracking_pause", "test_tracking_f8", "test_tracking_disable")}
+        if self.observe_outer_aa:
+            options["observe_outer_aa"] = True
+            self.details["observeOuterAA"] = True
         self.details["evidenceIdentity"] = evidence_identity(
             self.game, components, self.details["package"], record, options)
         self.ready()
@@ -307,6 +312,8 @@ class Smoke:
             with config.open("x") as stream:
                 if self.game == "OuterWilds":
                     stream.write("[Compatibility]\nOuterWildsDestroyedCloudGuard = true\n")
+                    if self.observe_outer_aa:
+                        stream.write("OuterWildsSeparateTaaHistory = true\n")
                 stream.write("[Diagnostics]\nCaptureImages = true\nCaptureBeforeUi = true\n")
                 if self.measure_timing:
                     stream.write("MeasureEyeGpuTime = true\n")
@@ -356,7 +363,8 @@ class Smoke:
                                                                 tracking_disable=self.test_tracking_disable))
             self.stage("submission audit")
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
-                                                              tracking_loss=self.test_tracking_loss))
+                                                              tracking_loss=self.test_tracking_loss,
+                                                              observe_aa=self.observe_outer_aa))
             if self.game == "Firewatch":
                 self.details["metrics"]["bodyFilterRestorations"] = check_body_filter(
                     self.folder, (self.folder/"input-lifecycle.txt").read_text(encoding="utf8"))
@@ -382,6 +390,7 @@ if __name__ == "__main__":
     parser.add_argument("game", choices=GAMES)
     parser.add_argument("--pause-comparison", action="store_true")
     parser.add_argument("--measure-timing", action="store_true")
+    parser.add_argument("--observe-outer-aa", action="store_true")
     parser.add_argument("--resize-for-timing", action="store_true")
     parser.add_argument("--test-tracking-loss", action="store_true")
     parser.add_argument("--test-tracking-pause", action="store_true")

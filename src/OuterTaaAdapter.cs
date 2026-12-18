@@ -13,9 +13,13 @@ namespace Ugevr
         const string Digest="ce30bc71c71b2b7455dc6d2fb98a36fc79dbbe78f6d8701e71587fd358b5c6f5";
         readonly Type type;
         readonly FieldInfo slot,texture,reset;
+        readonly FieldInfo smaa,fxaa,profile;
         readonly PropertyInfo active;
         readonly StereoTaaHistory history;
-        ulong lastFrame;
+        ulong lastFrame,historyPairs;
+        Behaviour observed;
+        string left,right;
+        bool isolated;
 
         public OuterTaaAdapter()
         {
@@ -28,6 +32,9 @@ namespace Ugevr
             history=new StereoTaaHistory(type);
             const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
             slot=type.GetField("m_Taa",flags);
+            smaa=type.GetField("m_Smaa",flags);
+            fxaa=type.GetField("m_Fxaa",flags);
+            profile=type.GetField("profile");
             texture=slot.FieldType.GetField("m_HistoryTexture",flags);
             reset=slot.FieldType.GetField("m_ResetHistory",flags);
             active=slot.FieldType.GetProperty("active");
@@ -42,6 +49,9 @@ namespace Ugevr
                 if(selected!=null) throw new InvalidOperationException("Multiple post-processing owners on the selected camera.");
                 selected=candidate;
             }
+            left=right=null;
+            isolated=false;
+            observed=selected;
             var desktop=selected==null?null:slot.GetValue(selected);
             // Never turn on TAA or create an effect on a loading camera.
             if(desktop==null || (RenderTexture)texture.GetValue(desktop)==null ||
@@ -54,6 +64,44 @@ namespace Ugevr
             history.BeginPair(selected,camera,generation,width,height);
             lastFrame=frame;
             return history;
+        }
+
+        bool Enabled(FieldInfo field)
+        {
+            var value=field.GetValue(observed);
+            return value!=null && (bool)field.FieldType.GetProperty("active").GetValue(value,null);
+        }
+
+        // Capture-only. Read the retained effect flags before restoring the
+        // desktop slot. A disagreement is evidence of an inconclusive pair.
+        public void Observe(int eye)
+        {
+            string method="none";
+            try
+            {
+                if(observed!=null && observed.isActiveAndEnabled && (UnityEngine.Object)profile.GetValue(observed)!=null)
+                {
+                    bool temporal=Enabled(slot),spatial=Enabled(smaa),fast=Enabled(fxaa);
+                    method=(temporal && (spatial || fast)) || (spatial && fast) ? "ambiguous" :
+                        temporal?"taa":spatial?"smaa":fast?"fxaa":"none";
+                }
+            }
+            catch(Exception) { method="unavailable"; }
+            if(eye==0) left=method; else right=method;
+        }
+
+        public void CommitPair()
+        {
+            history.CommitPair();
+            isolated=true;
+            ++historyPairs;
+        }
+
+        public string CaptureJson()
+        {
+            string method=left!=null && left==right?left:"unconfirmed";
+            return ",\"antiAliasing\":{\"method\":\""+method+"\",\"isolated\":"+(isolated?"true":"false")+
+                ",\"historyPairs\":"+historyPairs.ToString(System.Globalization.CultureInfo.InvariantCulture)+"}";
         }
 
         public void Dispose() { lastFrame=0; history.Dispose(); }

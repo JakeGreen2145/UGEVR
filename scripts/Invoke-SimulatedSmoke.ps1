@@ -7,6 +7,7 @@ param(
     [ValidateRange(1,86400)][int]$WorkerTimeoutSeconds=600,
     [switch]$PauseComparison,
     [switch]$MeasureTiming,
+    [switch]$ObserveOuterAA,
     [switch]$TestTrackingLoss,
     [switch]$TestTrackingPause,
     [switch]$TestTrackingF8,
@@ -23,6 +24,7 @@ $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemove
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 try {
+    if($ObserveOuterAA -and $Game -ne 'OuterWilds'){throw 'Anti-aliasing observation requires Outer Wilds'}
     if($TestTrackingF8 -or $TestTrackingDisable){
         if($TestTrackingPause -or ($TestTrackingF8 -and $TestTrackingDisable)){throw 'Select only one tracking interruption'}
         $TestTrackingPause=$true
@@ -68,6 +70,7 @@ try {
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout -CantedEyes -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown *> "$base/start.log"
     $started=$true
     $options=@()
+    if($ObserveOuterAA){$options+='--observe-outer-aa'}
     if($PauseComparison){$options+='--pause-comparison'}
     if($MeasureTiming){$options+='--measure-timing'}
     if($TestTrackingLoss){$options+='--test-tracking-loss'}

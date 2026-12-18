@@ -325,8 +325,20 @@ def pressure_labels(restarted):
     return ("partial", "full") if restarted else ("partialBefore", "fullBefore")
 
 
-def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
+def check_aa(record, frame, previous_pairs):
+    require(isinstance(record, dict) and set(record) == {"method", "isolated", "historyPairs"},
+            f"Missing or malformed antiAliasing at {frame}")
+    method, pairs = record["method"], record["historyPairs"]
+    require(method in ("none", "fxaa", "smaa", "taa") and record["isolated"] is (method == "taa"),
+            f"Invalid antiAliasing method or isolation at {frame}")
+    require(type(pairs) is int and pairs >= previous_pairs and (method != "taa" or pairs > 0),
+            f"Invalid antiAliasing history count at {frame}")
+    return method, pairs
+
+
+def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observe_aa=False):
     """Audit recorded frames after shutdown so no probe work affects gameplay."""
+    require(not observe_aa or game == "OuterWilds", "Anti-aliasing observation requires OuterWilds")
     labels = (("prime", "confirm", "resumed", "turn", "walk") if game == "Firewatch"
               else ("expedition", "walk", "roast", *pressure_labels(tracking_loss)))
     if pause:
@@ -339,6 +351,7 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
     probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-smoke-*.json")]
     eyes = probe_eyes(pid, probes)
     counts, placement = [], []
+    methods, history_pairs = [], 0
     raycasters = 0
     for label, frame in zip(labels, frames):
         report = compare(images, frame)
@@ -351,6 +364,9 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
             require(overlay["protectedInactiveCanvasCount"] > 0, f"Missing protected Outer Wilds canvases at {frame}")
         raycasters += check_canvas_contexts(overlay, frame)
         data = json.loads((images / f"capture-{frame}.json").read_bytes())
+        if observe_aa:
+            method, history_pairs = check_aa(data.get("antiAliasing"), frame, history_pairs)
+            methods.append(method)
         if tracking_loss:
             expected_generation = 1 if label in ("prime", "confirm", "expedition") else 3
             require(data["generation"] == expected_generation, f"Wrong restart generation at {label}")
@@ -361,8 +377,11 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False):
         counts.append(overlay["rectCount"])
     require(raycasters > 0, "No raycaster handoff observed across smoke checkpoints")
     transform, view, ui = map(max, zip(*placement))
-    return dict(submittedPairs=len(frames), raycasterHandoffs=raycasters, rectRange=[min(counts), max(counts)],
-                maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
+    metrics = dict(submittedPairs=len(frames), raycasterHandoffs=raycasters, rectRange=[min(counts), max(counts)],
+                   maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
+    if observe_aa:
+        metrics.update(aaMethods=methods, taaCheckpoints=methods.count("taa"), taaHistoryPairs=history_pairs)
+    return metrics
 
 
 def selected(pixels, eye, fire):

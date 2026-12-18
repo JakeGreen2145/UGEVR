@@ -35,7 +35,10 @@ def replay(run, package):
     verify_restored_payload(folder, receipt, payload)
     metrics = check_input_lifecycle(folder, game, int(receipt["process_id"]),
                                     expected_adapter=packaged_adapter(package, payload))
-    metrics.update(verify_submissions(folder, game))
+    if worker.get("observeOuterAA") is True:
+        metrics.update(verify_submissions(folder, game, observe_aa=True))
+    else:
+        metrics.update(verify_submissions(folder, game))
     if game == "Firewatch":
         metrics["bodyFilterRestorations"] = check_body_filter(
             folder, (folder/"input-lifecycle.txt").read_text(encoding="utf8"))

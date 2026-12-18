@@ -1357,6 +1357,7 @@ public class Injector : BaseUnityPlugin
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     if(taa!=null) taa.VerifyEye();
+                    if(outerTaa!=null && captureAdmission.CaptureBeforeUi) outerTaa.Observe(i);
                 }
                 if(measurePair) GL.IssuePluginEvent(timingEvent,10+3*i);
                 if(shadows!=null && shadows.Overridden)
@@ -1446,7 +1447,7 @@ public class Injector : BaseUnityPlugin
         if(!callbacks.Running || !active || draining || !CheckTargets(false)) return;
         if(taa!=null)
         {
-            taa.CommitPair();
+            outerTaa.CommitPair();
             if(!loggedTaa) { Logger.LogInfo("OUTER_TAA verified separate histories for both eye renders."); loggedTaa=true; }
         }
         skippedSkewedPairs=0;
@@ -1758,6 +1759,7 @@ public class Injector : BaseUnityPlugin
     string CaptureJson(RigidPose head,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
     {
         return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
+            (outerTaa==null?"":outerTaa.CaptureJson())+
             ",\"gameFrame\":"+Time.frameCount+",\"unitsPerMeter\":"+Number(unitsPerMeter)+
             ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+poseRequestFrame+
             ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+eyes[0].width+",\"eyeHeight\":"+eyes[0].height+
