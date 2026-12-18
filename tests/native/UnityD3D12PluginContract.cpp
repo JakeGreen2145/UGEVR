@@ -1,0 +1,195 @@
+#include "D3D12Warp.h"
+#include "../../src/UnityD3D12Plugin.h"
+#include <IUnityGraphicsD3D12.h>
+#include <cstring>
+
+namespace {
+IUnityGraphics graphics{};
+IUnityGraphicsD3D12v7 api{};
+IUnityGraphicsDeviceEventCallback deviceEvent;
+ID3D12Device* device;
+ID3D12CommandQueue* direct;
+int reserved = -1;
+unsigned configured, lookups, registrations, removals;
+
+IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
+    ++lookups;
+    if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &graphics;
+    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>()) return &api;
+    return nullptr;
+}
+
+template<class T>
+T Export(HMODULE dll, const char* name) {
+    auto address = GetProcAddress(dll, name);
+    CHECK(address);
+    T function;
+    static_assert(sizeof(function) == sizeof(address));
+    std::memcpy(&function, &address, sizeof(function));
+    return function;
+}
+
+void Deliver(RenderRequest request) {
+    CHECK(request.callback && request.token);
+    request.callback(request.eventId, request.token);
+}
+}
+
+int main() {
+    ComPtr<IDXGIFactory4> factory;
+    OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter> warp;
+    OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
+    ComPtr<ID3D12Device> owner;
+    OK(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&owner)));
+    device = owner.Get();
+    auto first = Queue(device), second = Queue(device);
+    direct = first.Get();
+    IUnityInterfaces unity{};
+    unity.GetInterface = Lookup;
+    graphics.GetRenderer = [] { return kUnityGfxRendererD3D12; };
+    graphics.RegisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback callback) {
+        CHECK(!deviceEvent);
+        deviceEvent = callback;
+        ++registrations;
+    };
+    graphics.UnregisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback callback) {
+        CHECK(deviceEvent && deviceEvent == callback);
+        deviceEvent = nullptr;
+        ++removals;
+    };
+    api.GetDevice = [] { return device; };
+    api.GetCommandQueue = [] { return direct; };
+    api.ConfigureEvent = [](int id, const UnityD3D12PluginEventConfig* config) {
+        CHECK(id == reserved && config->graphicsQueueAccess == kUnityD3D12GraphicsQueueAccess_Allow);
+        ++configured;
+    };
+
+    constexpr auto name = L"UgevrUnityD3D12.dll";
+    auto dll = LoadLibraryW(name);
+    CHECK(dll);
+#define RESOLVE(symbol) Export<decltype(&symbol)>(dll, #symbol)
+    auto load = RESOLVE(UnityPluginLoad);
+    auto unload = RESOLVE(UnityPluginUnload);
+    auto status = RESOLVE(UgevrD3D12Status);
+    auto copy = RESOLVE(UgevrD3D12Copy);
+    auto poll = RESOLVE(UgevrD3D12Poll);
+    auto cancel = RESOLVE(UgevrD3D12Cancel);
+    auto drain = RESOLVE(UgevrD3D12Drain);
+#undef RESOLVE
+    load(nullptr);
+    load(&unity);
+    graphics.ReserveEventIDRange = [](int count) { CHECK(count == 1); return reserved; };
+    load(&unity);
+    CHECK(!registrations && !status().generation);
+    reserved = 347;
+    load(&unity);
+    load(&unity);
+    auto gen = status().generation;
+    CHECK(gen && configured == 1 && registrations == 1 && status().eventId == reserved);
+    CHECK(!poll(gen).callback && !copy(gen, nullptr).callback);
+
+    auto left = Texture2D(device), right = Texture2D(device), target = Texture2D(device, 2);
+    Stereo pair{{left.Get(), rt}, {right.Get(), rt}, {target.Get(), rt}};
+    Paint(device, direct, left.Get(), 0);
+    Paint(device, direct, right.Get(), 2);
+    Paint(device, direct, target.Get(), 1);
+    auto refs = References(left.Get());
+    auto stale = copy(gen, &pair);
+    CHECK(stale.callback && stale.eventId == reserved && References(left.Get()) > refs);
+    CHECK(!copy(gen, &pair).callback);
+    auto before = lookups;
+    stale.callback(reserved + 1, stale.token);
+    stale.callback(reserved, nullptr);
+    CHECK(status().callbackOutstanding && lookups == before);
+    deviceEvent(kUnityGfxDeviceEventBeforeReset);
+    CHECK(!status().generation && References(left.Get()) == refs);
+    deviceEvent(kUnityGfxDeviceEventAfterReset);
+    CHECK(status().generation > gen && !copy(gen, &pair).callback);
+    gen = status().generation;
+    CHECK(!drain(false) && !cancel(nullptr));
+    CHECK(cancel(stale.token) && !cancel(stale.token) && drain(false));
+    auto invalid = pair;
+    invalid.target.state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    auto refused = copy(gen, &invalid);
+    before = lookups;
+    Deliver(stale);
+    CHECK(lookups == before && status().callbackOutstanding);
+    Deliver(refused);
+    CHECK(status().result == Result::InvalidState);
+    Verify(device, direct, target.Get(), 0, 1);
+
+    ComPtr<ID3D12Fence> gate;
+    OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+    OK(direct->Wait(gate.Get(), 1));
+    auto request = copy(gen, &pair);
+    pair.left.resource = nullptr; // The request owns a snapshot.
+    Deliver(request);
+    pair.left.resource = left.Get();
+    CHECK(status().result == Result::Queued && status().inFlight && !copy(gen, &pair).callback);
+    auto pending = poll(gen);
+    before = lookups;
+    Deliver(request);
+    CHECK(status().callbackOutstanding && lookups == before);
+    Deliver(pending);
+    CHECK(status().result == Result::Pending);
+    deviceEvent(kUnityGfxDeviceEventBeforeReset);
+    direct = second.Get();
+    deviceEvent(kUnityGfxDeviceEventAfterReset);
+    gen = status().generation;
+    CHECK(!drain(false) && status().retirementRequired && !copy(gen, &pair).callback);
+    CHECK(References(left.Get()) > refs);
+    OK(gate->Signal(1));
+    Verify(device, first.Get(), target.Get(), 0, 0);
+    Verify(device, first.Get(), target.Get(), 1, 2);
+    CHECK(drain(false) && References(left.Get()) == refs);
+
+    Paint(device, direct, right.Get(), 1);
+    Deliver(copy(gen, &pair));
+    Verify(device, direct, target.Get(), 1, 1);
+    Deliver(poll(gen));
+    CHECK(status().result == Result::Complete && !status().inFlight);
+    OK(direct->Wait(gate.Get(), 2));
+    Deliver(copy(gen, &pair));
+    deviceEvent(kUnityGfxDeviceEventShutdown);
+    CHECK(!status().generation && !poll(gen).callback && !drain(true));
+    before = lookups;
+    deviceEvent(kUnityGfxDeviceEventInitialize);
+    Deliver(pending);
+    CHECK(lookups == before);
+    OK(gate->Signal(2));
+    Verify(device, direct, target.Get(), 0, 0);
+    CHECK(drain(true) && References(left.Get()) == refs);
+    auto oldDeviceEvent = deviceEvent;
+    unload();
+    unload();
+    CHECK(removals == 1 && !deviceEvent);
+    oldDeviceEvent(kUnityGfxDeviceEventInitialize);
+    CHECK(lookups == before && !status().generation);
+    CHECK(FreeLibrary(dll) && !GetModuleHandleW(name));
+
+    // Simulate a host violating the drain protocol, including dropping its DLL reference.
+    dll = LoadLibraryW(name);
+    CHECK(dll);
+    load = Export<decltype(load)>(dll, "UnityPluginLoad");
+    unload = Export<decltype(unload)>(dll, "UnityPluginUnload");
+    copy = Export<decltype(copy)>(dll, "UgevrD3D12Copy");
+    status = Export<decltype(status)>(dll, "UgevrD3D12Status");
+    load(&unity);
+    poll = Export<decltype(poll)>(dll, "UgevrD3D12Poll");
+    drain = Export<decltype(drain)>(dll, "UgevrD3D12Drain");
+    OK(direct->Wait(gate.Get(), 3));
+    Deliver(copy(status().generation, &pair));
+    auto late = poll(status().generation);
+    CHECK(late.callback);
+    unload();
+    CHECK(removals == 2 && References(left.Get()) > refs);
+    CHECK(FreeLibrary(dll) && GetModuleHandleW(name));
+    before = lookups;
+    Deliver(late);
+    CHECK(lookups == before);
+    OK(gate->Signal(3));
+    Verify(device, direct, target.Get(), 1, 1);
+    CHECK(!drain(true) && !status().retirementRequired && References(left.Get()) == refs);
+    std::puts("Unity DLL exports + WARP passed: tickets, reset, stereo bytes, poll, retirement, shutdown, unload guards");
+}
