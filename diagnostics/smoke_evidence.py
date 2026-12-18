@@ -34,6 +34,9 @@ def evidence_identity(game, components, package, receipt, options):
         "requested_Tracking_UnitsPerMeter", "requested_Tracking_RetainGamePitchAndRoll",
         "requested_Tracking_CameraPreset1", "requested_Tracking_CameraPreset2",
         "requested_Tracking_CameraPreset3", "requested_Tracking_CameraSlot")}
+    for key in ("requested_pose_completion_wait_ms", "pose_completion_wait_ms", "pose_completion_wait_ms_source"):
+        if key in receipt:
+            profile[key] = receipt[key]
     # This describes the selected simulation route. It cannot certify the graphics API.
     return dict(game=game, components=fingerprint(components), package=package["manifestSha256"],
                 profile=fingerprint(profile), route=fingerprint(dict(unity=receipt["unity_version"],

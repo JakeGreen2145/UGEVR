@@ -350,6 +350,27 @@ def check_aa(record, frame, previous_pairs):
     return method, pairs
 
 
+def pose_wait_metrics(receipt, captures):
+    requested = receipt.get("requested_pose_completion_wait_ms", "")
+    if requested == "":
+        return {}
+    require(re.fullmatch(r"(?:[0-9]|1[0-5])", str(requested)) and
+            str(receipt.get("pose_completion_wait_ms")) == str(requested), "Pose wait startup mismatch")
+    previous = (0, 0, 0)
+    same_tick = 0
+    for data in captures:
+        attempts, hits, elapsed = (data.get(key) for key in ("poseWaitAttempts", "poseWaitHits", "poseWaitTotalMs"))
+        require(data.get("poseCompletionWaitMs") == int(requested) and
+                type(attempts) is int and type(hits) is int and type(elapsed) in (float, int) and
+                np.isfinite(elapsed) and 0 <= hits <= attempts and
+                all(a >= b for a, b in zip((attempts, hits, elapsed), previous)) and
+                (int(requested) or (attempts == 0 and elapsed == 0)), "Invalid pose wait checkpoint")
+        previous = attempts, hits, elapsed
+        same_tick += data["poseRequestFrame"] == data["gameFrame"]
+    return dict(poseWaitMs=int(requested), sameTickPoses=same_tick, poseWaitAttempts=previous[0],
+                poseWaitHits=previous[1], poseWaitTotalMs=round(previous[2], 3))
+
+
 def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observe_aa=False):
     """Audit recorded frames after shutdown so no probe work affects gameplay."""
     require(not observe_aa or game == "OuterWilds", "Anti-aliasing observation requires OuterWilds")
@@ -361,7 +382,9 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     images = folder / "UnityVR-evidence"
     actual = sorted(int(path.stem[8:]) for path in completed_captures(images))
     require(frames == actual, "Unexpected smoke capture sequence")
-    pid = int(yaml.safe_load((folder/"receipt.yaml").read_bytes())["process_id"])
+    receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
+    pid = int(receipt["process_id"])
+    captures = []
     probes = [json.loads(p.read_bytes()) for p in folder.glob("probe-smoke-*.json")]
     eyes = probe_eyes(pid, probes)
     counts, placement = [], []
@@ -378,6 +401,8 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
             require(overlay["protectedInactiveCanvasCount"] > 0, f"Missing protected Outer Wilds canvases at {frame}")
         raycasters += check_canvas_contexts(overlay, frame)
         data = json.loads((images / f"capture-{frame}.json").read_bytes())
+        captures.append({key: data[key] for key in ("poseCompletionWaitMs", "poseWaitAttempts", "poseWaitHits",
+                                                     "poseWaitTotalMs", "poseRequestFrame", "gameFrame") if key in data})
         if observe_aa:
             method, history_pairs = check_aa(data.get("antiAliasing"), frame, history_pairs)
             methods.append(method)
@@ -393,6 +418,7 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     transform, view, ui = map(max, zip(*placement))
     metrics = dict(submittedPairs=len(frames), raycasterHandoffs=raycasters, rectRange=[min(counts), max(counts)],
                    maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
+    metrics.update(pose_wait_metrics(receipt, captures))
     if observe_aa:
         metrics.update(aaMethods=methods, taaCheckpoints=methods.count("taa"), taaHistoryPairs=history_pairs)
     return metrics

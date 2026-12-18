@@ -10,11 +10,25 @@ import numpy as np
 from diagnostics.run_smoke import FILES, Smoke, check_deployed_files, hashes, package_identity
 from diagnostics.replay_tracking import check as check_tracking_replay
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
-                                         check_title, check_tracking_pause, selected, verify_submissions)
+                                         check_title, check_tracking_pause, selected, verify_submissions, pose_wait_metrics)
 from diagnostics.verify_live_tracking import fixture_rotation
 
 
 class SmokeChecks(unittest.TestCase):
+    def test_pose_wait_application_and_cumulative_receipts(self):
+        receipt = dict(requested_pose_completion_wait_ms="12", pose_completion_wait_ms="12")
+        first = dict(poseCompletionWaitMs=12, poseWaitAttempts=3, poseWaitHits=2, poseWaitTotalMs=5.25,
+                     poseRequestFrame=22, gameFrame=22)
+        second = first | dict(poseWaitAttempts=4, poseWaitHits=3, poseWaitTotalMs=7, poseRequestFrame=44, gameFrame=45)
+        self.assertEqual(pose_wait_metrics(receipt, [first, second])["sameTickPoses"], 1)
+        self.assertEqual(pose_wait_metrics({}, [{}]), {})
+        with self.assertRaisesRegex(ValueError, "startup"):
+            pose_wait_metrics(dict(requested_pose_completion_wait_ms="12"), [first])
+        for bad in ({}, second | dict(poseWaitHits=5), second | dict(poseWaitTotalMs=2),
+                    second | dict(poseCompletionWaitMs=0)):
+            with self.assertRaisesRegex(ValueError, "checkpoint"):
+                pose_wait_metrics(receipt, [first, bad])
+
     def test_package_and_live_payload_identity(self):
         with TemporaryDirectory() as directory:
             package = Path(directory)/"test.package"

@@ -53,6 +53,11 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(set(result["candidate"].values()), {"untested"})
         self.assertEqual(result["physical"], "untested")
 
+    def test_pose_wait_changes_effective_profile_identity(self):
+        self.receipt.update(requested_pose_completion_wait_ms="12", pose_completion_wait_ms="12",
+                            pose_completion_wait_ms_source="personal")
+        self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])
+
     def test_no_inheritance_even_on_same_identity(self):
         other = copy.deepcopy(self.baseline)
         other["worker"]["metrics"] = dict(submittedPairs=1)
