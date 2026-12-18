@@ -7,7 +7,8 @@ param(
     [string]$DistributionRoot,
     [string[]]$ReplaceRelativePath = @(),
     [int]$ExpectedGameProcessId = 0,
-    [ValidatePattern('^[0-9a-f]{32}$')][string]$InstallationGeneration
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$InstallationGeneration,
+    [scriptblock]$ReceiptReady
 )
 $ErrorActionPreference = 'Stop'
 
@@ -70,6 +71,7 @@ if (Test-Path -LiteralPath $receiptPath) { throw 'Session already has a deployme
 $null = New-Item -ItemType Directory -Force -Path $sessionRoot
 $receipt.state='deploying'; WriteReceipt $receipt $receiptPath
 try {
+    if ($ReceiptReady) { & $ReceiptReady }
     foreach ($file in $receipt.files) {
         if (-not $file.owned) { $file.restore_state='reused'; continue }
         $source = CheckedPath $distribution $file.relative_path

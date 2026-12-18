@@ -7,12 +7,32 @@ import time
 import yaml
 
 from .hmd_profiles import IDS
-from .smoke_evidence import STANDARD_SWITCHES, headset_identity, route_hash
+from .smoke_evidence import STANDARD_SWITCHES, headset_identity, profile_hash, route_hash
 from .run_smoke import GAMES, packaged_adapter, package_identity, verify_restored_payload
-from .smoke_scenarios import (check_input_lifecycle, check_title, outer_extension, outer_prompt,
+from .smoke_scenarios import (check_input_lifecycle, check_title, firewatch_movement, outer_extension, outer_prompt,
                               require, verify_shutdown, verify_submissions)
 from .support_bundle import EVIDENCE, load_report, read_local, session_records
 from .verify_firewatch_continue import check_body_filter
+
+
+def save_isolation(run, report):
+    """Legacy reports only counted hashes. Never infer isolation from that count."""
+    worker = report["worker"]
+    if not ("saveIsolation" in report or "saveIsolation" in worker or "saveRecovery" in report):
+        return False
+    from .smoke_saves import FIXTURES
+    fixture = FIXTURES[report["scenario"]][2]
+    for receipt in (report.get("saveIsolation"), worker.get("saveIsolation")):
+        require(isinstance(receipt, dict) and receipt.get("run") == run
+                and receipt.get("fixture") == fixture and receipt.get("isolated") is True,
+                "Missing or mismatched save isolation")
+    recovery = report.get("saveRecovery")
+    require(isinstance(recovery, dict) and recovery.get("run") == run
+            and recovery.get("fixture") == fixture and recovery.get("restored") is True
+            and type(recovery.get("saveHashes")) is int and type(report.get("saveHashes")) is int
+            and recovery["saveHashes"] == report["saveHashes"] > 0 and not report.get("saveFailure"),
+            "Missing or mismatched save recovery")
+    return True
 
 
 def replay(run, package):
@@ -20,6 +40,7 @@ def replay(run, package):
     report = load_report(EVIDENCE, run)
     game = report["scenario"]
     worker = report["worker"]
+    isolated = save_isolation(run, report)
     folder = EVIDENCE / run / "session"
     receipt, _ = session_records(EVIDENCE, run, report)
     stop = yaml.safe_load(read_local(EVIDENCE, folder/"stop.txt"))
@@ -52,9 +73,11 @@ def replay(run, package):
     else:
         metrics.update(verify_submissions(folder, game))
     if game == "Firewatch":
+        movement, _ = firewatch_movement(folder)
+        metrics.update(movement)
         metrics["bodyFilterRestorations"] = check_body_filter(
             folder, (folder/"input-lifecycle.txt").read_text(encoding="utf8"))
-    return dict(scope="postflight", scenario=game, originalPassed=report["passed"],
+    return dict(scope="postflight", scenario=game, saveIsolationVerified=isolated, originalPassed=report["passed"],
                 originalStage=worker["stage"], replayPassed=True, metrics=metrics,
                 elapsedMs=round((time.perf_counter()-started)*1000))
 
@@ -73,6 +96,7 @@ def replay_matrix(runs, package):
                 "Failed, missing or duplicate profile")
         identity = worker["evidenceIdentity"]
         receipt, _ = session_records(EVIDENCE, run, report)
+        require(identity["profile"] == profile_hash(receipt), "Profile differs from retained receipt")
         options = dict.fromkeys(STANDARD_SWITCHES, False)
         require(identity["route"] == route_hash(receipt, dict(options, hmdProfile=headset["profile"])),
                 "Expected standard smoke route without optional switches")

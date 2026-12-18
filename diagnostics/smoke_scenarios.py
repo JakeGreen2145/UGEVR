@@ -552,6 +552,14 @@ def capture(folder, label):
     raise TimeoutError(label)
 
 
+def firewatch_movement(folder):
+    def pose(label):
+        frame = int((folder / (label+".frame")).read_text())
+        return json.loads((folder / "UnityVR-evidence" / f"capture-{frame}.json").read_bytes())
+    walk = pose("walk")
+    return movement(pose("resumed"), pose("turn"), walk), walk
+
+
 def firewatch(run):
     args = ["-Controller", run.controller, "-GameLog", run.log]
     script = "Test-SimulatedFirewatchContinue"
@@ -565,11 +573,7 @@ def firewatch(run):
         if run.test_tracking_disable:
             args.append("-TestTrackingDisable")
     run.script(script, *args, "-HighlightedContinueFrame", n, timeout=105 if run.test_tracking_loss else 95)
-    def pose(label):
-        frame = int((run.folder / (label+".frame")).read_text())
-        return json.loads((run.folder / "UnityVR-evidence" / f"capture-{frame}.json").read_bytes())
-    walk = pose("walk")
-    metrics = movement(pose("resumed"), pose("turn"), walk)
+    metrics, walk = firewatch_movement(run.folder)
     if run.pause_comparison:
         if run.resize_for_timing:
             run.desktop_mode("resize", "ready")

@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([ValidateSet('Update','Remove')][string]$Interrupt, [string]$Fixture)
+param([ValidateSet('Prepare','Update','Remove')][string]$Interrupt, [string]$Fixture)
 $ErrorActionPreference = 'Stop'
 $manager = Join-Path $PSScriptRoot 'Manage-Installation.ps1'
 $parent = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../.local-tools/installation-crash'))
@@ -16,9 +16,10 @@ $store = Join-Path $Fixture 'receipts'
 $options = @{GameExecutable=(Join-Path $game 'Example.exe'); InstallDirectory=$store}
 if ($Interrupt) {
     # Interrupt the actual child after a target changed and before its receipt commit.
-    if ($Interrupt -eq 'Update') {
+    if ($Interrupt -in 'Prepare','Update') {
         $source = Join-Path $PSScriptRoot 'Deploy-Session.ps1'
-        $pattern = "restore_state='deployed'"
+        $pattern = if ($Interrupt -eq 'Prepare') { "receipt.state='deploying'" } else { "restore_state='deployed'" }
+        $Interrupt = 'Update'
         $options.DistributionRoot = $payload
     } else {
         $source = Join-Path $PSScriptRoot 'Deployment-Receipt.ps1'
@@ -67,9 +68,26 @@ try {
     catch { $refused = $_.Exception.Message -like '*persistent receipts*' }
     Assert $refused 'Transient restore accepted a persistent generation.'
     foreach ($name in 'a','b') { [IO.File]::WriteAllText("$payload/$name",'two') }
+    Invoke-Interruption Prepare
+    Check-Files one one
+    Assert ((& $manager @options -Operation Status).state -eq 'preparing') 'Missing pre-mutation state.'
+    $untouched = & $manager @options -Operation Recover
+    Assert ($untouched.state -eq 'active' -and $untouched.generation_count -eq 1) 'Preparation lost previous generation.'
+    Check-Files one one
     Invoke-Interruption Update
     Check-Files two one
     Assert ((& $manager @options -Operation Status).state -eq 'deploying') 'Missing interrupted update.'
+    $journal = Join-Path $store 'installation.yaml'
+    $before = [IO.File]::ReadAllText($journal)
+    $generation = ($before | ConvertFrom-Json).generations[-1]
+    $receipt = Join-Path $store "generations/$generation/deployment-receipt.yaml"
+    [IO.File]::Move($receipt, "$receipt.hidden")
+    $refused = $false
+    try { & $manager @options -Operation Recover }
+    catch { $refused = $_.Exception.Message -like '*Missing installation generation receipt*' }
+    Assert ($refused -and [IO.File]::ReadAllText($journal) -ceq $before) 'Recovery forgot deployed files.'
+    Check-Files two one
+    [IO.File]::Move("$receipt.hidden", $receipt)
     $recovered = & $manager @options -Operation Recover
     Assert ($recovered.state -eq 'active' -and $recovered.generation_count -eq 1) 'Lost previous generation.'
     Check-Files one one

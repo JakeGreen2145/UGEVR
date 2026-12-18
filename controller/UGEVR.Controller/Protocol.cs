@@ -83,7 +83,7 @@ internal static class FlatYaml
         }
         return result;
     }
-    private static string Encode(Dictionary<string, string> values) => string.Concat(values.Select(pair => pair.Key + ": " + JsonSerializer.Serialize(pair.Value) + "\n"));
+    internal static string Encode(Dictionary<string, string> values) => string.Concat(values.Select(pair => pair.Key + ": " + JsonSerializer.Serialize(pair.Value) + "\n"));
     public static void Print(Dictionary<string, string> values) => Console.Write(Encode(values));
     public static void Write(string path, Dictionary<string, string> values) => AtomicText(path, Encode(values));
     public static void AtomicText(string path, string content)

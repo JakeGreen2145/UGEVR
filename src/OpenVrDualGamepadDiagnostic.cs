@@ -25,6 +25,7 @@ namespace Ugevr
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
         IOwnedDualGamepad pad;
+        string GameplayRefusal {get {return sessionInput && pad is PublicOwnedGamepad ? ((PublicOwnedGamepad)pad).GameplayRefusal : null;}}
         LegacyPairSample candidate,source;
         ulong candidateGeneration,generation;
         double start,lastTick,releaseDeadline,lastMoveX,lastMoveY,lastLookX,lastLookY;
@@ -59,6 +60,7 @@ namespace Ugevr
         public bool Resumed {get {return ResumeCount!=0;}}
         internal bool CanResume {get {return !resumeConsumed && (!Resumed || (sessionInput && RepeatResume && ResumeCount<Int32.MaxValue));}}
         public string CleanupStatus {get {return (pad==null?"not_created":pad.CleanupStatus)+
+            (GameplayRefusal==null?"":";gameplayRefusal="+GameplayRefusal)+
             (firstAddFailure==null?"":";firstAddCleanup="+firstAddFailure);}}
         public OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,string conflictPolicy,bool triggerConfirm=false,bool sessionInput=false,bool triggerCancel=false,bool analog=false,bool rightConfirm=false)
         {
@@ -78,6 +80,11 @@ namespace Ugevr
         {return pair.Available && (!analog || (Finite(pair.Right.Trigger) && pair.Right.Trigger>=0 && pair.Right.Trigger<=1)) && ValidHand(pair.Left,ETrackedControllerRole.LeftHand) && ValidHand(pair.Right,ETrackedControllerRole.RightHand) && pair.Left.Index!=pair.Right.Index && pair.Left.Identity!=pair.Right.Identity;}
         static bool Same(LegacyHandSample a,LegacyHandSample b) {return a.Index==b.Index && a.Identity==b.Identity && a.Role==b.Role && a.Axis0Type==b.Axis0Type;}
         static bool Same(LegacyPairSample a,LegacyPairSample b) {return Same(a.Left,b.Left) && Same(a.Right,b.Right);}
+        static bool PacketsRegressed(LegacyPairSample previous,LegacyPairSample current)
+        {
+            return unchecked(current.Left.Packet-previous.Left.Packet)>0x7fffffffu ||
+                   unchecked(current.Right.Packet-previous.Right.Packet)>0x7fffffffu;
+        }
         bool Neutral(LegacyPairSample input)
         {return (!analog || input.Right.Trigger<=TriggerNeutral) && input.Left.Pressed==0 && input.Right.Pressed==0 && Math.Sqrt(input.Left.X*input.Left.X+input.Left.Y*input.Left.Y)<=deadzone && Math.Sqrt(input.Right.X*input.Right.X+input.Right.Y*input.Right.Y)<=deadzone;}
         // A modified pull owns both hands until release. A preceding gameplay
@@ -148,32 +155,46 @@ namespace Ugevr
             if(retryPending && (!enabled || !focused || generation!=runtimeGeneration || !Valid(input)))
             {Cancel("add_retry_context_lost",now);return;}
             if(Resumed && !started && Expired(now)) {Cancel("window_deadline",now);return;}
-            if(!enabled || !focused) {if(started) End(!enabled?"session_disabled":"focus_lost",now,false);else ResetAdmission();return;}
+            if(!enabled || !focused)
+            {
+                if(started) End(!enabled?"session_disabled":"focus_lost",now,false);
+                else if(enabled && sessionInput) NeutralReads=0;
+                else ResetAdmission();
+                return;
+            }
             if(!started)
             {
                 if((Resumed || retryPending) && Valid(input))
                 {
                     if(!Same(source,input)) {Cancel("hand_identity_or_context_changed",now);return;}
-                    if(unchecked(input.Left.Packet-source.Left.Packet)>0x7fffffffu ||
-                       unchecked(input.Right.Packet-source.Right.Packet)>0x7fffffffu)
+                    if(PacketsRegressed(source,input))
                     {Cancel("hand_packet_regressed",now);return;}
                     source=input;
                 }
                 if(retryPending && now<retryAfter) return;
-                if(!Valid(input) || !Neutral(input)) {Reason=!Valid(input)?input.UnavailableReason ?? "pair_unavailable":"pair_not_neutral";ResetAdmission();return;}
-                if(NeutralReads==0 || candidateGeneration!=runtimeGeneration || !Same(candidate,input)) {candidate=input;candidateGeneration=runtimeGeneration;NeutralReads=1;}else ++NeutralReads;
+                if(!Valid(input)) {Reason=input.UnavailableReason ?? "pair_unavailable";NeutralReads=0;return;}
+                // Keep the latest valid pair even through held controls and focus gaps.
+                // Older neutral packets must never count toward gameplay admission.
+                if(candidateGeneration!=runtimeGeneration || !Same(candidate,input)) NeutralReads=0;
+                else if(sessionInput && PacketsRegressed(candidate,input))
+                {Reason="hand_packet_regressed";NeutralReads=0;return;}
+                candidate=input;candidateGeneration=runtimeGeneration;
+                if(!Neutral(input)) {Reason="pair_not_neutral";NeutralReads=0;return;}
+                ++NeutralReads;
                 if(NeutralReads<RequiredNeutralReads) {Reason="neutral_pair_admission_pending";return;}
                 started=true;if(!Resumed) start=now;source=input;generation=runtimeGeneration;
                 try
                 {
                     pad=factory();if(pad==null || !String.IsNullOrEmpty(pad.UnavailableReason)) {End(pad==null?"backend_unavailable":pad.UnavailableReason,now,true);return;}
-                    ++AddAttempts;pad.Add(preferOwned && !retryPending);var initial=pad.ReadDual();
+                    var backend=pad as PublicOwnedGamepad;
+                    if(sessionInput && backend!=null) backend.RequireExclusiveGameplay=true;
+                    ++AddAttempts;pad.Add(!sessionInput && preferOwned && !retryPending);var initial=pad.ReadDual();
                     if(!initial.Pad.Added || !initial.Pad.Enabled || !initial.Pad.Current || !initial.Neutral) {End("owned_device_not_ready_or_neutral",now,true);return;}
                     retryPending=false;Status="active";Reason="";
                 }
                 catch
                 {
-                    End("public_device_creation_failed",now,true);
+                    End(GameplayRefusal ?? "public_device_creation_failed",now,true);
                     // Retry only a pre-device failure. Removal must have found
                     // no layout users and confirmed the private layout is gone.
                     var failed=pad as PublicOwnedGamepad;
@@ -192,7 +213,7 @@ namespace Ugevr
             if(runtimeGeneration!=generation) {End("runtime_generation_changed",now,false);return;}
             if(!Valid(input)) {End("pair_unavailable:"+(input.UnavailableReason ?? "validation_failed"),now,false);return;}
             if(!Same(source,input)) {End("hand_identity_or_context_changed",now,false);return;}
-            if(unchecked(input.Left.Packet-source.Left.Packet)>0x7fffffffu || unchecked(input.Right.Packet-source.Right.Packet)>0x7fffffffu) {End("hand_packet_regressed",now,false);return;}source=input;
+            if(PacketsRegressed(source,input)) {End("hand_packet_regressed",now,false);return;}source=input;
             try
             {
                 var current=pad.ReadDual();if(!current.Pad.Added || !current.Pad.Enabled || !current.Pad.Current) {End("owned_device_or_current_changed",now,true);return;}
@@ -220,13 +241,15 @@ namespace Ugevr
                 lastSouth=south;lastEast=east;lastPause=pause;lastTrigger=trigger;
                 pad.QueueDual(button,moveX,moveY,lookX,lookY,south,east,trigger,pause);++Queues;
             }
-            catch {End("public_queue_or_read_failed",now,true);}
+            catch {End(GameplayRefusal ?? "public_queue_or_read_failed",now,true);}
         }
         void End(string reason,double now,bool immediate)
         {
             if(finished) return;if(!ending) {ending=true;Reason=reason;Status="releasing";releaseDeadline=now+2;}
             if(pad==null || !pad.NeedsCleanup) {Finish();return;}if(!pad.HasOwnedDevice) {Remove();return;}
             try {if(!pad.ReadDual().Pad.Current) immediate=true;}catch {immediate=true;}
+            // Even a queued neutral event can make this pad current again.
+            if(GameplayRefusal!=null) {Remove();return;}
             if(ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}
             if(immediate) Remove();
         }
@@ -234,6 +257,7 @@ namespace Ugevr
         {
             if(pad==null || !pad.HasOwnedDevice) {Remove();return;}
             try {var state=pad.ReadDual();if(!state.Pad.Added || !state.Pad.Current) {Remove();return;}if(state.Neutral) {ReleaseObserved=true;Remove();return;}}catch {}
+            if(GameplayRefusal!=null) {Remove();return;}
             if(now>=releaseDeadline) {if(ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}Remove();}
         }
         void Remove()

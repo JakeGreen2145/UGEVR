@@ -34,9 +34,7 @@ def route_hash(receipt, options):
                             requestedGraphics="d3d11", options=options))
 
 
-def evidence_identity(game, components, package, receipt, options):
-    if receipt["executable_sha256"] != components[game + ".exe"]:
-        raise ValueError("Launch and fixture executable hashes differ")
+def profile_hash(receipt):
     profile = {key: receipt[key] for key in (
         "profile_game_id", "profile_global_revision", "profile_personal_revision", "shared_profile",
         "requested_game_preset", "requested_render_preset", "requested_render_scale",
@@ -46,9 +44,15 @@ def evidence_identity(game, components, package, receipt, options):
     for key in ("requested_pose_completion_wait_ms", "pose_completion_wait_ms", "pose_completion_wait_ms_source"):
         if key in receipt:
             profile[key] = receipt[key]
+    return fingerprint(profile)
+
+
+def evidence_identity(game, components, package, receipt, options):
+    if receipt["executable_sha256"] != components[game + ".exe"]:
+        raise ValueError("Launch and fixture executable hashes differ")
     # This describes the selected simulation route. It cannot certify the graphics API.
     return dict(game=game, components=fingerprint(components), package=package["manifestSha256"],
-                profile=fingerprint(profile), route=route_hash(receipt, options))
+                profile=profile_hash(receipt), route=route_hash(receipt, options))
 
 
 def capabilities(report):

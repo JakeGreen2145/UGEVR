@@ -4,6 +4,8 @@ The controller's `profile` commands validate, resolve and edit declarative profi
 
 Profile editing and inspection report `runtime_applied: "false"`. To use the saved values, select a profile explicitly at launch. The current session can switch between the viewpoints loaded at launch. Unknown settings reject the profile.
 
+Use [profile export and import](profile-packages.md) for build-specific shared settings. Personal overrides and calibration stay local.
+
 ## Review and apply saved changes
 
 Use a session launched with an explicit store and game ID on a controller that supports preview. Supply the same session overlay path if one was used. In PowerShell 7, review the YAML before running the second command.

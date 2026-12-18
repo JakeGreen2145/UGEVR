@@ -1,0 +1,43 @@
+#pragma once
+#include <d3d12.h>
+#include <cstdint>
+
+namespace ugevr::d3d12 {
+
+struct Texture {
+    ID3D12Resource* resource;
+    D3D12_RESOURCE_STATES state; // Uniform across slices, restored after copy.
+};
+
+struct Stereo {
+    Texture left, right;
+    Texture target;
+    Texture secondTarget{}; // Omit for a two-slice target.
+};
+
+enum class Result {
+    Ready, Queued, Pending, Complete, InvalidBinding, StaleGeneration, WrongQueue,
+    WrongDevice, InvalidTexture, InvalidState, RecordingFailed, SignalFailed, DeviceLost
+};
+
+// Serialized owner, one outstanding pair per instance. Poll before reusing.
+class Transfer final {
+public:
+    Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t generation) noexcept;
+    ~Transfer();
+    Transfer(const Transfer&) = delete;
+    Transfer& operator=(const Transfer&) = delete;
+
+    Result Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept;
+    Result Poll() noexcept;
+    // Reap abandoned pairs after owner teardown. Returns count still retained.
+    static unsigned Collect() noexcept;
+
+private:
+    struct Flight;
+    Flight* flight = nullptr;
+    static Flight* retired;
+    const uint64_t generationId;
+};
+
+}
