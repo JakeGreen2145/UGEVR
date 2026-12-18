@@ -1,0 +1,156 @@
+using System;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Host = Ugevr.OpenXRD3D11Host;
+using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
+
+namespace Ugevr
+{
+    // Single Unity producer. Keep this object and its borrowed textures alive until TryDrain succeeds.
+    internal sealed class OpenXRD3D11Scheduler
+    {
+        internal delegate bool RecordEyes(CommandBuffer commands, Prediction prediction,
+            out RenderTexture left, out RenderTexture right);
+        internal enum Pass { Tick, Submitted, Skipped, Refused }
+
+        delegate void RecordEvent(CommandBuffer commands, IntPtr callback, int ticket, IntPtr token);
+        readonly RecordEvent record;
+        readonly Action<CommandBuffer> execute;
+        readonly Host host;
+        Texture bootstrap;
+        RenderTexture left, right;
+        bool active, stopping, released;
+        Host.Status finalStatus;
+
+        static Delegate Bind(Type owner, string name, bool isStatic, Type signature, params Type[] parameters)
+        {
+            var flags = BindingFlags.Public | (isStatic ? BindingFlags.Static : BindingFlags.Instance);
+            var method = owner.GetMethod(name, flags, null, parameters, null);
+            if (method == null || method.ReturnType != typeof(void))
+                throw new NotSupportedException("OpenXR D3D11 requires Unity " + owner.Name + "." + name +
+                    ". Use a Unity version with command-buffer plugin event data and immediate execution.");
+            return Delegate.CreateDelegate(signature, method);
+        }
+
+        internal OpenXRD3D11Scheduler(string trustedLoader, Texture deviceTexture, int dxgiFormat)
+        {
+            // Resolve both entry points before reserving the module's only host slot.
+            record = (RecordEvent)Bind(typeof(CommandBuffer), "IssuePluginEventAndData", false,
+                typeof(RecordEvent), typeof(IntPtr), typeof(int), typeof(IntPtr));
+            execute = (Action<CommandBuffer>)Bind(typeof(Graphics), "ExecuteCommandBuffer", true,
+                typeof(Action<CommandBuffer>), typeof(CommandBuffer));
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+                throw new NotSupportedException("OpenXR D3D11 requires Unity running on Direct3D 11.");
+            if (!deviceTexture) throw new ArgumentException("A live D3D11 bootstrap texture is required.");
+            bootstrap = deviceTexture;
+            host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat);
+        }
+
+        internal bool Read(out Host.Status status)
+        {
+            if (!released) return host.Read(out status);
+            status = finalStatus;
+            return true;
+        }
+
+        static IntPtr Pointer(RenderTexture eye, Prediction prediction)
+        {
+            if (!eye || !eye.IsCreated() || eye.width != prediction.Width || eye.height != prediction.Height)
+                return IntPtr.Zero;
+            return eye.GetNativeTexturePtr();
+        }
+
+        void TickAndExecute(CommandBuffer commands, Host.Issue issue)
+        {
+            if (!host.Tick(issue))
+                throw new InvalidOperationException("OpenXR tick refused. Read host status and drain.");
+            execute(commands);
+        }
+
+        Pass RecordFrame(CommandBuffer commands, Host.Issue issue, RecordEyes render)
+        {
+            Prediction prediction;
+            if (!host.Take(out prediction)) return Pass.Tick;
+
+            // A new prediction proves the previous pair has been resolved or abandoned.
+            left = right = null;
+            IntPtr l = IntPtr.Zero, r = IntPtr.Zero;
+            try
+            {
+                if (render != null && render(commands, prediction, out left, out right))
+                {
+                    l = Pointer(left, prediction);
+                    r = Pointer(right, prediction);
+                }
+            }
+            catch
+            {
+                commands.Clear();
+                host.Skip(issue, prediction.Id);
+                TickAndExecute(commands, issue);
+                throw;
+            }
+
+            if (l == IntPtr.Zero || r == IntPtr.Zero || l == r)
+            {
+                commands.Clear();
+                return host.Skip(issue, prediction.Id) ? Pass.Skipped : Pass.Refused;
+            }
+            if (host.Submit(issue, prediction.Id, l, r)) return Pass.Submitted;
+            commands.Clear();
+            return Pass.Refused;
+        }
+
+        internal Pass Pump(RecordEyes render)
+        {
+            if (active || stopping) throw new InvalidOperationException("Cannot pump during a pass or shutdown.");
+            active = true;
+            try
+            {
+                using (var commands = new CommandBuffer())
+                {
+                    Host.Issue issue = (callback, ticket, data) => record(commands, callback, ticket, data);
+                    var result = RecordFrame(commands, issue, render);
+                    TickAndExecute(commands, issue);
+                    return result;
+                }
+            }
+            catch
+            {
+                // Never replay an uncertain execute. The caller can still request a fresh drain.
+                stopping = true;
+                throw;
+            }
+            finally { active = false; }
+        }
+
+        // Call once per shutdown pass. A dropped drain can be retried without replaying frame work.
+        internal bool TryDrain()
+        {
+            if (active) throw new InvalidOperationException("Cannot drain inside a scheduler pass.");
+            if (released) return true;
+            stopping = active = true;
+            try
+            {
+                Host.Status status;
+                if (host.Read(out status) && status.State == Host.Phase.Drained)
+                {
+                    if (!host.Release()) return false;
+                    finalStatus = status;
+                    released = true;
+                    bootstrap = left = right = null;
+                    return true;
+                }
+                using (var commands = new CommandBuffer())
+                {
+                    if (!host.Stop((callback, ticket, data) => record(commands, callback, ticket, data)))
+                        throw new InvalidOperationException("OpenXR stop refused. Keep host and plugin resident.");
+                    execute(commands);
+                }
+                return false;
+            }
+            finally { active = false; }
+        }
+    }
+}
