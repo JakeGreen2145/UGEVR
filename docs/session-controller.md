@@ -23,7 +23,7 @@ Build with `dotnet build controller/UGEVR.Controller -c Release`. Invoke `script
 ```powershell
 scripts/UGEVR.ps1 launch --exe 'X:\Games\Example\Example.exe' --game-root 'X:\Games\Example' --distribution-root 'C:\UGEVR\payload' --deployment-script 'C:\UGEVR\scripts\Deploy-Session.ps1' --session-dir 'C:\UGEVR\sessions\example-001' --game-arg '-force-d3d11' --timeout-seconds 30
 scripts/UGEVR.ps1 status --session-dir 'C:\UGEVR\sessions\example-001'
-scripts/UGEVR.ps1 configure --session-dir 'C:\UGEVR\sessions\example-001' --enabled true --recenter yaw
+scripts/UGEVR.ps1 configure --session-dir 'C:\UGEVR\sessions\example-001' --enabled true --recenter yaw --wait-for-render true
 scripts/UGEVR.ps1 disable --session-dir 'C:\UGEVR\sessions\example-001'
 scripts/UGEVR.ps1 stop --session-dir 'C:\UGEVR\sessions\example-001'
 ```
@@ -149,6 +149,10 @@ The producer inherits `UGEVR_SESSION_ID` and `UGEVR_SESSION_DIRECTORY`. It atomi
 The optional `initialization_error` field reports a terminal setup failure separately from ordinary warnings. The managed adapter sets it only when initial adapter or runtime setup fails. It remains after normal command acknowledgments, which can clear `last_error`. A fresh, identity-valid nonempty initialization error immediately returns exit 3 with `state: "failed"`, `failure_kind: "initialization"` and `operation_result: "initialization_failed"`. The controller keeps the owned game alive for inspection or explicit stop. It preserves observed engine readiness and reports runtime/render readiness false. Camera, tracking and command warnings do not become terminal failures. Older producers without this field remain compatible; their freeform errors continue to wait for readiness or timeout.
 
 `command.txt` uses flat `key=value` settings: `run_id`, a positive increasing `revision`, `enabled`, and optional `recenter`. A file lease serializes commands for the session. Acknowledgment means the producer applied that exact revision. Timeouts and unsupported actions stay pending. The CLI never infers application from writing a command file. Command and metadata writers replace files atomically with bounded retries for transient Windows file sharing conflicts.
+
+For re-enable or calibration checks, use `configure --enabled true --wait-for-render true`. The controller saves the submitted count in `pairs_at_ack` when it first observes the requested revision applied. Success requires a later fresh snapshot with the same revision, an active session, ready engine and runtime, active rendering and a larger `submitted_pairs` count. This verifies host submission progress only. Check compositor focus and both headset images separately.
+
+The command lease is released at acknowledgment so a disable or stop can interrupt the render wait. Exit code 4 with `render_timeout` means the command was acknowledged but progress was unconfirmed by the original deadline. Inspect status before retrying a recenter. A newer observed revision returns `superseded` and session shutdown during the wait returns `render_interrupted`, both with code 3. Omitting the flag preserves acknowledgment-only behavior.
 
 Turning VR off with F8 or encountering a fatal runtime error cancels a pending enable, including any recenter or calibration waiting for a pose. The injector reports `cancelled_revision` until a newer command is acknowledged. The matching CLI request returns `operation_result: "cancelled"` and exit code 3. Retry with a new revision. An automatic pause after tracking loss preserves the pending edit for manual restart. A pending disable still waits for the render bridge to drain.
 

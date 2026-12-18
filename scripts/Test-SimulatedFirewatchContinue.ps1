@@ -127,7 +127,21 @@ if ($CaptureDesktop) {
     Start-Sleep -Seconds 2
     & "$PSScriptRoot/Save-SimulatedDesktop.ps1" -SessionDirectory $session -Checkpoint disabled
 }
-Invoke-Checkpoint enabled @('configure','--enabled','true','--recenter','yaw','--timeout-seconds','12')
+$enableOptions=@('configure','--enabled','true','--recenter','yaw','--timeout-seconds','12')
+# Older development archives only support waiting for rendering at launch.
+$usage = & $Controller help
+if ($LASTEXITCODE) { throw 'Cannot read controller capabilities' }
+$waitForPair = $usage -match '^UGEVR configure .*--wait-for-render'
+if ($waitForPair) { $enableOptions+=@('--wait-for-render','true') }
+Invoke-Checkpoint enabled $enableOptions
+if ($waitForPair) {
+    $enabledReceipt = Get-Content -LiteralPath "$session/enabled.txt" -Raw
+    if ($enabledReceipt -notmatch '(?m)^pairs_at_ack: "(\d+)"\s*$') { throw 'Missing acknowledged pair count' }
+    $baseline = [uint64]$Matches[1]
+    if ($enabledReceipt -notmatch '(?m)^submitted_pairs: "(\d+)"\s*$' -or [uint64]$Matches[1] -le $baseline) {
+        throw 'Enable receipt did not establish a new submission'
+    }
+}
 Wait-ControllerAdmission 2
 Invoke-Checkpoint resumed @('status')
 Save-MenuFrame resumed

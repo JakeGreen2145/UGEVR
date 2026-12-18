@@ -37,6 +37,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "tracking-warning") producer.LastError = "tracking: HMD pose is temporarily unavailable";
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
+    ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
         var command = producer.Poll(DateTime.UtcNow);
@@ -55,7 +56,8 @@ if (args.FirstOrDefault() == "child")
         }
         if (mode != "missing")
         {
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), mode=="zero-pairs"?0UL:8UL, true);
+            if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
+            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
             if (stale)
             {
                 // Simulate a stalled producer. Never expose a fresh heartbeat,
@@ -403,6 +405,37 @@ try
         var expected = mode is "wrong" or "wrongpid" ? "identity_mismatch" : mode == "missing" ? "missing" : "stale";
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
+    }
+    foreach (var mode in new[] { "advancing", "render-paused", "frozen" })
+    {
+        var live = await Launch(mode);
+        Require(live.Code == 0, "start render wait fixture " + mode);
+        var invalidWait = await Cli("disable", "--session-dir", live.Directory, "--wait-for-render", "true");
+        Require(invalidWait.Code == 2 && !File.Exists(Path.Combine(live.Directory, "command.txt")),
+            "reject render wait on disable before writing command");
+        var resume = await Cli("configure", "--session-dir", live.Directory, "--enabled", "true",
+            "--recenter", "yaw", "--wait-for-render", "true", "--timeout-seconds", "2");
+        var fields = resume.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split(": ", 2)).ToDictionary(parts => parts[0], parts => parts[1].Trim('"', '\r'));
+        var advanced = ulong.Parse(fields["submitted_pairs"]) > ulong.Parse(fields["pairs_at_ack"]);
+        Require(Field(resume.Output, "acknowledged_revision", "1") && advanced == (mode != "frozen") &&
+            (mode == "advancing" ? resume.Code == 0 && Field(resume.Output, "operation_result", "acknowledged")
+                                 : resume.Code == 4 && Field(resume.Output, "operation_result", "render_timeout")),
+            "configure waits for fresh active progress after acknowledgment " + mode);
+        if (mode == "frozen")
+        {
+            var waiting = Cli("configure", "--session-dir", live.Directory, "--enabled", "true",
+                "--wait-for-render", "true", "--timeout-seconds", "8");
+            var until = DateTime.UtcNow.AddSeconds(3);
+            while (!Field((await Cli("status", "--session-dir", live.Directory)).Output, "acknowledged_revision", "2")
+                   && DateTime.UtcNow < until) await Task.Delay(50);
+            var off = await Cli("disable", "--session-dir", live.Directory, "--timeout-seconds", "2");
+            var displaced = await waiting;
+            Require(off.Code == 0 && Field(off.Output,"acknowledged_revision","3") &&
+                displaced.Code == 3 && Field(displaced.Output,"operation_result","superseded"),
+                "disable interrupts a render wait without waiting for its deadline");
+        }
+        await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
     }
     var interrupted = await Launch("cancel-enable");
     var cancelReceipt = await Cli("configure", "--session-dir", interrupted.Directory, "--enabled", "true", "--recenter", "true", "--timeout-seconds", "3");

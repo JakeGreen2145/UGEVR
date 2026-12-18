@@ -14,7 +14,7 @@ internal static class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nProfile commands are offline; they do not apply settings to a game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 return 0;
@@ -502,7 +502,9 @@ internal static class Program
 
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true)
     {
-        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt");
+        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render");
+        bool waitForRender = o.Boolean("wait-for-render", false);
+        if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
         if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
         var directory = DirectoryPath(o); var session = ReadSession(directory);
@@ -537,22 +539,34 @@ internal static class Program
                 + (units != null ? "units_per_meter=" + units + "\n" : "")
                 + (tilt != null ? "retain_game_tilt=" + tilt + "\n" : "")
                 + (camera != null ? "camera=" + camera + "\n" : ""));
+            ulong? pairsAtAck = null;
+            int Finish(Dictionary<string,string> receipt, string result, int code)
+            {
+                receipt["operation_result"] = result;
+                receipt["requested_revision"] = Number(revision);
+                if (pairsAtAck.HasValue) receipt["pairs_at_ack"] = pairsAtAck.Value.ToString(CultureInfo.InvariantCulture);
+                if (emit) FlatYaml.Print(receipt);
+                return code;
+            }
             while (DateTime.UtcNow < deadline)
             {
                 var view = View(directory);
+                if (view["run_id"] != session["run_id"]) throw new InvalidOperationException("Session changed during command.");
+                if (pairsAtAck.HasValue && (view["process_alive"] != "true" || view["state"] is "failed" or "stopping" or "stopped"))
+                    return Finish(view, "render_interrupted", 3);
+                if (pairsAtAck.HasValue && view["injector_status"] == "fresh" &&
+                    (view["acknowledged_revision"] != Number(revision) || view.ContainsKey("cancelled_revision")))
+                    return Finish(view, "superseded", 3);
                 if (enabled && view["injector_status"] == "fresh" && view.GetValueOrDefault("cancelled_revision") == Number(revision))
                 {
-                    view["operation_result"] = "cancelled";
-                    view["requested_revision"] = Number(revision);
-                    if (emit) FlatYaml.Print(view);
-                    return 3;
+                    return Finish(view, "cancelled", 3);
                 }
                 if (view["injector_status"] == "fresh" && view.GetValueOrDefault("acknowledged_revision") == Number(revision))
                 {
                     // Stop's internal drain should return immediately. For public commands
                     // keep the last matching receipt if a later observation is unavailable.
                     if (!emit) return 0;
-                    for (int retry = 0; retry < 5 && AwaitSupervisor(view) &&
+                    for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {
                         await Task.Delay(100, Cancellation.Token);
@@ -570,14 +584,30 @@ internal static class Program
                          (units != null && view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != units) ||
                          (tilt != null && view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") != tilt)))
                         throw new InvalidOperationException("Acknowledged tracking settings do not match command.");
-                    view["operation_result"] = "acknowledged";
-                    FlatYaml.Print(view);
-                    return 0;
+                    if (waitForRender)
+                    {
+                        var pairs = ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture);
+                        if (!pairsAtAck.HasValue)
+                        {
+                            // The first matching heartbeat can still describe the
+                            // preceding frame. Let disable/stop interrupt this wait.
+                            pairsAtAck = pairs;
+                            lease.Dispose();
+                        }
+                        else if (LaunchReady(view) && view["rendering_active"] == "true" && pairs > pairsAtAck.Value)
+                            return Finish(view, "acknowledged", 0);
+                    }
+                    else
+                    {
+                        view["operation_result"] = "acknowledged";
+                        FlatYaml.Print(view);
+                        return 0;
+                    }
                 }
                 if (view["process_alive"] != "true") break;
                 await Task.Delay(100, Cancellation.Token);
             }
-            var pending = View(directory); pending["operation_result"] = "pending"; pending["requested_revision"] = Number(revision); if (emit) FlatYaml.Print(pending); return 4;
+            return Finish(View(directory), pairsAtAck.HasValue ? "render_timeout" : "pending", 4);
         }
     }
     private static async Task<int> Stop(Options o)
