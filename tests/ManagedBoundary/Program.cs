@@ -25,8 +25,9 @@ class Program
         }
         if (args.Length == 1 && args[0] == "--taa-history")
         {
+            var timer = Stopwatch.StartNew();
             TaaHistoryChecks.Run(Assert);
-            Console.WriteLine("TAA history checks passed: " + checks);
+            Console.WriteLine($"TAA history passed in {timer.ElapsedMilliseconds} ms ({checks} assertions)");
             return;
         }
         if (args.Length == 1 && args[0] == "--eye-jitter")
@@ -85,6 +86,7 @@ class Program
             }));
             return;
         }
+        var suite = Stopwatch.StartNew();
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
@@ -150,7 +152,7 @@ class Program
         PairReadinessChecks.Run(Assert);
         ObservedRewiredChecks.Run(Assert);
         RewiredSourceObservationChecks.Run(Assert);
-        Console.WriteLine("Managed boundary checks passed: "+checks);
+        Console.WriteLine($"Managed boundary suite passed in {suite.ElapsedMilliseconds} ms ({checks} assertions)");
     }
     static void ProjectionChecks()
     {
@@ -501,12 +503,13 @@ class Program
             var matches=System.Text.RegularExpressions.Regex.Matches(result,@"sequence: (\d+)\n    ticks: (\d+)");
             Assert(matches.Count==128,"Only latest entries retained");
             long previous=0;
-            for(int i=0;i<matches.Count;i++)
+            Series.Check(Assert, "Ring order and monotonic ticks", 0, matches.Count, i =>
             {
-                long ticks=long.Parse(matches[i].Groups[2].Value);
-                Assert(int.Parse(matches[i].Groups[1].Value)==179+i && ticks>=previous,"Ring order and monotonic ticks");
-                previous=ticks;
-            }
+                long ticks = long.Parse(matches[i].Groups[2].Value);
+                bool ordered = int.Parse(matches[i].Groups[1].Value) == 179 + i && ticks >= previous;
+                previous = ticks;
+                return ordered;
+            });
             Assert(result.Contains("value: 'active'") && result.Contains("value: 'NullReferenceException'") &&
                 result.Contains("value: 'other'") && result.Contains("value: 'unavailable'") && !result.Contains("private") &&
                 result.Contains("generation: 2\n    frame: 12\n    submitted_pairs: 6\n    revision: 7"),"Transition context and privacy");

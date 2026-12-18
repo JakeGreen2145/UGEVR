@@ -4,9 +4,15 @@ Use the cheapest check that exercises the change. A passed smoke test covers its
 
 ## Incremental edits
 
-For command parsing, delivery and status locking, run `dotnet run --project tests/ManagedBoundary -c Release -- --session-checks`. On 2026-12-18 the median of three runs fell from 3.606 s to 1.282 s after 29 parser cases switched to the same atomic file writer in process. The dedicated cross-process delivery, status lock and contention cases still launch external helpers. The focused run retains 75 assertions. The 29 removed assertions checked only the exit status of the omitted child processes.
+For command parsing, delivery and status locking, run `dotnet run --project tests/ManagedBoundary -c Release -- --session-checks`. Use the in-process atomic writer for parser fixtures, including invalid and stale inputs. Keep two external producer launches for enable/recenter and disable delivery. Windows status contention uses two additional real lock holders. The 34 parser-only child launches removed in `92a5713` and `62053a1` checked process exit in addition to the parser outcome. The two changes reduced median session time from 3.606 s to 1.282 s and then from 1.196 s to 0.643 s in separate three-run measurements.
 
-A second measurement moved the wrong-run, unsupported-key, malformed-boolean, stale-revision and oversized inputs to that writer. The median of three runs fell from 1.196 s to 0.643 s. The current 70 assertions retain all refusals, external enable/recenter and disable delivery, locking and contention. Five more child exit checks left with the redundant launches.
+### Reporting managed checks
+
+Report the behavior exercised, any failure and elapsed time. Assertion totals are diagnostic. They include grouped invariants and do not count independent scenarios. Use `--taa-history` for temporal history ownership and `--camera-lifetime` for continuous camera submission and input binding. After a Release build, use `dotnet run --no-build --project tests/ManagedBoundary -c Release -- --taa-history` to isolate execution time. Rebuild after source edits.
+
+Keep independent fault cases and lifecycle transitions separate. For an ordered invariant use `Series.Check` or `Series.Verify` with an exclusive upper bound. The first failing sample stops the series and identifies its index. A pose compares all twelve matrix entries at the original tolerance and reports the first bad coordinate. The TAA wrap check renders all six remaining pairs in order and checks both eyes on each frame. Each injected fault still starts with a fresh history. Preserve intermediate observations when grouping checks so a transient failure cannot disappear behind a correct final state.
+
+### Recorded regressions
 
 Restore once with `dotnet restore tests/ManagedBoundary`. Then run
 

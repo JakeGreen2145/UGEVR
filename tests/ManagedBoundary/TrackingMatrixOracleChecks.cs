@@ -20,17 +20,26 @@ static class TrackingMatrixOracleChecks
     {var s=Identity();s[2,2]=-1;return Product(s,Product(raw,s));}
     static double[] Raw(double[,] m)
     {var values=new double[12];for(int i=0;i<3;++i)for(int j=0;j<4;++j)values[i*4+j]=m[i,j];return values;}
-    static void Close(Action<bool,string> check,double a,double b,string label)
-    {check(!Double.IsNaN(a)&&Math.Abs(a-b)<1e-9,label+": "+a+" versus "+b);}
-    static void CheckPose(Action<bool,string> check,RigidPose actual,double[,] expected,string label)
+    static void CheckPose(Action<bool,string> check, RigidPose actual, double[,] expected, string label)
     {
-        Close(check,actual.Position.X,expected[0,3],label+" position X");Close(check,actual.Position.Y,expected[1,3],label+" position Y");Close(check,actual.Position.Z,expected[2,3],label+" position Z");
-        for(int axis=0;axis<3;++axis)
+        string mismatch = null;
+        void Compare(double value, int row, int column)
         {
-            var basis=axis==0?new Position(1,0,0):axis==1?new Position(0,1,0):new Position(0,0,1);
-            Position rotated=actual.Rotation.Rotate(basis);
-            Close(check,rotated.X,expected[0,axis],label+" rotation column "+axis+" X");Close(check,rotated.Y,expected[1,axis],label+" rotation column "+axis+" Y");Close(check,rotated.Z,expected[2,axis],label+" rotation column "+axis+" Z");
+            var target = expected[row, column];
+            if (!double.IsFinite(value) || !double.IsFinite(target) || Math.Abs(value - target) >= 1e-9)
+                mismatch ??= $"{label} [{row},{column}] expected {target:R}, got {value:R}";
         }
+
+        // The translation is column 3. Rotating each basis vector yields columns 0..2.
+        for (int column = 0; column < 4; column++)
+        {
+            var basis = new Position(column == 0 ? 1 : 0, column == 1 ? 1 : 0, column == 2 ? 1 : 0);
+            var vector = column == 3 ? actual.Position : actual.Rotation.Rotate(basis);
+            Compare(vector.X, 0, column);
+            Compare(vector.Y, 1, column);
+            Compare(vector.Z, 2, column);
+        }
+        check(mismatch == null, mismatch ?? label);
     }
     public static void Run(Action<bool,string> check)
     {
@@ -39,7 +48,7 @@ static class TrackingMatrixOracleChecks
         foreach(var angles in new[]{new[]{17d,31d,-23d},new[]{170d,12d,8d},new[]{4d,174d,11d},new[]{9d,15d,178d}})
         {
             var raw=Pose(1.2,-.7,3.1,angles[0],angles[1],angles[2]);
-            CheckPose(check,TrackingMath.FromOpenVr(Raw(raw)),Basis(raw),"OpenVR full matrix basis");
+            CheckPose(check,TrackingMath.FromOpenVr(Raw(raw)),Basis(raw),$"OpenVR full matrix basis ({angles[0]}, {angles[1]}, {angles[2]})");
         }
         double[,] anchor=Basis(Pose(10,3,-7,34,53,-29)),head=Basis(Pose(.8,1.7,-.4,-21,37,16));
         var anchorPose=TrackingMath.FromOpenVr(Raw(Pose(10,3,-7,34,53,-29)));

@@ -243,8 +243,8 @@ internal static class CameraLifetimeChecks
                "Temporary projection and render-target borrowing preserve ownership");
         first.targetTexture = null;
         first.orthographic = false;
-        for (int i = 1; i <= 16; i++)
-            assert(lifetime.Submitted(token, i * .125), "Continuous camera submission");
+        Series.Check(assert, "Continuous camera submission", 1, 17,
+                     i => lifetime.Submitted(token, i * .125));
         assert(activity.CameraReady(id, 2), "Two seconds of stereo submissions settle the camera");
         assert(!lifetime.Valid(token + 1) && !lifetime.Submitted(token + 1, 4) && activity.CameraReady(id, 2),
                "Unknown token cannot interrupt or extend a settled camera");

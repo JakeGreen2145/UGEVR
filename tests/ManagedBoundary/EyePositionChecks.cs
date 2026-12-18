@@ -172,7 +172,7 @@ static class EyePositionChecks
             EyeView.Refine(camera, new Position(16.398828, 502, -5.647593), 1.25);
             var adjusted = camera.worldToCameraMatrix;
             check(adjusted[0,3] == 5.647593f && adjusted[2,3] == -16.398828f, "Repair rounded eye translation");
-            for (int i = 0; i < 12; ++i) check(adjusted[i] == view[i], "Keep the engine view basis");
+            Series.Check(check, "Keep the engine view basis", 0, 12, i => adjusted[i] == view[i]);
             EyeView.Refine(camera, new Position(16.4, 502, -5.66), 1.25);
             check(camera.worldToCameraMatrix[0,3] == adjusted[0,3], "Reject large view corrections");
             EyeView.Refine(camera, new Position(double.NaN, 502, -5.64758), 1);
