@@ -34,6 +34,20 @@ For two new smoke reports, run `python diagnostics/smoke_evidence.py smoke-REFER
 
 The worker hashes the executable, UnityPlayer.dll, globalgamemanagers, Assembly-CSharp.dll and UnityEngine.CoreModule.dll before launch. It compares the executable hash with the controller receipt. Profile identity covers resolved launch settings, presets and layer revisions. Route identity covers reported Unity version and runtime, requested D3D11 graphics and smoke switches. These fingerprints omit other game assets, driver versions and physical devices. An experimental result describes a successful simulator report with the relevant metrics and cleanup. It cannot establish full build equivalence, graphics API selection, support in another game or physical behavior.
 
+### Replay a completed smoke audit
+
+Run this from the repository root with a retained standard smoke directory and its original extracted distribution. Keep the adjacent archive if the original report recorded its hash.
+
+```powershell
+python -m diagnostics.replay_smoke smoke-088cd479bc6f4931917768ac07a298bb dist/UGEVR-camera41-f29d297
+```
+
+The command checks the original cleanup record, matching stop identity, package and restored deployment, then repeats the input and stereo capture audits. It requires the retained image files. It never launches a game or changes the original verdict. Use the original runner for tracking interruption, timing or pause comparison variants. The replay does not repeat live navigation, pressure inputs or save hashing.
+
+When the injector reports callback counters, the launch receipt and terminal heartbeat must agree on the owner thread and activation. Both Update and end-of-frame counts must advance, and teardown must withdraw readiness. The Outer Wilds route also requires the title camera to give way to PlayerCamera, a neutral release for camera loss, renewed rendering and at least two seconds of settling before input returns. Each device must independently show clean removal. A tracking restart still requires its own release and explicit command receipts.
+
+On 2026-12-18, the Outer Wilds run above used Unity 2019.4.39f1 and clean injector revision `f29d297`. The original 290.934 s run reached the campfire and measured 8 px disparity change. Its verifier rejected the second input admission because it expected a single device. The retained timeline showed release at pair 3657 and readmission at 3696. The revised postflight replay took 0.979 s including Python startup and verified two admissions, both releases, 4,939 additional updates, 4,940 additional end-of-frame callbacks and five stereo checkpoints. The original report remains failed. This covers the observed simulated camera handoff. It cannot distinguish which Unity destruction or scene event caused invalidation, or establish physical gameplay.
+
 ### Launch a short route
 
 Use a dedicated Windows PowerShell process. Close other VR clients first. Use the existing pinned test builds, isolated game profiles and saved personal render scales. This command copies a game into a new evidence directory. **Copying the executable does not isolate game saves.** The active account must already have the disposable New Expedition profile or the verified Firewatch Continue save. The command checks existing save hashes after exit. It never restores or overwrites a save backup.

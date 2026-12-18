@@ -27,22 +27,60 @@ else:
     from verify_simulated_launches import require
 
 
-def check_outer_release(log, *, tracking_loss=False):
+def check_callbacks(receipt, status):
+    """Bind live controller observations to final injector output for a single activation."""
+    counters = ("engine_callback_epoch", "engine_thread_id", "engine_update_count", "engine_end_frame_count")
+    if not any(key in row for row in (receipt, status) for key in (*counters, "engine_callback_state")):
+        return {}
+
+    def count(row, key):
+        value = row.get(key)
+        if row is receipt:
+            require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value),
+                    f"Invalid launch {key}")
+            value = int(value)
+        require(type(value) is int and 0 < value <= (2**31-1 if key in ("process_id", "engine_thread_id")
+                                                     else 2**63-1), f"Invalid callback {key}")
+        return value
+
+    require(receipt.get("run_id") and receipt["run_id"] == status.get("run_id")
+            and count(receipt, "process_id") == count(status, "process_id")
+            and receipt.get("injector_status") == "fresh" and receipt.get("process_identity") == "matched",
+            "Callback owner mismatch")
+    require(receipt.get("engine_callback_state") == "running" and status.get("engine_callback_state") == "stopped"
+            and all(receipt.get(key) == "true" and status.get(key) is False
+                    for key in ("engine_ready", "runtime_ready", "rendering_active")),
+            "Missing callback readiness or terminal withdrawal")
+    for key in counters[:2]:
+        require(count(receipt, key) == count(status, key), f"Changed {key}")
+    updates = count(status, "engine_update_count") - count(receipt, "engine_update_count")
+    frames = count(status, "engine_end_frame_count") - count(receipt, "engine_end_frame_count")
+    require(count(receipt, "engine_update_count") >= 2 and updates > 0 and frames > 0
+            and count(status, "submitted_pairs") > count(receipt, "submitted_pairs"),
+            "Missing recurring callbacks or submission progress")
+    return dict(callbackUpdates=updates, callbackEndFrames=frames)
+
+
+def check_outer_release(log, *, tracking_loss=False, camera_recovery=False):
     """Require a separate clean release for each admitted analog gamepad."""
     reasons = ["tracking_lost", "session_disabled"] if tracking_loss else ["session_disabled"]
+    if camera_recovery:
+        reasons.insert(0, "camera_lost")
     states = [[] for _ in reasons]
     current = 0
     for line in log.splitlines():
         if "INPUT_DIAGNOSTIC profile=" not in line:
             continue
         fields = dict(re.findall(r"(\w+)=(\S*)", line))
-        if tracking_loss and current == 0 and fields["resumeCount"] == "1":
-            current = 1
+        if current+1 < len(reasons) and fields["resumeCount"] == str(current+1):
+            current += 1
         require(fields["profile"] == "outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1"
                 and fields["resumeCount"] == str(current) and fields["resumed"] == str(current > 0),
                 "Unexpected analog input owner or restart")
         state = fields["status"]
         states[current].append(state)
+        if state == "releasing" and camera_recovery:
+            require(fields.get("reason") == reasons[current], "Unexpected release cause")
         if state == "complete":
             cleanup, *counts = fields["cleanup"].split(";")
             ownership = dict(x.split("=", 1) for x in counts)
@@ -122,6 +160,32 @@ def check_tracking_pause(folder, run_id, pid, pairs, *, f8=False, disable=False)
     return seconds
 
 
+def check_camera_recovery(snapshot, log):
+    """Correlate title exit, player camera discovery, stereo recovery and fresh admission."""
+    events = snapshot["events"]
+    cameras = [i for i, e in enumerate(events) if e["kind"] == "camera"]
+    names = re.findall(r"CAMERA selected=(\S+)", log)
+    require(len(cameras) == 2 and names == ["Camera", "PlayerCamera"]
+            and all(re.fullmatch(r"-?[1-9][0-9]*", str(events[i]["value"])) for i in cameras),
+            "Unexpected camera sequence")
+    start = next(i for i, e in enumerate(events) if e["kind"] == "input" and e["value"] == "active")
+    window = events[start:start+7]
+    require(cameras[0] < start and cameras[1] == start+3
+            and [(e["kind"], e["value"]) for e in window[:3]] == [
+                ("input", "active"), ("session", "runtime_ready"), ("input", "releasing")]
+            and [(e["kind"], e["value"]) for e in window[4:]] == [
+                ("session", "rendering"), ("input", "waiting"), ("input", "active")],
+            "Missing camera release or fresh rendering before readmission")
+    require(all(e["generation"] == 1 and e["revision"] == 0 for e in events[cameras[0]:start+7]),
+            "Camera recovery crossed runtime generation or command revision")
+    first, _, release, camera, render, waiting, resumed = window
+    require(first["submitted_pairs"] <= release["submitted_pairs"] == camera["submitted_pairs"]
+            < render["submitted_pairs"] <= waiting["submitted_pairs"] < resumed["submitted_pairs"]
+            and resumed["ticks"] - render["ticks"] >= 2*snapshot["ticks_per_second"],
+            "Insufficient stereo progress or settling after camera loss")
+    return resumed["submitted_pairs"] - release["submitted_pairs"]
+
+
 def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pause=False, tracking_f8=False,
                           tracking_disable=False):
     require(not tracking_disable or (tracking_pause and not tracking_f8), "Unexpected tracking disable route")
@@ -130,7 +194,8 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pa
     receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
     require(int(receipt["process_id"]) == pid, "Wrong input receipt owner")
     inputs = []
-    timeline = audit_timeline(folder, dict(run=receipt["run_id"], pid=pid), input_events=inputs)
+    snapshot = {}
+    timeline = audit_timeline(folder, dict(run=receipt["run_id"], pid=pid), input_events=inputs, snapshot_out=snapshot)
     require(timeline and not any(timeline[k] for k in ("dropped", "write_failures", "exceptions")),
             "Incomplete or faulted input timeline")
     expected = ([(1, "active"), (1, "active"), (2, "disabled"), (3, "active"), (4, "disabled")]
@@ -153,17 +218,24 @@ def check_input_lifecycle(folder, game, pid, *, tracking_loss=False, tracking_pa
                 pairs = state["submitted_pairs"]
             else:
                 require(state["submitted_pairs"] > pairs, "Submission did not resume")
+    callbacks = check_callbacks(receipt, yaml.safe_load((folder/"injector-status.yaml").read_bytes()))
+    camera_recovery = game == "OuterWilds" and bool(callbacks)
+    if camera_recovery:
+        expected[1:1] = [(1, "releasing"), (1, "active")]
     require([event for event in inputs if event[1] != "waiting"] == expected
             and inputs[-1] == expected[-1], f"Unexpected input lifecycle {inputs[:10]}")
     log = (folder/"input-lifecycle.txt").read_text(encoding="utf8")
     metrics = dict(inputAdmissions=sum(state == "active" for _, state in inputs),
                    inputReleased=True, timelineEvents=timeline["total"])
+    metrics.update(callbacks)
     if game == "Firewatch":
         check_handoff(log, menu=True, tracking_loss=tracking_loss)
         check_restart_inputs(folder, require_states=True)
         metrics["neutralReadbacks"] = check_release_readbacks((folder/"release-readback.txt").read_text(encoding="utf8"))
     else:
-        check_outer_release(log, tracking_loss=tracking_loss)
+        if camera_recovery:
+            metrics["cameraRecoveryPairs"] = check_camera_recovery(snapshot, log)
+        check_outer_release(log, tracking_loss=tracking_loss, camera_recovery=camera_recovery)
         if tracking_loss:
             check_outer_restart(folder, receipt["run_id"], pid)
     if tracking_loss:

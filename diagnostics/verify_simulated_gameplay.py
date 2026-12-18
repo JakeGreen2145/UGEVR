@@ -81,7 +81,7 @@ def unity_exceptions(log):
     return [event["exception"] for event in exception_context(log)]
 
 
-def audit_timeline(folder, row, *, input_events=None):
+def audit_timeline(folder, row, *, input_events=None, snapshot_out=None):
     """Check the last persisted snapshot. Older archives predate the event ring."""
     path = folder / "injector-timeline.yaml"
     status_path = folder / "injector-status.yaml"
@@ -90,7 +90,10 @@ def audit_timeline(folder, row, *, input_events=None):
         return None
     require(path.is_file() and path.stat().st_size <= 65536, f"{folder.name}: missing or oversized timeline")
     snapshot = yaml.safe_load(path.read_bytes())
-    return audit_timeline_snapshot(folder, row, status, snapshot, input_events=input_events)
+    result = audit_timeline_snapshot(folder, row, status, snapshot, input_events=input_events)
+    if snapshot_out is not None:
+        snapshot_out.update(snapshot)
+    return result
 
 
 def audit_timeline_snapshot(folder, row, status, snapshot, *, input_events=None):
