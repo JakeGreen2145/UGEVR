@@ -93,12 +93,16 @@ static class OverlayPairPreparationChecks
         unchanged.RebuildRestoredGeometry();
         Console.WriteLine("Unchanged depth-slice canvas settings writes="+canvas.SettingsWrites);
         check(canvas.SettingsWrites==0,"Avoid rewriting matching depth-slice canvas settings");
+        check(unchanged.DiagnosticJson().Contains("\"matchingCanvasSettings\":1,"),
+              "Report one matching settings group per skipped canvas");
         check(unchanged.RestorationConflicts==0 && canvas.renderMode==RenderMode.ScreenSpaceOverlay &&
               canvas.worldCamera==null && canvas.planeDistance==0,"Always restore borrowed canvas properties");
         var changed=Prepare();
         canvas.ModeSetter=mode=>{if(mode==RenderMode.ScreenSpaceOverlay) canvas.referencePixelsPerUnit=41;};
         changed.Dispose();
         canvas.ModeSetter=null;
+        check(changed.DiagnosticJson().Contains("\"matchingCanvasSettings\":0,"),
+              "Do not count roots that required settings restoration");
         check(canvas.referencePixelsPerUnit==100 && canvas.SettingsWrites==10 && changed.RestorationConflicts==0,
               "Recheck all settings after mode callbacks and recover the full snapshot");
         var normal=Prepare(false);

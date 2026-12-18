@@ -127,6 +127,7 @@ namespace Ugevr
         public int OverlayLayerMask { get; private set; }
         public int DestroyedObjects { get; private set; }
         public int RestorationConflicts { get; private set; }
+        int matchingCanvasSettings;
         public int DerivedPositionRoundoff { get; private set; }
         public int RotationRoundoff { get; private set; }
         public int UnexpectedGeometryChanges { get; private set; }
@@ -493,7 +494,14 @@ namespace Ugevr
                 // after the borrowed fields are back, then verify again below.
                 if(DepthSlice)
                 {
-                    try {if(SettingsMatch(canvas,state)) continue;}
+                    try
+                    {
+                        if(SettingsMatch(canvas,state))
+                        {
+                            ++matchingCanvasSettings;
+                            continue;
+                        }
+                    }
                     catch(Exception error) {Conflict(state.Name+" read before canvas restoration: "+error.Message);}
                 }
                 RestoreSettings(canvas,state);
@@ -910,6 +918,7 @@ namespace Ugevr
                 .Append(",\"layout\":\"original desktop logical dimensions and aspect\"")
                 .Append(",\"afterImageEffects\":").Append(uiCamera==null?"false":"true")
                 .Append(",\"depthSlice\":").Append(DepthSlice?"true":"false")
+                .Append(",\"matchingCanvasSettings\":").Append(matchingCanvasSettings)
                 .Append(",\"isolatedLayer\":").Append(layerLease==null?-1:layerLease.Layer)
                 .Append(",\"isolatedObjectCount\":").Append(layerLease==null?0:layerLease.ObjectCount)
                 .Append(",\"protectedInactiveCanvasCount\":").Append(inactiveCanvases.Count)
