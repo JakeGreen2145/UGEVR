@@ -31,6 +31,56 @@ function Read-SessionView {
     if ($LASTEXITCODE) { throw $out }
     return $out
 }
+function Start-FrontendPrompt($Mode) {
+    $start = [Diagnostics.ProcessStartInfo]::new($frontend)
+    $start.ArgumentList.Add($Mode)
+    $start.ArgumentList.Add($folder)
+    $start.UseShellExecute=$false
+    $start.RedirectStandardInput=$true
+    $start.RedirectStandardOutput=$true
+    return [Diagnostics.Process]::Start($start)
+}
+function Test-Disable($Case, $Revision, $Expected, $ExitCode) {
+    Write-Receipt session $session
+    Write-Receipt injector-status $heartbeat
+    $child=Start-FrontendPrompt disable
+    try {
+        do {
+            $line=$child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+            if ($null -eq $line) { throw 'Missing disable confirmation' }
+        } until ($line.StartsWith('Type DISABLE'))
+        $answer="DISABLE $($session.run_id)"
+        if ($Case -eq 'replace') {
+            $session.run_id=[guid]::NewGuid().ToString()
+            $heartbeat.run_id=$session.run_id
+            Write-Receipt session $session
+            Write-Receipt injector-status $heartbeat
+        }
+        $child.StandardInput.WriteLine($(if ($Case -eq 'cancel') { 'yes' } else { $answer }))
+        $child.StandardInput.Close()
+        if ($Revision -gt 0) {
+            $deadline=[datetime]::UtcNow.AddSeconds(8)
+            do {
+                if ($child.HasExited -or [datetime]::UtcNow -gt $deadline) { throw "No disable command for $Case" }
+                Start-Sleep -Milliseconds 30
+                $command=Get-Content -LiteralPath "$folder/command.txt" -Raw -ErrorAction SilentlyContinue
+            } until ($command -match "(?m)^revision=$Revision$" )
+            Assert-Contains $command @("run_id=$($session.run_id)", 'enabled=false')
+            if ($Case -ne 'pending') {
+                $heartbeat.acknowledged_revision="$Revision"
+                if ($Case -eq 'ack') { $heartbeat.rendering_active='false' }
+                Write-Receipt injector-status $heartbeat
+            }
+        }
+        $text=$child.StandardOutput.ReadToEndAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+        Assert-Contains $text @($Expected)
+        if (!$child.WaitForExit(2000) -or $child.ExitCode -ne $ExitCode) { throw "Wrong result for $Case" }
+        if (!$Revision -and (Test-Path -LiteralPath "$folder/command.txt")) { throw "Unexpected command for $Case" }
+    } finally {
+        if (!$child.HasExited) { $child.Kill() }
+        $child.Dispose()
+    }
+}
 try {
     $out = '' | & $frontend inspect $frontend | Out-String
     Assert-Contains $out @('Engine        unconfirmed', 'Provider handoff', 'Runtime support and loader compatibility are unverified')
@@ -63,13 +113,7 @@ try {
     $heartbeat.run_id=[guid]::NewGuid().ToString()
     Write-Receipt injector-status $heartbeat
     Assert-Contains (Read-SessionView) @('Injector      identity_mismatch', 'Runtime ready unknown')
-    $start = [Diagnostics.ProcessStartInfo]::new($frontend)
-    $start.ArgumentList.Add('session')
-    $start.ArgumentList.Add($folder)
-    $start.UseShellExecute=$false
-    $start.RedirectStandardInput=$true
-    $start.RedirectStandardOutput=$true
-    $child=[Diagnostics.Process]::Start($start)
+    $child=Start-FrontendPrompt session
     try {
         do {
             $line=$child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
@@ -88,8 +132,18 @@ try {
     }
     if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 2) { throw 'Unexpected session writes' }
     'PASS frontend inspection, partial readiness, process identity, heartbeat freshness and run replacement'
+    $out = "DISABLE $($session.run_id)" | & $frontend disable $folder | Out-String
+    Assert-Contains $out @('Disable requires an active owned process')
+    if (Test-Path -LiteralPath "$folder/command.txt") { throw 'Disabled an unowned session' }
+    $session.owned_process='true'
+    Test-Disable cancel 0 'Cancelled. No command sent' 2
+    Test-Disable replace 0 'Session identity changed' 2
+    Test-Disable pending 1 'Disable pending for revision 1' 4
+    Test-Disable stillRendering 2 'No matching acknowledgement with rendering inactive' 2
+    Test-Disable ack 3 'Disable acknowledged for revision 3' 0
+    'PASS disable ownership, confirmation, run replacement, pending and acknowledgement'
 } finally {
-    foreach ($name in 'session.yaml','injector-status.yaml') {
+    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock') {
         $file = Join-Path $folder $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

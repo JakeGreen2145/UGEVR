@@ -20,7 +20,8 @@ internal static class Program
         catch (OperationCanceledException)
         {
             if (!child.HasExited) child.Kill();
-            throw new IOException("Controller read timed out. Check file access before refreshing.");
+            throw new IOException(arguments[0] == "disable" ? "Controller timed out. Inspect session status before another attempt."
+                : "Controller read timed out. Check file access before refreshing.");
         }
         return (child.ExitCode, await output);
     }
@@ -61,14 +62,22 @@ internal static class Program
 
     record Identity(string Run, string Path, string Pid, string Ticks);
 
-    static async Task<Identity> Status(string directory, Identity? selected)
+    static Identity Identify(Dictionary<string, string> view) =>
+        new(view["run_id"], view["executable"], view["process_id"], view["process_start_utc_ticks"]);
+
+    static async Task<Dictionary<string, string>> ReadStatus(string directory, Identity? selected)
     {
         var (exit, text) = await Query("status", "--session-dir", directory);
         var view = FlatYaml.Parse(text);
         if (exit != 0) throw new IOException(view.GetValueOrDefault("error", "Controller status unavailable."));
-        var identity = new Identity(view["run_id"], view["executable"], view["process_id"], view["process_start_utc_ticks"]);
-        if (selected != null && selected != identity)
+        if (selected != null && selected != Identify(view))
             throw new IOException("Session identity changed. Reopen the intended game session explicitly.");
+        return view;
+    }
+
+    static Identity ShowStatus(Dictionary<string, string> view)
+    {
+        var identity = Identify(view);
         Console.WriteLine($"Run           {Display(identity.Run)}\nExecutable    {Display(identity.Path)}");
         Console.WriteLine($"PID           {Display(identity.Pid)}\nUTC ticks     {Display(identity.Ticks)}");
         Console.WriteLine($"Session       {Display(view["state"])}\nCleanup done  {Display(view["cleanup_complete"])}");
@@ -93,6 +102,52 @@ internal static class Program
         return identity;
     }
 
+    static long RequireActive(Dictionary<string, string> view)
+    {
+        var target = Identify(view);
+        if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
+            view["owned_process"] != "true" ||
+            view["state"] != "active" || view["injector_status"] != "fresh" ||
+            MatchProcess(target, view["process_alive"]) != "matched" ||
+            !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
+            throw new IOException("Disable requires an active owned process and a fresh matching injector.");
+        return revision;
+    }
+
+    static async Task<int> Disable(string directory)
+    {
+        var view = await ReadStatus(directory, null);
+        var target = ShowStatus(view);
+        RequireActive(view);
+        Console.WriteLine($"Type DISABLE {target.Run} to disable VR and leave the game running. Enter cancels.");
+        if (Console.ReadLine() != $"DISABLE {target.Run}")
+        {
+            Console.WriteLine("Cancelled. No command sent.");
+            return 2;
+        }
+
+        // Confirmation may have taken arbitrarily long. Recheck the entire identity before sending.
+        long prior = RequireActive(await ReadStatus(directory, target));
+        var (exit, text) = await Query("disable", "--session-dir", directory, "--expected-run-id", target.Run,
+                                      "--timeout-seconds", "5");
+        var response = FlatYaml.Parse(text);
+        if (response.TryGetValue("error", out var error))
+            throw new IOException(error);
+        if (Identify(response) != target || !long.TryParse(response.GetValueOrDefault("requested_revision"), out long revision)
+            || revision <= prior)
+            throw new IOException("Mismatched run, process or command revision.");
+        if (exit == 4 && response["operation_result"] == "pending")
+        {
+            Console.WriteLine($"Disable pending for revision {revision}. Inspect session status before another attempt.");
+            return 4;
+        }
+        if (exit != 0 || response["operation_result"] != "acknowledged" || response["injector_status"] != "fresh" ||
+            response["rendering_active"] != "false" || response["acknowledged_revision"] != response["requested_revision"])
+            throw new IOException("No matching acknowledgement with rendering inactive.");
+        Console.WriteLine($"Disable acknowledged for revision {revision}. Rendering reported inactive.");
+        return 0;
+    }
+
     static string MatchProcess(Identity identity, string alive)
     {
         if (alive != "true") return "absent or creation time mismatch";
@@ -109,9 +164,9 @@ internal static class Program
 
     static async Task<int> Main(string[] args)
     {
-        if (args.Length != 2 || args[0] is not ("inspect" or "session") || !Path.IsPathFullyQualified(args[1]))
+        if (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable") || !Path.IsPathFullyQualified(args[1]))
         {
-            Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session <absolute session directory>");
+            Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable <absolute session directory>");
             return 2;
         }
         Identity? selected = null;
@@ -122,13 +177,19 @@ internal static class Program
             Console.WriteLine($"UGEVR   {Display(args[1])}");
             try
             {
+                if (args[0] == "disable") return await Disable(args[1]);
                 if (args[0] == "inspect") await Inspect(args[1]);
-                else selected = await Status(args[1], selected);
+                else selected = ShowStatus(await ReadStatus(args[1], selected));
                 result = 0;
             }
             catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException
                 or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
+                if (args[0] == "disable")
+                {
+                    Console.WriteLine($"Disable unconfirmed. {Display(e.Message)}");
+                    return 2;
+                }
                 firstError ??= Display(e.Message);
                 Console.WriteLine($"Read failed   {Display(e.Message)}");
                 result = 2;

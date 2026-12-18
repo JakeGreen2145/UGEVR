@@ -1,6 +1,8 @@
 # UGEVR console frontend
 
-This read-only [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Pass the absolute path to a player executable or an existing game session directory.
+This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Pass the absolute path to a player executable or an existing game session directory.
+
+## Read-only views
 
 ```powershell
 dotnet build frontend/UGEVR.Frontend -c Release
@@ -15,10 +17,22 @@ Inspection summarizes architecture, Unity, scripting backend and loader evidence
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
+## Disable VR for the selected run
+
+```powershell
+& $ui disable 'X:\Sessions\Example'
+```
+
+Check the displayed executable, process and run. Type `DISABLE` followed by a space and the exact run ID shown. Any other response cancels. The frontend checks for an active owned process, matching image and creation time, and a fresh injector before and after confirmation. It sends one disable request with the expected run ID and a five-second controller timeout. It never retries, stops the game or removes files.
+
+Exit 0 requires the same identity, a fresh acknowledgement for the new requested revision and a report of inactive rendering. This does not establish input release or restoration. Exit 4 means the request is pending. Exit 2 means cancelled, refused or unconfirmed. After an unconfirmed or pending request, check session status before acting again. A command may have reached the game even if the controller timed out.
+
+## Checks and limits
+
 Run the independent process and heartbeat fixtures with PowerShell 7.
 
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
 ```
 
-The fixtures use a temporary receipt and the test shell as the live process. They require no installation or VR runtime. Provider handoff, running-process selection, session mutation, launch retry, persisted preferences, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for supported ownership-aware commands.
+The fixtures use a temporary receipt and the test shell as the live process. They require no installation or VR runtime. Provider handoff, running-process selection, session termination from this frontend, launch retry, persisted preferences, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
