@@ -89,6 +89,19 @@ Run `unity-stack-e7c00936fa684254801c596601abda9f` found zero Built-in pre-rende
 
 Packaged run `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` used clean revision `4dfdcc9` (archive SHA-256 `c53cfa16935a44a909e86ce2627959901f32bd5cd0739a6564a7b9dc7be62cfb`). Three moving pairs across generations 1, 1 and 3 passed the image audit with a maximum horizontal error under 0.490 pixels. Both native reference drains, deployment restoration and isolated runtime shutdown passed. Total time was 151.605 s including the 76.376 s build. Recorded frame replay took 0.523 s. This verifies a controlled single aligned overlay without post-processing. Shipped games and physical presentation require separate evidence.
 
+### High Definition Render Pipeline eye cameras
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-0f86767
+```
+
+The disposable player uses Unity 2019.4.31f1, Windows Mono, D3D11, linear color and HDRP 7.7.1. Allow up to 600 seconds for the editor build. Run `unity-stack-723ba1aac84c48d39126493a5fb514a2` with the default volume failed the layer test with 3,189 red, 3,397 green and 642 blue pixels. The probe now disables post-processing and exposure in its own pipeline asset. The injector leaves the game's asset untouched. Pixel thresholds are unchanged.
+
+Standalone run `unity-stack-426bf124215d42efbf5fe82aeee453c2` rejected a projection change during the begin callback and recovered. The probe observed two distinct disabled cameras with separate stable HDCamera objects across six simulation ticks and six pairs. Eye targets detached after each draw. The parallel centroids were within 0.193 pixels and all 393,216 canted pixel classifications matched. Build time was 211.066 s and player time was 4.326 s. Unity logged stripped-pass warnings for HDRP/Lit and HDRP/Unlit at startup. The image oracle covers the rendered marker colors and geometry only. Lit materials, temporal effects, custom camera scripts, shipped HDRP titles and physical presentation still need separate evidence.
+
+Packaged run `unity-stack-683fad1aa11f439faadb1129cbee3628` used clean revision `0f86767` (archive SHA-256 `adfc6627197f4ea1fa86c17993868e7f30fc04957f88d952f5748250c696e8e9`). Three moving stereo captures across generations 1, 1 and 3 had a maximum horizontal error below 0.389 pixels. The sampled left/right camera IDs stayed distinct and stable before disable and both changed after restart. Both native reference drains, deployment restoration and isolated shutdown passed. Total time was 291.431 s including a 214.359 s build. Recorded frame replay took 0.633 s.
+
 ## Affected-game integration
 
 ### Compare recorded build and profile identities
