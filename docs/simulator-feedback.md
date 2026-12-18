@@ -36,6 +36,12 @@ Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with th
 powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store
 ```
 
+The total Python worker deadline defaults to 600 seconds. Set `-WorkerTimeoutSeconds` to 1–86400 to change it. The clock includes imports, gameplay and audits. Staging, simulator startup and final PowerShell cleanup are measured separately in the overall elapsed time.
+
+At the deadline, the supervisor records the last step and requests cancellation. The worker checks before each command and stage. In-flight scripts keep their own timeouts so input release and controller cleanup can finish. Shutdown can take up to 280 additional seconds during a game session (155 for launch, 10 for desktop restoration, 100 for stop and 15 for overhead), or five seconds outside it. If needed, the supervisor terminates only its Python child, waits up to five seconds and allows up to 100 seconds for a controller stop against the owned staged game. It never force-stops a game. A fallback stop cannot certify deployment hashes, so the wrapper preserves the copy when restoration is unverified. Original save hashes are checked on exit.
+
+A timeout always fails. Inspect `worker.stage`, `worker.timedOut` and `worker.forcedWorkerExit` in `report.json`. The wrapper uses `timeout.json` even if the worker wrote a late `result.json`.
+
 Use an unmodified extraction for `-Package`. Before launching, the worker checks the complete file list and SHA-256 values against `distribution.yaml`. When a ZIP with the same name sits beside the directory, it also compares every archived file, including the manifest. The report records `worker.package` with the source revision, dirty flag, manifest hash, payload file count and, when available, archive hash.
 
 After launch, the worker checks the game executable path and hashes each deployed payload file in the running fixture before exercising controls. `worker.livePayloadVerified` means those on-disk bytes matched. After shutdown the deployment receipt must account for the same payload, including unchanged reused files and restored replacements. Compare archive hashes before grouping runs from one package. Matching hashes establish file identity only. Compositor focus, stereo output, input and cleanup are separate checks.

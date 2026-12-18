@@ -392,7 +392,7 @@ def firewatch(run):
             run.script("Test-SimulatedFirewatchPause", "-Checkpoint", label)
             capture(run.folder, label)
             run.script("Save-SimulatedDesktop", "-Checkpoint", label)
-        run.details["stage"] = "pause input and highlights"
+        run.stage("pause input and highlights")
         metrics["pause"] = check_pause(run.folder, run.pid, walk, run.log.read_text(errors="replace"),
                                        windowed_probe=run.resize_for_timing)
     # The stationary timing window already spans several one-second reports.
@@ -404,7 +404,7 @@ def firewatch(run):
 
 def restart_outer_input(run):
     run.script("Test-SimulatedTrackingLoss")
-    run.details["stage"] = "Outer Wilds input restart"
+    run.stage("Outer Wilds input restart")
     for label, args in (("disabled", ["disable"]), ("enabled", ["configure", "--enabled", "true"])):
         result = run.command(run.controller, *args, "--session-dir", run.folder, "--timeout-seconds", 12)
         (run.folder/f"{label}.txt").write_text(result, encoding="utf8")

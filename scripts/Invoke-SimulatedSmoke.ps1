@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Fixtures,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Store,
+    [ValidateRange(1,86400)][int]$WorkerTimeoutSeconds=600,
     [switch]$PauseComparison,
     [switch]$MeasureTiming,
     [switch]$TestTrackingLoss,
@@ -74,9 +75,11 @@ try {
     if($TestTrackingF8){$options+='--test-tracking-f8'}
     if($TestTrackingDisable){$options+='--test-tracking-disable'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
-    & python "$repo/diagnostics/run_smoke.py" $Game $base $Package $Store @options *> "$base/python.log"
+    & python "$repo/diagnostics/smoke_watchdog.py" $WorkerTimeoutSeconds $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
-    $result.worker=Get-Content -LiteralPath "$base/result.json" -Raw | ConvertFrom-Json
+    $receipt=if($exitCode -eq 124){'timeout.json'}else{'result.json'}
+    $result.worker=Get-Content -LiteralPath "$base/$receipt" -Raw | ConvertFrom-Json
+    if($result.worker.timedOut){throw $result.worker.failure}
     if($exitCode -or !$result.worker.passed){throw 'Scenario failed'}
     $result.passed=$true
 } catch {

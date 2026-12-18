@@ -109,8 +109,25 @@ class Smoke:
         self.details = {"scenario": game, "passed": False, "restored": False}
         self.probe_count = 0
         self.release_offset = None
+        self.cleaning = False
+
+    def check_cancel(self):
+        if not self.cleaning and (self.base/"cancel-worker").exists():
+            raise TimeoutError("Worker cancellation requested")
+
+    def stage(self, name):
+        self.check_cancel()
+        self.details["stage"] = name
+        try:
+            pending = self.base/"worker-stage.tmp"
+            pending.write_text(name, encoding="utf8")
+            pending.replace(self.base/"worker-stage.txt")
+        except OSError:
+            if not self.cleaning:
+                raise
 
     def command(self, *args, timeout=20):
+        self.check_cancel()
         with (self.base/"worker.log").open("ab") as log:
             result = subprocess.run(list(map(str, args)), stdout=subprocess.PIPE, stderr=log,
                                     cwd=ROOT, timeout=timeout)
@@ -119,15 +136,16 @@ class Smoke:
         return result.stdout.decode("utf-8-sig")
 
     def script(self, name, *args, timeout=35):
-        self.details["stage"] = name
+        self.stage(name)
         self.command("powershell.exe", "-NoProfile", "-File", ROOT/"scripts"/(name+".ps1"),
                      "-SessionDirectory", self.folder, *args, timeout=timeout)
 
     def ready(self):
-        self.details["stage"] = "focus"
+        self.stage("focus")
         deadline = time.monotonic()+45
         previous = 0
         while time.monotonic() < deadline:
+            self.check_cancel()
             time.sleep(1)
             try:
                 status = yaml.safe_load((self.folder/"injector-status.yaml").read_bytes())
@@ -149,11 +167,12 @@ class Smoke:
         raise TimeoutError("Expected advancing stereo frames and simulated focus")
 
     def desktop_mode(self, request, response):
-        self.details["stage"] = "desktop " + request
+        self.stage("desktop " + request)
         probe = self.root/"desktop-probe"
         (probe/request).touch(exist_ok=False)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
+            self.check_cancel()
             if (probe/response).exists():
                 mode = (probe/response).read_text()
                 if mode:
@@ -167,7 +186,7 @@ class Smoke:
         raise TimeoutError("Desktop mode timeout during " + request)
 
     def launch(self, payload):
-        self.details["stage"] = "launch"
+        self.stage("launch")
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
                 "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
                 "--game-root", self.root, "--distribution-root", self.package/"payload",
@@ -206,7 +225,7 @@ class Smoke:
             from .smoke_timing import measure
         else:
             from smoke_timing import measure
-        self.details["stage"] = "timing audit"
+        self.stage("timing audit")
         # Retain only the wall samples needed for replay after the disposable copy is removed.
         with self.log.open(encoding="utf8", errors="replace") as source, (
                 self.folder/"pair-wall.txt").open("x", encoding="utf8") as target:
@@ -234,7 +253,7 @@ class Smoke:
     def run(self):
         started = time.monotonic()
         try:
-            self.details["stage"] = "preflight"
+            self.stage("preflight")
             require(self.base.parent == ROOT/"evidence" and self.base.name.startswith("smoke-")
                     and not self.folder.exists() and not self.root.is_symlink()
                     and not self.root.is_junction(), "Expected fresh staged fixture")
@@ -254,20 +273,26 @@ class Smoke:
                     stream.write("CaptureUncroppedUi = true\n")
                 if self.game == "Firewatch":
                     stream.write("[Input]\nCaptureRewiredActionReadback = true\n")
+            active = self.base/"worker-active"
+            active.touch(exist_ok=False)
             try:
                 self.launch(payload)
             finally:
+                stage = self.details["stage"]
+                self.cleaning = True
                 try:
                     if self.resize_for_timing and (self.root/"desktop-probe/resize").exists():
-                        stage = self.details["stage"]
                         self.desktop_mode("restore", "restored")
-                        self.details["stage"] = stage
                 finally:
+                    self.stage("controller stop")
                     self.stop(baseline)
-            self.details["stage"] = "deployment audit"
+                    active.unlink()
+                    self.cleaning = False
+                    self.details["stage"] = stage
+            self.stage("deployment audit")
             launch = yaml.safe_load((self.folder/"receipt.yaml").read_bytes())
             verify_restored_payload(self.folder, launch, payload)
-            self.details["stage"] = "input release audit"
+            self.stage("input release audit")
             if self.release_offset is not None:
                 with self.log.open("rb") as source, (self.folder/"release-readback.txt").open("xb") as target:
                     source.seek(self.release_offset)
@@ -285,7 +310,7 @@ class Smoke:
                                                                 tracking_pause=self.test_tracking_pause,
                                                                 tracking_f8=self.test_tracking_f8,
                                                                 tracking_disable=self.test_tracking_disable))
-            self.details["stage"] = "submission audit"
+            self.stage("submission audit")
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
                                                               tracking_loss=self.test_tracking_loss))
             if self.game == "Firewatch":
@@ -294,7 +319,7 @@ class Smoke:
             if self.measure_timing:
                 self.audit_timing()
             if self.pause_comparison:
-                self.details["stage"] = "pause comparison"
+                self.stage("pause comparison")
                 panel = check_panel(self.folder)
                 self.details["metrics"]["desktopSize"] = desktop_size(self.folder, self.resize_for_timing)
                 (self.base/"panel.json").write_text(json.dumps(panel), encoding="utf8")
