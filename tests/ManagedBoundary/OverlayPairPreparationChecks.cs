@@ -108,6 +108,30 @@ static class OverlayPairPreparationChecks
         var normal=Prepare(false);
         normal.Dispose();
         check(canvas.SettingsWrites==9,"Standard overlay still restores every setting");
+        long RestoreChanged()
+        {
+            var scope=Prepare();
+            canvas.referencePixelsPerUnit=41;
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            scope.Dispose();
+            scope.RebuildRestoredGeometry();
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+            check(scope.RestorationConflicts==0 && canvas.SettingsWrites==10 && canvas.referencePixelsPerUnit==100,
+                  "Warm full restoration still attempts all nine settings");
+            return bytes;
+        }
+        RestoreChanged();
+        long full=RestoreChanged();
+        Console.WriteLine("Warm restoration and rebuild bytes with changed canvas settings="+full);
+        check(full<1536,"Warm full canvas restoration avoids per-setting closures and labels");
+        var failedWrite=Prepare();
+        canvas.scaleFactor=3;
+        canvas.SortingWrite=()=>throw new InvalidOperationException("controlled setter failure");
+        failedWrite.Dispose();
+        canvas.SortingWrite=null;
+        check(canvas.SettingsWrites==10 && canvas.scaleFactor==1 && failedWrite.RestorationConflicts==1 &&
+              failedWrite.RestorationError.Contains("sorting order: controlled setter failure"),
+              "Failed setter retains its field label and does not suppress later settings");
         var failedRead=Prepare();
         canvas.scaleFactor=3;
         canvas.SortingRead=()=>{canvas.SortingRead=null;throw new InvalidOperationException("controlled read failure");};

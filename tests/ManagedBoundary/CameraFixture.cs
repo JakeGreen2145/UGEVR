@@ -227,13 +227,13 @@ namespace UnityEngine
         public static void ForceUpdateCanvases() { if (ForceAction!=null) ForceAction(); }
         public bool isActiveAndEnabled=true,isRootCanvas=true;
         public int SettingsWrites;
-        public System.Action SortingRead;
+        public System.Action SortingRead,SortingWrite;
         int display,order,layerId;
         bool sort,pixel,pixelOverride;
         AdditionalCanvasShaderChannels channels;
         float scale=1,pixels=100;
         public int targetDisplay {get=>display;set {++SettingsWrites;display=value;}}
-        public int sortingOrder {get {SortingRead?.Invoke();return order;} set {++SettingsWrites;order=value;}}
+        public int sortingOrder {get {SortingRead?.Invoke();return order;} set {++SettingsWrites;SortingWrite?.Invoke();order=value;}}
         public int sortingLayerID {get=>layerId;set {++SettingsWrites;layerId=value;}}
         public bool overrideSorting {get=>sort;set {++SettingsWrites;sort=value;}}
         public bool pixelPerfect {get=>pixel;set {++SettingsWrites;pixel=value;}}

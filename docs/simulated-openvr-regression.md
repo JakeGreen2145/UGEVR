@@ -2,6 +2,27 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Canvas restoration coverage in Outer Wilds, 2026-12-17
+
+Run `smoke-55bd8bf9b2e94e038d840104dc27f064` used clean revision `473861d`, archive `UGEVR-canvas139.zip` (SHA-256 `0e43edd87c06c14cbbb97271f0ae8065b39c3c51cb5f0e2884e785a00eda2e59`), simulated canted eyes, right-hand confirm and 0.625 scale. All five submitted pairs passed with a 9-pixel pressure disparity change. Both projection records matched the previous stationary overlay run at every checkpoint. No selected objects were reported destroyed and no restoration conflicts or unexpected geometry changes were recorded.
+
+The diagnostic field `matchingCanvasSettings` counts roots where all nine settings matched after restoring the borrowed fields. It was 0/9 on the expedition menu and 1/8 on each of walk, roast, partialBefore and fullBefore. Only four of 41 root observations skipped those setters. These capture counts do not establish how often the stationary frames took the same path.
+
+| Camp measurement | Before (e114db7) | With settings comparison (473861d) |
+| --- | ---: | ---: |
+| Restoration median (ms) | 5.87 | 6.28 |
+| Restoration excluding both rectangle loops, per-frame median (ms) | 3.82 | 4.08 |
+| Pose observation to submit median (ms) | 20.31 | 21.01 |
+| Client median / p95 (ms) | 29.98 / 33.98 | 31.69 / 39.32 |
+| Client intervals within 11.11 ms | 0/237 | 0/222 |
+| Combined eye GPU samples above 11.11 ms | 14/16 | 11/14 |
+
+All 222 intervals were valid and no sampling slots were skipped. The comparison shows no live speedup. A single window per build cannot attribute the difference to the settings check. Worker time was 144.49 seconds, 299.85 seconds including staging and shutdown. All six save hashes matched, deployment restored, the runtime stopped and the copy was removed. All 20 raw BMPs went to X:.
+
+### Follow-up managed check
+
+Because 37 of 41 root observations used full restoration, a subsequent edit reused setter delegates and deferred diagnostic label construction until an exception. The same warm single-root fixture with a changed reference pixel density allocated 2,528 bytes through restoration and rebuild on `473861d` and 880 bytes after the edit. The unchanged fixture went from 1,304 to 880 bytes. An injected sorting setter failure retained its diagnostic label and the later scale setter restored the saved value. All 3,651 managed checks passed and both reference builds compiled cleanly. The game run above predates this edit.
+
 ## Depth-slice canvas restoration, 2026-12-17
 
 The managed `--overlay-pair` fixture compared the same unchanged canvas before and after skipping redundant settings writes. Render mode, world camera and plane distance are always restored first. For a depth slice, the other nine settings are compared as a group after those writes. An exact match avoids nine setters per unchanged root. Any difference triggers the full ordered restore. A failed read also triggers the full restore and records a conflict. The standard overlay path still writes every setting.

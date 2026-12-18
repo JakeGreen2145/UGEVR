@@ -487,9 +487,9 @@ namespace Ugevr
             {
                 Canvas canvas=state.Canvas;
                 if (canvas==null) { ++DestroyedObjects; continue; }
-                Attempt(delegate {canvas.renderMode=state.Mode;},state.Name+" render mode");
-                Attempt(delegate {canvas.worldCamera=state.WorldCamera;},state.Name+" world camera");
-                Attempt(delegate {canvas.planeDistance=state.Distance;},state.Name+" plane distance");
+                SetCanvas(state," render mode",(c,s)=>c.renderMode=s.Mode);
+                SetCanvas(state," world camera",(c,s)=>c.worldCamera=s.WorldCamera);
+                SetCanvas(state," plane distance",(c,s)=>c.planeDistance=s.Distance);
                 // Mode changes can run callbacks. Inspect the live settings only
                 // after the borrowed fields are back, then verify again below.
                 if(DepthSlice)
@@ -504,7 +504,7 @@ namespace Ugevr
                     }
                     catch(Exception error) {Conflict(state.Name+" read before canvas restoration: "+error.Message);}
                 }
-                RestoreSettings(canvas,state);
+                RestoreSettings(state);
             }
             if(layerLease!=null)
             {
@@ -547,17 +547,24 @@ namespace Ugevr
                 canvas.targetDisplay==state.TargetDisplay && canvas.pixelPerfect==state.PixelPerfect && canvas.overridePixelPerfect==state.OverridePixelPerfect &&
                 canvas.additionalShaderChannels==state.ShaderChannels && canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
         }
-        void RestoreSettings(Canvas canvas,CanvasState state)
+        // Pass the saved state explicitly so the compiler can reuse each
+        // setter delegate. Only format the diagnostic label on failure.
+        void SetCanvas(CanvasState state,string field,Action<Canvas,CanvasState> setter)
         {
-            Attempt(delegate {canvas.overrideSorting=state.OverrideSorting;},state.Name+" sorting override");
-            Attempt(delegate {canvas.sortingLayerID=state.SortingLayer;},state.Name+" sorting layer");
-            Attempt(delegate {canvas.sortingOrder=state.SortingOrder;},state.Name+" sorting order");
-            Attempt(delegate {canvas.targetDisplay=state.TargetDisplay;},state.Name+" display");
-            Attempt(delegate {canvas.pixelPerfect=state.PixelPerfect;},state.Name+" pixel perfect");
-            Attempt(delegate {canvas.overridePixelPerfect=state.OverridePixelPerfect;},state.Name+" pixel perfect override");
-            Attempt(delegate {canvas.additionalShaderChannels=state.ShaderChannels;},state.Name+" shader channels");
-            Attempt(delegate {canvas.scaleFactor=state.ScaleFactor;},state.Name+" scale factor");
-            Attempt(delegate {canvas.referencePixelsPerUnit=state.ReferencePixels;},state.Name+" reference pixels");
+            try {setter(state.Canvas,state);}
+            catch(Exception error) {Conflict(state.Name+field+": "+error.Message);}
+        }
+        void RestoreSettings(CanvasState state)
+        {
+            SetCanvas(state," sorting override",(c,s)=>c.overrideSorting=s.OverrideSorting);
+            SetCanvas(state," sorting layer",(c,s)=>c.sortingLayerID=s.SortingLayer);
+            SetCanvas(state," sorting order",(c,s)=>c.sortingOrder=s.SortingOrder);
+            SetCanvas(state," display",(c,s)=>c.targetDisplay=s.TargetDisplay);
+            SetCanvas(state," pixel perfect",(c,s)=>c.pixelPerfect=s.PixelPerfect);
+            SetCanvas(state," pixel perfect override",(c,s)=>c.overridePixelPerfect=s.OverridePixelPerfect);
+            SetCanvas(state," shader channels",(c,s)=>c.additionalShaderChannels=s.ShaderChannels);
+            SetCanvas(state," scale factor",(c,s)=>c.scaleFactor=s.ScaleFactor);
+            SetCanvas(state," reference pixels",(c,s)=>c.referencePixelsPerUnit=s.ReferencePixels);
         }
         // Keep captured setters out of the traversal loops. Otherwise the compiler
         // allocates a closure even for each unchanged or unrelated descendant.
