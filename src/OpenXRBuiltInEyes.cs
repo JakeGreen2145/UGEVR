@@ -1,4 +1,7 @@
 using System;
+using System.IO;
+using System.Threading;
+using Host = Ugevr.OpenXRD3D11Host;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Scheduler = Ugevr.OpenXRD3D11Scheduler;
@@ -6,6 +9,187 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
+    // The controlled player owns the route reservation and drives this on the Unity thread.
+    internal sealed class OpenXRBuiltInOwner
+    {
+        readonly Thread thread = Thread.CurrentThread;
+        readonly Func<bool> exclusive;
+        readonly Scheduler scheduler;
+        readonly CameraLifetime selection;
+        readonly TrackingOrigin origin = new TrackingOrigin();
+        readonly double scale;
+        readonly bool retainTilt;
+        OpenXRBuiltInEyes eyes;
+        RenderTexture bootstrap, left, right;
+        IntPtr leftPtr, rightPtr;
+        bool active;
+
+        internal bool Stopping { get; private set; }
+        internal bool Drained { get; private set; }
+        internal bool Calibrated { get { return origin.Initialized; } }
+        internal Scheduler.Pass? LastPass { get; private set; }
+        internal ulong Submitted { get; private set; }
+        internal ulong Skipped { get; private set; }
+        internal string Failure { get; private set; }
+
+        internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
+            double unitsPerMeter, bool retainGameTilt)
+        {
+            if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.Length < 4 ||
+                trustedLoader[1] != ':' || trustedLoader[2] != '\\' ||
+                Path.GetFullPath(trustedLoader) != trustedLoader ||
+                !String.Equals(Path.GetFileName(trustedLoader), "openxr_loader.dll", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
+            if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
+                throw new ArgumentOutOfRangeException("unitsPerMeter");
+            exclusive = ownsExclusiveRoute;
+            RequireRoute();
+            scale = unitsPerMeter;
+            retainTilt = retainGameTilt;
+            selection = new CameraLifetime(new RenderActivity());
+            try
+            {
+                Allocate(ref bootstrap, 1, 1);
+                // Linear ARGB32 requests DXGI_FORMAT_R8G8B8A8_UNORM. Native transfer
+                // still checks the actual resource descriptor before copying.
+                scheduler = new Scheduler(trustedLoader, bootstrap, 28);
+            }
+            catch
+            {
+                selection.Dispose();
+                Retire(ref bootstrap);
+                throw;
+            }
+        }
+
+        void RequireRoute()
+        {
+            if (exclusive == null || !exclusive() || !ViewmodelPass.BuiltIn ||
+                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+                throw new InvalidOperationException("Requires exclusive OpenXR ownership and Built-in D3D11.");
+        }
+
+        static IntPtr Allocate(ref RenderTexture target, int width, int height)
+        {
+            target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            target.hideFlags = HideFlags.HideAndDontSave;
+            target.useMipMap = false;
+            target.antiAliasing = 1;
+            if (!target.Create() || !target.IsCreated() || target.width != width || target.height != height ||
+                target.format != RenderTextureFormat.ARGB32 || target.sRGB || target.depth <= 0 ||
+                target.dimension != TextureDimension.Tex2D || target.antiAliasing != 1 || target.useMipMap)
+                throw new InvalidOperationException("Could not create a linear ARGB32 OpenXR target.");
+            var pointer = target.GetNativeTexturePtr();
+            if (pointer == IntPtr.Zero) throw new InvalidOperationException("Missing OpenXR texture pointer.");
+            return pointer;
+        }
+
+        void CheckLease(Prediction p)
+        {
+            if (!OpenXRBuiltInEyes.Ready(left, p) || !OpenXRBuiltInEyes.Ready(right, p) ||
+                left.sRGB || right.sRGB || left.format != RenderTextureFormat.ARGB32 ||
+                right.format != RenderTextureFormat.ARGB32 || leftPtr == rightPtr ||
+                left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
+                throw new InvalidOperationException("OpenXR target lease changed. Drain before replacement.");
+        }
+
+        static void Retire(ref RenderTexture target)
+        {
+            if (target)
+            {
+                if (target.IsCreated()) target.Release();
+                UnityEngine.Object.Destroy(target);
+            }
+            target = null;
+        }
+
+        void CheckThread()
+        {
+            if (Thread.CurrentThread != thread || active)
+                throw new InvalidOperationException("Expected a non-nested Unity main-thread pass.");
+        }
+
+        internal bool Read(out Host.Status status)
+        {
+            CheckThread();
+            return scheduler.Read(out status);
+        }
+
+        internal Scheduler.Pass Pump(Camera candidate)
+        {
+            CheckThread();
+            if (Stopping) throw new InvalidOperationException("OpenXR is stopping.");
+            active = true;
+            try
+            {
+                RequireRoute();
+                Host.Status status;
+                if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
+                    throw new InvalidOperationException("OpenXR host failed. Inspect native status.");
+                long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
+                var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,
+                    out RenderTexture l, out RenderTexture r)
+                {
+                    l = r = null;
+                    if (eyes != null) CheckLease(p);
+                    if (p.Width == 0 || p.Height == 0 || p.Width > SystemInfo.maxTextureSize ||
+                        p.Height > SystemInfo.maxTextureSize) return false;
+                    OpenXRStereo pair;
+                    try { pair = new OpenXRStereo(p); }
+                    catch (ArgumentException) { return false; }
+                    if (!origin.Initialized) origin.Recenter("true", pair.Head);
+                    if (!selection.Valid(token)) return false;
+                    if (eyes == null)
+                    {
+                        leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
+                        rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
+                        CheckLease(p);
+                        eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right);
+                    }
+                    bool rendered = eyes.Render(token, p, pair);
+                    RequireRoute();
+                    CheckLease(p);
+                    if (!rendered) return false;
+                    l = left;
+                    r = right;
+                    return true;
+                });
+                LastPass = pass;
+                if (pass == Scheduler.Pass.Submitted) ++Submitted;
+                if (pass == Scheduler.Pass.Skipped) ++Skipped;
+                if (pass == Scheduler.Pass.Refused)
+                    throw new InvalidOperationException("OpenXR completion refused.");
+                return pass;
+            }
+            catch (Exception ex)
+            {
+                Stopping = true;
+                Failure = ex.Message;
+                throw;
+            }
+            finally { active = false; }
+        }
+
+        internal bool TryDrain()
+        {
+            CheckThread();
+            if (Drained) return true;
+            Stopping = active = true;
+            try
+            {
+                bool released = eyes == null ? scheduler.TryDrain() : eyes.TryDrain();
+                if (!released) return false;
+                selection.Dispose();
+                Retire(ref right);
+                Retire(ref left);
+                Retire(ref bootstrap);
+                Drained = true;
+                return true;
+            }
+            finally { active = false; }
+        }
+    }
+
     // One main-thread producer per scheduler. The owner leases the pair through drain.
     internal sealed class OpenXRBuiltInEyes
     {
@@ -38,7 +222,10 @@ namespace Ugevr
                 out RenderTexture l, out RenderTexture r)
             {
                 l = r = null;
-                if (!Render(selectionToken, prediction)) return false;
+                OpenXRStereo pair;
+                try { pair = new OpenXRStereo(prediction); }
+                catch (ArgumentException) { return false; }
+                if (!Render(selectionToken, prediction, pair)) return false;
                 l = left;
                 r = right;
                 return true;
@@ -54,7 +241,7 @@ namespace Ugevr
             return true;
         }
 
-        static bool Ready(RenderTexture target, Prediction p)
+        internal static bool Ready(RenderTexture target, Prediction p)
         {
             return target && target.IsCreated() && target.width == p.Width && target.height == p.Height &&
                 target.dimension == TextureDimension.Tex2D && target.antiAliasing == 1 && !target.useMipMap &&
@@ -94,7 +281,7 @@ namespace Ugevr
             static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
         }
 
-        bool Render(long token, Prediction p)
+        internal bool Render(long token, Prediction p, OpenXRStereo pair)
         {
             var source = selection.Current;
             if (!Valid(token, source, p) || !origin.Initialized || origin.Offset == null) return false;
@@ -112,7 +299,7 @@ namespace Ugevr
             View l, r;
             try
             {
-                var pair = new OpenXRStereo(p);
+
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
                 l = new View(pair.ComposeEye(0, anchor, origin, scale, retainTilt), pair.Left.Frustum(near, far));

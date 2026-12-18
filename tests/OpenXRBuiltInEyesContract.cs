@@ -11,6 +11,125 @@ static class Contract
     static void Near(float actual, double expected)
     { Check(Math.Abs(actual - expected) < .00001, "expected " + expected + " got " + actual); }
 
+    static void Reject<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+
+    static void OwnerChecks(Camera source)
+    {
+        const string loader = @"C:\trusted\openxr_loader.dll";
+        var textures = RenderTexture.allocated;
+        bool exclusive = false;
+        Func<OpenXRBuiltInOwner> start = () => new OpenXRBuiltInOwner(loader, () => exclusive, 2, true);
+        Reject<ArgumentException>(() => new OpenXRBuiltInOwner("openxr_loader.dll", () => true, 2, true));
+        Reject<InvalidOperationException>(() => start());
+        Check(textures.Count == 0, "allocated before route admission");
+        exclusive = true;
+        RenderTexture.failAt = 1;
+        Reject<InvalidOperationException>(() => start());
+        Check(!textures[0] && UnityEngine.SceneManagement.SceneManager.activeSceneChanged == null,
+            "bootstrap failure leaked resources");
+        textures.Clear();
+        RenderTexture.failAt = 0;
+        Host.available = Host.drained = false;
+        var route = start();
+        Check(Host.loaderPath == loader && textures.Count == 1 && textures[0].width == 1, "startup");
+        int initial = Host.takes;
+        bool rejected = false;
+        var worker = new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
+            try { route.Pump(source); }
+            catch (InvalidOperationException) { rejected = true; }
+        }));
+        worker.Start();
+        worker.Join();
+        Check(rejected && !route.Stopping && Host.takes == initial, "wrong thread");
+        Graphics.trace = "";
+        Check(route.Pump(source) == Pass.Tick && !route.Calibrated, "premature calibration");
+        Host.available = true;
+        Host.sample.Right.AngleUp = float.NaN;
+        Check(route.Pump(source) == Pass.Skipped && !route.Calibrated, "invalid sample calibrated");
+        Host.sample.Right.AngleUp = .9f;
+        Check(route.Pump(null) == Pass.Skipped && route.Calibrated && textures.Count == 1, "camera gap");
+        Host.sample.Left.X += 1;
+        Host.sample.Right.X += 1;
+        Camera.during = c => {
+            Near(c.transform.position.x, c.targetTexture == textures[1] ? 11.94 : 12.06);
+            Reject<InvalidOperationException>(() => route.TryDrain());
+        };
+        Check(route.Pump(source) == Pass.Submitted && textures.Count == 3 &&
+            textures[1].width == 100 && textures[2].height == 80, "leased pair");
+        var replacement = new GameObject("replacement").AddComponent<Camera>();
+        replacement.transform.position = source.transform.position;
+        Check(route.Pump(replacement) == Pass.Submitted && textures.Count == 3, "camera switch");
+        Camera.during = c => UnityEngine.SceneManagement.SceneManager.activeSceneChanged(null, null);
+        Check(route.Pump(replacement) == Pass.Skipped && route.Skipped == 3 && route.Submitted == 2 &&
+            route.LastPass == Pass.Skipped && Host.takes == initial + 6 &&
+            Graphics.trace == "32323LR13LR13L23", "prediction ownership " + Graphics.trace);
+        Host.sample.Width++;
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Host.sample.Width--;
+        Check(route.Stopping && route.Failure != null && textures.Count == 3, "resize");
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Graphics.interrupt = true;
+        Reject<ApplicationException>(() => route.TryDrain());
+        Graphics.interrupt = false;
+        Check(!route.TryDrain() && !route.Drained, "dropped stop");
+        Host.drained = Host.refuseRelease = true;
+        Check(!route.TryDrain() && textures.TrueForAll(t => t && t.IsCreated()), "released before retirement");
+        Host.refuseRelease = false;
+        Host.Status status;
+        Check(route.TryDrain() && route.TryDrain() && route.Read(out status) && status.State == Host.Phase.Drained &&
+            textures.TrueForAll(t => !t && !t.IsCreated()) &&
+            UnityEngine.SceneManagement.SceneManager.activeSceneChanged == null, "verified drain");
+
+        textures.Clear();
+        Host.drained = false;
+        RenderTexture.failAt = 3;
+        route = start();
+        Graphics.trace = "";
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(route.Stopping && Graphics.trace == "23" && !route.TryDrain() && textures[1].IsCreated(),
+            "partial allocation");
+        Host.drained = true;
+        Check(route.TryDrain() && textures.TrueForAll(t => !t), "partial cleanup");
+        RenderTexture.failAt = 0;
+
+        textures.Clear();
+        Host.drained = false;
+        route = start();
+        Camera.during = delegate {};
+        Check(route.Pump(source) == Pass.Submitted, "first prediction");
+        textures[1].pointer = new IntPtr(41);
+        Graphics.trace = "";
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(Graphics.trace == "23" && !route.TryDrain(), "replaced texture");
+        Host.drained = true;
+        Check(route.TryDrain(), "replacement cleanup");
+
+        textures.Clear();
+        Host.drained = false;
+        route = start();
+        exclusive = false;
+        initial = Host.takes;
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(Host.takes == initial && !route.TryDrain(), "lost route");
+        Host.drained = true;
+        Check(route.TryDrain(), "route shutdown");
+
+        textures.Clear();
+        exclusive = true;
+        Host.drained = false;
+        Host.failed = true;
+        route = start();
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(route.Read(out status) && status.State == Host.Phase.Failed && !route.TryDrain(), "host failure");
+        Host.drained = true;
+        Check(route.TryDrain(), "failed host shutdown");
+    }
+
     static void Main()
     {
         Host.sample = new Xr.Prediction {
@@ -108,6 +227,7 @@ static class Contract
         Host.drained = true;
         Check(producer.TryDrain() && !scratch.gameObject && left && right, "drain ownership");
         selection.Dispose();
+        OwnerChecks(source);
         Console.WriteLine("OpenXR Built-in eye producer checks passed");
     }
 }

@@ -34,11 +34,13 @@ namespace UnityEngine.Rendering
 
 namespace UnityEngine
 {
-    static class SystemInfo { public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
+    static class SystemInfo { public static int maxTextureSize = 8192; public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
     static class Graphics
     {
+        public static bool interrupt;
         public static string trace = "";
-        public static void ExecuteCommandBuffer(CommandBuffer buffer) { trace += buffer.events; }
+        public static void ExecuteCommandBuffer(CommandBuffer buffer) { trace += buffer.events;
+            if (interrupt) throw new ApplicationException("execute interrupted"); }
     }
     public class Object
     {
@@ -50,6 +52,7 @@ namespace UnityEngine
     public enum HideFlags { HideAndDontSave }
     public enum CameraClearFlags { SolidColor, Skybox, Depth }
     public enum StereoTargetEyeMask { Both, None }
+    public enum RenderTextureReadWrite { Linear }
     public enum RenderTextureFormat { ARGB32, BGRA32 }
     public class Texture : Object
     {
@@ -58,6 +61,20 @@ namespace UnityEngine
     }
     public class RenderTexture : Texture
     {
+        public static readonly System.Collections.Generic.List<RenderTexture> allocated =
+            new System.Collections.Generic.List<RenderTexture>();
+        public static int failAt;
+        public HideFlags hideFlags;
+        public RenderTexture() {}
+        public RenderTexture(int w, int h, int d, RenderTextureFormat f, RenderTextureReadWrite rw)
+        {
+            width = w; height = h; depth = d; format = f;
+            created = false;
+            pointer = new IntPtr(allocated.Count == 0 ? 99 : allocated.Count);
+            allocated.Add(this);
+        }
+        public bool Create() { return created = allocated.Count != failAt; }
+        public void Release() { if (!created) throw new Exception("double release"); created = false; }
         public static RenderTexture active;
         public int width = 100, height = 80, antiAliasing = 1, depth = 24;
         public bool useMipMap, sRGB, created = true;
@@ -136,12 +153,17 @@ namespace Ugevr
     sealed class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
-        internal enum Phase { Running, Drained }
+        internal enum Phase { Running, Failed, Drained }
         internal struct Status { internal Phase State; }
         internal static Xr.Prediction sample;
         internal static int takes;
-        internal static bool available, drained;
-        internal OpenXRD3D11Host(string loader, IntPtr device, int format) {}
+        internal static bool available, drained, failed, refuseRelease;
+        internal static string loaderPath;
+        internal OpenXRD3D11Host(string loader, IntPtr device, int format)
+        {
+            loaderPath = loader;
+            if (loader != "test" && (device.ToInt32() != 99 || format != 28)) throw new Exception("bootstrap");
+        }
         internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
         internal bool Tick(Issue issue) { issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
@@ -153,8 +175,8 @@ namespace Ugevr
             return true;
         }
         internal bool Read(out Status status)
-        { status = new Status { State = drained ? Phase.Drained : Phase.Running }; return true; }
+        { status = new Status { State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
-        internal bool Release() { return drained; }
+        internal bool Release() { return drained && !refuseRelease; }
     }
 }
