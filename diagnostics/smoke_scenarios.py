@@ -52,18 +52,28 @@ def selected(pixels, eye, fire):
         require(digest.startswith(("13670c068ae1007e", "65540877779c4177")[eye]),
                 "Continue selection not recognized")
     else:
-        # Both arrows, NEW and both halves of EXPEDITION must be in their
-        # expected places. Broad screen bins split glyphs and mix in stars.
+        # The projected letter boundaries are stable even when antialiasing
+        # changes the number of bright pixels. Check all 15 groups, including
+        # the two arrows, before permitting a confirmation.
+        starts = (
+            (151,171,180,187,205,212,221,228,236,246,250,257,262,274,288),
+            (30,56,67,76,98,107,118,127,136,148,152,161,167,181,197),
+        )[eye]
         regions = (
             ((151,164,70), (171,198,104), (205,243,140), (246,281,128), (288,302,74)),
             ((30,47,100), (56,89,142), (98,144,184), (148,189,145), (197,213,96)),
         )[eye]
         white = (r > 195) & (g > 170) & (b > 145)
         row = white[5:16]  # rows 395 through 405 of the 783-pixel title
+        occupied = row.any(axis=0)
+        groups = np.flatnonzero(occupied & ~np.r_[False, occupied[:-1]])
+        require(len(groups) == len(starts) and np.max(np.abs(groups - starts)) <= 1,
+                f"Unexpected New Expedition outline at eye {eye}")
         remaining = int(white.sum())
         for left, right, expected in regions:
             count = int(row[:, left:right].sum())
-            require(abs(count-expected) <= 8, f"New Expedition selection missing at eye {eye}, x={left}")
+            require(abs(count-expected) <= max(8, .08*expected),
+                    f"New Expedition selection missing at eye {eye}, x={left}")
             remaining -= count
         require(remaining <= 8, "Ambiguous New Expedition selection")
 

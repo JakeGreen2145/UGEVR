@@ -30,10 +30,16 @@ class SmokeChecks(unittest.TestCase):
     def test_outer_title_requires_arrows_and_text_in_the_selected_row(self):
         # Synthetic white pixel counts from the rejected right eye. No game assets.
         title = np.zeros((783, 783, 3), dtype=np.uint8)
-        for x, count in [(30, 96), (56, 143), (98, 185), (148, 151), (197, 96)]:
+        for x, count in [(30, 96), (56, 43), (67, 43), (76, 57), (98, 38), (107, 43),
+                         (118, 38), (127, 37), (136, 38), (148, 20), (152, 36), (161, 16),
+                         (167, 42), (181, 37), (197, 96)]:
             title[395:406, x:x+count//11] = 255
             title[395:395+count%11, x+count//11] = 255
         selected(title, 1, False)
+        merged = title.copy()
+        merged[395, 104:108] = 255
+        with self.assertRaisesRegex(ValueError, "outline"):
+            selected(merged, 1, False)
         for shifted in (np.roll(title, 16, axis=0), np.roll(title, 10, axis=1)):
             with self.assertRaises(ValueError):
                 selected(shifted, 1, False)
