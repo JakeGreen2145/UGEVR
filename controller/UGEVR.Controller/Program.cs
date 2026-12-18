@@ -18,7 +18,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
-                Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
+                Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
@@ -139,12 +139,17 @@ internal static partial class Program
         }
         if (launch.ContainsKey("profile_game_id"))
             launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
+        string? expected = o.Has("expected-adapter-sha256") ? o.Required("expected-adapter-sha256") : null;
         if (o.Has("retry-session-dir") || o.Has("retry-run-id"))
-            CheckRetry(o, launch);
+        {
+            var previous = CheckRetry(o, launch);
+            if (previous != null && expected != null && !previous.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Retry requires the previous adapter inputs. Review changed builds in a new launch.");
+            expected ??= previous;
+        }
         // Prepared non-player helpers and generic deployment fixtures have no Unity payload.
         var parent = Path.GetDirectoryName(executable)!;
         var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
-        string? expected = o.Has("expected-adapter-sha256") ? o.Required("expected-adapter-sha256") : null;
         if (expected != null || o.Has("game-preset") ||
             Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
             File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
@@ -269,6 +274,7 @@ internal static partial class Program
             }
             else
             {
+                using var playerBuild = PinBuild(session["executable"], session["executable_sha256"]);
                 game = Process.Start(start) ?? throw new InvalidOperationException("Game process did not start.");
                 stdout = Drain(game.StandardOutput, Path.Combine(directory, "process-stdout.log"));
                 stderr = Drain(game.StandardError, Path.Combine(directory, "process-stderr.log"));

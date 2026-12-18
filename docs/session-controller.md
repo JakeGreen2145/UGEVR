@@ -32,6 +32,8 @@ scripts/UGEVR.ps1 wait-session --session-dir 'X:\Sessions\run-002' --exe 'X:\Gam
 
 The read-only observer pins the run when the first receipt appears, then pins the PID and creation time. For a known target pass `--expected-run-id` with a canonical lowercase GUID and optionally both `--process-id` and `--process-start-utc-ticks`. A PID alone is insufficient. The default deadline is 30 seconds, with a range of 1–300. Cancellation exits 130 and leaves the launch alone.
 
+To select a particular inspected build, pass `--expected-adapter-sha256 HASH` from the inspection report's `engine_adapter.inputs_sha256`. The observer compares this with the launch receipt. A missing or different fingerprint yields `adapter_mismatch`. Even without this option the recorded fingerprint must stay consistent throughout the wait. The observer does not rescan a running player's files.
+
 Exit 0 returns `operation_result: "session_selected"` and the matching active status. A fresh heartbeat with engine and runtime readiness is required. The render option additionally requires active rendering and at least one submitted pair. Exit 3 indicates refusal, including changed identity or a stop request. Exit 4 indicates timeout. Both carry a `reason`. Invalid options or a malformed session return 2. Use [the frontend](console-frontend.md#select-a-controller-session) for interactive refresh.
 
 This observes a game started through the controller. It cannot adopt a provider's arbitrary replacement process or initialize a second injector. Another PID or run requires a new selection.
@@ -58,7 +60,9 @@ Inspect the previous session first. After its owned process has exited and resto
 --retry-session-dir X:\Sessions\run-001 --retry-run-id 1abc1234-0000-4000-8000-123456789abc
 ```
 
-The controller checks the previous executable path, executable SHA-256 and profile game ID before creating the new session. It records `retry_of_run_id`, `previous_process_id`, `previous_process_start_utc_ticks` and `previous_failure_kind` in the new receipt. The old receipt stays in place. The controller never copies arguments, profile locations or replacement permissions from it. Supply any required choices explicitly. If the game build changed, use a separately reviewed launch.
+The controller checks the previous executable path, executable SHA-256 and profile game ID before creating the new session. If the previous receipt records an adapter fingerprint, retry automatically requires the same inspected inputs. Supplying a different fingerprint cannot override it. Legacy receipts without either adapter field provide only the older identity checks. Direct startup also checks and holds the selected executable open across process creation after deployment.
+
+The new receipt records `retry_of_run_id`, `previous_process_id`, `previous_process_start_utc_ticks` and `previous_failure_kind`. The old receipt stays in place. The controller never copies arguments, profile locations or replacement permissions from it. Supply any required choices explicitly. If the game build changed, use a separately reviewed launch.
 
 ## Readiness and identity
 

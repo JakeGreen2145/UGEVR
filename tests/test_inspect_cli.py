@@ -7,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -220,10 +221,11 @@ class Inspect(unittest.TestCase):
         self.mono()
         self.core('wrappers')
         fingerprint = self.adapter('mono_candidate', mono=True)
-        def launch(directory):
+        def launch(directory, *options, expected=fingerprint):
+            pin = ['--expected-adapter-sha256', expected] if expected else []
             return subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
                                    '--game-arg', 'help', '--prepared', 'true', '--session-dir', str(directory),
-                                   '--expected-adapter-sha256', fingerprint, '--timeout-seconds', '5'],
+                                   *pin, *options, '--timeout-seconds', '5'],
                                   capture_output=True, text=True, timeout=15)
         session = self.scope/'accepted'
         result = launch(session)
@@ -232,13 +234,56 @@ class Inspect(unittest.TestCase):
         self.assertIn('state: "stopped"', result.stdout)
         self.assertIn('adapter_inputs_sha256: "' + fingerprint + '"', result.stdout)
         self.assertIn('UGEVR launch', (session/'process-stdout.log').read_text())
+        run = json.loads(next(line[8:] for line in result.stdout.splitlines() if line.startswith('run_id: ')))
+        retry = ['--retry-session-dir', str(session), '--retry-run-id', run]
+        same = launch(self.scope/'same-build', *retry, expected=None)
+        self.assertEqual(same.returncode, 3, same.stdout)
+        self.assertIn('retry_of_run_id: "' + run + '"', same.stdout)
+        self.assertIn('adapter_inputs_sha256: "' + fingerprint + '"', same.stdout)
         self.core('pipeline')
-        self.assertNotEqual(self.adapter('mono_candidate', mono=True), fingerprint)
+        changed = self.adapter('mono_candidate', mono=True)
+        self.assertNotEqual(changed, fingerprint)
+        for expected, message in [(None, 'Adapter inputs changed'), (changed, 'previous adapter inputs')]:
+            directory = self.scope/'retry-rejected'
+            attempt = launch(directory, *retry, expected=expected)
+            self.assertEqual(attempt.returncode, 2, attempt.stdout)
+            self.assertIn(message, attempt.stdout)
+            self.assertFalse(directory.exists())
         refused = self.scope/'rejected'
         result = launch(refused)
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('Adapter inputs changed', result.stdout)
         self.assertFalse(refused.exists())
+    @unittest.skipUnless(os.name == 'nt', 'Windows deployment fixture')
+    def test_pin_rechecks_direct_executable_after_deployment(self):
+        self.mono()
+        self.core('wrappers')
+        shutil.copy2(CLI.with_suffix('.exe'), self.exe)
+        original = self.exe.read_bytes()
+        payload = self.scope/'payload'
+        write(payload/self.exe.name, b'changed executable fixture')
+        session = self.scope/'changed-player'
+        env = dict(os.environ, PATH=str(POWERSHELL.parent) + os.pathsep + os.environ['PATH'])
+        result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                                 '--session-dir', str(session), '--game-root', str(self.root),
+                                 '--distribution-root', str(payload), '--replace-path', self.exe.name,
+                                 '--deployment-script', str(ROOT/'scripts/Deploy-Session.ps1'),
+                                 '--timeout-seconds', '15'], env=env, capture_output=True, text=True, timeout=25)
+        self.assertEqual(result.returncode, 3, result.stdout)
+        self.assertIn('Executable changed after preflight', result.stdout)
+        self.assertIn('process_id: "0"', result.stdout.splitlines())
+        # launch reports the first failure while the supervisor still owns restoration.
+        deadline = time.monotonic() + 15
+        while True:
+            status = subprocess.run(['dotnet', str(CLI), 'status', '--session-dir', str(session)],
+                                    capture_output=True, text=True, timeout=5)
+            if 'cleanup_complete: "true"' in status.stdout:
+                break
+            if time.monotonic() >= deadline:
+                self.fail(status.stdout)
+            time.sleep(.1)
+        self.assertIn('deployment_restored: "true"', status.stdout)
+        self.assertEqual(self.exe.read_bytes(), original)
     def test_pe_architectures_are_file_facts_never_support(self):
         for machine,name in [(0x8664,'x64'),(0x14c,'x86'),(0xaa64,'arm64'),(0x9999,'other_or_unknown')]:
             with self.subTest(machine=machine):

@@ -130,6 +130,28 @@ try {
         $session.state = 'active'
         Write-Fixture session $session
     }
+    $pin = 'a1' * 32
+    Test-Selection 'legacy receipt cannot prove a pin' 3 -Options @('--expected-adapter-sha256',$pin)
+    Test-Selection 'invalid requested pin' 2 -Options @('--expected-adapter-sha256','invalid')
+    $session.adapter_route = 'mono_candidate'
+    Write-Fixture session $session
+    Test-Selection 'incomplete receipt pin' 2
+    $session.adapter_inputs_sha256 = $pin
+    Write-Fixture session $session
+    Write-Fixture injector-status $heartbeat
+    Test-Selection 'matching adapter inputs' 0 -Options @('--expected-adapter-sha256',$pin.ToUpperInvariant())
+    Test-Selection 'wrong adapter inputs' 3 -Options @('--expected-adapter-sha256',('f' * 64))
+    $session.state = 'waiting_for_injector'
+    Write-Fixture session $session
+    Test-Selection 'adapter changed during activation' 3 -Publish {
+        $session.state = 'active'
+        $session.adapter_inputs_sha256 = 'b' * 64
+        Write-Fixture session $session
+        Write-Fixture injector-status $heartbeat
+    }
+    $session.Remove('adapter_route')
+    $session.Remove('adapter_inputs_sha256')
+    Write-Fixture session $session
     Write-Fixture stop-request @{run_id=$session.run_id; force='false'}
     try { Test-Selection 'pending stop' 3 }
     finally { Remove-Item -LiteralPath "$folder/stop-request.yaml" }
