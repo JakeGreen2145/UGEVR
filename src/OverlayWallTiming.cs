@@ -24,6 +24,7 @@ namespace Ugevr
         internal long SceneTicks {get {return gameTicks[0]+gameTicks[1];}}
         internal long UiTicks {get {return uiTicks[0]+uiTicks[1];}}
         internal long RectRestoreTicks,RectVerifyTicks;
+        internal long PanelRebuildTicks,RestoreRebuildTicks,DesktopRebuildTicks;
         int count,dropped;
         public static long Timestamp() {return Stopwatch.GetTimestamp();}
         public void RecordScan(string stage,int discovered,int inspected,bool complete,long queryTicks,long inspectionTicks)

@@ -15,9 +15,11 @@ else:
 def wall_times(lines, expected):
     stages = ("poseTexturesMs", "poseToTickMs", "prepareMs", "eyesMs", "restoreMs", "submitTexturesMs", "ackMs")
     detail = ("inventoryMs", "panelMs", "sceneWallMs", "uiWallMs", "rectRestoreMs", "rectVerifyMs")
+    rebuilds = ("panelRebuildMs", "restoreRebuildMs", "desktopRebuildMs")
     pattern = re.compile(r".*PAIR_WALL generation=(\d+) frame=(\d+) unityFrames=(\d+)" +
                          "".join(fr" {stage}=(\S+)" for stage in stages) +
-                         "(?:" + "".join(fr" {stage}=(\S+)" for stage in detail) + ")?")
+                         "(?:" + "".join(fr" {stage}=(\S+)" for stage in detail) +
+                         "(?:" + "".join(fr" {stage}=(\S+)" for stage in rebuilds) + ")?)?")
     matched = {}
     breakdown = []
     for line in lines:
@@ -36,9 +38,16 @@ def wall_times(lines, expected):
         parts = values[len(stages):]
         if parts:
             # The two subintervals within each stage do not overlap.
-            for total, first, second in zip(values[2:5], parts[::2], parts[1::2]):
+            for total, first, second in zip(values[2:5], parts[:6:2], parts[1:6:2]):
                 if first + second > total + 1e-6:
                     raise ValueError("Overlay timing exceeds its enclosing stage")
+            if len(parts) > len(detail):
+                # Panel rebuild is inside panel preparation. The two desktop
+                # rebuilds and both rectangle loops are disjoint in restoration.
+                remaining = values[4] - sum(parts[4:6]) - sum(parts[7:9])
+                if parts[6] > parts[1] + 1e-6 or remaining < -1e-6:
+                    raise ValueError("Canvas rebuild exceeds its enclosing stage")
+                parts.append(max(0, remaining))
             breakdown.append(parts)
     if matched.keys() != expected:
         raise ValueError("Missing main-thread observations for GPU samples")
@@ -47,7 +56,7 @@ def wall_times(lines, expected):
     # the submit event. Sum each frame before computing the distribution.
     tick_to_submit = [sum(row[2:6]) for row in rows]
     budget = budget_90hz(tick_to_submit)
-    if breakdown and len(breakdown) != len(rows):
+    if breakdown and (len(breakdown) != len(rows) or len({len(row) for row in breakdown}) != 1):
         raise ValueError("Mixed overlay timing coverage")
     result = dict(same_unity_frame=frames.count(0), max_unity_frame_gap=max(frames),
                 median_tick_to_submit_ms=median(tick_to_submit),
@@ -56,7 +65,8 @@ def wall_times(lines, expected):
                 median_ms=dict(zip(stages, map(median, zip(*rows)))),
                 median_request_to_ack_ms=median(sum(row) for row in rows))
     if breakdown:
-        result["overlay_median_ms"] = dict(zip(detail, map(median, zip(*breakdown))))
+        names = detail + rebuilds + ("restoreOtherMs",)
+        result["overlay_median_ms"] = dict(zip(names, map(median, zip(*breakdown))))
     return result
 
 

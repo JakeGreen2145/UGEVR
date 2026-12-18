@@ -119,7 +119,10 @@ public class Injector : BaseUnityPlugin
                     " sceneWallMs="+Number(Overlay.SceneTicks*ms)+
                     " uiWallMs="+Number(Overlay.UiTicks*ms)+
                     " rectRestoreMs="+Number(Overlay.RectRestoreTicks*ms)+
-                    " rectVerifyMs="+Number(Overlay.RectVerifyTicks*ms));
+                    " rectVerifyMs="+Number(Overlay.RectVerifyTicks*ms)+
+                    " panelRebuildMs="+Number(Overlay.PanelRebuildTicks*ms)+
+                    " restoreRebuildMs="+Number(Overlay.RestoreRebuildTicks*ms)+
+                    " desktopRebuildMs="+Number(Overlay.DesktopRebuildTicks*ms));
         }
     }
     PairTiming pairTiming;

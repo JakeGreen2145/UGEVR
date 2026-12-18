@@ -445,7 +445,9 @@ namespace Ugevr
                 state.Canvas.worldCamera=uiCamera ?? camera;
                 state.Canvas.planeDistance=PlaneDistance;
             }
+            long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             Canvas.ForceUpdateCanvases();
+            if(wallTiming!=null) wallTiming.PanelRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             foreach (CanvasState state in canvases)
             {
                 if (state.Canvas==null || state.Root==null) continue;
@@ -511,7 +513,9 @@ namespace Ugevr
                 layerLease.Dispose();DestroyedObjects+=layerLease.DestroyedObjects;
                 foreach(string error in layerLease.Errors) Conflict(error);
             }
+            long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             Attempt(delegate { Canvas.ForceUpdateCanvases(); },"restore canvas geometry");
+            if(wallTiming!=null) wallTiming.RestoreRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             long restoreStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach (RectState state in rects)
             {
@@ -643,7 +647,9 @@ namespace Ugevr
                 }
             }
             CaptureLayoutPhase(6);
+            long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             Attempt(delegate {Canvas.ForceUpdateCanvases();},"final desktop canvas rebuild");
+            if(wallTiming!=null) wallTiming.DesktopRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             CaptureLayoutPhase(7);
             if(layerLease!=null) Attempt(delegate {layerLease.ValidateExclusive("after desktop restoration");},"isolated UI layer exclusivity after desktop restoration");
             long verifyStart=wallTiming==null?0:OverlayWallTiming.Timestamp();

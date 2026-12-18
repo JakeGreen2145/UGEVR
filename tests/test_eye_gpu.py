@@ -51,6 +51,20 @@ class EyeGpuTests(unittest.TestCase):
         self.assertEqual(result["median_request_to_ack_ms"], 28)
         self.assertEqual(result["median_tick_to_submit_ms"], 18)
         self.assertEqual(result["overlay_median_ms"]["rectVerifyMs"], 2)
+        self.assertNotIn("restoreOtherMs", result["overlay_median_ms"])
+        timed = row + " panelRebuildMs=0.75 restoreRebuildMs=1 desktopRebuildMs=0.5"
+        result = summarize([self.first], [timed])["main_thread"]
+        self.assertEqual(result["median_tick_to_submit_ms"], 18)
+        self.assertEqual(result["overlay_median_ms"]["restoreOtherMs"], 0.5)
+        self.assertEqual(result["overlay_median_ms"]["panelRebuildMs"], 0.75)
+        for bad in [timed.rsplit(" ", 1)[0], timed.replace("RebuildMs=0.75", "RebuildMs=1.1"),
+                    timed.replace("desktopRebuildMs=0.5", "desktopRebuildMs=1.1"),
+                    timed.replace("restoreRebuildMs=1", "restoreRebuildMs=nan")]:
+            with self.assertRaises(ValueError):
+                summarize([self.first], [bad])
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            summarize([self.first, self.first.replace("frame=15", "frame=30")],
+                      [timed, row.replace("frame=15", "frame=30")])
         self.assertNotIn("overlay_median_ms", summarize([self.first], [self.wall])["main_thread"])
         for bad in [row.rsplit(" ", 1)[0], row.replace("panelMs=1", "panelMs=2"),
                     row.replace("uiWallMs=0.5", "uiWallMs=nan"), row.replace("rectVerifyMs=2", "rectVerifyMs=5")]:
