@@ -4,7 +4,7 @@ A proof-of-concept VR injector for Unity games. UGEVR renders the game's camera 
 
 The prototype uses Unity's ordinary camera and texture APIs without requiring Unity XR providers. Selected game presets enable compatibility behavior for the tested builds.
 
-The [console frontend](docs/console-frontend.md) inspects a player, displays session readiness and offers confirmed disable and graceful exit. Use [profile preview and apply](docs/profiles.md#review-and-apply-saved-changes) to review saved changes against a running session. [Local support exports](docs/support-bundle.md) let you review selected diagnostic summaries before writing a ZIP.
+The [console frontend](docs/console-frontend.md) inspects a player, displays session readiness and offers confirmed disable and graceful exit. Use [profile preview and apply](docs/profiles.md#review-and-apply-saved-changes) to review saved changes against a running session. [Profile packages](docs/profile-packages.md) transfer build-specific shared settings between stores. [Local support exports](docs/support-bundle.md) let you review selected diagnostic summaries before writing a ZIP.
 
 See [gameplay input](docs/gameplay-input.md) for optional paired controller mappings without a diagnostic time limit.
 
@@ -42,7 +42,7 @@ Later automated probes used explicitly enabled owned public InputSystem and Rewi
 - Tracking relative to the game's camera, with camera state restored after rendering.
 - F8 toggles rendering and F9 recenters when the game's legacy keyboard API is available.
 
-[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) run together under [scripted OpenXR dispatch](docs/openxr-d3d11-frame.md). The shipping route still uses OpenVR.
+[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) run together under [scripted OpenXR dispatch](docs/openxr-d3d11-frame.md). [OpenXR session events](docs/openxr-d3d11-session.md) and [D3D12 transfers](docs/d3d12-transfer.md) have separate offline checks. The shipping route still uses OpenVR.
 
 IL2CPP injection, D3D12, Vulkan and general motion-controller support remain outside the verified game path. The opt-in input and screen UI adapters are experimental. Rendering the desktop view and both eyes adds cost. Temporal effects and game callbacks may require adaptation.
 
