@@ -10,6 +10,8 @@ See [gameplay input](docs/gameplay-input.md) for optional paired controller mapp
 
 ## Validation
 
+See the [software status and remaining work](docs/software-status.md) for the current evidence by game, simulated headset and runtime. Software development continues with simulated validation. Physical acceptance is deferred.
+
 The development package includes the console frontend and a separate [persistent installation manager](docs/persistent-installation.md). Per-launch deployment remains the default.
 
 For development, start with [offline failure replay and single-game smoke tests](docs/simulator-feedback.md). Reserve the full six-launch regression for release candidates and significant changes to shared runtime behavior.
@@ -40,13 +42,15 @@ Later automated probes used explicitly enabled owned public InputSystem and Rewi
 - Tracking relative to the game's camera, with camera state restored after rendering.
 - F8 toggles rendering and F9 recenters when the game's legacy keyboard API is available.
 
-IL2CPP, OpenXR, D3D12, Vulkan, URP/HDRP, general motion-controller integration and multi-camera composition are not implemented or validated. The opt-in input and screen UI adapters are experimental and have not passed the functional gate. Reusing the original camera runs its effects repeatedly; temporal effects and game callbacks may need adaptation. Rendering the desktop view and both eyes adds cost.
+[Controlled Unity players](docs/simulator-feedback.md#standalone-built-in-camera-stack) exercise selected Built-in and URP camera stacks and HDRP eye histories. These results apply to those fixtures. The [OpenXR frame controller](docs/openxr-frame.md) and [D3D11 transfer](docs/openxr-d3d11-transfer.md) have offline tests. The shipping route still uses OpenVR.
+
+IL2CPP injection, D3D12, Vulkan and general motion-controller support remain outside the verified game path. The opt-in input and screen UI adapters are experimental. Rendering the desktop view and both eyes adds cost. Temporal effects and game callbacks may require adaptation.
 
 ## Wayfinder
 
 The next target is UEVR-equivalent capabilities for Unity, delivered in stages. The [feature target](docs/wayfinder/feature-target.md) indexes 149 source-audited entries with Unity outcomes, existing gaps, acceptance criteria and decision links. Entries include overlapping facets and documented claims; they are not 149 independently runtime-validated features.
 
-The published [UGEVR: full Unity VR injector capability target with staged delivery](https://github.com/JakeGreen2145/UGEVR/issues/24) is ready for implementation. It contains the accepted subsystem contracts, 98 user stories, staged gates and confirmed testing boundaries. The [coverage appendix](docs/wayfinder/spec-coverage.md) accounts for every audited target.
+The published [UGEVR: full Unity VR injector capability target with staged delivery](https://github.com/JakeGreen2145/UGEVR/issues/24) guides implementation. It contains the accepted subsystem contracts, 98 user stories, staged gates and confirmed testing boundaries. The [coverage appendix](docs/wayfinder/spec-coverage.md) accounts for every audited target.
 
 The [decomposition](docs/wayfinder/decomposition.md) groups the target into subsystems and delivery stages. The completed [Wayfinder map](https://github.com/JakeGreen2145/UGEVR/issues/1) indexes the decisions behind the specification. [Source provenance](docs/wayfinder/source-provenance.md) records the pinned UEVR revisions and SDK evidence limits. Publication completes the plan; physical gameplay and the later capability target remain implementation work.
 
