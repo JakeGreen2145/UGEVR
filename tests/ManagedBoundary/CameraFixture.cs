@@ -148,6 +148,9 @@ namespace UnityEngine
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
     public class RenderTexture : Object
     {
+        public int width,height;
+        public bool created=true;
+        public bool IsCreated() { return created; }
         static RenderTexture savedActive;
         public static int ActiveQueries;
         public static bool ThrowActive;
@@ -277,6 +280,7 @@ namespace UnityEngine
         public static System.Action<Camera> onPreRender;
         public int pixelWidth,pixelHeight;
         public Matrix4x4 nonJitteredProjectionMatrix;
+        public bool useJitteredProjectionMatrixForTransparentRendering;
         public bool orthographic;
         public float depth;
         public float fieldOfView=55;

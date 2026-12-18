@@ -1,0 +1,234 @@
+using System;
+using Ugevr;
+using UnityEngine;
+
+internal static class TaaHistoryChecks
+{
+    sealed class Behaviour
+    {
+        public Func<Vector2,Matrix4x4> jitteredMatrixFunc;
+        public Taa m_Taa = new Taa { m_HistoryTexture = new RenderTexture(), m_SampleIndex = 5, m_ResetHistory = false };
+    }
+
+    sealed class Taa
+    {
+        public Taa() {}
+        public RenderTexture m_HistoryTexture;
+        public int m_SampleIndex;
+        public bool m_ResetHistory = true;
+        public int Disables;
+        public void OnDisable()
+        {
+            Disables++;
+            m_HistoryTexture = null;
+        }
+    }
+
+    static Matrix4x4 Projection(float x)
+    {
+        var result = new Matrix4x4();
+        result[0,0] = .875f;
+        result[1,1] = 1.5f;
+        result[0,2] = x;
+        result[1,2] = -.0625f;
+        result[2,2] = -1.25f;
+        result[2,3] = -2.25f;
+        result[3,2] = -1;
+        return result;
+    }
+
+    static bool Same(Matrix4x4 a, Matrix4x4 b)
+    {
+        for (int i = 0; i < 16; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    public static void Run(Action<bool,string> assert)
+    {
+        var desktop = Projection(.03125f);
+        var camera = new Camera { nonJitteredProjectionMatrix = desktop,
+            useJitteredProjectionMatrixForTransparentRendering = true };
+        var offset = new Vector2(.25f, -.375f);
+        var owner = new Behaviour();
+        var game = owner.m_Taa;
+        var gameTexture = game.m_HistoryTexture;
+        void Restored(Behaviour behaviour, Taa original)
+        {
+            assert(behaviour.m_Taa == original && behaviour.jitteredMatrixFunc == null &&
+                   Same(camera.nonJitteredProjectionMatrix, desktop) && camera.useJitteredProjectionMatrixForTransparentRendering,
+                   "Restore the desktop TAA component, callback and camera fields after each eye");
+        }
+
+        void Render(Behaviour behaviour, Matrix4x4 stable, Vector2 jitter, int width, int height, bool verifyProjection = true)
+        {
+            var taa = behaviour.m_Taa;
+            camera.nonJitteredProjectionMatrix = stable;
+            camera.useJitteredProjectionMatrixForTransparentRendering = false;
+            var projected = behaviour.jitteredMatrixFunc(jitter);
+            camera.projectionMatrix=projected;
+            Camera.onPreRender(camera);
+            var expected = stable;
+            expected[0,2] += 2*jitter.x/width;
+            expected[1,2] += 2*jitter.y/height;
+            if (verifyProjection)
+                assert(Same(projected, expected), "Scale ordered pixel offsets against each asymmetric eye projection");
+            taa.m_SampleIndex=(taa.m_SampleIndex+1)%8;
+            taa.m_HistoryTexture = new RenderTexture { width=width,height=height };
+            taa.m_ResetHistory = false;
+        }
+
+        Taa[] Pair(StereoTaaHistory history, Behaviour behaviour, ulong generation, int width, int height,
+                   Taa[] previous = null)
+        {
+            var original = behaviour.m_Taa;
+            var priorTextures = previous == null ? null : new[] { previous[0].m_HistoryTexture, previous[1].m_HistoryTexture };
+            assert(history.BeginPair(behaviour, camera, generation, width, height), "Admit compatible TAA history owner");
+            var eyes = new Taa[2];
+            int leftSample = -1;
+            for (int eye = 0; eye < 2; eye++)
+            {
+                var stable = Projection(eye == 0 ? -.125f : .125f);
+                using (history.BeginEye(eye, stable))
+                {
+                    var current = eyes[eye] = behaviour.m_Taa;
+                    assert(current != original && (eye == 0 || current != eyes[0]),
+                           "Desktop and both eye histories use distinct TAA instances");
+                    if (previous == null)
+                        assert(current.m_HistoryTexture == null, "New eye starts without a borrowed desktop texture");
+                    else
+                        assert(current == previous[eye] && priorTextures[eye] != null && current.m_HistoryTexture == priorTextures[eye],
+                               "Each eye reuses only its own committed history");
+                    if (eye == 0) leftSample = current.m_SampleIndex;
+                    else assert(current.m_SampleIndex == leftSample, "Both eyes begin with the same sample index");
+                    Render(behaviour, stable, offset, width, height);
+                    history.VerifyEye();
+                }
+                Restored(behaviour, original);
+            }
+            history.CommitPair();
+            assert(eyes[0].m_SampleIndex == eyes[1].m_SampleIndex &&
+                   eyes[0].m_HistoryTexture != eyes[1].m_HistoryTexture,
+                   "Paired eyes advance together with independent texture histories");
+            return eyes;
+        }
+
+        void Released(Taa[] pair, string reason)
+        {
+            foreach (var eye in pair)
+                assert(eye.Disables == 1 && eye.m_HistoryTexture == null, "Release retired eye history once on " + reason);
+        }
+
+        var replacement = new Behaviour();
+        var otherDesktop = replacement.m_Taa;
+        Taa[] last;
+        using (var history = new StereoTaaHistory(typeof(Behaviour)))
+        {
+            var first = Pair(history, owner, 1, 1024, 512);
+            var sample = first[0].m_SampleIndex;
+            Pair(history, owner, 1, 1024, 512, first);
+            assert(first[0].m_SampleIndex == sample + 1, "Unchanged pair continues the previous sample sequence");
+            for(int frame=2;frame<8;frame++) Pair(history,owner,1,1024,512,first);
+            assert(first[0].m_SampleIndex==0 && first[1].m_SampleIndex==0,"Both eight-sample cycles wrap together");
+            var generation = Pair(history, owner, 2, 1024, 512);
+            Released(first, "generation change");
+            var resized = Pair(history, owner, 2, 512, 1024);
+            Released(generation, "target resize");
+            last = Pair(history, replacement, 2, 512, 1024);
+            Released(resized, "behaviour replacement");
+        }
+        Released(last, "disposal");
+        assert(owner.m_Taa == game && game.Disables == 0 && game.m_SampleIndex == 5 &&
+               game.m_HistoryTexture == gameTexture && replacement.m_Taa == otherDesktop && otherDesktop.Disables == 0,
+               "No stereo operation resets or advances either desktop history");
+
+        var cancelled = new StereoTaaHistory(typeof(Behaviour));
+        cancelled.BeginPair(owner, camera, 1, 1024, 512);
+        using (cancelled.BeginEye(0, Projection(0)))
+        {
+            var borrowed=owner.m_Taa;
+            camera.nonJitteredProjectionMatrix = Projection(0);
+            camera.useJitteredProjectionMatrixForTransparentRendering = false;
+            cancelled.Dispose();
+            assert(owner.m_Taa==borrowed && borrowed.Disables==0,
+                   "Cancellation cannot route a running eye callback to the desktop component");
+            Render(owner,Projection(0),offset,1024,512);
+            Reject(cancelled.VerifyEye,"an eye cancelled during rendering");
+        }
+        Restored(owner, game);
+        var listeners=Camera.onPreRender;
+        foreach(string fault in new[] { "stale", "alias", "duplicate", "missing", "drift", "size", "lost" })
+        {
+            using var history = new StereoTaaHistory(typeof(Behaviour));
+            var first=Pair(history,owner,1,1024,512);
+            var old=first[0].m_HistoryTexture;
+            history.BeginPair(owner,camera,1,1024,512);
+            var eye=Projection(-.125f);
+            using(history.BeginEye(0,eye))
+            {
+                if(fault=="missing" || fault=="drift")
+                {
+                    camera.nonJitteredProjectionMatrix=eye;
+                    camera.projectionMatrix=owner.jitteredMatrixFunc(offset);
+                    if(fault=="drift")
+                    {
+                        camera.projectionMatrix=eye;
+                        Camera.onPreRender(camera);
+                    }
+                    owner.m_Taa.m_SampleIndex++;
+                    owner.m_Taa.m_HistoryTexture=new RenderTexture {width=1024,height=512};
+                }
+                else
+                {
+                    Render(owner,eye,offset,1024,512);
+                    if(fault=="stale") owner.m_Taa.m_HistoryTexture=old;
+                    if(fault=="alias") owner.m_Taa.m_HistoryTexture=gameTexture;
+                    if(fault=="duplicate") Camera.onPreRender(camera);
+                    if(fault=="size") owner.m_Taa.m_HistoryTexture.width++;
+                    if(fault=="lost") owner.m_Taa.m_HistoryTexture.created=false;
+                }
+                Reject(history.VerifyEye,fault+" TAA output");
+            }
+            Restored(owner,game);
+            Released(first,fault);
+            assert(Camera.onPreRender==listeners && game.m_HistoryTexture==gameTexture,
+                   "Fault cleanup leaves the desktop history and listeners alone");
+        }
+        Reject(cancelled.CommitPair,"a cancelled pair");
+
+        void Reject(Action action, string reason)
+        {
+            bool rejected = false;
+            try { action(); }
+            catch (InvalidOperationException) { rejected = true; }
+            assert(rejected, "Reject " + reason);
+        }
+
+        Func<Vector2,Matrix4x4> foreign = _ => desktop;
+        owner.jitteredMatrixFunc = foreign;
+        Reject(() =>
+        {
+            using var history = new StereoTaaHistory(typeof(Behaviour));
+            history.BeginPair(owner, camera, 1, 1024, 512);
+            using (history.BeginEye(0, Projection(0))) {}
+        }, "a pre-existing jitter override");
+        assert(owner.jitteredMatrixFunc == foreign && owner.m_Taa == game, "Preserve a foreign jitter delegate");
+        owner.jitteredMatrixFunc = null;
+
+        Reject(() =>
+        {
+            using var history = new StereoTaaHistory(typeof(Behaviour));
+            history.BeginPair(owner, camera, 1, 1024, 512);
+            for (int eye = 0; eye < 2; eye++)
+            {
+                var stable = Projection(eye == 0 ? -.125f : .125f);
+                using (history.BeginEye(eye, stable))
+                {
+                    Render(owner, stable, eye == 0 ? offset : new Vector2(offset.x, .125f), 1024, 512, eye == 0);
+                    history.VerifyEye();
+                }
+            }
+            history.CommitPair();
+        }, "different offsets in one stereo pair");
+        Restored(owner, game);
+    }
+}

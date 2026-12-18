@@ -16,6 +16,12 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--taa-history")
+        {
+            TaaHistoryChecks.Run(Assert);
+            Console.WriteLine("TAA history checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-jitter")
         {
             EyeJitterChecks.Run(Assert);
@@ -78,6 +84,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        TaaHistoryChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
         RawBitmapStorageChecks.Run(Assert);

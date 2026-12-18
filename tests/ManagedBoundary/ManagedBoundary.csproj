@@ -61,6 +61,7 @@
     <Compile Include="../../src/CameraLocalRestoration.cs" Link="CameraLocalRestoration.cs" />
     <Compile Include="../../src/CameraState.cs" Link="CameraState.cs" />
     <Compile Include="../../src/EyeJitterScope.cs" Link="EyeJitterScope.cs" />
+    <Compile Include="../../src/StereoTaaHistory.cs" Link="StereoTaaHistory.cs" />
     <Compile Include="../../src/CameraFieldOfViewScope.cs" Link="CameraFieldOfViewScope.cs" />
     <Compile Include="../../src/EyeNearClipScope.cs" Link="EyeNearClipScope.cs" />
     <Compile Include="../../src/GuardedCameraFailureDiagnostics.cs" Link="GuardedCameraFailureDiagnostics.cs" />

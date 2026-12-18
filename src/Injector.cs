@@ -147,6 +147,8 @@ public class Injector : BaseUnityPlugin
     bool ownsBackground, oldBackground;
     bool capturesEnabled, retainGameTilt, disableOcclusionCulling, useEyeCullingMatrix, matchEyeFov;
     bool useDesktopJitter;
+    OuterTaaAdapter outerTaa;
+    bool loggedTaa;
     CameraTransformRestoration cameraTransformRestoration;
     bool allowEngineInputExperiment;
     bool captureOverlayCanvases,includeOverlayLayers;
@@ -533,6 +535,14 @@ public class Injector : BaseUnityPlugin
                 GameCompatibility.RequireCloudGuardSupport(game);
                 cloudGuard=OuterCloudGuard.Install(()=>active && runtimeReady && !draining && !quitting && isActiveAndEnabled,
                     message=>Logger.LogInfo(message));
+            }
+            if(Config.Bind("Compatibility","OuterWildsSeparateTaaHistory",false,
+                "Experimental, inspected Outer Wilds build only. Keep separate temporal anti-aliasing components for each eye when desktop TAA is active.").Value)
+            {
+                if(useDesktopJitter || useEyeCullingMatrix || (game!=null && game.Firewatch))
+                    throw new InvalidOperationException("Outer Wilds TAA requires its own projection callback without desktop jitter or eye culling overrides.");
+                outerTaa=new OuterTaaAdapter();
+                Logger.LogInfo("OUTER_TAA selected; waiting for an active desktop history.");
             }
             Publish(true);
             InitializeRuntime();
@@ -978,6 +988,11 @@ public class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        if(outerTaa!=null)
+        {
+            try { outerTaa.Dispose(); }
+            catch(Exception error) { Logger.LogError("Outer Wilds TAA cleanup failed: "+error); }
+        }
         if(!active && targets!=null) targets.Cancel();
         if (renderEvent==IntPtr.Zero || draining) return;
         ++generation; ++frameId;
@@ -1135,6 +1150,7 @@ public class Injector : BaseUnityPlugin
         long selection=cameras.Select(camera);
         if (selection==0)
         {
+            if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.";
             Report("CAMERA_UNAVAILABLE"); return;
@@ -1146,6 +1162,7 @@ public class Injector : BaseUnityPlugin
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
         if(hierarchyProbe!=null) hierarchyProbe.Tick(capturesEnabled && compareHierarchyInventory,gameObject,Time.frameCount,DateTime.UtcNow,Stopwatch.GetTimestamp());
+        var taa=outerTaa==null?null:outerTaa.Select(camera,generation,frameId,eyes[0].width,eyes[0].height);
         Vector3 basePosition=camera.transform.position;
         Quaternion baseRotation=camera.transform.rotation;
         RigidPose anchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
@@ -1334,10 +1351,12 @@ public class Injector : BaseUnityPlugin
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
+                using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 {
                     if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
+                    if(taa!=null) taa.VerifyEye();
                 }
                 if(measurePair) GL.IssuePluginEvent(timingEvent,10+3*i);
                 if(shadows!=null && shadows.Overridden)
@@ -1425,6 +1444,11 @@ public class Injector : BaseUnityPlugin
             return;
         }
         if(!callbacks.Running || !active || draining || !CheckTargets(false)) return;
+        if(taa!=null)
+        {
+            taa.CommitPair();
+            if(!loggedTaa) { Logger.LogInfo("OUTER_TAA verified separate histories for both eye renders."); loggedTaa=true; }
+        }
         skippedSkewedPairs=0;
         pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
