@@ -1,0 +1,223 @@
+using System;
+using System.Runtime.InteropServices;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Ugevr
+{
+    // One serialized producer for the lifetime of the loaded x64 plugin.
+    internal static class UnityD3D12Scheduler
+    {
+        internal enum Result
+        {
+            Ready, Queued, Pending, Complete, InvalidBinding, StaleGeneration, WrongQueue,
+            WrongDevice, InvalidTexture, InvalidState, RecordingFailed, SignalFailed, DeviceLost
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Status
+        {
+            internal ulong Generation;
+            internal int EventId;
+            internal Result Result;
+            // Native bool fields are one byte. Keep the struct blittable for return by value.
+            byte outstanding, flight, retirement;
+            internal bool Outstanding { get { return outstanding != 0; } }
+            internal bool InFlight { get { return flight != 0; } }
+            internal bool RetirementRequired { get { return retirement != 0; } }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Request
+        {
+            internal IntPtr Callback;
+            internal int EventId;
+            internal IntPtr Token;
+        }
+
+        internal enum State { Common = 0, RenderTarget = 4, PixelShaderResource = 128,
+            CopyDest = 1024, CopySource = 2048 }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Texture
+        {
+            readonly IntPtr resource;
+            readonly State state;
+
+            internal Texture(IntPtr pointer, State? knownState)
+            {
+                if (pointer == IntPtr.Zero || !knownState.HasValue || !Enum.IsDefined(typeof(State), knownState.Value))
+                    throw new ArgumentException("A live resource and explicit uniform state are required.");
+                resource = pointer;
+                state = knownState.Value;
+            }
+
+            internal bool Present { get { return resource != IntPtr.Zero; } }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Stereo
+        {
+            internal Texture Left, Right, Target, SecondTarget;
+        }
+
+        const string Library = "UgevrUnityD3D12.dll";
+        [DllImport(Library, ExactSpelling = true)] static extern Status UgevrD3D12Status();
+        [DllImport(Library, ExactSpelling = true)] static extern Request UgevrD3D12Copy(ulong generation, ref Stereo pair);
+        [DllImport(Library, ExactSpelling = true)] static extern Request UgevrD3D12Poll(ulong generation);
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12Cancel(IntPtr token);
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12Drain([MarshalAs(UnmanagedType.I1)] bool stop);
+
+        delegate void Record(CommandBuffer commands, IntPtr callback, int id, IntPtr token);
+        static Record record;
+        static Action<CommandBuffer> execute;
+        static IDisposable lease;
+        static ulong ownerGeneration;
+        static IntPtr token;
+        static bool busy, stopping;
+
+        static void Enter()
+        {
+            if (IntPtr.Size != 8) throw new PlatformNotSupportedException("Requires x64.");
+            if (busy) throw new InvalidOperationException("Reentrant D3D12 scheduling.");
+            busy = true;
+        }
+
+        static void Bind()
+        {
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
+                throw new NotSupportedException("Requires Unity D3D12.");
+            if (record != null) return;
+            var issue = typeof(CommandBuffer).GetMethod("IssuePluginEventAndData",
+                new[] { typeof(IntPtr), typeof(int), typeof(IntPtr) });
+            var run = typeof(Graphics).GetMethod("ExecuteCommandBuffer", new[] { typeof(CommandBuffer) });
+            if (issue == null || issue.IsStatic || run == null || !run.IsStatic ||
+                issue.ReturnType != typeof(void) || run.ReturnType != typeof(void))
+                throw new NotSupportedException("Requires Unity command-buffer event data and immediate execution.");
+            execute = (Action<CommandBuffer>)Delegate.CreateDelegate(typeof(Action<CommandBuffer>), run);
+            record = (Record)Delegate.CreateDelegate(typeof(Record), issue);
+        }
+
+        static void Release()
+        {
+            token = IntPtr.Zero;
+            ownerGeneration = 0;
+            var previous = lease;
+            lease = null;
+            if (previous != null) previous.Dispose();
+        }
+
+        internal static Status Read()
+        {
+            Enter();
+            try
+            {
+                var status = UgevrD3D12Status();
+                if (!status.Outstanding && !status.InFlight && !status.RetirementRequired) Release();
+                return status;
+            }
+            finally { busy = false; }
+        }
+
+        // Set before recording so even an exception from Execute leaves an identifiable ticket.
+        internal static IntPtr LastToken { get { return token; } }
+
+        static bool Schedule(CommandBuffer commands, Request request)
+        {
+            token = request.Token;
+            try { record(commands, request.Callback, request.EventId, token); }
+            catch
+            {
+                // Our private command buffer has never been handed to Unity for execution.
+                if (UgevrD3D12Cancel(token)) token = IntPtr.Zero;
+                throw;
+            }
+            try { execute(commands); }
+            catch
+            {
+                // Execution may already have started. Never replay or infer discard.
+                stopping = true;
+                throw;
+            }
+            return true;
+        }
+
+        // Each fresh lease transfers after Enter, including refusal and recording failure.
+        internal static bool Copy(ulong generation, IDisposable resources, Texture left, Texture right,
+            Texture target, Texture? secondTarget = null)
+        {
+            if (resources == null) throw new ArgumentNullException("resources");
+            if (ReferenceEquals(resources, lease)) return false; // Still owned by the earlier copy.
+            Enter();
+            try
+            {
+                if (stopping || lease != null || generation == 0 || !left.Present || !right.Present ||
+                    !target.Present || (secondTarget.HasValue && !secondTarget.Value.Present)) return false;
+                Bind();
+                var pair = new Stereo { Left = left, Right = right, Target = target,
+                    SecondTarget = secondTarget.GetValueOrDefault() };
+                using (var commands = new CommandBuffer())
+                {
+                    var request = UgevrD3D12Copy(generation, ref pair);
+                    if (request.Callback == IntPtr.Zero) return false;
+                    lease = resources;
+                    resources = null;
+                    ownerGeneration = generation;
+                    return Schedule(commands, request);
+                }
+            }
+            finally
+            {
+                try { if (resources != null) resources.Dispose(); }
+                finally { busy = false; }
+            }
+        }
+
+        internal static bool Poll()
+        {
+            Enter();
+            try
+            {
+                if (stopping || lease == null) return false;
+                Bind();
+                using (var commands = new CommandBuffer())
+                {
+                    var request = UgevrD3D12Poll(ownerGeneration);
+                    return request.Callback != IntPtr.Zero && Schedule(commands, request);
+                }
+            }
+            finally { busy = false; }
+        }
+
+        // Only with external proof that this exact command stream cannot deliver the event.
+        internal static bool CancelDiscarded(IntPtr discarded)
+        {
+            Enter();
+            try
+            {
+                if (discarded == IntPtr.Zero || discarded != token || !UgevrD3D12Cancel(discarded)) return false;
+                token = IntPtr.Zero;
+                return true;
+            }
+            finally { busy = false; }
+        }
+
+        // Requires exclusive access to retired queues. Success does not join Unity callbacks.
+        internal static bool TryDrain(bool stop)
+        {
+            Enter();
+            try
+            {
+                stopping |= stop;
+                if (!UgevrD3D12Drain(stopping)) return false;
+                Release();
+                return true;
+            }
+            finally { busy = false; }
+        }
+    }
+}
