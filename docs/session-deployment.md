@@ -2,6 +2,8 @@
 
 UGEVR's session controller can use `scripts/Deploy-Session.ps1` to deploy a prepared distribution and restore its owned changes after the selected game exits. The script requires PowerShell 7. It has no Frame Testbench dependency.
 
+Keep `Deployment-Receipt.ps1` next to the deployment script. Use the distribution's `payload` folder as the distribution root. The [persistent installer](persistent-installation.md) has a separate journal. Its generations cannot be restored with this per-launch command.
+
 ```powershell
 ./scripts/Deploy-Session.ps1 -Operation Inspect -GameRoot C:\Games\Example `
     -DistributionRoot C:\UGEVR\distribution -SessionDirectory C:\UGEVR\sessions\example

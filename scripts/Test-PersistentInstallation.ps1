@@ -151,6 +151,40 @@ try {
         AssertContent $game 'prefs.txt' 'original preferences'
         $passed++
     }
+    $fixture = NewFixture 'original backup verification'
+    $game = Split-Path $fixture.GameExecutable -Parent
+    WriteFixture $game $plugin 'original mod'
+    $first = & $manager -Operation Install @fixture -DistributionRoot (NewPayload $fixture 1) -ReplaceRelativePath $plugin
+    $null = & $manager -Operation Update @fixture -DistributionRoot (NewPayload $fixture 2)
+    $backup = Join-Path $fixture.InstallDirectory "generations/$($first.generations[0])/backups"
+    WriteFixture $backup $plugin 'damaged backup'
+    AssertRefused { & $manager -Operation Remove @fixture } 'corrupted original backup before removing newer generation'
+    AssertContent $game $plugin 'plugin 2'
+    AssertContent $game $bridge 'bridge 2'
+    AssertState (& $manager -Operation Status @fixture) 'active' 2
+    WriteFixture $backup $plugin 'original mod'
+    $lease = [IO.File]::Open((Join-Path $fixture.InstallDirectory 'installation.lock'), 'Open', 'ReadWrite', 'None')
+    try {
+        AssertRefused { & $manager -Operation Rollback @fixture } 'installation lease already held'
+        AssertContent $game $plugin 'plugin 2'
+    } finally { $lease.Dispose() }
+    AssertState (& $manager -Operation Remove @fixture) 'removed' 0
+    AssertContent $game $plugin 'original mod'
+    $passed++
+
+    $fixture = NewFixture 'executable and root protection'
+    $game = Split-Path $fixture.GameExecutable -Parent
+    $v1 = NewPayload $fixture 1
+    $unsafe = @{ GameExecutable=$fixture.GameExecutable; InstallDirectory=(Join-Path $game 'receipts') }
+    AssertRefused { & $manager -Operation Install @unsafe -DistributionRoot $v1 } 'journal inside the game'
+    AssertMissing $game 'receipts'
+    $exe = Split-Path $fixture.GameExecutable -Leaf
+    $original = [IO.File]::ReadAllText($fixture.GameExecutable)
+    WriteFixture $v1 $exe 'replacement'
+    AssertRefused { & $manager -Operation Install @fixture -DistributionRoot $v1 -ReplaceRelativePath $exe } 'payload replacing the executable'
+    AssertContent $game $exe $original
+    AssertMissing $game $plugin
+    $passed++
     Write-Output "PASS: $passed persistent installation scenarios using synthetic files."
 } finally {
     $resolved = (Resolve-Path -LiteralPath $testRoot).ProviderPath

@@ -30,8 +30,10 @@ The first baseline requires this one `UnityVRInjector.dll` and one native bridge
 | Directory or file | Purpose |
 | --- | --- |
 | `payload/` | Game deployment files only: pinned loader, BepInEx core, configured `HideManagerGameObject = true`, one injector DLL, native bridge and OpenVR runtime DLL |
-| `controller/` | Framework-dependent Windows x64 session controller |
-| `scripts/Deploy-Session.ps1` | Independent reversible deployment operation |
+| `controller/` | Framework-dependent Windows x64 session controller and [console frontend](console-frontend.md) |
+| `scripts/Deploy-Session.ps1` | Reversible per-launch deployment |
+| `scripts/Manage-Installation.ps1` | Optional [persistent installation](persistent-installation.md), update, rollback and removal |
+| `scripts/Deployment-Receipt.ps1` | Shared path, receipt and restoration helpers required alongside both scripts |
 | `distribution.yaml` | Version, source revision and dirty flag, build/dependency identities, source-file hashes and shipped-file hashes |
 | `docs/`, `README.txt`, `THIRD_PARTY_NOTICES.md`, `vendor/` | Operating contracts, provenance and preserved BepInEx/OpenVR licenses and installed .NET host notices |
 

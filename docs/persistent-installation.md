@@ -37,4 +37,6 @@ Keep per-launch receipts separate. A transient restore refuses persistent genera
 
 ## Offline verification
 
-Run `scripts/Test-PersistentInstallation.ps1`, `scripts/Test-InstallationRecovery.ps1` and `scripts/Test-SessionDeployment.ps1` from the source checkout. The recovery test interrupts a child process between target replacement and receipt completion. The tests use synthetic game directories. They do not establish loader initialization, physical gameplay or compatibility with another version.
+Run `scripts/Test-PersistentInstallation.ps1`, `scripts/Test-InstallationRecovery.ps1` and `scripts/Test-SessionDeployment.ps1` from the source checkout. The recovery test interrupts a child process between target replacement and receipt completion.
+
+After building the [console frontend](console-frontend.md), run `scripts/Test-InstallationProcess.ps1`. Two disposable copies of the console use the same executable name in different directories. The selected process blocks installation and removal while running. The other process remains alive. These synthetic checks do not establish loader initialization, physical gameplay or compatibility with another version.
