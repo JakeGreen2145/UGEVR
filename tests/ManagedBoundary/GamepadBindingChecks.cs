@@ -23,8 +23,72 @@ static class GamepadBindingChecks
                 delegate {++SingleReads;return Single;},delegate {++DualReads;if(ThrowPair)throw new InvalidOperationException("No private identity in reason.");return Pair;},sessionInput:sessionInput);
         }
     }
+    static void CheckInitialPacketOrder(Action<bool,string> check)
+    {
+        foreach(bool left in new[]{true,false})
+        {
+            Hub.Reset();
+            var fixture=new Fixture();
+            var binding=fixture.Binding(sessionInput:true);
+            fixture.Pair.Left.X=.8;
+            fixture.Pair.Right.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+            binding.Tick(true,true,1,0);
+            binding.Tick(true,false,1,.1);
+            fixture.Pair.Left.X=.1;
+            fixture.Pair.Right.Pressed=0;
+            if(left) fixture.Pair.Left.Packet=16;else fixture.Pair.Right.Packet=16;
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,.2+i*.1);
+            check(binding.Dual.Reason=="hand_packet_regressed" && binding.Dual.NeutralReads==0 &&
+                fixture.DualFactories==0 && Hub.Queues==0,"Older neutral packets cannot supersede held input across focus loss");
+
+            fixture.Pair.Left.Packet=fixture.Pair.Right.Packet=18;
+            binding.Tick(true,true,1,.5);
+            binding.Tick(true,true,1,.6);
+            fixture.Pair.Right.Packet=17;
+            binding.Tick(true,true,1,.7);
+            check(binding.Dual.NeutralReads==0 && Hub.Adds==0,"Regression on the third read discards both neutral reads");
+            fixture.Pair.Right.Packet=19;
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,.8+i*.1);
+            binding.Tick(true,true,1,1.1);
+            check(Hub.Adds==1 && Hub.Queues==0,"Steady packets with deadzone drift admit without replay");
+            fixture.Pair.Right.Packet++;
+            fixture.Pair.Right.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+            binding.Tick(true,true,1,1.2);
+            Hub.NormalUpdate();
+            var owned=UnityEngine.InputSystem.Gamepad.current;
+            check(Hub.Queues==1 && owned.buttonWest.isPressed && owned.leftStick.Value.x==0,
+                "Only the new press reaches the owned pad");
+            binding.Tick(true,false,1,1.3);
+            Hub.NormalUpdate();
+            binding.Tick(true,false,1,1.4);
+            check(!owned.buttonWest.isPressed && !owned.added && Hub.Removes==1 && Hub.Queues==2,
+                "Focus cancellation neutralizes the held button once before removal");
+        }
+        foreach(string context in new[]{"generation","device","wrap","timed"})
+        {
+            Hub.Reset();
+            var fixture=new Fixture();
+            var binding=fixture.Binding(sessionInput:context!="timed");
+            if(context=="wrap") fixture.Pair.Left.Packet=UInt32.MaxValue;
+            binding.Tick(true,true,1,0);
+            binding.Tick(true,true,1,.1);
+            fixture.Pair.Left.Packet=0;
+            if(context=="device") fixture.Pair.Left.Identity="replacement";
+            ulong generation=context=="generation"?2UL:1UL;
+            binding.Tick(true,true,generation,.2);
+            if(context=="generation" || context=="device")
+            {
+                check(Hub.Adds==0 && binding.Dual.NeutralReads==1,"New context starts its own neutral count "+context);
+                binding.Tick(true,true,generation,.3);
+                binding.Tick(true,true,generation,.4);
+            }
+            check(Hub.Adds==1 && Hub.Queues==0,"Admission preserves packet wrap, independent contexts and timed diagnostics "+context);
+            binding.Cancel("test_end",.5);
+        }
+    }
     public static void Run(Action<bool,string> check)
     {
+        CheckInitialPacketOrder(check);
         Hub.Reset();var f=new Fixture();var binding=f.Binding("invalid",0,false,false,true,true);binding.Tick(true,true,1,0);binding.Pause("pause",.1);binding.Cancel("cancel",.2);
         check(binding.Single==null && binding.Dual==null && f.SingleFactories==0 && f.DualFactories==0 && f.SingleReads==0 && f.DualReads==0 && Hub.Registers==0,"Explicit activation off selects no policy, reader or backend even with invalid/conflicting configuration");
         foreach(string fault in new[]{"missing-session","rewired","engine","unknown-profile","dual-neutral1","dual-neutral2","dual-neutral4","dual-neutral10"})
