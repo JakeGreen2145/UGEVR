@@ -7,6 +7,12 @@ capture request and does not take an image or issue an engine query when a guard
 fails. It does not alter camera selection, equality, restoration, submission, or
 failure policy.
 
+To collect failures without the eight-request limit on ordinary images, enable
+`Diagnostics.CaptureGuardedCameraFailures=true` instead of
+`CaptureCameraRestorationPoseDetails`. The same image, session and restoration
+prerequisites apply. Both switches share one failure allowance. Enabling both
+keeps the eight-request limit for detailed pose captures.
+
 Coverage begins once `CameraLocalRestoration` exists. Earlier constructor
 getter failures have no cached operands and are outside this collector's
 coverage. The notification phase distinguishes constructor admission refusals

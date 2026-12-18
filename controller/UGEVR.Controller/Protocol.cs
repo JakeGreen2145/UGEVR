@@ -31,8 +31,29 @@ internal static class FlatYaml
     // The version 1 protocol permits only a flat scalar mapping, not general YAML.
     public static Dictionary<string, string> Read(string path)
     {
-        if (new FileInfo(path).Length > 65536) throw new FormatException("Protocol file exceeds 64 KiB.");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return ReadMapping(stream);
+    }
+
+    public static Dictionary<string, string> ReadHeartbeat(string path, out DateTime modifiedUtc)
+    {
+        // File.Replace can briefly hide the name on Windows. Never borrow a
+        // timestamp from a different heartbeat or retry a malformed mapping.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                modifiedUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+                return ReadMapping(stream);
+            }
+            catch (IOException) when (attempt < 4) { Thread.Sleep(2 << attempt); }
+        }
+    }
+
+    private static Dictionary<string, string> ReadMapping(FileStream stream)
+    {
+        if (stream.Length > 65536) throw new FormatException("Protocol file exceeds 64 KiB.");
         using var reader = new StreamReader(stream);
         return Parse(reader.ReadToEnd());
     }
@@ -62,7 +83,7 @@ internal static class FlatYaml
         }
         return result;
     }
-    private static string Encode(Dictionary<string, string> values) => string.Concat(values.Select(pair => pair.Key + ": " + JsonSerializer.Serialize(pair.Value) + "\n"));
+    internal static string Encode(Dictionary<string, string> values) => string.Concat(values.Select(pair => pair.Key + ": " + JsonSerializer.Serialize(pair.Value) + "\n"));
     public static void Print(Dictionary<string, string> values) => Console.Write(Encode(values));
     public static void Write(string path, Dictionary<string, string> values) => AtomicText(path, Encode(values));
     public static void AtomicText(string path, string content)

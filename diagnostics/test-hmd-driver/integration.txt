@@ -1,8 +1,32 @@
-DIAGNOSTIC SIMULATED HMD ONLY
+DIAGNOSTIC SIMULATED HMD AND OPTIONAL CONTROLLERS
 
 This driver supplies simulated tracking through SteamVR's server-driver API.
 It cannot establish physical-headset comfort, controller input, or hardware latency.
-It creates only one HMD device and supplies IVRDisplayComponent_003.
+By default it creates one HMD device and supplies IVRDisplayComponent_003.
+Use-IsolatedTestHeadset.ps1 copies chaperone_info.vrchap into a fresh test
+configuration so SteamVR recognizes the simulated room in universe 42.
+Never use this room calibration with physical hardware.
+
+Isolated controller test
+  Run scripts/Use-IsolatedTestHeadset.ps1 -SimulateHands before starting
+  SteamVR in the same shell. This selects the diagnostic driver, suppresses
+  dashboard startup in that temporary configuration and enables two stationary
+  hands. It uses a local legacy controller profile. Device models and
+  serial numbers identify the simulation. No physical model is impersonated.
+  The setting is independent of any injector input adapter permissions.
+
+  With an active controller session in that shell, for example:
+    ./scripts/Send-SimulatedHands.ps1 -SessionDirectory $session -RightX 0.6 -Milliseconds 500
+  Other arguments are -LeftX, -LeftY, -RightY, -Trigger (right), -LeftTrigger,
+  -A and -B (right), and -LeftA. Both trigger values range from 0 to 1. The legacy bindings
+  press axis 1 at 0.55 and release at 0.5. Rebuild the driver and restart
+  the isolated runtime after updating the source or controller bindings.
+  One request replaces both hands. The sender checks the game process start
+  time, SteamVR focus, renderer, HMD and controller identities before writing.
+  Focus can change during a pulse. Use only on isolated, disposable test games.
+  The driver reads hands.txt from VR_CONFIG_PATH and returns neutral for missing,
+  expired or invalid commands. Durations are bounded to 1 through 2000 ms on
+  the Windows GetTickCount64 clock. Read back the result separately.
 
 Build
   Run build.ps1 from PowerShell. It uses installed MSVC 14.29.30133 and Windows
@@ -10,7 +34,7 @@ Build
   The package driver/bin/win64/driver_unityvrtest.dll is Windows x64.
   Rebuild if the diagnostic directory is moved to another location.
 
-Integration, for the parent agent to perform
+Alternative manual driver registration for HMD-only tests
   1. Shut down the current SteamVR runtime.
   2. Record settings and current driver registration before changing them.
   3. Register the package directory with SteamVR's vrpathreg.exe adddriver.

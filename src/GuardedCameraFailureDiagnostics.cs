@@ -16,8 +16,8 @@ namespace Ugevr
         public string LastError {get {return publisher.LastError;}}
         public string LastFailureStage {get {return publisher.LastFailureStage;}}
         public string LastExceptionKind {get {return publisher.LastExceptionKind;}}
-        public static GuardedCameraFailureDiagnostics Create(bool captureImages,bool poseDetails,bool ownedSession,string directory,string run)
-        {return captureImages && poseDetails && ownedSession?new GuardedCameraFailureDiagnostics(directory,run):null;}
+        public static GuardedCameraFailureDiagnostics Create(bool captureImages,bool poseDetails,bool ownedSession,string directory,string run,bool failuresOnly=false)
+        {return captureImages && (poseDetails || failuresOnly) && ownedSession?new GuardedCameraFailureDiagnostics(directory,run):null;}
         public GuardedCameraFailureDiagnostics(string directory,string run)
         {
             Guid parsed;

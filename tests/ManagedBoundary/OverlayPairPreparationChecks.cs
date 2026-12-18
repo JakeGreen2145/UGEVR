@@ -2,6 +2,29 @@ using System;
 using Ugevr;
 using UnityEngine;
 
+namespace UnityEngine.UI
+{
+    public sealed class CanvasScaler : Component
+    {
+        public bool enabled => true;
+        public string uiScaleMode => "ScaleWithScreenSize";
+        public string referenceResolution => "(1920, 1080)";
+        public string screenMatchMode => "MatchWidthOrHeight";
+        public float matchWidthOrHeight => .5f;
+        public float scaleFactor {get;set;}=1;
+        public float referencePixelsPerUnit => 100;
+        public float dynamicPixelsPerUnit => 1;
+    }
+    public sealed class GraphicRaycaster : Component
+    {
+        public bool enabled => true;
+        public bool ignoreReversedGraphics => true;
+        public string blockingObjects => "None";
+        public string blockingMask => throw new InvalidOperationException();
+        public Camera eventCamera {get;set;}
+    }
+}
+
 static class OverlayPairPreparationChecks
 {
     // Controlled translation coupling only. Native RectTransform layout,
@@ -43,9 +66,297 @@ static class OverlayPairPreparationChecks
             RenderChecks(check,false,false);RenderChecks(check,true,false);
             RenderChecks(check,false,true);RenderChecks(check,true,true);
             LazyFirstEyeShowsRisk(check);
+            SnapshotReuse(check);
+            CanvasSettings(check);
+            ContextSampling(check);
             FailureChecks(check,false);FailureChecks(check,true);ZeroAndAdmissionChecks(check);ClipChecks(check);
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();LayerMask.Name=null;}
+    }
+    static void CanvasSettings(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+        var canvas=new Canvas {Rects=new[]{Root()},renderMode=RenderMode.ScreenSpaceOverlay};
+        Canvas.Instances.Add(canvas);
+        OverlayCanvasScope Prepare(bool slice=true)
+        {
+            var overlay=new OverlayCanvasScope(camera,1,2,false);
+            if(slice) overlay.UseDepthSlice(new Camera());
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            overlay.PrepareForPair();
+            canvas.SettingsWrites=0;
+            return overlay;
+        }
+        var unchanged=Prepare();
+        unchanged.Dispose();
+        unchanged.RebuildRestoredGeometry();
+        Console.WriteLine("Unchanged depth-slice canvas settings writes="+canvas.SettingsWrites);
+        check(canvas.SettingsWrites==0,"Avoid rewriting matching depth-slice canvas settings");
+        check(unchanged.DiagnosticJson().Contains("\"matchingCanvasSettings\":1,"),
+              "Report one matching settings group per skipped canvas");
+        check(unchanged.RestorationConflicts==0 && canvas.renderMode==RenderMode.ScreenSpaceOverlay &&
+              canvas.worldCamera==null && canvas.planeDistance==0,"Always restore borrowed canvas properties");
+        var changed=Prepare();
+        canvas.ModeSetter=mode=>{if(mode==RenderMode.ScreenSpaceOverlay) canvas.referencePixelsPerUnit=41;};
+        changed.Dispose();
+        canvas.ModeSetter=null;
+        check(changed.DiagnosticJson().Contains("\"matchingCanvasSettings\":0,"),
+              "Do not count roots that required settings restoration");
+        check(canvas.referencePixelsPerUnit==100 && canvas.SettingsWrites==10 && changed.RestorationConflicts==0,
+              "Recheck all settings after mode callbacks and recover the full snapshot");
+        var normal=Prepare(false);
+        normal.Dispose();
+        check(canvas.SettingsWrites==9,"Standard overlay still restores every setting");
+        long RestoreChanged()
+        {
+            var scope=Prepare();
+            canvas.referencePixelsPerUnit=41;
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            scope.Dispose();
+            scope.RebuildRestoredGeometry();
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+            check(scope.RestorationConflicts==0 && canvas.SettingsWrites==10 && canvas.referencePixelsPerUnit==100,
+                  "Warm full restoration still attempts all nine settings");
+            return bytes;
+        }
+        RestoreChanged();
+        long full=RestoreChanged();
+        Console.WriteLine("Warm restoration and rebuild bytes with changed canvas settings="+full);
+        check(full<1536,"Warm full canvas restoration avoids per-setting closures and labels");
+        var failedWrite=Prepare();
+        canvas.scaleFactor=3;
+        canvas.SortingWrite=()=>throw new InvalidOperationException("controlled setter failure");
+        failedWrite.Dispose();
+        canvas.SortingWrite=null;
+        check(canvas.SettingsWrites==10 && canvas.scaleFactor==1 && failedWrite.RestorationConflicts==1 &&
+              failedWrite.RestorationError.Contains("sorting order: controlled setter failure"),
+              "Failed setter retains its field label and does not suppress later settings");
+        var failedRead=Prepare();
+        canvas.scaleFactor=3;
+        canvas.SortingRead=()=>{canvas.SortingRead=null;throw new InvalidOperationException("controlled read failure");};
+        failedRead.Dispose();
+        check(canvas.SettingsWrites==10 && canvas.scaleFactor==1 && failedRead.RestorationConflicts==1 &&
+              failedRead.RestorationError.Contains("controlled read failure"),"Failed comparison still restores settings and records the conflict");
+        var late=Prepare();
+        Canvas.ForceAction=()=>canvas.sortingOrder=8;
+        late.Dispose();
+        Canvas.ForceAction=null;
+        check(late.RestorationConflicts==1 && late.RestorationError.Contains("did not retain"),
+              "Canvas rebuild changing a matching setting still fails verification");
+        Canvas.Instances.Clear();
+    }
+    static void ContextSampling(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100,name="A\"B\\C\n"};
+        var scaler=new UnityEngine.UI.CanvasScaler();
+        var raycaster=new UnityEngine.UI.GraphicRaycaster {eventCamera=camera};
+        var canvas=new Canvas {Rects=new[]{Root()},renderMode=RenderMode.ScreenSpaceOverlay,
+            AttachedComponents=new Component[]{scaler,raycaster}};
+        Canvas.Instances.Add(canvas);
+        long Pair(bool mutate)
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using var overlay=new OverlayCanvasScope(camera,1,2,false);
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            for(int eye=0;eye<2;++eye)
+            {
+                overlay.ApplyEye(eye);
+                if(mutate && eye==0) scaler.scaleFactor=2;
+                if(mutate && eye==1) canvas.AttachedComponents=new Component[]{scaler};
+                overlay.RecordAfterRender(eye);
+            }
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+            check(overlay.UnexpectedGeometryChanges==(mutate?2:0),"Observe live scaler values and raycaster removal between samples");
+            if(mutate)
+            {
+                string json=overlay.DiagnosticJson();
+                check(json.Contains("\"blockingMask\":null,\"eventCamera\":\"A\\\"B\\\\C\\u000a\"") &&
+                    json.Contains("\"scaleFactor\":\"1\"") && json.Contains("\"scaleFactor\":\"2\""),
+                    "Preserve escaped object names, getter failures and distinct scaler observations");
+            }
+            return bytes;
+        }
+        Pair(false);
+        long warm=Pair(false);
+        Console.WriteLine("One scaler and raycaster, warm pair bytes through second eye="+warm);
+        check(warm<17500,"Warm UI observations reuse scratch space across both eyes");
+        Pair(true);
+        Canvas.Instances.Clear();
+    }
+    static void SnapshotReuse(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+        var buffer=new OverlayCanvasScope.RectBuffer();
+        var roots=new RectTransform[2711];
+        for(int i=0;i<roots.Length;i++) roots[i]=Root();
+        var canvas=new Canvas {Rects=roots,renderMode=RenderMode.ScreenSpaceOverlay};
+        Canvas.Instances.Add(canvas);
+        canvas.NestedCanvases=new[]{canvas};
+        long Inventory()
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=buffer.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true)) {}
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        canvas.Renderers=new CanvasRenderer[2710];
+        for(int i=0;i<canvas.Renderers.Length;i++) canvas.Renderers[i]=new CanvasRenderer();
+        Inventory();
+        long fullInventory=Inventory();
+        canvas.Renderers=new CanvasRenderer[0];
+        canvas.Rects=new[]{roots[0]};
+        long smallInventory=Inventory();
+        Console.WriteLine("Warm overlay inventory bytes, 1 rectangle="+smallInventory+" 2711 rectangles and 2710 renderers="+fullInventory);
+        check(fullInventory<=smallInventory+1024,"Warm child queries avoid per-component result arrays");
+        // Outer Wilds title had 14 protected canvases and six validation passes.
+        // Vary the synthetic renderer count independently of the captured count.
+        var protectedRoots=new Canvas[15];
+        protectedRoots[0]=canvas;
+        for(int i=1;i<protectedRoots.Length;i++) protectedRoots[i]=new Canvas {isActiveAndEnabled=false};
+        canvas.NestedCanvases=protectedRoots;
+        long ProtectedPair()
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=buffer.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true))
+                for(int pass=0;pass<6;pass++) overlay.ValidateInactiveCanvases("fixture");
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        ProtectedPair();
+        long emptyPair=ProtectedPair();
+        for(int i=1;i<protectedRoots.Length;i++)
+        {
+            var items=protectedRoots[i].WorldRenderers=new Renderer[32];
+            for(int j=0;j<items.Length;j++) items[j]=new Renderer {enabled=false};
+        }
+        ProtectedPair();
+        long populatedPair=ProtectedPair();
+        Console.WriteLine("Warm protected inventory and six passes bytes, empty="+emptyPair+" 32 renderers per canvas="+populatedPair);
+        check(populatedPair<=emptyPair+256,"Fresh inactive renderer queries reuse result storage across callbacks");
+        using(var lease=buffer.Begin())
+        using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true))
+        {
+            check(lease.InactiveSeen.Count==14 && lease.WorldRenderers.Count==0,"Protected admission releases renderer references");
+            overlay.ValidateInactiveCanvases("before replacement");
+            protectedRoots[14].WorldRenderers=new[]{new Renderer {enabled=true}};
+            bool refused=false;
+            try {overlay.ValidateInactiveCanvases("after replacement");}
+            catch(InvalidOperationException error) {refused=error.Message.Contains("active world renderer");}
+            check(refused && lease.WorldRenderers.Count==0,"Detect replaced renderer and release early-return results");
+        }
+        protectedRoots[14].WorldRenderers=new Renderer[8193];
+        bool oversized=false;
+        try {ProtectedPair();} catch(InvalidOperationException error) {oversized=error.Message.Contains("8192");}
+        check(oversized && buffer.InactiveSeen.Count==0 && buffer.WorldRenderers.Count==0 &&
+            buffer.WorldRenderers.Capacity<=8192,"Failed protected admission releases identities and oversized renderer storage");
+        canvas.NestedCanvases=new[]{canvas};
+        canvas.Rects=roots;
+        long Measure(OverlayCanvasScope.RectBuffer storage)
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=storage?.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease)) {}
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        Measure(null);Measure(buffer);
+        long baseline=Measure(null),reused=Measure(buffer);
+        Console.WriteLine("Overlay snapshot allocation for 2711 rectangles, fresh="+baseline+" reused="+reused);
+        check(baseline-reused>2711*100,"Warm snapshots avoid per-rectangle allocation");
+        long MeasureRestore()
+        {
+            using(buffer.Begin())
+            {
+                var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer);
+                overlay.UseDepthSlice(new Camera());
+                overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                overlay.PrepareForPair();
+                long start=GC.GetAllocatedBytesForCurrentThread();
+                overlay.Dispose();
+                overlay.RebuildRestoredGeometry();
+                long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+                check(overlay.RestorationConflicts==0,"Unchanged descendants verify after rebuild");
+                return bytes;
+            }
+        }
+        MeasureRestore();
+        roots[1].AnchorReference=new Vector3(17,-9,0);
+        roots[1].anchoredPosition3D=new Vector3(3,5,-2);
+        foreach(var rect in roots) rect.LocalReads=0;
+        long large=MeasureRestore();
+        for(int i=1;i<roots.Length;i++)
+            if(roots[i].LocalReads!=3) throw new Exception("Expected one local position read per phase for descendant "+i+", got "+roots[i].LocalReads);
+        check(roots[1].anchoredPosition3D.Equals(new Vector3(3,5,-2)) && roots[1].localPosition.Equals(new Vector3(20,-4,-2)),
+              "Shared local read preserves independent anchored XY and nonzero local Z");
+        canvas.Rects=new[]{roots[0]};
+        long single=MeasureRestore();
+        Console.WriteLine("Overlay restoration and rebuild bytes, 1 rectangle="+single+" 2711 rectangles="+large);
+        check(large<=single+1024,"Restoring unchanged descendants avoids per-rectangle allocations");
+        var replacement=Root();replacement.name="new";replacement.localPosition=new Vector3(8,9,10);
+        canvas.Rects=new[]{replacement,replacement};
+        OverlayCanvasScope.RectState saved;
+        using(buffer.Begin())
+        {
+            bool rejected=false;
+            try { buffer.Begin(); } catch(InvalidOperationException){rejected=true;}
+            check(rejected,"Nested borrowing cannot overwrite live snapshots");
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer))
+            {
+                overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                overlay.PrepareForPair();
+            }
+            saved=buffer.Active[0];
+            check(buffer.Active.Count==1&&saved.Rect==replacement&&saved.Name=="new"&&Exact(replacement.localPosition,new Vector3(8,9,10)),"Replacement root restored from this pair only");
+        }
+        check(saved.Rect==null&&saved.Name==null&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Release drops scene references");
+        var child=Root();
+        child.name="status";
+        canvas.Rects=new[]{replacement,child};
+        var renderer=new CanvasRenderer();
+        renderer.gameObject.layer=7;
+        canvas.Renderers=new[]{renderer};
+        using(buffer.Begin())
+        {
+            var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer,depthSliceOnly:true);
+            check(buffer.Active[1].Name==null && child.InstanceIdQueries==1,"Depth slice saves child identity once without copying its name");
+            bool rejected=false;
+            try {overlay.UseAfterEffectsCamera(new Camera());} catch(InvalidOperationException) {rejected=true;}
+            check(rejected,"A depth-only inventory cannot switch to layer borrowing");
+            overlay.UseDepthSlice(new Camera());
+            check((overlay.UiMask & (1<<7))!=0,"Depth-only inventory retains descendant renderer layers");
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            overlay.PrepareForPair();
+            overlay.Dispose();
+            child.name="renamed";
+            child.sizeDelta=new Vector2(11,12);
+            overlay.RebuildRestoredGeometry();
+            check(overlay.RestorationConflicts>0 && overlay.RestorationError.Contains("renamed id="+child.GetInstanceID()),
+                "Final mismatch reports the current descendant label and saved identity");
+        }
+        canvas.Renderers=new CanvasRenderer[0];
+        canvas.Rects=new RectTransform[8193];
+        for(int i=0;i<canvas.Rects.Length;i++)canvas.Rects[i]=Root();
+        bool failed=false;
+        try { Measure(buffer); } catch(InvalidOperationException e){failed=e.Message.Contains("8192");}
+        check(failed&&buffer.Active.Count==0&&buffer.Seen.Count==0,"Failed admission releases partial inventory");
+        check(buffer.Descendants.Count==0 && buffer.Descendants.Capacity<=8192 &&
+              buffer.Renderers.Count==0 && buffer.Nested.Count==0,"Release failed queries and bound retained result storage");
+        var second=Root();
+        Canvas.Instances.Add(new Canvas {Rects=new[]{second},Renderers=new[]{renderer},renderMode=RenderMode.ScreenSpaceOverlay});
+        canvas.Rects=new[]{replacement};
+        using(buffer.Begin())
+        using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,buffer,true))
+        {
+            check(buffer.Active.Count==2 && buffer.Active[0].Rect==replacement && buffer.Active[1].Rect==second,
+                  "Fresh inventory after failure preserves both roots in order");
+            check(buffer.Renderers.Count==0 && buffer.Nested.Count==0 && buffer.Descendants.Count==0,
+                  "Completed queries drop temporary scene references immediately");
+        }
+        Canvas.Instances.RemoveAt(1);
+        canvas.Rects=roots;Measure(buffer);
+        Canvas.Instances.Clear();
     }
     static void RenderChecks(Action<bool,string> check,bool cameraIsRoot,bool guarded)
     {

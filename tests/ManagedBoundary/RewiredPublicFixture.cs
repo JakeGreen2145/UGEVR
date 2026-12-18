@@ -192,7 +192,7 @@ namespace Rewired.Data
         public CustomController_Editor GetCustomControllerById(int id) {return Definitions.Find(d=>d.id==id);}
         public int GetCustomControllerIndex(int id) {return Definitions.FindIndex(d=>d.id==id);}
         public void DeleteCustomController(int index) {++Deletes;int id=Definitions[index].id;Maps.RemoveAll(m=>m.customControllerUid==id);Definitions.RemoveAt(index);}
-        public string GetActionNameById(int id) {return BadAction?"changed":id==29?"MoveXAxis":id==30?"MoveYAxis":id==31?"LookXAxis_Stick":id==32?"LookYAxis_Stick":id==36?"DialogDownButton":"other";}
+        public string GetActionNameById(int id) {return BadAction?"changed":id==17?"UILeftStickHorizontal":id==18?"UILeftStickVertical":id==23?"ConfirmButton":id==33?"PauseButton":id==29?"MoveXAxis":id==30?"MoveYAxis":id==31?"LookXAxis_Stick":id==32?"LookYAxis_Stick":id==36?"DialogDownButton":"other";}
         public int[] GetMapCategoryIds() {return MissingCategory?new int[0]:new[]{0};}
         public int[] GetCustomControllerLayoutIds() {return MissingLayout?new int[0]:new[]{0};}
         public bool CreateCustomControllerMap(int categoryId,int controllerUid,int layoutId)

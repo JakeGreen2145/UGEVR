@@ -15,6 +15,10 @@ Run this from PowerShell 7 with the chosen Mono game's Managed directory. Supply
     -ReferenceBuild 'Firewatch Unity 2017.4.40f1 Mono'
 ```
 
+For older Mono games that throw from `BepInEx.Logging.DiskLogListener.Finalize` during exit, add `-DisableBepInExDiskLog` to the packaging command. This sets `Enabled = false` under `[Logging.Disk]` in the deployed loader configuration and records `bepinex_disk_log_disabled: true` in the manifest. It affects every plugin using that loader. Omit the switch if you need a separate BepInEx log. When using the switch, collect the Unity player log and check that it contains current injector messages. A preexisting `BepInEx/LogOutput.log` can contain stale data.
+
+The Windows loader writes a full configuration at startup, including generated descriptions and mixed line endings. The package uses the pinned 5.4.23.5 template with those exact bytes so that startup does not invalidate the deployed file hash. Retain the template's Git attributes. Any later external configuration edit still triggers the normal restoration conflict check.
+
 The destination directory and its sibling ZIP must be absent. The operation builds the managed injector once against that reference set, builds the native bridge, and publishes the controller for Windows x64. It never recursively deletes or overwrites an existing package. A failed partial destination is retained for inspection; choose another destination for a retry. Temporary build staging directories are retained under `build/`.
 
 The managed DLL and controller omit debugging paths and PDBs. Existing `Build-Prototype.ps1` behavior is retained; its added `-DistributionBuild` option selects those packaging build flags. `Package-Prototype.ps1` remains the older payload-only prototype command. Use the new command for a distribution containing the session controller and provenance.
@@ -26,8 +30,10 @@ The first baseline requires this one `UnityVRInjector.dll` and one native bridge
 | Directory or file | Purpose |
 | --- | --- |
 | `payload/` | Game deployment files only: pinned loader, BepInEx core, configured `HideManagerGameObject = true`, one injector DLL, native bridge and OpenVR runtime DLL |
-| `controller/` | Framework-dependent Windows x64 session controller |
-| `scripts/Deploy-Session.ps1` | Independent reversible deployment operation |
+| `controller/` | Framework-dependent Windows x64 session controller and [console frontend](console-frontend.md) |
+| `scripts/Deploy-Session.ps1` | Reversible per-launch deployment |
+| `scripts/Manage-Installation.ps1` | Optional [persistent installation](persistent-installation.md), update, rollback and removal |
+| `scripts/Deployment-Receipt.ps1` | Shared path, receipt and restoration helpers required alongside both scripts |
 | `distribution.yaml` | Version, source revision and dirty flag, build/dependency identities, source-file hashes and shipped-file hashes |
 | `docs/`, `README.txt`, `THIRD_PARTY_NOTICES.md`, `vendor/` | Operating contracts, provenance and preserved BepInEx/OpenVR licenses and installed .NET host notices |
 
@@ -59,7 +65,7 @@ Pass `payload/` to the deployment operation, not the package root. The latter al
 
 The YAML manifest has a versioned, emitted subset. `source_revision` identifies the Git commit and `source_dirty` reports modified/untracked source at packaging time. `source_files` records relative build-input names and hashes, so a development build is not falsely described as a clean commit. `files` hashes every shipped file except `distribution.yaml` itself. The manifest states that exclusion; the packaging result supplies the sibling ZIP hash. Hashes identify files, not a trusted signature.
 
-Run:
+For source-side verification, put Python 3 on PATH so the test can generate a disposable Mono player with synthetic PE and wrapper metadata. Python is only needed to build the test fixture.
 
 ```powershell
 ./scripts/Test-DevelopmentDistribution.ps1 -Archive ./dist/UGEVR-development-new.zip

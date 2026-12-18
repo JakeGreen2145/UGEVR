@@ -33,6 +33,18 @@ class Profiles(unittest.TestCase):
         self.assertEqual(child.returncode, 0 if success else 2, child.stdout)
         return {key: json.loads(value.strip()) for key, value in (line.split(":", 1) for line in child.stdout.splitlines())}
 
+    def test_application_requirements_are_visible_before_launch(self):
+        resolved = self.cli("resolve")
+        for name, kind in (("Rendering_RenderScale", "RenderScale"),
+                           ("Rendering_PoseCompletionWaitMs", "Milliseconds"),
+                           ("Tracking_CameraSlot", "CameraSlot"),
+                           ("Tracking_UnitsPerMeter", "Single"),
+                           ("Tracking_RetainGamePitchAndRoll", "Boolean"),
+                           *((f"Tracking_CameraPreset{i}", "Millimeters") for i in range(1, 4))):
+            self.assertEqual(resolved[name + "_type"], kind)
+            self.assertEqual(resolved[name + "_apply"],
+                             "restart" if kind in ("RenderScale", "Millimeters", "Milliseconds") else "live")
+
     def save(self, scope, revision, key, value, **kwargs):
         return self.cli("save", "--scope", scope, "--expected-revision", revision, "--setting", key, "--value", value, **kwargs)
 
@@ -42,6 +54,37 @@ class Profiles(unittest.TestCase):
         data.update(changes)
         (self.shared / "profile.yaml").write_text("".join(key + ": " + json.dumps(value) + "\n" for key, value in data.items()))
         (self.shared / "config.txt").write_text("[Tracking]\nUnitsPerMeter=3\nRetainGamePitchAndRoll=true\n")
+
+    def test_render_scale_round_trip_and_lower_layers(self):
+        key = "Rendering.RenderScale"
+        def scale(*args):
+            state = self.cli("resolve", *args)
+            return state["Rendering_RenderScale"], state["Rendering_RenderScale_source"]
+
+        self.assertEqual(scale(), ("plugin", "built_in"))
+        self.save("global", 0, key, "0.250")
+        self.assertEqual(scale(), ("0.25", "global"))
+        self.shared_fixture()
+        (self.shared / "config.txt").write_text("[Rendering]\nRenderScale=auto\n")
+        self.assertEqual(scale(), ("auto", "shared"))
+        self.save("personal", 0, "Tracking.UnitsPerMeter", "1.5")
+        self.save("personal", 1, key, "2.00")
+        self.assertEqual(scale(), ("2", "personal"))
+        self.assertEqual(self.cli("resolve")["Tracking_UnitsPerMeter"], "1.5")
+        session = self.root / "session.txt"
+        session.write_text("[Rendering]\nRenderScale=plugin\n[Tracking]\nCameraSlot=2\n")
+        self.assertEqual(scale("--session-config", session), ("plugin", "session"))
+        prior = self.personal.read_bytes()
+        for invalid in ("0.24999", "2.01", "1e0", "1,25", "NaN", "AUTO"):
+            self.save("personal", 2, key, invalid, success=False)
+            self.assertEqual(self.personal.read_bytes(), prior)
+        for bad in ("[Rendering]\n[Rendering]", "[Rendering]\nUnitsPerMeter=1", "[Tracking]\nRenderScale=1"):
+            session.write_text(bad)
+            self.cli("validate", "--session-config", session, success=False)
+        self.cli("reset", "--scope", "personal", "--expected-revision", "2", "--setting", key)
+        self.assertEqual(scale(), ("auto", "shared"))
+        self.assertNotIn("[Rendering]", self.personal.read_text())
+        self.assertEqual(self.cli("resolve")["Tracking_UnitsPerMeter"], "1.5")
 
     def test_all_five_layers_and_reset_reveal_the_lower_value(self):
         state = self.cli("resolve")
@@ -66,6 +109,28 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.cli("resolve")["Tracking_UnitsPerMeter"], "3")
         self.assertEqual(shared_before, {p.name: p.read_bytes() for p in self.shared.iterdir()})
         self.assertEqual(self.cli("resolve")["runtime_applied"], "false")
+
+    def test_camera_slots_survive_invalid_and_stale_edits(self):
+        self.save("global", 0, "Tracking.CameraPreset1", "0,50,0")
+        self.save("personal", 0, "Tracking.CameraPreset1", "20,0,-10")
+        self.save("personal", 1, "Tracking.CameraSlot", "1")
+        before = self.personal.read_bytes()
+        self.save("personal", 1, "Tracking.CameraSlot", "2", success=False)
+        for key, value in (("CameraSlot", "4"), ("CameraSlot", "01"), ("CameraPreset4", "0,0,0"),
+                           ("CameraPreset1", "1.5,0,0"), ("CameraPreset2", "0,-10001,0"),
+                           ("CameraPreset3", "0,0,0\nCameraSlot=2")):
+            self.save("personal", 2, "Tracking." + key, value, success=False)
+        self.assertEqual(self.personal.read_bytes(), before)
+        session = self.root / "camera.txt"
+        session.write_text("[Tracking]\nCameraPreset1=-5,20,5\nCameraSlot=0\n")
+        state = self.cli("resolve", "--session-config", session)
+        self.assertEqual(state["Tracking_CameraSlot"], "0")
+        self.assertEqual(state["Tracking_CameraPreset1"], "-5,20,5")
+        self.assertEqual(self.cli("resolve")["Tracking_CameraPreset1"], "20,0,-10")
+        self.cli("reset", "--scope", "personal", "--setting", "Tracking.CameraPreset1", "--expected-revision", 2)
+        state = self.cli("resolve")
+        self.assertEqual(state["Tracking_CameraSlot"], "1")
+        self.assertEqual(state["Tracking_CameraPreset1"], "0,50,0")
 
     def test_same_named_games_have_distinct_explicit_identity(self):
         # Names never enter the storage key. Two assigned titles called Game.exe

@@ -4,7 +4,7 @@ The user selected the full UEVR capability target with staged delivery. This ind
 
 Each feature link opens its immutable audit row, with the inspected UEVR mechanism, commit-pinned primary-source references, limits and an observable acceptance criterion. The [machine-readable registry](feature-target.json) also records those criteria. Static source evidence and documented claims are distinguished in the linked rows; neither means runtime validation.
 
-All Unity outcomes below are targets. Baseline status refers to the existing proof of concept, whose successful runs used simulated headset tracking in two title scenes. Physical-headset gameplay remains unverified.
+All Unity outcomes below are targets. Baseline status describes the original two title-scene probes. See [current software status](../software-status.md) for subsequent gameplay and renderer evidence. Physical-headset gameplay remains unverified.
 
 The stage column proposes when capability work begins. Foundational subsets often start earlier than advanced parity, so a subsystem can span several stages. The completed [Wayfinder map](https://github.com/JakeGreen2145/UGEVR/issues/1) indexes accepted decisions. [UGEVR: full Unity VR injector capability target with staged delivery](https://github.com/JakeGreen2145/UGEVR/issues/24) governs stage gates, architecture and accepted defaults. See [decomposition](decomposition.md) for S1-S5 definitions and [source provenance](source-provenance.md) for snapshots and the SDK distinction.
 

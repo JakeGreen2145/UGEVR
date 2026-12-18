@@ -32,6 +32,25 @@ static class RewiredFailureChecks
         check(policy.Failure.Stage=="factory" && policy.Failure.Category=="backend_unavailable" && policy.Failure.ExceptionType=="none","A null factory result remains distinct from a thrown public API call");
         var fake=new Fake {UnavailableReason="public_api_profile_unavailable",LastFailure=RewiredFailureInfo.Capture(new InvalidOperationException(PrivateText),"factory_public_profile","public_api_exception")};policy=Policy(()=>fake);policy.Tick(true,true,1,Neutral(),0);
         check(policy.Failure.Stage=="factory_public_profile" && policy.AddAttempts==0 && policy.RemoveAttempts==0,"An unavailable public factory result carries its original bounded diagnostics through policy cancellation");
+        int calls=0;
+        policy=Policy(()=>new Fake {UnavailableReason=++calls==1?"manager_not_active":calls==2?"manager_not_ready":""});
+        policy.Tick(true,true,1,Neutral(),0);
+        policy.Tick(true,true,1,Neutral(),1.9);
+        check(calls==1 && policy.Failure==null && !policy.Complete,"Manager discovery is throttled before ownership");
+        var held=Neutral();held.Trigger=1;
+        policy.Tick(true,true,1,held,2);policy.Tick(true,false,1,Neutral(),3);
+        check(calls==1 && policy.AddAttempts==0,"Retry requires focused neutral input");
+        policy.Tick(true,true,1,Neutral(),4);policy.Tick(true,true,1,Neutral(),6);
+        check(calls==3 && policy.AddAttempts==1 && policy.Status=="active","Inactive then unready manager can become active once");
+        policy.Cancel("done",7);
+        policy.Tick(true,true,1,Neutral(),9);
+        check(calls==3 && policy.RemoveAttempts==1,"No recreation after cancellation");
+        calls=0;
+        policy=Policy(()=>{++calls;return new Fake {UnavailableReason="manager_not_active"};});
+        for(int i=0;i<40;i++)policy.Tick(true,true,1,Neutral(),i*2);
+        check(policy.Complete && calls==31 && policy.AddAttempts==0 && policy.Reason=="manager_not_active","Manager retries are bounded");
+        policy=Policy(()=>new Fake {UnavailableReason="manager_ambiguous"});policy.Tick(true,true,1,Neutral(),0);
+        check(policy.Complete && policy.AddAttempts==0,"Ambiguity is terminal");
         foreach(string failure in new[]{"add","desired"})
         {
             fake=new Fake {ThrowAdd=failure=="add",ThrowDesired=failure=="desired",ThrowRemove=true};policy=Policy(()=>fake);policy.Tick(true,true,1,Neutral(),0);var original=policy.Failure;

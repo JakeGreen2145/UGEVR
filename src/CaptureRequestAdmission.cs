@@ -5,19 +5,20 @@ namespace Ugevr
     // This token belongs to one eye pair. Only successful pairs attempt consumption.
     public struct CaptureRequestAdmission
     {
-        readonly bool imagesEnabled,requiresNativeUi;
-        public readonly bool CaptureNativeUiState;
-        CaptureRequestAdmission(bool imagesEnabled,bool requiresNativeUi,bool admitted)
-        {this.imagesEnabled=imagesEnabled;this.requiresNativeUi=requiresNativeUi;CaptureNativeUiState=admitted;}
+        readonly bool canConsume;
+        public readonly bool CaptureNativeUiState, CaptureBeforeUi;
+        CaptureRequestAdmission(bool eligible,bool nativeUi,bool beforeUi)
+        {canConsume=eligible;CaptureNativeUiState=nativeUi;CaptureBeforeUi=beforeUi;}
 
-        public static CaptureRequestAdmission BeforePair(bool nativeUiEnabled,bool imagesEnabled,bool overlayEnabled,string requestPath)
+        public static CaptureRequestAdmission BeforePair(bool nativeUiEnabled,bool imagesEnabled,bool overlayEnabled,string requestPath,bool beforeUi=false)
         {
-            bool requiresNativeUi=nativeUiEnabled && imagesEnabled && overlayEnabled;
-            return new CaptureRequestAdmission(imagesEnabled,requiresNativeUi,requiresNativeUi && File.Exists(requestPath));
+            bool early=overlayEnabled && (nativeUiEnabled || beforeUi);
+            bool eligible=imagesEnabled && (!early || File.Exists(requestPath));
+            return new CaptureRequestAdmission(eligible,eligible && early && nativeUiEnabled,eligible && early && beforeUi);
         }
         public bool TryConsume(string requestPath)
         {
-            if(!imagesEnabled || (requiresNativeUi && !CaptureNativeUiState) || !File.Exists(requestPath)) return false;
+            if(!canConsume || !File.Exists(requestPath)) return false;
             File.Delete(requestPath);
             return true;
         }

@@ -13,12 +13,23 @@ namespace Ugevr
         readonly RenderTexture target;
         readonly Matrix4x4 projection, view;
         readonly bool automaticProjection, automaticView;
+        Matrix4x4 savedCulling,eyeCulling;
+        readonly bool inspectCulling;
+        bool borrowedCulling,automaticCulling,ambiguousCulling,watchingCulling,cullingChanged;
+        int eyeCallbacks;
         readonly Rect rect;
         readonly bool occlusion;
         readonly int cullingMask;
         readonly Color background;
         readonly CameraClearFlags clearFlags;
         bool restored;
+        bool followsParent;
+        // This pass only borrows camera settings. The child follows its
+        // parent's transform, so writing back a world pose could move it.
+        internal static CameraState ForViewmodel(Camera child)
+        {
+            return new CameraState(child,null,CameraTransformRestoration.World,null,true) { followsParent=true };
+        }
         readonly CameraLocalRestoration localRestoration;
         readonly bool guardedLocal;
         readonly GuardedCameraFailureRecord failureEvidence;
@@ -28,8 +39,12 @@ namespace Ugevr
         public CameraState(Camera camera,CameraRestorationPoseRecord diagnostic,CameraTransformRestoration mode)
             : this(camera,diagnostic,mode,null) {}
         public CameraState(Camera camera,CameraRestorationPoseRecord diagnostic,CameraTransformRestoration mode,GuardedCameraFailureRecord failureEvidence)
+            : this(camera,diagnostic,mode,failureEvidence,false) {}
+        public CameraState(Camera camera,CameraRestorationPoseRecord diagnostic,CameraTransformRestoration mode,GuardedCameraFailureRecord failureEvidence,bool inspectCulling)
         {
             this.camera=camera;
+            this.inspectCulling=inspectCulling;
+            if(inspectCulling) savedCulling=camera.cullingMatrix;
             this.diagnostic=diagnostic;
             this.failureEvidence=failureEvidence;
             guardedLocal=mode==CameraTransformRestoration.GuardedLocal;
@@ -81,9 +96,69 @@ namespace Ugevr
         void NoteFailure(string reason,string phase="guarded_dispose")
         {if(failureEvidence!=null)try {failureEvidence.Failed(localRestoration,reason,phase);}catch {}}
         public void RecordOwnedEyePose() {if(localRestoration!=null)localRestoration.RecordOwnedEyePose();}
+        // Compare desktop and first-eye values before resetting. An override
+        // that matches the eye default needs a second comparison on disposal.
+        public void PrepareEyeCulling() { PrepareEyeCulling(true); }
+        internal void PrepareEyeCulling(bool watchBuiltIn)
+        {
+            if(restored) throw new ObjectDisposedException("CameraState");
+            if(!inspectCulling) throw new InvalidOperationException("Eye culling was not selected before borrowing the camera.");
+            if(!borrowedCulling)
+            {
+                automaticCulling=!Equal(savedCulling,camera.cullingMatrix);
+                borrowedCulling=true;
+                camera.ResetCullingMatrix();
+                eyeCulling=camera.cullingMatrix;
+                ambiguousCulling=!automaticCulling && Equal(savedCulling,eyeCulling);
+            }
+            else
+            {
+                camera.ResetCullingMatrix();
+                eyeCulling=camera.cullingMatrix;
+            }
+            eyeCallbacks=0;
+            cullingChanged=false;
+            if(watchBuiltIn && !watchingCulling)
+            {
+                Camera.onPreRender+=ObserveCulling;
+                watchingCulling=true;
+            }
+        }
+        internal void ObserveCulling(Camera rendering)
+        {
+            if(rendering!=camera || rendering==null) return;
+            ++eyeCallbacks;
+            // Never throw through a game callback. Reject after Render returns.
+            try { cullingChanged|=!Equal(eyeCulling,rendering.cullingMatrix); }
+            catch(Exception) { cullingChanged=true; }
+        }
+        public void VerifyEyeCulling()
+        {
+            StopWatchingCulling();
+            if(eyeCallbacks!=1)
+                throw new InvalidOperationException("Expected one scene camera pre-render callback for eye culling, observed "+eyeCallbacks+".");
+            if(cullingChanged || !Equal(eyeCulling,camera.cullingMatrix))
+                throw new InvalidOperationException("Eye culling matrix changed during render. Check game camera overrides before retrying.");
+        }
+        void StopWatchingCulling()
+        {
+            if(!watchingCulling) return;
+            Camera.onPreRender-=ObserveCulling;
+            watchingCulling=false;
+        }
+        void RestoreCulling()
+        {
+            if(automaticCulling || ambiguousCulling)
+            {
+                camera.ResetCullingMatrix();
+                if(automaticCulling || Equal(savedCulling,camera.cullingMatrix)) return;
+            }
+            camera.cullingMatrix=savedCulling;
+        }
         public void Dispose()
         {
             if (restored) return;
+            StopWatchingCulling();
             if(camera==null)
             {
                 if(guardedLocal) {restored=true;NoteFailure("camera_unavailable");throw new InvalidOperationException("Guarded camera restoration failed: camera_unavailable");}
@@ -91,6 +166,11 @@ namespace Ugevr
             }
             restored=true;
             if(guardedLocal) {DisposeGuarded();return;}
+            try { DisposeStandard(); }
+            finally { if(borrowedCulling) RestoreCulling(); }
+        }
+        void DisposeStandard()
+        {
             bool useLocal=false;
             if(localRestoration!=null)
             {
@@ -101,7 +181,7 @@ namespace Ugevr
             {
                 camera.targetTexture=target;
                 if(useLocal)localRestoration.RestoreLocal();
-                else {camera.transform.position=position; camera.transform.rotation=rotation;}
+                else if(!followsParent) {camera.transform.position=position; camera.transform.rotation=rotation;}
                 camera.rect=rect; camera.useOcclusionCulling=occlusion;
                 camera.cullingMask=cullingMask;
                 camera.backgroundColor=background; camera.clearFlags=clearFlags;
@@ -131,6 +211,7 @@ namespace Ugevr
             Attempt(delegate {camera.clearFlags=clearFlags;},ref first);
             Attempt(delegate {if(automaticProjection)camera.ResetProjectionMatrix();else camera.projectionMatrix=projection;},ref first);
             Attempt(delegate {if(automaticView)camera.ResetWorldToCameraMatrix();else camera.worldToCameraMatrix=view;},ref first);
+            if(borrowedCulling) Attempt(RestoreCulling,ref first);
             Attempt(delegate {localRestoration.ObserveAfterRestoration();},ref first);
             if(local && first==null)conflict=localRestoration.GuardedResultRefusal();
             if(first==null && conflict==null)localRestoration.Completed();else localRestoration.GuardedFailed(conflict);

@@ -12,16 +12,66 @@ namespace Ugevr
         public long Revision;
         public bool Enabled;
         public string Recenter;
+        public CameraOffset Camera;
+        public float? Units;
+        public bool? Tilt;
+        public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
+        public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
 
     // Flat protocol only. No YAML library, dynamic code, file inclusion or object binding.
     public sealed class InjectorSession
     {
+        internal EngineCallbacks Callbacks { get; set; }
         readonly string directory;
         readonly string runId;
         readonly int processId;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
+        long cancelledRevision;
+        public EyeTargetSize EyeTarget;
+        public int? PoseCompletionWaitMs { get; private set; }
+        public int ApplyStartupPoseWait(int fallback)
+        {
+            var selected = Available ? Environment.GetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey) : null;
+            var value = PoseCompletionBudget.Validate(selected ?? fallback.ToString(CultureInfo.InvariantCulture));
+            int ms = int.Parse(value, CultureInfo.InvariantCulture);
+            PoseCompletionWaitMs = ms;
+            return ms;
+        }
+        public string AppliedGamePreset = "";
+        public string AppliedRenderPreset = "";
+        public ulong? CameraShortcutCount;
+        public string GameplayInputState;
+        readonly CameraOffset startupCamera = CameraOffset.Default;
+        public CameraOffset AppliedCamera = CameraOffset.Default;
+        string trackingStatus = "";
+        string liveTrackingStatus = "";
+        public void ApplyTracking(SessionCommand command, ref double units, ref bool tilt)
+        {
+            if (!command.ChangesTracking) return;
+            if (command.Units.HasValue) units=command.Units.Value;
+            if (command.Tilt.HasValue) tilt=command.Tilt.Value;
+            liveTrackingStatus="tracking_revision: "+command.Revision.ToString(CultureInfo.InvariantCulture)+
+                "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
+                "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
+        }
+        public bool ApplyStartupTracking(ref double unitsPerMeter, ref bool retainTilt)
+        {
+            if (!Available) return false;
+            string units = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
+            string tilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+            if (units == null && tilt == null) return false;
+            float scale;
+            if (!Single.TryParse(units, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
+                || Single.IsInfinity(scale) || !(scale > 0) || (tilt != "true" && tilt != "false"))
+                throw new ArgumentException("Invalid or incomplete startup tracking profile.");
+            unitsPerMeter = scale;
+            retainTilt = tilt == "true";
+            trackingStatus = "Tracking_UnitsPerMeter: " + Scalar(scale.ToString("R", CultureInfo.InvariantCulture)) +
+                "\nTracking_RetainGamePitchAndRoll: " + tilt + "\n";
+            return true;
+        }
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
@@ -36,31 +86,59 @@ namespace Ugevr
             this.directory = Path.GetFullPath(directory);
             this.processId = processId;
             Directory.CreateDirectory(this.directory);
+            timeline=new SessionTimeline(this.directory,this.runId,processId);
+            string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
+            if (camera != null) startupCamera = AppliedCamera = CameraOffset.Parse(camera);
+        }
+
+        // The player uses background I/O. Protocol fixtures can still drive a
+        // synchronous session with a deterministic clock.
+        internal SessionFiles Files;
+        internal void UseBackgroundFiles()
+        {
+            if (Available) Files=new SessionFiles(ReadCommand,WriteStatus);
+        }
+
+        string ReadCommand()
+        {
+            string path=Path.Combine(directory,"command.txt");
+            if (!File.Exists(path)) return null;
+            byte[] bytes=new byte[4097];
+            int count=0;
+            using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+            {
+                while (count<bytes.Length)
+                {
+                    int read=input.Read(bytes,count,bytes.Length-count);
+                    if (read==0) break;
+                    count+=read;
+                }
+            }
+            if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
+            return new UTF8Encoding(false,true).GetString(bytes,0,count);
         }
 
         public SessionCommand Poll(DateTime now)
         {
-            if (!Available || now < nextPoll) return null;
-            nextPoll = now.AddMilliseconds(250);
-            string path = Path.Combine(directory, "command.txt");
-            if (!File.Exists(path)) return null;
+            if (!Available) return null;
             try
             {
-                byte[] bytes=new byte[4097];
-                int count=0;
-                using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+                string content;
+                if (Files!=null)
                 {
-                    while (count<bytes.Length)
-                    {
-                        int read=input.Read(bytes,count,bytes.Length-count);
-                        if (read==0) break;
-                        count+=read;
-                    }
+                    bool due=now>=nextPoll;
+                    if (Files.Poll(due,out content)) nextPoll=now.AddMilliseconds(250);
                 }
-                if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
-                string content=new UTF8Encoding(false,true).GetString(bytes,0,count);
+                else
+                {
+                    if (now<nextPoll) return null;
+                    nextPoll=now.AddMilliseconds(250);
+                    content=ReadCommand();
+                }
+                if (content==null) return null;
                 string[] lines=content.Split('\n');
-                string id = null, revision = null, enabled = null, recenter = null;
+                string id = null, revision = null, enabled = null, recenter = null, camera = null;
+                string units=null, tilt=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -73,6 +151,9 @@ namespace Ugevr
                         case "revision": if (revision != null) throw new FormatException("Duplicate revision."); revision=value; break;
                         case "enabled": if (enabled != null) throw new FormatException("Duplicate enabled."); enabled=value; break;
                         case "recenter": if (recenter != null) throw new FormatException("Duplicate recenter."); recenter=value; break;
+                        case "camera": if (camera != null) throw new FormatException("Duplicate camera."); camera=value; break;
+                        case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
+                        case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
                         default: throw new FormatException("Unsupported command key: " + key);
                     }
                 }
@@ -81,12 +162,33 @@ namespace Ugevr
                 long number;
                 if (!Int64.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number <= 0)
                     throw new FormatException("Revision must be a positive integer.");
-                if (number <= AcknowledgedRevision) return null;
+                if (!IsPendingRevision(number)) return null;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
-                if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false")
+                if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
+                    && recenter != "horizontal" && recenter != "horizon" && recenter != "rotation" && recenter != "reset-horizon")
                     throw new FormatException("Unsupported recenter operation.");
-                return new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter };
+                if (!active && recenter != null && recenter != "false") throw new FormatException("Recenter requires enabled VR.");
+                if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
+                var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
+                    Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (units!=null || tilt!=null)
+                {
+                    if (!active || trackingStatus.Length==0) throw new FormatException("Tracking changes require enabled VR and a launch profile.");
+                    if (units!=null)
+                    {
+                        float scale;
+                        if (!Single.TryParse(units,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)
+                            || !(scale>0) || Single.IsInfinity(scale)) throw new FormatException("Invalid units_per_meter.");
+                        command.Units=scale;
+                    }
+                    if (tilt!=null)
+                    {
+                        if (tilt!="true" && tilt!="false") throw new FormatException("Invalid retain_game_tilt.");
+                        command.Tilt=tilt=="true";
+                    }
+                }
+                return command;
             }
             catch (Exception ex) { LastError="command: " + ex.Message; return null; }
         }
@@ -96,11 +198,52 @@ namespace Ugevr
             try { result=new Guid(value); return true; }
             catch { result=Guid.Empty; return false; }
         }
+        internal bool IsPendingRevision(long revision)
+        {
+            return revision>AcknowledgedRevision && revision>cancelledRevision;
+        }
+
+        // The command file persists until the next request. Dropping the reference
+        // alone would let the next poll restart VR after a manual stop or fault.
+        internal bool CancelPendingEnable(ref SessionCommand pending)
+        {
+            if (pending==null || !pending.Enabled) return false;
+            cancelledRevision=Math.Max(cancelledRevision,pending.Revision);
+            pending=null;
+            return true;
+        }
+
         public void Acknowledge(SessionCommand command) { AcknowledgedRevision=command.Revision; LastError=""; }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
-        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force)
+        readonly SessionTimeline timeline;
+        internal string CaptureCorrelationJson()
         {
-            if (!Available || (!force && now < nextStatus)) return;
+            return Available ? timeline.CaptureCorrelationJson(AcknowledgedRevision) : "null";
+        }
+        internal void CameraSelected(int id,ulong generation,ulong frame,ulong pairs)
+        {
+            if(Available) timeline.Record("camera",id.ToString(CultureInfo.InvariantCulture),generation,frame,pairs,AcknowledgedRevision);
+        }
+        internal void UnityException(string message,ulong generation,ulong frame,ulong pairs)
+        {
+            if(!Available) return;
+            string category="other";
+            if(message!=null && message.StartsWith("NullReferenceException",StringComparison.Ordinal)) category="NullReferenceException";
+            else if(message!=null && message.StartsWith("MissingReferenceException",StringComparison.Ordinal)) category="MissingReferenceException";
+            timeline.Record("exception",category,generation,frame,pairs,AcknowledgedRevision);
+        }
+        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force, ulong generation=0, ulong frame=0)
+        {
+            if (!Available) return;
+            if (Callbacks!=null)
+            {
+                engineReady=Callbacks.Ready;
+                runtimeReady &= Callbacks.Running;
+                renderingActive &= Callbacks.Running;
+            }
+            timeline.Observe(engineReady,runtimeReady,renderingActive,GameplayInputState,generation,frame,submittedPairs,AcknowledgedRevision);
+            if (!force && now < nextStatus) return;
+            timeline.Flush();
             nextStatus=now.AddSeconds(1);
             if (LastError.StartsWith("status: ")) LastError="";
             string body = "schema_version: 1\nrun_id: " + Scalar(runId) + "\nprocess_id: " + processId.ToString(CultureInfo.InvariantCulture) +
@@ -109,15 +252,45 @@ namespace Ugevr
                 "\nrendering_active: " + renderingActive.ToString().ToLowerInvariant() +
                 "\nsubmitted_pairs: " + submittedPairs.ToString(CultureInfo.InvariantCulture) +
                 "\nacknowledged_revision: " + AcknowledgedRevision.ToString(CultureInfo.InvariantCulture) +
+                (cancelledRevision>AcknowledgedRevision ? "\ncancelled_revision: " + cancelledRevision.ToString(CultureInfo.InvariantCulture) : "") +
                 "\nlast_error: " + Scalar(LastError) +
                 "\ninitialization_error: " + Scalar(InitializationError) + "\n";
+            body+=String.Format(CultureInfo.InvariantCulture,
+                "timeline_total: {0}\ntimeline_written: {1}\ntimeline_dropped: {2}\ntimeline_write_failures: {3}\n",
+                timeline.Total,timeline.Written,timeline.Dropped,timeline.Failures);
+            if (Callbacks!=null) body+=Callbacks.Status();
+            if (GameplayInputState!=null) body+="gameplay_input_state: "+Scalar(GameplayInputState)+"\n";
+            if (CameraShortcutCount.HasValue)
+                body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
+                    "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
+            if (PoseCompletionWaitMs.HasValue)
+                body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
+            body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
+            if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
+            if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
+            if (EyeTarget!=null)
+                body+=String.Format(CultureInfo.InvariantCulture,
+                    "render_scale: '{0}'\nrecommended_width: {1}\nrecommended_height: {2}\neye_width: {3}\neye_height: {4}\n",
+                    EyeTarget.Scale,EyeTarget.RecommendedWidth,EyeTarget.RecommendedHeight,EyeTarget.Width,EyeTarget.Height);
+            if (Files!=null)
+            {
+                string error=Files.Publish(body);
+                if (error!=null) LastError="status: "+error;
+            }
+            else
+            {
+                try { WriteStatus(body); }
+                catch (Exception ex) { LastError="status: " + ex.Message; }
+            }
+        }
+        void WriteStatus(string body)
+        {
             string destination=Path.Combine(directory,"injector-status.yaml"), temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
                 File.WriteAllText(temporary,body,new UTF8Encoding(false));
                 ReplaceStatus(temporary,destination);
             }
-            catch (Exception ex) { LastError="status: " + ex.Message; }
             finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
         }
         static void ReplaceStatus(string temporary,string destination)
@@ -134,6 +307,113 @@ namespace Ugevr
                 catch (IOException) { if (attempt>=3) throw; }
                 catch (UnauthorizedAccessException) { if (attempt>=3) throw; }
                 Thread.Sleep(5 << attempt);
+            }
+        }
+    }
+
+    // Only immutable file contents cross threads. Never hold the lock during
+    // disk I/O. One read and one ordered writer bound the work even on a stall.
+    internal sealed class SessionFiles
+    {
+        readonly Func<string> read;
+        readonly Action<string> write;
+        readonly object gate=new object();
+        bool reading,writing;
+        long maxReadTicks,maxWriteTicks;
+        int reads,writes;
+        internal string Timing()
+        {
+            lock(gate) return String.Format(CultureInfo.InvariantCulture,
+                "SESSION_IO reads={0} writes={1} maxReadMs={2:F3} maxWriteMs={3:F3}",
+                reads,writes,maxReadTicks*1000.0/Stopwatch.Frequency,maxWriteTicks*1000.0/Stopwatch.Frequency);
+        }
+        string command,pending,writeError;
+        Exception readError;
+        internal SessionFiles(Func<string> read,Action<string> write)
+        {
+            this.read=read; this.write=write;
+        }
+
+        internal bool Poll(bool due,out string content)
+        {
+            lock(gate)
+            {
+                content=command;
+                command=null;
+                if(readError!=null)
+                {
+                    var error=readError; readError=null;
+                    throw error;
+                }
+                if(!due || reading) return false;
+                reading=ThreadPool.QueueUserWorkItem(Read);
+                return reading;
+            }
+        }
+
+        void Read(object state)
+        {
+            string result=null;
+            Exception failure=null;
+            long start=Stopwatch.GetTimestamp();
+            try { result=read(); }
+            catch(Exception ex) { failure=ex; }
+            long elapsed=Stopwatch.GetTimestamp()-start;
+            lock(gate)
+            {
+                ++reads;
+                maxReadTicks=Math.Max(maxReadTicks,elapsed);
+                command=result; readError=failure; reading=false;
+            }
+        }
+
+        internal string Publish(string body)
+        {
+            lock(gate)
+            {
+                // A newer full heartbeat supersedes an unsent snapshot. Never
+                // let a slow earlier write replace a later acknowledgement.
+                pending=body;
+                if(!writing) writing=ThreadPool.QueueUserWorkItem(Write);
+                if(!writing) return "Cannot queue status writer.";
+                string error=writeError; writeError=null;
+                return error;
+            }
+        }
+
+        void Write(object state)
+        {
+            while(true)
+            {
+                string body;
+                lock(gate)
+                {
+                    body=pending; pending=null;
+                    if(body==null)
+                    {
+                        writing=false;
+                        Monitor.PulseAll(gate);
+                        return;
+                    }
+                }
+                long start=Stopwatch.GetTimestamp();
+                try { write(body); }
+                catch(Exception ex) { lock(gate) writeError=ex.Message; }
+                long elapsed=Stopwatch.GetTimestamp()-start;
+                lock(gate)
+                {
+                    ++writes;
+                    maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                }
+            }
+        }
+
+        internal bool Flush(int timeoutMs)
+        {
+            lock(gate)
+            {
+                if(writing) Monitor.Wait(gate,timeoutMs);
+                return !writing && pending==null && writeError==null;
             }
         }
     }

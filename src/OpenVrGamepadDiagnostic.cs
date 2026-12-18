@@ -56,6 +56,7 @@ namespace Ugevr
         public int AppliedSamples {get;private set;}
         public bool ReleaseObserved {get;private set;}
         public string CleanupStatus {get {return pad==null?"not_created":pad.CleanupStatus;}}
+        public bool Started {get {return started && !finished;}}
         public bool Complete {get {return finished;}}
         public OpenVrGamepadDiagnostic(Func<IOwnedGamepad> factory,double seconds,double deadzone,string conflictPolicy)
             :this(factory,seconds,deadzone,conflictPolicy,3) {}
@@ -185,7 +186,7 @@ namespace Ugevr
         public void Pause(string reason,double now)
         {
             if(finished) return;
-            if(started) End(reason,now,true);
+            if(started) End(reason,now,reason!="session_disabled");
             else {ResetAdmission();Reason=reason;Status="waiting_neutral";}
         }
         public void Cancel(string reason,double now) {if(!finished && started) End(reason,now,true);else if(!started) {Reason=reason;finished=true;Status="complete";}}

@@ -7,4 +7,11 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
+    <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
+    <Compile Include="../../src/RenderPreset.cs" Link="RenderPreset.cs" />
+    <Compile Include="../../src/GamePreset.cs" Link="GamePreset.cs" />
+    <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
+  </ItemGroup>
 </Project>

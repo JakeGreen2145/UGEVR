@@ -14,18 +14,25 @@ namespace Ugevr
         readonly MethodInfo register,load,removeLayout,add,remove,makeCurrent,queue,readVector,toJson;
         readonly FieldInfo buttons,leftStick,vx,vy;
         readonly PropertyInfo lookStick;
-        readonly FieldInfo rightStick;
+        readonly FieldInfo rightStick,triggerState;
+        readonly PropertyInfo triggerControl;
+        readonly MethodInfo readTrigger;
         readonly bool dualState;
         readonly EventInfo deviceChanges,layoutChanges;
         readonly string identity,layoutName;
         readonly uint buttonMask;
         readonly PropertyInfo eastButton;
         readonly uint eastMask;
+        readonly PropertyInfo startButton;
+        readonly uint startMask;
+        readonly PropertyInfo southButton;
+        readonly uint southMask;
         readonly bool cancelState;
         Delegate deviceHandler,layoutHandler;
         object owned,prior;
         string definition;
         bool adding,registered,layoutConflict,currentConflict,subscribed,removed;
+        string addFailureStage, addFailureType;
         public int AddFailures {get;private set;}
         public int RemoveFailures {get;private set;}
         public int LayoutRegistrationAttempts {get;private set;}
@@ -34,14 +41,64 @@ namespace Ugevr
         public string UnavailableReason {get {return unavailable;}}
         public bool HasOwnedDevice {get {return owned!=null && !removed;}}
         public bool NeedsCleanup {get {return HasOwnedDevice || subscribed;}}
+        // Removing our own layout also fires LayoutChanged(Removed).
+        // A foreign change blocks removal and leaves registered set.
+        public bool CleanupConfirmed {get {return removed && !registered && !subscribed &&
+            !currentConflict && LayoutRemovalAttempts==1 && RemoveFailures==0 &&
+            (CurrentRestoration=="not_required" || CurrentRestoration=="prior_restored");}}
+        internal bool CanRetryFailedAdd
+        {
+            get
+            {
+                if(addFailureStage!="add_device" || owned!=null || prior!=null || !CleanupConfirmed ||
+                   CurrentRestoration!="not_required") return false;
+                try {return Current()==null && LayoutDefinition()==null;}
+                catch {return false;}
+            }
+        }
         public string CleanupStatus {get;private set;}
+        internal bool RequireExclusiveGameplay {get;set;}
+        internal string GameplayRefusal {get;private set;}
+
+        // current can change on event processing and does not identify the game's
+        // paired player. Even an idle, non-current pad can still feed that player.
+        void CheckGameplayDevices()
+        {
+            if(!RequireExclusiveGameplay) return;
+            if(GameplayRefusal==null)
+            {
+                try
+                {
+                    object selected=Current();
+                    if(selected!=null && !Object.ReferenceEquals(selected,owned))
+                        GameplayRefusal="competing_gamepad_disconnect_and_restart";
+                    else
+                    {
+                        int count=0;
+                        foreach(object device in (IEnumerable)devices.GetValue(null,null))
+                        {
+                            if(++count>256) {GameplayRefusal="gamepad_inventory_unconfirmed";break;}
+                            if(padType.IsInstanceOfType(device) && !Object.ReferenceEquals(device,owned))
+                            {GameplayRefusal="competing_gamepad_disconnect_and_restart";break;}
+                        }
+                    }
+                }
+                catch {GameplayRefusal="gamepad_inventory_unconfirmed";}
+            }
+            if(GameplayRefusal==null) return;
+            currentConflict=true;
+            throw new InvalidOperationException(GameplayRefusal);
+        }
         PublicOwnedGamepad(string reason) {unavailable=reason;CleanupStatus="not_created";}
         internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target)
             :this(assembly,pinnedTokens,prefix,target,false) {}
         internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target,bool dualState)
             :this(assembly,pinnedTokens,prefix,target,dualState,false) {}
-        internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target,bool dualState,bool cancelState)
+        internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target,bool dualState,bool cancelState,bool triggerConfirm=false,bool analog=false,bool pause=false)
         {
+            if(analog && !(triggerConfirm && cancelState)) throw new ArgumentException("Select the paired trigger backend.");
+            if(triggerConfirm && (!dualState || target!=OwnedGamepadButton.West))
+                throw new ArgumentException("Trigger confirm requires the dual West/South backend.");
             if(cancelState && (!dualState || target!=OwnedGamepadButton.West))throw new ArgumentException("Cancel state requires the explicit dual West/East backend.");
             this.cancelState=cancelState;
             this.dualState=dualState;
@@ -85,13 +142,45 @@ namespace Ugevr
             buttonMask=1u<<bit;
             var enumField=enumType.GetField(target.ToString(),BindingFlags.Public|BindingFlags.Static);
             if(enumField==null || !enumField.IsLiteral || (pinnedTokens && enumField.MetadataToken!=(target==OwnedGamepadButton.South?0x040004d4:0x040004d5))) throw new InvalidOperationException("Public button enum changed.");
+            if(analog)
+            {
+                triggerState=Field(stateType,"rightTrigger",typeof(float),pinnedTokens?0x040004cc:0);
+                triggerControl=Property(padType,"rightTrigger",false,button);
+                readTrigger=button.GetMethod("ReadUnprocessedValue",Type.EmptyTypes);
+                if(readTrigger==null || !readTrigger.IsPublic || readTrigger.IsStatic || readTrigger.ReturnType!=typeof(float) ||
+                   (pinnedTokens && (triggerControl.GetGetMethod(false).MetadataToken!=0x0600045e ||
+                                     readTrigger.MetadataToken!=0x060003c4)))
+                    throw new InvalidOperationException("Public analog trigger read changed.");
+            }
+            if(triggerConfirm)
+            {
+                southButton=Property(padType,"buttonSouth",false,button);
+                int southBit=Convert.ToInt32(Enum.Parse(enumType,"South",false));
+                var field=enumType.GetField("South",BindingFlags.Public|BindingFlags.Static);
+                if(southBit<0 || southBit>=32 || southBit==bit || field==null || !field.IsLiteral ||
+                    pinnedTokens && (southButton.GetGetMethod(false).MetadataToken!=0x06000446 ||
+                        southBit!=6 || field.MetadataToken!=0x040004d4))
+                    throw new InvalidOperationException("Public South control changed.");
+                southMask=1u<<southBit;
+            }
             if(cancelState)
             {
                 eastButton=Property(padType,"buttonEast",false,button);
                 if(pinnedTokens && eastButton.GetGetMethod(false).MetadataToken!=0x06000448)throw new InvalidOperationException("Public East read changed.");
                 int eastBit=Convert.ToInt32(Enum.Parse(enumType,"East",false));var eastField=enumType.GetField("East",BindingFlags.Public|BindingFlags.Static);
-                if(eastBit<0 || eastBit>=32 || eastBit==bit || eastField==null || !eastField.IsLiteral || pinnedTokens && (eastBit!=5 || eastField.MetadataToken!=0x040004d3))throw new InvalidOperationException("Public East enum changed.");
+                if(eastBit<0 || eastBit>=32 || eastBit==bit || (1u<<eastBit)==southMask || eastField==null || !eastField.IsLiteral || pinnedTokens && (eastBit!=5 || eastField.MetadataToken!=0x040004d3))throw new InvalidOperationException("Public East enum changed.");
                 eastMask=1u<<eastBit;
+            }
+            if(pause)
+            {
+                if(!analog) throw new ArgumentException("Pause requires the analog backend.");
+                startButton=Property(padType,"startButton",false,button);
+                var field=enumType.GetField("Start",BindingFlags.Public|BindingFlags.Static);
+                if(field==null || !field.IsLiteral || Convert.ToInt32(field.GetRawConstantValue())!=12 ||
+                    pinnedTokens && (field.MetadataToken!=0x040004da || startButton.GetGetMethod(false).MetadataToken!=0x0600044e))
+                    throw new InvalidOperationException("Public Start control changed.");
+                startMask=1u<<12;
+                if((startMask & (buttonMask|southMask|eastMask))!=0) throw new InvalidOperationException("Overlapping Start control.");
             }
             Type matcher=assembly.GetType("UnityEngine.InputSystem.Layouts.InputDeviceMatcher",true);
             register=Method(hub,"RegisterLayout",new[]{typeof(string),typeof(string),typeof(Nullable<>).MakeGenericType(matcher)},typeof(void),true,pinnedTokens?0x0600031b:0);
@@ -113,20 +202,20 @@ namespace Ugevr
         public static IOwnedGamepad Unavailable(string reason) {return new PublicOwnedGamepad(reason);}
         public static IOwnedGamepad Create(string prefix,OwnedGamepadButton target)
         {return CreateBackend(prefix,target,false);}
-        public static IOwnedDualGamepad CreateDual(string prefix,OwnedGamepadButton target)
-        {return (IOwnedDualGamepad)CreateBackend(prefix,target,true);}
+        public static IOwnedDualGamepad CreateDual(string prefix,OwnedGamepadButton target,bool triggerConfirm=false,bool triggerCancel=false,bool analog=false,bool pause=false)
+        {return (IOwnedDualGamepad)CreateBackend(prefix,target,true,triggerCancel,triggerConfirm,analog,pause);}
         static IOwnedGamepad CreateBackend(string prefix,OwnedGamepadButton target,bool dualState)
             {return CreateBackend(prefix,target,dualState,false);}
         public static IOwnedDualCancelGamepad CreateDualCancel(string prefix)
             {return (IOwnedDualCancelGamepad)CreateBackend(prefix,OwnedGamepadButton.West,true,true);}
-        static IOwnedGamepad CreateBackend(string prefix,OwnedGamepadButton target,bool dualState,bool cancelState)
+        static IOwnedGamepad CreateBackend(string prefix,OwnedGamepadButton target,bool dualState,bool cancelState,bool triggerConfirm=false,bool analog=false,bool pause=false)
         {
             try
             {
                 foreach(Assembly a in AppDomain.CurrentDomain.GetAssemblies()) if(a.GetName().Name=="Unity.InputSystem")
                 {
                     if(!PublicKeyboardEReader.MatchesIdentity(a.GetName(),a.ManifestModule.ModuleVersionId)) return new PublicOwnedGamepad("assembly_identity_mismatch");
-                    return new PublicOwnedGamepad(a,true,prefix,target,dualState,cancelState);
+                    return new PublicOwnedGamepad(a,true,prefix,target,dualState,cancelState,triggerConfirm,analog,pause);
                 }
                 return new PublicOwnedGamepad("assembly_not_loaded");
             }
@@ -189,28 +278,50 @@ namespace Ugevr
         public void Add(bool preferOwned)
         {
             if(unavailable.Length!=0 || registered || owned!=null) throw new InvalidOperationException("Device creation unavailable or already attempted.");
+            CheckGameplayDevices();
             prior=Current();if(prior!=null && !preferOwned) {CleanupStatus="refused_existing_current_gamepad";throw new InvalidOperationException("Existing current gamepad requires explicit prefer-owned policy.");}
             if(LayoutDefinition()!=null) {CleanupStatus="refused_unowned_layout_collision";throw new InvalidOperationException("Unowned layout collision.");}
             Subscribe();
+            string stage="register_layout";
             try
             {
                 // Public matcher JSON has no serial field. Use a unique synthetic interface per creation.
                 string json="{\"name\":\""+layoutName+"\",\"extend\":\"Gamepad\",\"displayName\":\"UGEVR synthetic diagnostic gamepad\",\"device\":{\"interface\":\"UGEVRVirtualGamepad_"+identity+"\",\"manufacturer\":\"UGEVR\"}}";
                 ++LayoutRegistrationAttempts;registered=true;register.Invoke(null,new object[]{json,layoutName,null});
+                stage="verify_layout";
                 definition=LayoutDefinition();if(definition==null || layoutConflict) throw new InvalidOperationException("Layout registration changed externally.");
+                stage="set_description";
                 object desc=Activator.CreateInstance(descriptionType);
                 SetDescription(desc,"interfaceName","UGEVRVirtualGamepad_"+identity);SetDescription(desc,"manufacturer","UGEVR");SetDescription(desc,"product","UGEVR synthetic diagnostic gamepad");SetDescription(desc,"serial",identity);SetDescription(desc,"capabilities","{}");
+                // Registration can invoke game callbacks before AddDevice makes a pad current.
+                stage="check_gameplay_devices";
+                CheckGameplayDevices();
+                stage="add_device";
                 adding=true;object result=add.Invoke(null,new[]{desc});adding=false;
+                stage="verify_identity";
                 if(result==null || !padType.IsInstanceOfType(result) || (owned!=null && !Object.ReferenceEquals(result,owned))) throw new InvalidOperationException("Created device identity mismatch.");
                 owned=result;
-                if(!Added(owned) || !(bool)enabled.GetValue(owned,null) || (string)layout.GetValue(owned,null)!=layoutName) throw new InvalidOperationException("Game rejected the owned device.");
+                stage="verify_added";
+                if(!Added(owned)) throw new InvalidOperationException("Game removed the owned device.");
+                stage="verify_enabled";
+                if(!(bool)enabled.GetValue(owned,null)) throw new InvalidOperationException("Game disabled the owned device.");
+                stage="verify_device_layout";
+                if((string)layout.GetValue(owned,null)!=layoutName) throw new InvalidOperationException("Owned layout mismatch.");
+                stage="verify_current";
+                CheckGameplayDevices();
                 object actual=Current();
                 if(actual!=null && !Object.ReferenceEquals(actual,owned) && !Object.ReferenceEquals(actual,prior)) {currentConflict=true;throw new InvalidOperationException("External current gamepad changed during add.");}
+                stage="make_current";
                 makeCurrent.Invoke(owned,null);CleanupStatus="owned_device_added";
             }
-            catch
+            catch(Exception error)
             {
-                adding=false;++AddFailures;CleanupStatus=owned==null?"add_outcome_unknown":"owned_add_failed";
+                addFailureStage=stage;adding=false;++AddFailures;CleanupStatus=owned==null?"add_outcome_unknown":"owned_add_failed";
+                var inner=error is TargetInvocationException && error.InnerException!=null ? error.InnerException : error;
+                // Only report a bounded category. Game messages can include private paths.
+                addFailureType=inner is InvalidOperationException ? "invalid_operation" :
+                    inner is ArgumentException ? "argument" : inner is NullReferenceException ? "null_reference" :
+                    inner is NotSupportedException ? "unsupported" : "other";
                 // The known unique registration can have completed before a public callback throws.
                 // Preserve any observed replacement; never adopt its definition for deletion.
                 if(registered && definition==null && !layoutConflict)
@@ -232,13 +343,25 @@ namespace Ugevr
         public OwnedDualPadState ReadDual()
         {
             if(!dualState) throw new InvalidOperationException("Select the explicit dual state backend.");
+            CheckGameplayDevices();
             var result=new OwnedDualPadState {Pad=Read()};if(!result.Pad.Added) return result;
+            if(triggerControl!=null)
+            {
+                result.RightTrigger=(float)readTrigger.Invoke(triggerControl.GetValue(owned,null),null);
+                if(!(result.RightTrigger>=0 && result.RightTrigger<=1)) throw new InvalidOperationException("Invalid analog trigger readback.");
+            }
+            if(eastButton!=null && southButton!=null)result.EastDown=(bool)pressed.GetValue(eastButton.GetValue(owned,null),null);
+            if(startButton!=null)result.StartDown=(bool)pressed.GetValue(startButton.GetValue(owned,null),null);
+            if(southButton!=null)result.SouthDown=(bool)pressed.GetValue(southButton.GetValue(owned,null),null);
             object value=readVector.Invoke(lookStick.GetValue(owned,null),null);result.LookX=(float)vx.GetValue(value);result.LookY=(float)vy.GetValue(value);return result;
         }
-        public void QueueDual(bool down,double moveX,double moveY,double lookX,double lookY)
+        public void QueueDual(bool down,double moveX,double moveY,double lookX,double lookY,bool south=false,bool east=false,double rightTrigger=0,bool pause=false)
         {
             if(!dualState) throw new InvalidOperationException("Select the explicit dual state backend.");
-            QueueState(down,moveX,moveY,lookX,lookY);
+            if(south && southButton==null) throw new InvalidOperationException("Select the trigger confirm backend.");
+            if(east && (eastButton==null || southButton==null)) throw new InvalidOperationException("Select the paired trigger backend.");
+            if(pause && startButton==null) throw new InvalidOperationException("Select a Pause-enabled backend.");
+            QueueState(down,moveX,moveY,lookX,lookY,east,south,rightTrigger,pause);
         }
         public OwnedDualCancelPadState ReadCancel()
         {
@@ -247,15 +370,19 @@ namespace Ugevr
         }
         public void QueueCancel(bool west,bool east,double moveX,double moveY,double lookX,double lookY)
         {if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");QueueState(west,moveX,moveY,lookX,lookY,east);}
-        void QueueState(bool down,double x,double y,double lookX,double lookY,bool east=false)
+        void QueueState(bool down,double x,double y,double lookX,double lookY,bool east=false,bool south=false,double rightTrigger=0,bool pause=false)
         {
+            CheckGameplayDevices();
             if(!HasOwnedDevice || !Added(owned) || layoutConflict || LayoutDefinition()!=definition) throw new InvalidOperationException("Owned device or layout changed.");
             foreach(double value in new[]{x,y,lookX,lookY}) if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1) throw new ArgumentException("Invalid stick state.");
-            bool neutral=!down && !east && x==0 && y==0 && lookX==0 && lookY==0;
+            if(!(rightTrigger>=0 && rightTrigger<=1) || (rightTrigger!=0 && triggerState==null))
+                throw new ArgumentException("Invalid or unsupported right trigger.");
+            bool neutral=!pause && rightTrigger==0 && !down && !east && !south && x==0 && y==0 && lookX==0 && lookY==0;
             if(!Object.ReferenceEquals(Current(),owned)) currentConflict=true;
             if(!neutral && (!(bool)enabled.GetValue(owned,null) || !Object.ReferenceEquals(Current(),owned))) {currentConflict=true;throw new InvalidOperationException("Current gamepad ownership changed.");}
-            object state=Activator.CreateInstance(stateType),v=Activator.CreateInstance(vectorType);buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
+            object state=Activator.CreateInstance(stateType),v=Activator.CreateInstance(vectorType);buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
             if(dualState) {object look=Activator.CreateInstance(vectorType);vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
+            if(triggerState!=null) triggerState.SetValue(state,(float)rightTrigger);
             queue.Invoke(null,new[]{owned,state,(object)(-1.0)});
         }
         public void Remove()
@@ -280,7 +407,8 @@ namespace Ugevr
                 }
                 if(registered && !layoutConflict && !other && definition!=null && LayoutDefinition()==definition) {++LayoutRemovalAttempts;removeLayout.Invoke(null,new object[]{layoutName});registered=false;}
                 CleanupStatus=(registered?"device_removed_layout_preserved":"owned_device_and_layout_removed")+";current="+CurrentRestoration+
-                    ";addFailures="+AddFailures+";removeFailures="+RemoveFailures+";layoutRegisters="+LayoutRegistrationAttempts+";layoutRemoves="+LayoutRemovalAttempts;
+                    ";addFailures="+AddFailures+";removeFailures="+RemoveFailures+";layoutRegisters="+LayoutRegistrationAttempts+";layoutRemoves="+LayoutRemovalAttempts+
+                    (addFailureStage==null?"":";addFailureStage="+addFailureStage+";addFailureType="+addFailureType);
                 Unsubscribe();
             }
             catch {++RemoveFailures;CleanupStatus="cleanup_unconfirmed";throw;}

@@ -1,0 +1,188 @@
+"""Journaled, same-volume isolation for the two pinned Windows smoke fixtures."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+from uuid import uuid4
+
+
+# Aggregate hashes of the reviewed world40 fixtures, including relative names
+# and empty directories. Never adopt a live account as a new fixture.
+FIXTURES = {
+    "Firewatch": ("CampoSanto/Firewatch", "saves",
+                  "cbeeb565f950e7de3e4f2e4fe3ad58c1d8271c6a057e71064c4b484c55293498"),
+    "OuterWilds": ("Mobius Digital/Outer Wilds", "SteamSaves",
+                   "c566e3770a05deaea540eda788ea19ed980374bd5f2a6a6868e5af586cd8249d"),
+}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def inspect(path):
+    info = path.lstat()
+    require(not stat.S_ISLNK(info.st_mode) and
+            not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            "Links are forbidden in smoke saves")
+    require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+            "Unexpected file type or hard link")
+    return info
+
+
+def directory(path):
+    for parent in reversed(path.parents):
+        inspect(parent)
+    info = inspect(path)
+    require(stat.S_ISDIR(info.st_mode) and info.st_ino, "Expected an identifiable directory")
+    return [info.st_dev, info.st_ino]
+
+
+def inventory(root):
+    directory(root)
+    entries = {}
+    def visit(folder):
+        for item in folder.iterdir():
+            info = inspect(item)
+            key = item.relative_to(root).as_posix()
+            if stat.S_ISDIR(info.st_mode):
+                entries[key] = None
+                visit(item)
+            else:
+                with item.open("rb") as stream:
+                    entries[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+    visit(root)
+    return entries
+
+
+def digest(entries):
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def move(source, destination, identity):
+    # Directory rename is same-volume and refuses existing targets on Windows.
+    require(directory(source) == identity and not os.path.lexists(destination), "Unowned save path")
+    source.rename(destination)
+
+
+class SaveIsolation:
+    def __init__(self, low, seeds, game):
+        relative, self.name, self.pin = FIXTURES[game]
+        self.game = game
+        self.live = low / relative
+        self.seed = seeds / self.name
+        self.pending = self.live.parent / ".ugevr-smoke-pending"
+        self.original = self.pending / "original"
+        self.copy = self.pending / "disposable"
+        self.journal = self.pending / "owner.json"
+
+    def preflight(self):
+        directory(self.live.parent)
+        require(not os.path.lexists(self.pending), "Pending save transaction. Use Restore-SmokeSaves.ps1")
+        require(digest(inventory(self.seed)) == self.pin, "Unverified disposable fixture")
+        require(digest(inventory(self.live / self.name)) == self.pin, "Unrecognized account save inventory")
+
+    def prepare(self, run):
+        require(re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
+        self.preflight()
+        before = digest(inventory(self.live))
+        original_id = directory(self.live)
+        # Prepare completely before publishing the recovery journal. A crash here
+        # can only leave a staging directory. The original has not moved.
+        stage = self.live.parent / (".ugevr-stage-" + uuid4().hex)
+        stage.mkdir()
+        copy = stage / "disposable"
+        copy.mkdir()
+        shutil.copytree(self.seed, copy / self.name)
+        require(digest(inventory(copy / self.name)) == self.pin, "Fixture copy mismatch")
+        state = dict(run=run, game=self.game, original=original_id, before=before, copy=directory(copy))
+        with (stage / "owner.json").open("x", encoding="utf8") as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        move(stage, self.pending, directory(stage))
+        move(self.live, self.original, original_id)
+        move(self.copy, self.live, state["copy"])
+        return self.verify(run)
+
+    def owner(self, run):
+        require(re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
+        directory(self.pending)
+        inspect(self.journal)
+        state = json.loads(self.journal.read_text(encoding="utf8"))
+        require(state["run"] == run and state["game"] == self.game and state["copy"] != state["original"],
+                "Recovery owner mismatch")
+        return state
+
+    def verify(self, run):
+        state = self.owner(run)
+        require(directory(self.live) == state["copy"] and digest(inventory(self.live / self.name)) == self.pin
+                and directory(self.original) == state["original"]
+                and digest(inventory(self.original)) == state["before"], "Save isolation verification failed")
+        return dict(run=run, isolated=True, fixture=self.pin)
+
+    def restore(self, run):
+        state = self.owner(run)
+        # Recover from either side of every rename. No path from journal data
+        # is used for moving files. Never delete or merge game-written files.
+        if os.path.lexists(self.original):
+            require(directory(self.original) == state["original"], "Original directory identity changed")
+            if os.path.lexists(self.live):
+                move(self.live, self.copy, state["copy"])
+            move(self.original, self.live, state["original"])
+        require(directory(self.live) == state["original"] and digest(inventory(self.live)) == state["before"],
+                "Original data inventory changed. Inspect pending journal")
+        require(directory(self.copy) == state["copy"], "Disposable directory identity changed")
+        # Quarantine the test tree even if a save was removed or replaced by a link.
+        archive = self.live.parent / (".ugevr-retained-" + run)
+        move(self.pending, archive, directory(self.pending))
+        entries = inventory(archive / "disposable" / self.name)
+        require(digest(entries) == self.pin, "Disposable save inventory changed. Originals restored, test tree retained")
+        return dict(run=run, restored=True, fixture=self.pin,
+                    saveHashes=sum(value is not None for value in entries.values()))
+
+
+def local_low():
+    # Ask Windows for the same account folder the player uses. Reject an
+    # environment-only override or a redirected profile rather than guessing.
+    import ctypes
+    from uuid import UUID
+    folder = UUID("A520A1A4-1780-4FF6-BD18-167343C5AF16")
+    value = ctypes.c_wchar_p()
+    ctypes.oledll.shell32.SHGetKnownFolderPath(folder.bytes_le, 0, None, ctypes.byref(value))
+    try:
+        low = Path(value.value)
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(value)
+    require(low == Path.home() / "AppData/LocalLow", "Unexpected Windows LocalLow path")
+    return low
+
+
+def account(game):
+    seeds = Path(__file__).absolute().parents[1] / "evidence/world40-originals"
+    return SaveIsolation(local_low(), seeds, game)
+
+
+def main(action, game, run):
+    require(os.name == "nt" and re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
+    guard = account(game)
+    if action == "preflight":
+        guard.preflight()
+        return dict(verified=True)
+    if action == "prepare":
+        return guard.prepare(run)
+    require(action == "restore", "Unknown action")
+    return guard.restore(run)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(*sys.argv[1:])))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(json.dumps(dict(error=str(error)[:240])))
+        sys.exit(1)

@@ -1,5 +1,5 @@
 // Diagnostic simulated HMD. This does not represent physical headset tracking.
-// Interface implementation follows Valve's simplehmd sample; no controllers.
+// Interface implementation follows Valve's simplehmd sample.
 #include "openvr_driver.h"
 #include "pose_path.h"
 #include <Windows.h>
@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include "test_hands.h"
 
 namespace {
 constexpr char kSerial[] = "unityvr-diagnostic-simulated-hmd-001";
@@ -26,19 +27,32 @@ vr::HmdQuaternion_t Rotation(double yaw, double pitch, double roll) {
     const vr::HmdQuaternion_t qz{std::cos(roll*factor),0,0,std::sin(roll*factor)};
     return Multiply(Multiply(qy,qx),qz);
 }
+struct DisplayProfile {
+    uint32_t width, height, hz, ipdMm, cant;
+    const char* model;
+};
+#include "profiles.h"
 class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVRDisplayComponent {
     uint32_t index_=vr::k_unTrackedDeviceIndexInvalid;
     InputPose input_;
     vr::DriverPose_t pose_{};
     ULONGLONG start_=0;
     std::string last_line_;
+    DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
 public:
+    bool Configure() {
+        int slot=vr::VRSettings()->GetInt32("driver_unityvrtest","profileSlot");
+        if(slot<0 || slot>static_cast<int>(_countof(profiles))) return false;
+        if(slot) display=profiles[slot-1];
+        else if(vr::VRSettings()->GetBool("driver_unityvrtest","cantedEyes")) display.cant=5;
+        return true;
+    }
     vr::EVRInitError Activate(uint32_t index) override {
         index_=index; start_=GetTickCount64();
         const auto container=vr::VRProperties()->TrackedDeviceToPropertyContainer(index_);
         auto props=vr::VRProperties();
         props->SetStringProperty(container,vr::Prop_TrackingSystemName_String,"unityvrtest");
-        props->SetStringProperty(container,vr::Prop_ModelNumber_String,"DIAGNOSTIC SIMULATED HMD");
+        props->SetStringProperty(container,vr::Prop_ModelNumber_String,display.model);
         props->SetStringProperty(container,vr::Prop_ManufacturerName_String,"Task diagnostic simulation");
         props->SetStringProperty(container,vr::Prop_SerialNumber_String,kSerial);
         props->SetBoolProperty(container,vr::Prop_WillDriftInYaw_Bool,false);
@@ -47,17 +61,26 @@ public:
         props->SetBoolProperty(container,vr::Prop_HasDisplayComponent_Bool,true);
         props->SetBoolProperty(container,vr::Prop_IsOnDesktop_Bool,false);
         props->SetBoolProperty(container,vr::Prop_DisplayDebugMode_Bool,true);
-        props->SetFloatProperty(container,vr::Prop_UserIpdMeters_Float,0.064f);
-        props->SetFloatProperty(container,vr::Prop_DisplayFrequency_Float,90.0f);
+        props->SetFloatProperty(container,vr::Prop_UserIpdMeters_Float,display.ipdMm/1000.0f);
+        props->SetFloatProperty(container,vr::Prop_DisplayFrequency_Float,static_cast<float>(display.hz));
         props->SetFloatProperty(container,vr::Prop_UserHeadToEyeDepthMeters_Float,0.0f);
         props->SetFloatProperty(container,vr::Prop_SecondsFromVsyncToPhotons_Float,0.0f);
         props->SetUint64Property(container,vr::Prop_CurrentUniverseId_Uint64,42);
         vr::HmdMatrix34_t left{},right{};
         for(int i=0;i<3;++i) { left.m[i][i]=1; right.m[i][i]=1; }
-        left.m[0][3]=-0.032f; right.m[0][3]=0.032f;
+        left.m[0][3]=-(display.ipdMm/2000.0f); right.m[0][3]=(display.ipdMm/2000.0f);
+        if(display.cant) {
+            // OpenVR looks down -Z. Positive yaw turns the left eye outward.
+            const float c=static_cast<float>(std::cos(display.cant*kPi/180));
+            const float s=static_cast<float>(std::sin(display.cant*kPi/180));
+            left.m[0][0]=left.m[2][2]=right.m[0][0]=right.m[2][2]=c;
+            left.m[0][2]=right.m[2][0]=s;
+            right.m[0][2]=left.m[2][0]=-s;
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD requested five degrees outward per eye.");
+        }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
         vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
-        RunFrame();
+        RunFrame(false);
         return vr::VRInitError_None;
     }
     void Deactivate() override { index_=vr::k_unTrackedDeviceIndexInvalid; }
@@ -67,7 +90,7 @@ public:
     }
     void DebugRequest(const char*,char* response,uint32_t size) override { if(response && size) response[0]=0; }
     vr::DriverPose_t GetPose() override { return pose_; }
-    void RunFrame() {
+    void RunFrame(bool trackingLost) {
         if(index_==vr::k_unTrackedDeviceIndexInvalid) return;
         std::ifstream file(TEST_HMD_POSE_PATH);
         std::string line;
@@ -94,17 +117,17 @@ public:
         pose_.qWorldFromDriverRotation.w=1; pose_.qDriverFromHeadRotation.w=1;
         pose_.qRotation=Rotation(value.yaw,value.pitch,value.roll);
         pose_.vecPosition[0]=value.x; pose_.vecPosition[1]=value.y; pose_.vecPosition[2]=value.z;
-        pose_.poseIsValid=true; pose_.deviceIsConnected=true;
-        pose_.result=vr::TrackingResult_Running_OK;
+        pose_.poseIsValid=!trackingLost; pose_.deviceIsConnected=true;
+        pose_.result=trackingLost?vr::TrackingResult_Running_OutOfRange:vr::TrackingResult_Running_OK;
         pose_.shouldApplyHeadModel=false;
         vr::VRServerDriverHost()->TrackedDevicePoseUpdated(index_,pose_,sizeof(pose_));
     }
-    void GetWindowBounds(int32_t* x,int32_t* y,uint32_t* w,uint32_t* h) override { *x=0; *y=0; *w=2048; *h=1024; }
+    void GetWindowBounds(int32_t* x,int32_t* y,uint32_t* w,uint32_t* h) override { *x=0; *y=0; *w=2*display.width; *h=display.height; }
     bool IsDisplayOnDesktop() override { return true; }
     bool IsDisplayRealDisplay() override { return false; }
-    void GetRecommendedRenderTargetSize(uint32_t* w,uint32_t* h) override { *w=1024; *h=1024; }
+    void GetRecommendedRenderTargetSize(uint32_t* w,uint32_t* h) override { *w=display.width; *h=display.height; }
     void GetEyeOutputViewport(vr::EVREye eye,uint32_t* x,uint32_t* y,uint32_t* w,uint32_t* h) override {
-        *x=eye==vr::Eye_Left ? 0:1024; *y=0; *w=1024; *h=1024;
+        *x=eye==vr::Eye_Left ? 0:display.width; *y=0; *w=display.width; *h=display.height;
     }
     void GetProjectionRaw(vr::EVREye,float* l,float* r,float* t,float* b) override { *l=-1; *r=1; *t=-1; *b=1; }
     vr::DistortionCoordinates_t ComputeDistortion(vr::EVREye,float u,float v) override {
@@ -118,16 +141,50 @@ public:
 };
 class Provider final : public vr::IServerTrackedDeviceProvider {
     SimulatedHmd hmd_;
+    DiagnosticHand left_{false},right_{true};
+    std::wstring handsPath_;
+    std::wstring lossRequest_;
+    bool testPause_=false;
+    ULONGLONG lostUntil_=0;
 public:
     vr::EVRInitError Init(vr::IVRDriverContext* context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
         vr::VRDriverLog()->Log("Loading diagnostic simulated HMD driver, no physical hardware.");
-        return vr::VRServerDriverHost()->TrackedDeviceAdded(kSerial,vr::TrackedDeviceClass_HMD,&hmd_) ?
-            vr::VRInitError_None:vr::VRInitError_Driver_Unknown;
+        if(!hmd_.Configure()) return vr::VRInitError_Driver_Unknown;
+        auto host=vr::VRServerDriverHost();
+        if(!host->TrackedDeviceAdded(kSerial,vr::TrackedDeviceClass_HMD,&hmd_)) return vr::VRInitError_Driver_Unknown;
+        if(vr::VRSettings()->GetBool("driver_unityvrtest","simulateHands")) {
+            wchar_t config[MAX_PATH]{};
+            auto length=GetEnvironmentVariableW(L"VR_CONFIG_PATH",config,MAX_PATH);
+            if(!length || length>=MAX_PATH) return vr::VRInitError_Driver_Unknown;
+            handsPath_=std::wstring(config)+L"\\hands.txt";
+            if(vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingLoss"))
+                lossRequest_=std::wstring(config)+L"\\tracking-loss.once";
+            testPause_=vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingPause");
+            for(auto hand:{&left_,&right_})
+                if(!host->TrackedDeviceAdded(hand->Serial(),vr::TrackedDeviceClass_Controller,hand))
+                    return vr::VRInitError_Driver_Unknown;
+        }
+        return vr::VRInitError_None;
     }
-    void Cleanup() override { hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT(); }
+    void Cleanup() override {
+        lossRequest_.clear(); lostUntil_=0;
+        handsPath_.clear(); left_.Deactivate(); right_.Deactivate();
+        hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT();
+    }
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
-    void RunFrame() override { hmd_.RunFrame(); }
+    void RunFrame() override {
+        // One bounded dropout per isolated runtime. Keep controller poses live.
+        if(!lossRequest_.empty() && GetFileAttributesW(lossRequest_.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            lostUntil_=GetTickCount64()+(testPause_?6500:1200);
+            lossRequest_.clear();
+        }
+        hmd_.RunFrame(lostUntil_!=0 && GetTickCount64()<lostUntil_);
+        if(!handsPath_.empty()) {
+            const auto state=ReadHands(handsPath_);
+            left_.Update(state); right_.Update(state);
+        }
+    }
     bool ShouldBlockStandbyMode() override { return false; }
     void EnterStandby() override {}
     void LeaveStandby() override {}

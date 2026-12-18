@@ -1,0 +1,109 @@
+#include "OpenXRFrame.h"
+
+namespace ugevr::openxr {
+namespace {
+// Core XrResult values. Keep raw errors distinct from the OpenVR bridge ABI.
+constexpr int32_t Success = 0, TimeoutExpired = 1, LossPending = 3, FrameDiscarded = 9;
+constexpr int32_t InvalidHandle = -12, InstanceLost = -13, SessionNotRunning = -16, SessionLost = -17;
+constexpr int64_t ImageWaitNs = 1'000'000;
+
+bool SessionUnavailable(int32_t result) noexcept {
+    return result == InvalidHandle || result == InstanceLost ||
+           result == SessionNotRunning || result == SessionLost;
+}
+}
+
+Report FrameLoop::Run(uint64_t generation, uint64_t number) noexcept {
+    Report report{};
+    report.frame = {generation, number, 0};
+    if (stopped || !generationId) return report;
+    if (generation != generationId || number <= lastFrame) {
+        report.outcome = Outcome::Stale;
+        return report;
+    }
+    lastFrame = number;
+
+    auto retire = [&] {
+        stopped = true;
+        report.teardownRequired = true;
+    };
+    bool shouldRender = false;
+    report.wait = runtime.WaitFrame(report.frame.displayTime, shouldRender);
+    if (*report.wait < 0) {
+        report.outcome = Outcome::WaitFailed;
+        retire();
+        return report;
+    }
+    report.begin = runtime.BeginFrame();
+    if (*report.begin < 0) {
+        report.outcome = Outcome::BeginFailed;
+        retire();
+        return report;
+    }
+
+    // Qualified successes still create obligations. Preserve the first refusal
+    // even if release or end subsequently fails.
+    bool canEnd = true;
+    auto fail = [&](Outcome reason, int32_t result) {
+        canEnd = !SessionUnavailable(result);
+        retire();
+        return reason;
+    };
+    auto render = [&]() -> Outcome {
+        if (*report.wait == LossPending || *report.begin == LossPending)
+            return fail(Outcome::LossPending, LossPending);
+        if (*report.begin != Success && *report.begin != FrameDiscarded)
+            return fail(Outcome::BeginFailed, *report.begin);
+        if (!shouldRender) return Outcome::Skipped;
+
+        bool valid = false;
+        report.locate = runtime.LocateStereo(report.frame, valid);
+        if (*report.locate == LossPending) return fail(Outcome::LossPending, LossPending);
+        if (*report.locate != Success) return fail(Outcome::ViewsUnavailable, *report.locate);
+        if (!valid) return Outcome::ViewsUnavailable;
+
+        uint32_t index = 0;
+        report.acquire = runtime.Acquire(index);
+        if (*report.acquire < 0) return fail(Outcome::AcquireFailed, *report.acquire);
+        report.imageOutstanding = true;
+
+        // Timeout is a positive result. Retry the same acquisition once for
+        // cleanup only. Never release an image that hasn't become writable.
+        report.imageWait = runtime.WaitImage(ImageWaitNs);
+        int32_t waited = *report.imageWait;
+        if (waited == TimeoutExpired) {
+            report.retry = runtime.WaitImage(ImageWaitNs);
+            waited = *report.retry;
+        }
+        Outcome result = Outcome::Submitted;
+        if (*report.acquire == LossPending) result = Outcome::LossPending;
+        else if (report.retry) result = Outcome::Timeout;
+        else if (waited == LossPending) result = Outcome::LossPending;
+        if (waited != Success && waited != LossPending)
+            return fail(result == Outcome::Submitted ? Outcome::ImageWaitFailed : result, waited);
+        if (result == Outcome::LossPending || waited == LossPending) retire();
+        if (result == Outcome::Submitted && !runtime.WriteStereo(report.frame, index))
+            result = Outcome::WriteFailed;
+
+        report.release = runtime.Release();
+        report.imageOutstanding = *report.release < 0;
+        if (*report.release != Success) {
+            if (result == Outcome::Submitted)
+                result = *report.release == LossPending ? Outcome::LossPending : Outcome::ReleaseFailed;
+            return fail(result, *report.release);
+        }
+        return result;
+    };
+
+    report.outcome = render();
+    if (canEnd) {
+        report.end = runtime.EndFrame(report.frame, report.outcome == Outcome::Submitted);
+        if (*report.end != Success) {
+            retire();
+            if (report.outcome == Outcome::Submitted || report.outcome == Outcome::Skipped)
+                report.outcome = *report.end == LossPending ? Outcome::LossPending : Outcome::EndFailed;
+        }
+    }
+    return report;
+}
+}

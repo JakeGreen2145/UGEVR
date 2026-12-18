@@ -17,8 +17,13 @@ try {
     $taskConfig=Join-Path $taskParent 'config.txt'
     if(-not(Test-Path -LiteralPath ($taskConfig+'.lock') -PathType Leaf)){throw 'Existing lock fixture absent.'}
     $taskBefore=(Get-FileHash -LiteralPath $taskConfig -Algorithm SHA256).Hash
-    $taskSddl=(Get-Acl -LiteralPath $taskParent).Sddl
     $taskAcl=Get-Acl -LiteralPath $taskParent
+    # NTFS can reapply parent rules on the first ACL write. Round-trip the
+    # disposable directory's ACL before taking the exact restoration snapshot.
+    $taskAcl.SetSecurityDescriptorSddlForm($taskAcl.Sddl)
+    Set-Acl -LiteralPath $taskParent -AclObject $taskAcl
+    $taskAcl=Get-Acl -LiteralPath $taskParent
+    $taskSddl=$taskAcl.Sddl
     $taskSid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $taskRule=[Security.AccessControl.FileSystemAccessRule]::new($taskSid,[Security.AccessControl.FileSystemRights]::CreateFiles,[Security.AccessControl.InheritanceFlags]::None,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Deny)
     $taskAcl.AddAccessRule($taskRule)

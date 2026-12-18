@@ -18,7 +18,24 @@ namespace Ugevr
         public const string Profile="firewatch-2017-rewired-right-stick-trigger-v1";
         public const string ObservedTriggerProfile="firewatch-2017-rewired-right-stick-observed-trigger-axis1-v1";
         public const string FiveChannelProfile="firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-v1";
-        public static bool SupportsProfile(string profile) {return profile==Profile || profile==ObservedTriggerProfile || profile==FiveChannelProfile;}
+        public const string DeclaredPairProfile="firewatch-2017-rewired-dual-sticks-declared-trigger-v1";
+        public const string ConfirmPairProfile="firewatch-2017-rewired-dual-sticks-declared-trigger-confirm-v1";
+        public const string ObservedConfirmPairProfile="firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1";
+        public const string ObservedPausePairProfile="firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1";
+        public const string ObservedMenuPairProfile="firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-menu-v1";
+        public static bool HasPause(string profile) {return profile==ObservedPausePairProfile || profile==ObservedMenuPairProfile;}
+        internal static RewiredChannelDescriptor PairChannels(string profile)
+        {
+            if(!IsPairProfile(profile)) throw new ArgumentException("Unknown paired Rewired profile.");
+            if(profile==ObservedMenuPairProfile) return RewiredChannelDescriptor.WithMenu;
+            if(HasPause(profile)) return RewiredChannelDescriptor.WithPause;
+            return HasConfirm(profile)?RewiredChannelDescriptor.WithConfirm:RewiredChannelDescriptor.Five;
+        }
+        public static bool HasConfirm(string profile) {return profile==ConfirmPairProfile || profile==ObservedConfirmPairProfile || HasPause(profile);}
+        public static bool IsObservedPair(string profile) {return profile==FiveChannelProfile || profile==ObservedConfirmPairProfile || HasPause(profile);}
+        public static bool IsDeclaredPair(string profile) {return profile==DeclaredPairProfile || profile==ConfirmPairProfile;}
+        public static bool IsPairProfile(string profile) {return IsObservedPair(profile) || IsDeclaredPair(profile);}
+        public static bool SupportsProfile(string profile) {return profile==Profile || profile==ObservedTriggerProfile || IsPairProfile(profile);}
         const string CoreHash="15508ee97bbf97731f20be14e40b36d208507ad475b97c896866d39c13aef87b";
         const string GameHash="145b56aebe921c0fdc660a4e64008272e09a283332146958ce2f356c7490522a";
         readonly RewiredChannelDescriptor channels;
@@ -26,7 +43,7 @@ namespace Ugevr
         readonly Func<double> clock;
         readonly Func<bool> focused;
         readonly string tag="UGEVR-Rewired-"+Guid.NewGuid().ToString("N");
-        readonly Dictionary<string,MethodInfo> methods=new Dictionary<string,MethodInfo>();
+        readonly Dictionary<Type,Dictionary<int,MethodInfo>> methods=new Dictionary<Type,Dictionary<int,MethodInfo>>();
         readonly Type hub,dataType,definitionType,axisType,identifierType,runtimeAxesType,calibrationType,editorMapType,controllerType,controllerBase,runtimeMapType,controllerEnum,elementEnum,poleEnum,rangeEnum,entryType;
         readonly object manager,data,global,players,player,playerControllers,playerMaps;
         readonly EventInfo inputUpdate;
@@ -59,7 +76,7 @@ namespace Ugevr
             :this(assembly,manager,clock,focused,pinned,RewiredChannelDescriptor.Legacy) {}
         internal PublicOwnedRewiredInput(Assembly assembly,object manager,Func<double> clock,Func<bool> focused,bool pinned,RewiredChannelDescriptor channels)
         {
-            if(channels!=RewiredChannelDescriptor.Legacy && channels!=RewiredChannelDescriptor.Five) throw new ArgumentException("Compiled channel descriptor required.");
+            if(channels!=RewiredChannelDescriptor.Legacy && channels!=RewiredChannelDescriptor.Five && channels!=RewiredChannelDescriptor.WithConfirm && channels!=RewiredChannelDescriptor.WithPause && channels!=RewiredChannelDescriptor.WithMenu) throw new ArgumentException("Compiled channel descriptor required.");
             this.channels=channels;desired=new double[channels.Count];
             this.manager=manager;this.clock=clock;this.focused=focused;this.pinned=pinned;UnavailableReason="";FaultReason="";CleanupStatus="not_created";
             hub=assembly.GetType("Rewired.ReInput",true);dataType=assembly.GetType("Rewired.Data.UserData",true);
@@ -105,6 +122,9 @@ namespace Ugevr
             if(entry==null || (pinned && entry.MetadataToken!=0x06001c8c)) throw new InvalidOperationException("Public map entry shape changed.");
         }
         public static IOwnedRewiredInput Create() {return CreateBackend(RewiredChannelDescriptor.Legacy);}
+        internal static IOwnedFiveRewiredInput CreatePair(string profile) {return (IOwnedFiveRewiredInput)CreateBackend(PairChannels(profile));}
+        public static IOwnedFiveRewiredInput CreateWithPause() {return (IOwnedFiveRewiredInput)CreateBackend(RewiredChannelDescriptor.WithPause);}
+        public static IOwnedFiveRewiredInput CreateWithConfirm() {return (IOwnedFiveRewiredInput)CreateBackend(RewiredChannelDescriptor.WithConfirm);}
         public static IOwnedFiveRewiredInput CreateFive() {return (IOwnedFiveRewiredInput)CreateBackend(RewiredChannelDescriptor.Five);}
         static IOwnedRewiredInput CreateBackend(RewiredChannelDescriptor channels)
         {
@@ -123,6 +143,8 @@ namespace Ugevr
                     if(manager!=null) return new PublicOwnedRewiredInput("manager_ambiguous");manager=candidate;
                 }
                 if(manager==null) return new PublicOwnedRewiredInput("manager_not_active");
+                if(!(bool)StaticValue(core.GetType("Rewired.ReInput",true),"isReady"))
+                    return new PublicOwnedRewiredInput("manager_not_ready");
                 return new PublicOwnedRewiredInput(core,manager,delegate {return Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;},delegate {return Application.isFocused;},true,channels);
             }
             catch(Exception error) {return new PublicOwnedRewiredInput("public_api_profile_unavailable") {LastFailure=RewiredFailureInfo.Capture(error,"factory_public_profile","public_api_exception")};}
@@ -145,8 +167,14 @@ namespace Ugevr
         }
         MethodInfo M(Type owner,string name,int token,Type result,params Type[] arguments)
         {
-            string key=owner.FullName+"/"+token.ToString("x8",CultureInfo.InvariantCulture);MethodInfo method;
-            if(methods.TryGetValue(key,out method)) return method;
+            Dictionary<int,MethodInfo> byToken;
+            if(!methods.TryGetValue(owner,out byToken))
+            {
+                byToken=new Dictionary<int,MethodInfo>();
+                methods.Add(owner,byToken);
+            }
+            MethodInfo method;
+            if(byToken.TryGetValue(token,out method)) return method;
             if(name=="GetLastActiveController")
             {
                 // The shipped helper also exposes a generic zero-argument overload.
@@ -158,7 +186,7 @@ namespace Ugevr
             }
             else method=owner.GetMethod(name,BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly,null,arguments,null);
             if(!PublicMethodShape(method,owner,name,result,arguments) || (pinned && method.MetadataToken!=token)) throw new RewiredOperationException("resolve_public_method_"+name,"public_method_shape_or_token_mismatch");
-            methods.Add(key,method);return method;
+            byToken.Add(token,method);return method;
         }
         object Call(object target,string name,int token,Type result,Type[] arguments,params object[] values)
         {
@@ -172,15 +200,35 @@ namespace Ugevr
             if(property==null || property.GetGetMethod(false)==null || property.GetIndexParameters().Length!=0) throw new RewiredOperationException("read_public_static_"+name,"public_property_shape_unavailable");
             try {return property.GetValue(null,null);}catch(Exception error){throw new RewiredOperationException("read_public_static_"+name,"public_property_exception",error);}
         }
-        static object PublicValue(object target,string name)
+        // Per-adapter metadata only. Never cache the owner, the value returned
+        // by a getter, or an ownership check across input updates.
+        readonly Dictionary<Type,Dictionary<string,MemberInfo>> readers =
+            new Dictionary<Type,Dictionary<string,MemberInfo>>();
+
+        object PublicValue(object target,string name)
         {
             if(target==null) throw new RewiredOperationException("read_public_member_"+name,"public_owner_unavailable");
-            Type type=target.GetType();PropertyInfo property=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
-            if(property!=null && property.GetGetMethod(false)!=null && property.GetIndexParameters().Length==0)
+            Type type=target.GetType();
+            Dictionary<string,MemberInfo> byName;
+            if(!readers.TryGetValue(type,out byName))
+            {
+                byName=new Dictionary<string,MemberInfo>(StringComparer.Ordinal);
+                readers.Add(type,byName);
+            }
+            MemberInfo member;
+            if(!byName.TryGetValue(name,out member))
+            {
+                var candidate=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
+                if(candidate!=null && candidate.GetGetMethod(false)!=null && candidate.GetIndexParameters().Length==0)
+                    member=candidate;
+                else member=type.GetField(name,BindingFlags.Public|BindingFlags.Instance);
+                if(member==null) throw new RewiredOperationException("read_public_member_"+name,"public_member_unavailable");
+                byName.Add(name,member);
+            }
+            var property=member as PropertyInfo;
+            if(property!=null)
                 try {return property.GetValue(target,null);}catch(Exception error){throw new RewiredOperationException("read_public_member_"+name,"public_property_exception",error);}
-            FieldInfo field=type.GetField(name,BindingFlags.Public|BindingFlags.Instance);if(field!=null)
-                try {return field.GetValue(target);}catch(Exception error){throw new RewiredOperationException("read_public_member_"+name,"public_field_exception",error);}
-            throw new RewiredOperationException("read_public_member_"+name,"public_member_unavailable");
+            try {return ((FieldInfo)member).GetValue(target);}catch(Exception error){throw new RewiredOperationException("read_public_member_"+name,"public_field_exception",error);}
         }
         static object[] Bounded(object values,int bound)
         {
@@ -351,12 +399,23 @@ namespace Ugevr
         {
             string item=value is float?((float)value).ToString("R",CultureInfo.InvariantCulture):value is double?((double)value).ToString("R",CultureInfo.InvariantCulture):Convert.ToString(value,CultureInfo.InvariantCulture) ?? "";if(item.Length>65536) throw new InvalidOperationException("Owned content serialization bound exceeded.");text.Append(item.Length).Append(':').Append(item).Append(';');
         }
+        static readonly string[] DefinitionMembers=new[]{"id","name","descriptiveName","typeGuid","axisCount","buttonCount"};
+        static readonly string[] DefinitionCollections=new[]{"axes","buttons","elementIdentifiers"};
+        static readonly string[] IdentifierMembers=new[]{"id","name","positiveName","negativeName","elementType","compoundElementType"};
+        static readonly string[] MapMembers=new[]{"id","categoryId","layoutId","name","hardwareGuidString","customControllerUid"};
+        static readonly string[] EntryMembers=new[]{"actionId","elementIdentifierId","elementType","axisRange","axisContribution","invert","keyboardKeyCode","modifierKey1","modifierKey2","modifierKey3","enabled"};
+        static readonly string[] AxisMembers=new[]{"elementIdentifierId","name","range","invert","deadZone","zero","min","max","doNotCalibrateRange","sensitivityType","sensitivity"};
+        static readonly string[] AxisInfoMembers=new[]{"dataFormat","excludeFromPolling","specialAxisType","pollingDeadZone"};
+        static readonly string[] KeyMembers=new[]{"time","value","inTangent","outTangent","tangentMode"};
+        static readonly string[] OptionalKeyMembers=new[]{"inWeight","outWeight","weightedMode"};
+        static readonly string[] RuntimeAxisMembers=new[]{"id","name","type","pollingDeadZone"};
+        static readonly string[] CalibrationMembers=new[]{"enabled","deadZone","calibratedZero","calibratedMin","calibratedMax","invert","sensitivityType","sensitivity","applyRangeCalibration"};
         RewiredOwnershipSnapshot DefinitionSnapshot(bool includeMap=true)
         {
             if(definition==null || !System.Object.ReferenceEquals(DefinitionById(definitionId),definition)) throw new InvalidOperationException("Definition reference changed.");
             var nodes=new List<object>();var text=new StringBuilder();nodes.Add(definition);
-            foreach(string name in new[]{"id","name","descriptiveName","typeGuid","axisCount","buttonCount"}) Value(text,PublicValue(definition,name));
-            foreach(string name in new[]{"axes","buttons","elementIdentifiers"})
+            foreach(string name in DefinitionMembers) Value(text,PublicValue(definition,name));
+            foreach(string name in DefinitionCollections)
             {
                 object collection=PublicValue(definition,name);object[] children=Bounded(collection,16);nodes.Add(collection);Value(text,children.Length);nodes.AddRange(children);
                 if(name=="buttons" && children.Length!=0) throw new InvalidOperationException("Unowned buttons appeared.");
@@ -366,7 +425,7 @@ namespace Ugevr
                     if(name=="elementIdentifiers")
                     {
                         if(child.GetType()!=identifierType) throw new InvalidOperationException("Identifier type changed.");
-                        foreach(string member in new[]{"id","name","positiveName","negativeName","elementType","compoundElementType"}) Value(text,PublicValue(child,member));
+                        foreach(string member in IdentifierMembers) Value(text,PublicValue(child,member));
                     }
                 }
             }
@@ -375,9 +434,9 @@ namespace Ugevr
             if(includeMap && editorMap!=null)
             {
                 if(MapCount()!=1 || !System.Object.ReferenceEquals(EditorMap(),editorMap)) throw new InvalidOperationException("Definition map reference/additions changed.");nodes.Add(editorMap);
-                foreach(string name in new[]{"id","categoryId","layoutId","name","hardwareGuidString","customControllerUid"}) Value(text,PublicValue(editorMap,name));
+                foreach(string name in MapMembers) Value(text,PublicValue(editorMap,name));
                 object entryCollection=PublicValue(editorMap,"actionElementMaps");object[] entries=Bounded(entryCollection,16);nodes.Add(entryCollection);Value(text,entries.Length);nodes.AddRange(entries);
-                foreach(object entry in entries) foreach(string name in new[]{"actionId","elementIdentifierId","elementType","axisRange","axisContribution","invert","keyboardKeyCode","modifierKey1","modifierKey2","modifierKey3","enabled"}) Value(text,PublicValue(entry,name));
+                foreach(object entry in entries) foreach(string name in EntryMembers) Value(text,PublicValue(entry,name));
             }
             else if(includeMap && MapCount()!=0) throw new InvalidOperationException("Unowned definition map appeared.");
             return new RewiredOwnershipSnapshot {Nodes=nodes.ToArray(),Values=text.ToString()};
@@ -385,12 +444,12 @@ namespace Ugevr
         void AxisSnapshot(object axis,List<object> nodes,StringBuilder text)
         {
             if(axis.GetType()!=axisType) throw new InvalidOperationException("Axis type changed.");
-            foreach(string member in new[]{"elementIdentifierId","name","range","invert","deadZone","zero","min","max","doNotCalibrateRange","sensitivityType","sensitivity"}) Value(text,PublicValue(axis,member));
+            foreach(string member in AxisMembers) Value(text,PublicValue(axis,member));
             object info=PublicValue(axis,"axisInfo");nodes.Add(info);Value(text,info!=null);
-            if(info!=null) foreach(string member in new[]{"dataFormat","excludeFromPolling","specialAxisType","pollingDeadZone"}) Value(text,PublicValue(info,member));
+            if(info!=null) foreach(string member in AxisInfoMembers) Value(text,PublicValue(info,member));
             CurveSnapshot(PublicValue(axis,"sensitivityCurve"),nodes,text);
         }
-        static void CurveSnapshot(object curve,List<object> nodes,StringBuilder text)
+        void CurveSnapshot(object curve,List<object> nodes,StringBuilder text)
         {
             nodes.Add(curve);Value(text,curve!=null);
             if(curve==null) return;
@@ -399,8 +458,8 @@ namespace Ugevr
             object[] keys=Bounded(PublicValue(curve,"keys"),64);if(keys.Length!=count) throw new InvalidOperationException("Curve changed during inspection.");Value(text,count);
             foreach(object key in keys)
             {
-                foreach(string member in new[]{"time","value","inTangent","outTangent","tangentMode"}) Value(text,PublicValue(key,member));
-                foreach(string member in new[]{"inWeight","outWeight","weightedMode"})
+                foreach(string member in KeyMembers) Value(text,PublicValue(key,member));
+                foreach(string member in OptionalKeyMembers)
                 {PropertyInfo property=key.GetType().GetProperty(member,BindingFlags.Public|BindingFlags.Instance);if(property!=null && property.GetGetMethod(false)!=null) Value(text,property.GetValue(key,null));}
             }
         }
@@ -414,14 +473,14 @@ namespace Ugevr
             for(int i=0;i<channels.Count;++i)
             {
                 if((int)M(runtimeAxesType,"GetAxisIndexById",0x06000836,typeof(int),typeof(int)).Invoke(owned,new object[]{axes[i]})!=i || Convert.ToInt32(PublicValue(runtimeAxes[i],"id"))!=axes[i] || !System.Object.ReferenceEquals(PublicValue(runtimeAxes[i],"elementIdentifier"),identifiers[i])) throw new InvalidOperationException("Runtime channel index/identifier changed.");
-                foreach(string member in new[]{"id","name","type","pollingDeadZone"}) Value(text,PublicValue(runtimeAxes[i],member));
-                foreach(string member in new[]{"id","name","positiveName","negativeName","elementType","compoundElementType"}) Value(text,PublicValue(identifiers[i],member));
+                foreach(string member in RuntimeAxisMembers) Value(text,PublicValue(runtimeAxes[i],member));
+                foreach(string member in IdentifierMembers) Value(text,PublicValue(identifiers[i],member));
             }
             object calibration=PublicValue(owned,"calibrationMap");if(calibration==null || calibration.GetType()!=calibrationType || Convert.ToInt32(PublicValue(calibration,"axisCount"))!=channels.Count) throw new InvalidOperationException("Runtime calibration changed.");nodes.Add(calibration);
             object calibrationCollection=PublicValue(calibration,"Axes");object[] calibrated=Bounded(calibrationCollection,channels.Count);if(calibrated.Length!=channels.Count) throw new InvalidOperationException("Calibration axis inventory changed.");nodes.Add(calibrationCollection);nodes.AddRange(calibrated);
             foreach(object axis in calibrated)
             {
-                foreach(string member in new[]{"enabled","deadZone","calibratedZero","calibratedMin","calibratedMax","invert","sensitivityType","sensitivity","applyRangeCalibration"}) Value(text,PublicValue(axis,member));
+                foreach(string member in CalibrationMembers) Value(text,PublicValue(axis,member));
                 CurveSnapshot(PublicValue(axis,"sensitivityCurve"),nodes,text);
             }
             string calibrationXml=(string)M(calibrationType,"ToXmlString",0x06001cb5,typeof(string)).Invoke(calibration,null);if(String.IsNullOrEmpty(calibrationXml)) throw new InvalidOperationException("Calibration serialization failed or unavailable.");Value(text,calibrationXml);
@@ -510,14 +569,24 @@ namespace Ugevr
         }
         public void SetDesired(RewiredFiveValues values,double expires)
         {
-            if(channels!=RewiredChannelDescriptor.Five || !values.Valid) throw new ArgumentException("Valid typed five-channel state required.");
-            SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger},expires);
+            if(!values.Valid) throw new ArgumentException("Valid paired controller values required.");
+            if(channels==RewiredChannelDescriptor.WithMenu)
+                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,
+                    values.Confirm?1d:0d,values.Pause?1d:0d,values.MoveX,values.MoveY},expires);
+            else if(channels==RewiredChannelDescriptor.WithPause)
+                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d,values.Pause?1d:0d},expires);
+            else if(channels==RewiredChannelDescriptor.WithConfirm && !values.Pause)
+                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d},expires);
+            else if(channels==RewiredChannelDescriptor.Five && !values.Confirm && !values.Pause)
+                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger},expires);
+            else throw new ArgumentException("Unexpected paired controller shape.");
         }
         void SetDesiredValues(double[] values,double expires)
         {
             CheckThread();if(Double.IsNaN(expires) || Double.IsInfinity(expires) || values.Length!=channels.Count) throw new ArgumentException("Invalid complete desired state.");
-            for(int i=0;i<values.Length;++i) if(Double.IsNaN(values[i]) || Double.IsInfinity(values[i]) || Math.Abs(values[i])>1 || i==values.Length-1 && values[i]<0) throw new ArgumentException("Invalid raw desired channel.");
-            desired=(double[])values.Clone();this.expires=expires;
+            for(int i=0;i<values.Length;++i) if(Double.IsNaN(values[i]) || Double.IsInfinity(values[i]) || Math.Abs(values[i])>1 || i==(channels==RewiredChannelDescriptor.Legacy?2:4) && values[i]<0) throw new ArgumentException("Invalid raw desired channel.");
+            // Both SetDesired overloads pass a newly allocated, private array.
+            desired=values;this.expires=expires;
         }
         bool? ReadbackBool(RewiredActionReadback result,int bit,Func<bool> read)
         {try {return read();}catch {result.FailedFields|=1u<<bit;return null;}}
@@ -527,7 +596,7 @@ namespace Ugevr
         {
             var result=new RewiredActionReadback {ChannelCount=channels.Count};
             try {CheckThread();CheckCurrentContext();if(owned==null || deviceRemoved || runtimeMap==null) throw new InvalidOperationException();}
-            catch {result.FailedFields=channels.Count==5?8191u:511u;return result;}
+            catch {result.FailedFields=(1u<<(3+2*channels.Count))-1;return result;}
             result.MapEnabled=ReadbackBool(result,0,MapEnabled);result.ControllerEnabled=ReadbackBool(result,1,OwnedEnabled);
             result.OwnedAxis0=ReadbackAxis(result,2,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{0});});
             result.OwnedAxis1=ReadbackAxis(result,3,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{1});});
@@ -535,12 +604,29 @@ namespace Ugevr
             result.PlayerAction31=ReadbackAxis(result,5,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{31});});
             result.PlayerAction32=ReadbackAxis(result,6,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{32});});
             result.PlayerAction36=ReadbackAxis(result,7,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{36});});
-            if(channels.Count==5)
+            if(channels.Count>=5)
             {
                 result.OwnedAxis3=ReadbackAxis(result,9,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{3});});
                 result.OwnedAxis4=ReadbackAxis(result,10,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{4});});
                 result.PlayerAction29=ReadbackAxis(result,11,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{29});});
                 result.PlayerAction30=ReadbackAxis(result,12,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{30});});
+            }
+            if(channels.Count>=6)
+            {
+                result.OwnedAxis5=ReadbackAxis(result,13,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{5});});
+                result.PlayerAction23=ReadbackAxis(result,14,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{23});});
+            }
+            if(channels.Count>=7)
+            {
+                result.OwnedAxis6=ReadbackAxis(result,15,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{6});});
+                result.PlayerAction33=ReadbackAxis(result,16,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{33});});
+            }
+            if(channels==RewiredChannelDescriptor.WithMenu)
+            {
+                result.OwnedAxis7=ReadbackAxis(result,17,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{7});});
+                result.PlayerAction17=ReadbackAxis(result,18,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{17});});
+                result.OwnedAxis8=ReadbackAxis(result,19,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{8});});
+                result.PlayerAction18=ReadbackAxis(result,20,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{18});});
             }
             result.LastActiveMatchesOwned=ReadbackBool(result,8,delegate {return System.Object.ReferenceEquals(owned,M(global.GetType(),"GetLastActiveController",0x06002847,controllerBase).Invoke(global,null));});
             return result;
@@ -596,13 +682,46 @@ namespace Ugevr
                 throw;
             }
         }
-        void Apply(double[] values)
+        double maxCallbackGap,maxValidation,expiryOverrun;
+        internal string CallbackTiming()
+        {
+            return String.Format(CultureInfo.InvariantCulture,
+                " maxCallbackGapMs={0:F3} maxValidationMs={1:F3} expiryOverrunMs={2:F3}",
+                maxCallbackGap*1000,maxValidation*1000,expiryOverrun*1000);
+        }
+
+        void RejectFeed(bool focus,double now)
+        {
+            if(!String.IsNullOrEmpty(FaultReason)) return;
+            FaultReason=!focus?"focus_lost":"source_expired_or_clock_invalid";
+            if(!focus || LastFailure!=null) return;
+            bool expired=now>=expires && !Double.IsInfinity(now);
+            if(expired) expiryOverrun=now-expires;
+            LastFailure=RewiredFailureInfo.Capture(null,"runtime_callback",
+                expired?"source_refresh_expired":"backend_clock_invalid");
+        }
+
+        void Apply(double[] values,bool feeding=false)
         {
             if(owned==null || deviceRemoved) return;
             CheckCurrentContext();
             if(!OwnedEnabled()) throw new RewiredOperationException("write_owned_axes","owned_controller_disabled");
             if(!RewiredOwnershipSnapshot.Same(channelExpected,DefinitionSnapshot(false)) || !RewiredOwnershipSnapshot.Same(runtimeChannelExpected,RuntimeChannelSnapshot()))
                 throw new InvalidOperationException("Original owned channel identity/configuration changed; no values written.");
+            // The ownership checks can span a stalled frame. Recheck freshness
+            // at the write boundary, even when the callback began on time.
+            if(feeding)
+            {
+                double checkedAt=clock();
+                if(checkedAt>=lastCallbackAt && !Double.IsInfinity(checkedAt))
+                    maxValidation=Math.Max(maxValidation,checkedAt-lastCallbackAt);
+                if(!FeedAllowed(true,!String.IsNullOrEmpty(FaultReason),checkedAt,lastCallbackAt,expires))
+                {
+                    RejectFeed(true,checkedAt);
+                    values=new double[channels.Count];
+                }
+                else lastFeedAt=checkedAt;
+            }
             for(int i=0;i<channels.Count;++i) Call(owned,"SetAxisValue",0x0600088e,typeof(void),new[]{typeof(int),typeof(float)},i,(float)values[i]);
         }
         void OnInputUpdate()
@@ -616,12 +735,20 @@ namespace Ugevr
                     var error=new RewiredOperationException("runtime_callback","backend_clock_invalid");if(LastFailure==null) LastFailure=RewiredFailureInfo.Capture(error,"runtime_callback","backend_clock_invalid");
                     if(String.IsNullOrEmpty(FaultReason)) FaultReason="source_expired_or_clock_invalid";throw error;
                 }
+                if(callbackObserved) maxCallbackGap=Math.Max(maxCallbackGap,now-lastCallbackAt);
                 callbackObserved=true;lastCallbackAt=now;
                 stage="callback_focus";bool focus=focused();
-                if(!FeedAllowed(focus,!String.IsNullOrEmpty(FaultReason),now,lastFeedAt,expires)) {stage="callback_neutral_apply";Apply(new double[channels.Count]);if(String.IsNullOrEmpty(FaultReason)) FaultReason=!focus?"focus_lost":"source_expired_or_clock_invalid";return;}lastFeedAt=now;
+                if(!FeedAllowed(focus,!String.IsNullOrEmpty(FaultReason),now,lastFeedAt,expires))
+                {
+                    stage="callback_neutral_apply";
+                    Apply(new double[channels.Count]);
+                    RejectFeed(focus,now);
+                    return;
+                }
                 stage="callback_snapshot";var current=Snapshot();
                 if(!RewiredOwnershipSnapshot.Same(expected,current)) throw new RewiredOperationException("callback_snapshot",RewiredOwnershipSnapshot.Mismatch(expected,current));
-                stage="callback_desired_apply";Apply(desired);++AppliedUpdates;
+                stage="callback_desired_apply";Apply(desired,true);
+                if(String.IsNullOrEmpty(FaultReason)) ++AppliedUpdates;
             }
             catch(Exception error)
             {

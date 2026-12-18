@@ -1,33 +1,88 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.Json;
+
+if (args is [var executable, "child", "provider-fixture", var scenario] && Path.IsPathFullyQualified(executable))
+    return ProviderChecks.Provide(executable, scenario);
 
 if (args.FirstOrDefault() == "child")
 {
     var directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")!;
     var run = Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")!;
     var mode = args.ElementAtOrDefault(1) ?? "good";
+    if (mode == "callbacks") return CallbackFixture.Produce(directory, run);
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
-    var limit = DateTime.UtcNow.AddSeconds(mode == "natural" ? 3 : 90);
+    var handoff = mode == "provider-fixture";
+    if (handoff) ProviderChecks.RecordPlayer(directory, run);
+    var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
     bool initializationFailed = mode.StartsWith("initialization-failure", StringComparison.Ordinal);
-    var producer = new Ugevr.InjectorSession(mode is "wrong" or "initialization-failure-wrong" ? Guid.Empty.ToString() : run, directory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    bool stale = mode is "stale" or "initialization-failure-stale";
+    var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
+    bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
+    var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
+    if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
+    if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
+    double units = 1;
+    bool tilt = true;
+    if (mode == "wrong-tracking") Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "7");
+    if (mode != "legacy-tracking" && producer.ApplyStartupTracking(ref units, ref tilt))
+        File.WriteAllText(Path.Combine(directory, "first-tracking.txt"), FormattableString.Invariant($"{units}/{tilt}"));
+    var preset = Environment.GetEnvironmentVariable("UGEVR_RENDER_PRESET") ?? "";
+    producer.AppliedGamePreset = mode == "unexpected-game" ? "outer-wilds-v1" :
+        Environment.GetEnvironmentVariable("UGEVR_GAME_PRESET") ?? "";
+    producer.AppliedRenderPreset = mode switch
+    {
+        "legacy-preset" => "",
+        "wrong-preset" => "slice-flush-tilt-v1",
+        _ => preset
+    };
+    if (mode == "scale-mismatch") scale = "1";
+    if (scale != null && mode != "legacy-scale")
+        producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
+    if (mode == "camera-warning") producer.GameplayInputState = "expired";
     if (mode == "camera-warning") producer.LastError = "camera: no perspective camera found yet";
     if (mode == "tracking-warning") producer.LastError = "tracking: HMD pose is temporarily unavailable";
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
+    ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
+        if (handoff && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
         var command = producer.Poll(DateTime.UtcNow);
-        if (command is not null && mode != "noack")
+        if (mode == "waiting-pose" && command is { Enabled: true, Recenter: not null })
+        {
+            File.WriteAllText(Path.Combine(directory, "waiting-pose.txt"), command.Revision.ToString());
+        }
+        else if (mode == "cancel-enable" && command is { Enabled: true })
+        {
+            producer.CancelPendingEnable(ref command);
+            enabled = false;
+        }
+        else if (command is not null && mode != "noack")
         {
             enabled = command.Enabled;
+            producer.ApplyTracking(command, ref units, ref tilt);
+            if (command.Camera != null) producer.AppliedCamera = command.Camera;
+            if (command.Recenter != null) File.WriteAllText(Path.Combine(directory, "last-recenter.txt"), command.Recenter);
             producer.Acknowledge(command);
         }
         if (mode != "missing")
         {
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode != "legacy-error", 8, true);
-            if (mode is "stale" or "initialization-failure-stale") File.SetLastWriteTimeUtc(Path.Combine(directory, "injector-status.yaml"), DateTime.UtcNow.AddSeconds(-20));
+            if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
+            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
+            if (stale)
+            {
+                // Simulate a stalled producer. Never expose a fresh heartbeat,
+                // even briefly, while preparing the stale initialization error.
+                var staged = Path.Combine(producerDirectory, "injector-status.yaml");
+                File.SetLastWriteTimeUtc(staged, DateTime.UtcNow.AddSeconds(-20));
+                File.Move(staged, Path.Combine(directory, "injector-status.yaml"));
+                var remaining = limit - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero) await Task.Delay(remaining);
+                break;
+            }
         }
         await Task.Delay(50);
     }
@@ -60,16 +115,268 @@ bool Field(string output, string key, string value) => output.Split('\n').Contai
 async Task<(string Directory, int Code, string Output)> Launch(string mode, params string[] extra)
 {
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
-    var list = new List<string> { "launch", "--exe", Environment.ProcessPath!, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
+    var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
+}
+async Task CheckPoseWait()
+{
+    const string key = "Rendering.PoseCompletionWaitMs";
+    string[] profile = ["--storage-root", Path.Combine(root, "pose-wait"), "--game-id", "steam:300"];
+    Task<(int Code, string Output)> SaveWait(string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key,
+            "--value", value, "--expected-revision", revision]);
+    foreach (var invalid in new[] { "16", "-1", "+1", "01", "1.0", " 1" })
+        Require((await SaveWait(invalid, "0")).Code == 2, "reject noncanonical pose wait " + invalid);
+    Require((await SaveWait("15", "0")).Code == 0, "save maximum pose wait after invalid edits");
+    var resolved = await Cli(["profile", "resolve", ..profile]);
+    Require(resolved.Code == 0 && Field(resolved.Output, "Rendering_PoseCompletionWaitMs_type", "Milliseconds")
+        && Field(resolved.Output, "Rendering_PoseCompletionWaitMs_apply", "restart"), "typed restart-only wait descriptor");
+    var child = await Launch("profile", [..profile, "--render-scale", "auto", "--render-preset", "slice-copy-tilt-v1"]);
+    Require(child.Code == 0 && Field(child.Output, "requested_pose_completion_wait_ms", "15")
+        && Field(child.Output, "pose_completion_wait_ms_source", "personal") && Field(child.Output, "pose_completion_wait_ms", "15"),
+        "preset startup acknowledges the saved pose wait");
+    Require((await SaveWait("0", "1")).Code == 0, "save explicit asynchronous polling");
+    string[] selection = [..profile, "--session-dir", child.Directory];
+    var preview = await Cli(["profile", "preview", ..selection]);
+    Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_pose_completion_wait_ms", "15")
+        && Field(preview.Output, "desired_pose_completion_wait_ms", "0"), "pose wait change requires restart");
+    var digest = JsonSerializer.Deserialize<string>(preview.Output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..]);
+    var held = await Cli(["profile", "apply", ..selection, "--expected-plan", digest]);
+    Require(held.Code == 4 && Field(held.Output, "pose_completion_wait_ms_pending", "true")
+        && !File.Exists(Path.Combine(child.Directory, "command.txt")), "hold pose wait edits without a live command");
+    Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop pose wait child");
+    var layer = Path.Combine(root, "pose-wait.txt");
+    File.WriteAllText(layer, "[Rendering]\nPoseCompletionWaitMs=12\n");
+    foreach (var mode in new[] { "legacy-pose-wait", "wrong-pose-wait" })
+    {
+        var refusal = await Launch(mode, [..profile, "--session-config", layer]);
+        Require(refusal.Code == 4 && Field(refusal.Output, "injector_status", "invalid")
+            && Field(refusal.Output, "requested_pose_completion_wait_ms", "12")
+            && Field(refusal.Output, "pose_completion_wait_ms_source", "session"),
+            "refuse missing or wrong session-layer pose wait acknowledgment " + mode);
+        Require((await Cli("stop", "--session-dir", refusal.Directory, "--force", "true")).Code == 0, "stop " + mode);
+    }
+    Require((await SaveWait("plugin", "2")).Code == 0, "restore plugin-selected wait");
+    var inherited = Environment.GetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey);
+    try
+    {
+        Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, "13");
+        var omitted = await Launch("profile", profile);
+        Require(omitted.Code == 0 && Field(omitted.Output, "requested_pose_completion_wait_ms", "")
+            && Field(omitted.Output, "pose_completion_wait_ms", "0"), "plugin default clears inherited wait");
+        Require((await Cli("stop", "--session-dir", omitted.Directory, "--force", "true")).Code == 0, "stop default wait child");
+    }
+    finally { Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, inherited); }
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--pose-wait-only")
+    {
+        await CheckPoseWait();
+        Console.WriteLine($"Completed {checks} public pose wait checks.");
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) == "--callbacks-only")
+    {
+        var child = await Launch("callbacks");
+        Require(child.Code == 0 && Field(child.Output, "engine_callback_epoch", "1"),
+            "launch waits for recurring owner callbacks");
+        await CallbackFixture.Check(child.Directory, Cli, Require, Field);
+        Console.WriteLine($"Completed {checks} public callback checks.");
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) == "--provider-only")
+    {
+        await ProviderChecks.Run(root, Cli, Require, Field);
+        Console.WriteLine($"Completed {checks} cooperative provider checks. No Unity or VR runtime was launched.");
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) != "--recovery-only")
+    {
+        static string Value(string text, string key) =>
+            JsonSerializer.Deserialize<string>(text.Split('\n').Single(line => line.StartsWith(key + ": "))[(key.Length+2)..]);
+        var failed = await Launch("initialization-failure");
+        Require(failed.Code == 3, "controlled initialization refusal before explicit retry");
+        var oldId = Value(failed.Output, "run_id");
+        var oldPid = Value(failed.Output, "process_id");
+        var oldTicks = Value(failed.Output, "process_start_utc_ticks");
+        var retry = new[] { "--retry-session-dir", failed.Directory, "--retry-run-id", oldId };
+        var running = await Launch("good", retry);
+        Require(running.Code == 2 && !Directory.Exists(running.Directory), "no restart while failed game still runs");
+        var stopped = await Cli("stop", "--session-dir", failed.Directory, "--expected-run-id", oldId,
+            "--force", "true", "--timeout-seconds", "3");
+        Require(Field(stopped.Output, "cleanup_complete", "true") && Field(stopped.Output, "process_alive", "false"),
+            "retry waits for process exit and cleanup");
+        var original = Path.Combine(failed.Directory, "session.yaml");
+        var receipt = File.ReadAllText(original);
+        var wrongRun = await Launch("good", "--retry-session-dir", failed.Directory, "--retry-run-id", Guid.NewGuid().ToString("D"));
+        Require(wrongRun.Code == 2 && !Directory.Exists(wrongRun.Directory), "reject another run before launch");
+        var incompleteReceipt = Path.Combine(root,"incomplete");
+        Directory.CreateDirectory(incompleteReceipt);
+        foreach (var (key, replacement) in new[] { ("deployment_restored", "false"), ("cleanup_complete", "false"),
+            ("owned_process", "false"), ("executable_sha256", new string('0',64)) })
+        {
+            File.WriteAllLines(Path.Combine(incompleteReceipt, "session.yaml"), File.ReadAllLines(original)
+                .Select(line => line.StartsWith(key + ": ") ? key + ": " + JsonSerializer.Serialize(replacement) : line));
+            var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
+            Require(held.Code == 2 && !Directory.Exists(held.Directory), "reject retry with invalid " + key);
+        }
+        var next = Path.Combine(root, "new session");
+        owned.Add(next);
+        var observer = Cli("wait-session", "--session-dir", next, "--exe", ProviderChecks.AppHost,
+            "--wait-for-render", "true", "--timeout-seconds", "8");
+        await Task.Delay(300);
+        Require(!observer.IsCompleted && !Directory.Exists(next), "waiting creates no session or process");
+        var fresh = await Cli(["launch", "--exe", ProviderChecks.AppHost, "--session-dir", next, "--prepared", "true",
+            "--game-arg", "child", "--game-arg", "good", "--timeout-seconds", "5", ..retry]);
+        var selected = await observer;
+        Require(fresh.Code == 0 && selected.Code == 0 && Field(selected.Output, "operation_result", "session_selected")
+            && Field(selected.Output, "run_id", Value(fresh.Output, "run_id")) && !Field(selected.Output, "run_id", oldId)
+            && Field(selected.Output, "retry_of_run_id", oldId) && Field(selected.Output, "previous_process_id", oldPid)
+            && Field(selected.Output, "previous_process_start_utc_ticks", oldTicks)
+            && !Field(selected.Output, "process_start_utc_ticks", oldTicks) && !File.Exists(Path.Combine(next,"command.txt")),
+            "separate client observes a fresh ready process without issuing commands");
+        Require(File.ReadAllText(original) == receipt && receipt.Contains("OpenVR initialization failed: 216"),
+            "new session preserves first refusal");
+        var oldSelection = await Cli("wait-session", "--session-dir", next, "--exe", ProviderChecks.AppHost,
+            "--process-id", oldPid, "--process-start-utc-ticks", oldTicks);
+        Require(oldSelection.Code == 3, "restart cannot satisfy a stale process selection");
+        Require((await Cli("stop", "--session-dir", next, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "independently stop the new owned child");
+        if (args.ElementAtOrDefault(1) == "--selection-only")
+        {
+            Console.WriteLine($"Completed {checks} selection and retry checks.");
+            return 0;
+        }
+    }
+    {
+        var stalled = await Launch("waiting-pose");
+        Require(stalled.Code == 0, "launch pending pose fixture");
+        var runId = JsonSerializer.Deserialize<string>(stalled.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..]);
+        foreach (var (key, replacement, reason) in new[] {
+            ("executable", controller, "executable_mismatch"),
+            ("process_start_utc_ticks", "1", "creation_time_mismatch") })
+        {
+            // Copy the genuine heartbeat but point the session at a different image
+            // or creation time. The live controlled child must remain untouched.
+            var copy = Path.Combine(root, reason);
+            Directory.CreateDirectory(copy);
+            File.Copy(Path.Combine(stalled.Directory, "injector-status.yaml"), Path.Combine(copy, "injector-status.yaml"));
+            var lines = File.ReadAllLines(Path.Combine(stalled.Directory, "session.yaml"));
+            File.WriteAllLines(Path.Combine(copy, "session.yaml"), lines.Select(line => line.StartsWith(key + ": ")
+                ? key + ": " + JsonSerializer.Serialize(replacement) : line));
+            var snapshot = await Cli("status", "--session-dir", copy);
+            Require(snapshot.Code == 0 && Field(snapshot.Output, "process_identity", reason) &&
+                Field(snapshot.Output, "injector_status", "identity_mismatch") && Field(snapshot.Output, "runtime_ready", "false"),
+                "suppress reused heartbeat on " + reason);
+            foreach (var action in new[] { "disable", "stop" })
+                Require((await Cli(action, "--session-dir", copy, "--expected-run-id", runId)).Code == 2 &&
+                    !File.Exists(Path.Combine(copy, "command.txt")) && !File.Exists(Path.Combine(copy, "stop-request.yaml")),
+                    "refuse " + action + " on " + reason);
+        }
+        foreach (var action in new[] { "disable", "stop" })
+        {
+            var wrong = await Cli(action, "--session-dir", stalled.Directory, "--expected-run-id", Guid.NewGuid().ToString("D"));
+            Require(wrong.Code == 2 && wrong.Output.Contains("Session run changed") &&
+                !File.Exists(Path.Combine(stalled.Directory, "command.txt")) &&
+                !File.Exists(Path.Combine(stalled.Directory, "stop-request.yaml")), action + " refuses another run before writing");
+        }
+        var waiting = Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
+            "--recenter", "yaw", "--timeout-seconds", "5");
+        var until = DateTime.UtcNow.AddSeconds(3);
+        var marker = Path.Combine(stalled.Directory, "waiting-pose.txt");
+        while (!File.Exists(marker) && DateTime.UtcNow < until) await Task.Delay(25);
+        Require(File.Exists(marker), "producer observed pending recenter");
+        var statusBeforeRetry = await Cli("status", "--session-dir", stalled.Directory);
+        Require(Field(statusBeforeRetry.Output, "last_command_revision", "1") &&
+            Field(statusBeforeRetry.Output, "acknowledged_revision", "0"), "distinguish a published command from the acknowledged revision");
+        var commandPath = Path.Combine(stalled.Directory, "command.txt");
+        var beforeRetry = File.ReadAllText(commandPath);
+        var staleRetry = await Cli("disable", "--session-dir", stalled.Directory, "--expected-run-id", runId,
+            "--expected-command-revision", "0");
+        Require(staleRetry.Code == 2 && staleRetry.Output.Contains("Command changed") &&
+            File.ReadAllText(commandPath) == beforeRetry, "outdated retry leaves a pending command intact");
+        var overlap = await Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
+            "--timeout-seconds", "1");
+        Require(overlap.Code == 2 && overlap.Output.Contains("command lock deadline"),
+            "second enable cannot replace pending pose edit");
+        var off = await Cli("disable", "--session-dir", stalled.Directory, "--timeout-seconds", "2", "--expected-run-id", runId,
+            "--expected-command-revision", "1");
+        var displaced = await waiting;
+        Require(off.Code == 0 && Field(off.Output,"requested_revision","2") && Field(off.Output,"acknowledged_revision","2") &&
+            Field(off.Output,"rendering_active","false"), "disable preempts unacknowledged recenter");
+        Require(displaced.Code == 3 && Field(displaced.Output,"operation_result","superseded") &&
+            Field(displaced.Output,"requested_revision","1"), "interrupted recenter cannot claim disable receipt");
+        var retry = await Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
+            "--timeout-seconds", "2");
+        Require(retry.Code == 0 && Field(retry.Output,"acknowledged_revision","3"),
+            "explicit re-enable still works after preemption");
+        File.Delete(marker);
+        var retryPose = Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
+            "--recenter", "position", "--wait-for-render", "true", "--timeout-seconds", "6");
+        until = DateTime.UtcNow.AddSeconds(3);
+        while (!File.Exists(marker) && DateTime.UtcNow < until) await Task.Delay(25);
+        Require(File.Exists(marker), "producer received second recenter before graceful stop");
+        var stopping = await Cli("stop", "--session-dir", stalled.Directory, "--timeout-seconds", "1", "--expected-run-id", runId);
+        Require(Field(stopping.Output, "disable_result", "acknowledged") &&
+            Field((await retryPose).Output, "operation_result", "superseded"),
+            "graceful stop drains during pending recenter with render wait");
+        await Cli("stop", "--session-dir", stalled.Directory, "--force", "true", "--timeout-seconds", "3");
+    }
+    if (args.ElementAtOrDefault(1) == "--recovery-only")
+    {
+        Console.WriteLine($"Completed {checks} public recovery checks.");
+        return 0;
+    }
+    await CheckPoseWait();
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.
     var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    var heartbeat = launchReadyMethod.DeclaringType!.Assembly.GetType("UGEVR.Controller.FlatYaml")!.GetMethod("ReadHeartbeat");
+    if (heartbeat != null)
+    {
+        // The real producer uses File.Replace. Alternate the age as well as the
+        // contents so that a timestamp read from a second snapshot is detectable.
+        var path = Path.Combine(root, "heartbeat.yaml");
+        var fresh = DateTime.UtcNow.Date;
+        var stale = fresh.AddDays(-1);
+        void PublishSample(int sequence)
+        {
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, $"sequence: {sequence}\n");
+            File.SetLastWriteTimeUtc(temp, sequence % 2 == 0 ? stale : fresh);
+            if (sequence == 0) File.Move(temp, path);
+            else File.Replace(temp, path, null);
+        }
+        int samples = 0;
+        void CheckSample()
+        {
+            object[] parameters = { path, default(DateTime) };
+            var snapshot = (Dictionary<string,string>)heartbeat.Invoke(null, parameters);
+            var expected = int.Parse(snapshot["sequence"]) % 2 == 0 ? stale : fresh;
+            samples++;
+            if ((DateTime)parameters[1] != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
+        }
+        PublishSample(0);
+        CheckSample();
+        var writer = Task.Run(() => { for (int i = 1; i <= 127; i++) PublishSample(i); });
+        try { do { CheckSample(); } while (!writer.IsCompleted); }
+        finally { await writer; }
+        CheckSample();
+        Require(samples >= 3, "heartbeat data and timestamp stay paired across atomic replacements");
+    }
     bool LaunchReady(Dictionary<string,string> view) => (bool)launchReadyMethod.Invoke(null,new object[]{view})!;
     var observedRace = new Dictionary<string,string> { ["state"]="waiting_for_injector", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true", ["injector_status"]="fresh", ["process_alive"]="true", ["submitted_pairs"]="51", ["initialization_error"]="", ["injector_error"]="", ["last_error"]="", ["stream_ready"]="false" };
+    var awaitMethod = launchReadyMethod.DeclaringType!.GetMethod("AwaitSupervisor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+    if (awaitMethod != null)
+    {
+        bool WaitForState(Dictionary<string,string> view) => (bool)awaitMethod.Invoke(null,new object[]{view})!;
+        var off = new Dictionary<string,string>(observedRace) { ["rendering_active"]="false" };
+        Require(WaitForState(off) && off["state"]=="waiting_for_injector", "disabled acknowledgement waits for supervisor without promoting state");
+        foreach (var (key,value) in new[]{("state","active"),("state","stopping"),("state","failed"),("runtime_ready","false"),("engine_ready","false"),("injector_status","stale"),("failure_kind","initialization")})
+            Require(!WaitForState(new Dictionary<string,string>(off) { [key]=value }), $"skip acknowledgement wait for {key}={value}");
+    }
     Require(!LaunchReady(observedRace) && observedRace["state"]=="waiting_for_injector", "fresh native-ready v6 snapshot cannot complete launch before durable active acknowledgment");
     foreach(string state in new[]{"preparing","failed","stopping","stopped","unknown"})
     {
@@ -83,7 +390,207 @@ try
         var snapshot=new Dictionary<string,string>(active) { ["engine_ready"]=flags[0], ["runtime_ready"]=flags[1] };
         Require(!LaunchReady(snapshot), "durable active cannot substitute for missing engine/runtime readiness "+flags[0]+"/"+flags[1]);
     }
-    var good = await Launch("good", "--steam-app-id", "753640");
+    Environment.SetEnvironmentVariable("UGEVR_GAME_PRESET", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_RENDER_PRESET", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT", "inherited-invalid");
+    Environment.SetEnvironmentVariable("UGEVR_CAMERA_OFFSET", "inherited-invalid");
+    var overlay = Path.Combine(root, "session.txt");
+    File.WriteAllText(overlay, "[Tracking]\nUnitsPerMeter=1.25\n[Rendering]\nRenderScale=0.750\n");
+    string otherRunPlan = null;
+    foreach (var (gameId, number, flag) in new[] { ("steam:100", "2", "true"), ("steam:200", "3", "false") })
+    {
+        var store = Path.Combine(root, "store-" + number);
+        foreach (var (scope, key, value, revision) in new[] {
+            ("global","UnitsPerMeter","4","0"), ("personal","UnitsPerMeter",number,"0"),
+            ("personal","RetainGamePitchAndRoll",flag,"1") })
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope",scope,
+                "--setting","Tracking."+key,"--value",value,"--expected-revision",revision)).Code == 0,
+                $"save {gameId} {scope} {key}");
+        var options = new List<string> { "--storage-root",store,"--game-id",gameId,"--render-preset","slice-copy-tilt-v1" };
+        var presets = new[] { "100,0,0", "0,150,0", "0,0,-200" };
+        for (int i=0; i<4; ++i)
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+                "--setting",i==3 ? "Tracking.CameraSlot" : "Tracking.CameraPreset"+(i+1),
+                "--value",i==3 ? "2" : presets[i],"--expected-revision",(i+2).ToString())).Code==0,"save camera setting "+i);
+        if (number == "2") options.AddRange(new[] { "--session-config",overlay });
+        Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+            "--setting","Rendering.RenderScale","--value","1.25","--expected-revision","6")).Code==0,
+            "save render scale alongside tracking");
+        var result = await Launch("profile", options.ToArray());
+        if (result.Code != 0) Console.WriteLine(result.Output);
+        string expected = number == "2" ? "1.25" : number;
+        Require(result.Code == 0 && Field(result.Output,"Tracking_UnitsPerMeter",expected)
+            && Field(result.Output,"Tracking_UnitsPerMeter_source",number=="2" ? "session" : "personal")
+            && Field(result.Output,"Tracking_RetainGamePitchAndRoll",flag)
+            && File.ReadAllText(Path.Combine(result.Directory,"first-tracking.txt")) == expected + "/" + bool.Parse(flag),
+            $"startup applies resolved {gameId} settings before first publish");
+        Require(Field(result.Output,"camera_offset","2:0,150,0"),"startup camera from persisted slot");
+        string scale = number == "2" ? "0.75" : "1.25";
+        Require(Field(result.Output,"requested_render_scale",scale) && Field(result.Output,"render_scale",scale)
+            && Field(result.Output,"render_scale_source",number=="2" ? "session" : "personal")
+            && Field(result.Output,"eye_width",number=="2" ? "1576" : "2626")
+            && Field(result.Output,"eye_height",number=="2" ? "1202" : "2003"),
+            "startup applies profile scale to both dimensions independently of tracking");
+        foreach (var slot in new[] { 3,1,2,0 })
+        {
+            var changed = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-preset",slot.ToString());
+            Require(changed.Code==0 && Field(changed.Output,"camera_offset",slot+":"+(slot==0 ? "0,0,0" : presets[slot-1])),"switch slot "+slot);
+        }
+        var custom = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-offset-mm","-10,25,0");
+        Require(custom.Code==0 && Field(custom.Output,"camera_offset","custom:-10,25,0"),"adjust live camera");
+        foreach (var invalidOffset in new[] { "1,2", "10001,0,0", "0,x,1", "2,3,4,5" })
+            Require((await Cli("configure","--session-dir",result.Directory,"--enabled","true","--camera-offset-mm",invalidOffset)).Code==2,
+                "reject invalid live offset "+invalidOffset);
+        var preserved = await Cli("status","--session-dir",result.Directory);
+        if (!Field(preserved.Output,"camera_offset","custom:-10,25,0"))
+            Console.Error.WriteLine($"Unexpected viewpoint status (exit {preserved.Code}): {preserved.Output}");
+        Require(preserved.Code == 0 && Field(preserved.Output,"injector_status","fresh") &&
+            Field(preserved.Output,"camera_offset","custom:-10,25,0"),"failed adjustments preserve viewpoint");
+        var live = await Cli("configure","--session-dir",result.Directory,"--enabled","true",
+            "--units-per-meter","1.50","--retain-game-tilt","false","--camera-preset","1");
+        Require(live.Code==0 && Field(live.Output,"Tracking_UnitsPerMeter",expected)
+            && Field(live.Output,"live_Tracking_UnitsPerMeter","1.5") && Field(live.Output,"live_Tracking_RetainGamePitchAndRoll","false")
+            && Field(live.Output,"camera_offset","1:100,0,0"),"live tracking and camera preserve startup snapshot");
+        var editPath = Path.Combine(result.Directory,"command.txt");
+        var priorEdit = File.ReadAllText(editPath);
+        foreach (var bad in new[] { "NaN", "Infinity", "-1", "0", "1,5" })
+            Require((await Cli("configure","--session-dir",result.Directory,"--enabled","true","--units-per-meter",bad,
+                "--retain-game-tilt","true")).Code==2 && File.ReadAllText(editPath)==priorEdit,"invalid scale leaves command intact "+bad);
+        var tiltEdit = await Cli("configure","--session-dir",result.Directory,"--enabled","true","--retain-game-tilt","true");
+        Require(tiltEdit.Code==0 && Field(tiltEdit.Output,"live_Tracking_UnitsPerMeter","1.5")
+            && Field(tiltEdit.Output,"live_Tracking_RetainGamePitchAndRoll","true"),"tilt edit preserves live scale");
+        var selection = new List<string> { "--storage-root",store,"--game-id",gameId,"--session-dir",result.Directory };
+        if (number == "2") selection.AddRange(["--session-config",overlay]);
+        async Task<string> Preview(string outcome)
+        {
+            var preview = await Cli(["profile","preview",..selection]);
+            Require(preview.Code == 0 && Field(preview.Output,"operation_result",outcome),
+                "preview " + outcome + " " + (preview.Code == 0 ? "" : preview.Output));
+            return JsonSerializer.Deserialize<string>(preview.Output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..])!;
+        }
+        Task<(int Code,string Output)> Apply(string token) => Cli(["profile","apply",..selection,"--expected-plan",token]);
+        async Task Save(string setting,string value,string revision)
+        {
+            Require((await Cli("profile","save","--storage-root",store,"--game-id",gameId,"--scope","personal",
+                "--setting",setting,"--value",value,"--expected-revision",revision)).Code==0,"save "+setting);
+        }
+        var priorCommand = File.ReadAllText(editPath);
+        var plan = await Preview("live_pending");
+        if (otherRunPlan != null)
+            Require((await Apply(otherRunPlan)).Code==2 && File.ReadAllText(editPath)==priorCommand,"reject another run's plan");
+        otherRunPlan = plan;
+        Require((await Cli("profile","preview","--storage-root",root,"--game-id",gameId,"--session-dir",result.Directory)).Code==2,
+            "refuse wrong store or missing session overlay");
+        await Save("Tracking.UnitsPerMeter","1.75","7");
+        Require((await Apply(plan)).Code==2 && File.ReadAllText(editPath)==priorCommand,"reject stale saved revision");
+        await Save("Rendering.RenderScale","1.5","8");
+        if (number == "3")
+        {
+            var restart = await Preview("restart_required");
+            var held = await Apply(restart);
+            Require(held.Code==4 && Field(held.Output,"render_scale_pending","true") &&
+                Field(held.Output,"current_Tracking_UnitsPerMeter","1.5") && Field(held.Output,"desired_Tracking_UnitsPerMeter","1.75")
+                && File.ReadAllText(editPath)==priorCommand,"restart blocks the whole update");
+            await Save("Rendering.RenderScale","1.25","9");
+        }
+        var currentPlan = await Preview("live_pending");
+        var applied = await Apply(currentPlan);
+        Require(applied.Code==0 && Field(applied.Output,"applied_plan_sha256",currentPlan)
+            && Field(applied.Output,"live_Tracking_UnitsPerMeter",number=="2" ? "1.25" : "1.75")
+            && Field(applied.Output,"live_Tracking_RetainGamePitchAndRoll",flag)
+            && Field(applied.Output,"camera_offset","2:0,150,0"),"acknowledge saved profile and respect overlay");
+        var committed = File.ReadAllText(editPath);
+        Require((await Apply(currentPlan)).Code==2 && File.ReadAllText(editPath)==committed,"refuse replay after acknowledgment");
+        Require((await Apply(await Preview("unchanged"))).Code==0 && File.ReadAllText(editPath)==committed,"no-op preserves command");
+        Require((await Cli("disable","--session-dir",result.Directory)).Code==0
+            && (await Cli(["profile","preview",..selection])).Code==2,"profile reload cannot enable disabled rendering");
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop profile child");
+    }
+    var scaleOptions = new[] { "--storage-root",root,"--game-id","steam:200","--session-config",overlay };
+    var explicitScale = await Launch("profile",scaleOptions.Concat(new[]{"--render-scale","auto"}).ToArray());
+    Require(explicitScale.Code==0 && Field(explicitScale.Output,"render_scale_source","command_line")
+        && Field(explicitScale.Output,"render_scale","auto") && Field(explicitScale.Output,"eye_width","1400"),
+        "command line auto overrides session resolution");
+    Require((await Cli("stop","--session-dir",explicitScale.Directory,"--force","true")).Code==0,"stop scale override");
+    foreach (var mode in new[] { "legacy-scale", "scale-mismatch" })
+    {
+        var rejectedProfile = await Launch(mode,scaleOptions);
+        Require(rejectedProfile.Code==4 && Field(rejectedProfile.Output,"injector_status","invalid"),"reject missing or wrong profile scale "+mode);
+        Require((await Cli("stop","--session-dir",rejectedProfile.Directory,"--force","true")).Code==0,"stop rejected profile scale "+mode);
+    }
+    var inherited = await Launch("legacy-scale","--storage-root",root,"--game-id","steam:200");
+    Require(inherited.Code==0 && Field(inherited.Output,"requested_render_scale","")
+        && Field(inherited.Output,"render_scale_source","built_in"),"omitted scale preserves plugin resolution");
+    Require((await Cli("stop","--session-dir",inherited.Directory,"--force","true")).Code==0,"stop inherited scale");
+    foreach (var malformed in new[] { "UnitsPerMeter=NaN", "Unknown=1", "RetainGamePitchAndRoll=maybe", "[Rendering]\nRenderScale=2.01" })
+    {
+        File.WriteAllText(overlay, "[Tracking]\n"+malformed);
+        var result = await Launch("invalid-profile","--storage-root",root,"--game-id","steam:200","--session-config",overlay);
+        Require(result.Code == 2 && !Directory.Exists(result.Directory),"reject before launch " + malformed);
+        owned.Remove(result.Directory);
+    }
+    foreach (var mode in new[] { "wrong-tracking","legacy-tracking" })
+    {
+        var result = await Launch(mode,"--storage-root",root,"--game-id","steam:200");
+        Require(result.Code == 4 && Field(result.Output,"injector_status","invalid"),"reject " + mode);
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,"stop " + mode);
+    }
+    var badWait = await Launch("invalid-wait", "--wait-for-render", "maybe");
+    Require(badWait.Code == 2 && !Directory.Exists(badWait.Directory), "reject invalid render wait before creating session");
+    owned.Remove(badWait.Directory);
+    foreach (var (mode, wait, expected) in new[] { ("zero-pairs", true, 4), ("render-paused", true, 4), ("zero-pairs", false, 0), ("good", true, 0) })
+    {
+        var result = await Launch(mode, "--wait-for-render", wait ? "true" : "false");
+        Require(result.Code == expected && Field(result.Output, "state", "active") &&
+            (expected != 4 || Field(result.Output, "operation_result", "readiness_timeout")),
+            $"wait-for-render={wait} {mode} uses current rendering and submitted pairs");
+        Require((await Cli("stop","--session-dir",result.Directory,"--force","true","--timeout-seconds","3")).Code == 0,
+            $"render wait leaves {mode} stoppable");
+    }
+    foreach (var (name, options) in new[]
+    {
+        ("unknown-game", new[] { "--game-preset", "unknown" }),
+        ("wrong-build", new[] { "--game-preset", "firewatch-v1", "--steam-app-id", "383870" }),
+        ("mixed-render-preset", new[] { "--game-preset", "outer-wilds-v1", "--render-preset", "slice-copy-tilt-v1" }),
+        ("wrong-build-scale", new[] { "--game-preset", "outer-wilds-v1", "--steam-app-id", "753640", "--render-scale", "1" })
+    })
+    {
+        var rejected = await Launch(name, options);
+        Require(rejected.Code == 2 && !Directory.Exists(rejected.Directory), name + " rejected before deployment");
+        owned.Remove(rejected.Directory);
+    }
+    var rejectedPreset = await Launch("invalid-preset", "--render-preset", "slice-copy-tilt-v2");
+    Require(rejectedPreset.Code == 2 && !Directory.Exists(rejectedPreset.Directory), "unknown preset rejected before session creation");
+    owned.Remove(rejectedPreset.Directory);
+    foreach (var mode in new[] { "legacy-preset", "wrong-preset", "unexpected-game" })
+    {
+        var refusedPreset = await Launch(mode, "--render-preset", "slice-copy-tilt-v1");
+        Require(refusedPreset.Code == 4 && Field(refusedPreset.Output, "injector_status", "invalid") &&
+            Field(refusedPreset.Output, "runtime_ready", "false"), mode + " cannot satisfy explicit preset readiness");
+        Require((await Cli("stop", "--session-dir", refusedPreset.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "stop remains available after " + mode);
+    }
+    foreach (var badScale in new[] { "0", "-1", "NaN", "Infinity", "2.01", "0.24999", "1,25", "1e1" })
+    {
+        var rejected = await Launch("invalid-scale", "--render-scale", badScale);
+        Require(rejected.Code == 2 && !Directory.Exists(rejected.Directory), "invalid scale rejected before session creation: " + badScale);
+        owned.Remove(rejected.Directory);
+    }
+    foreach (var mode in new[] { "legacy-scale", "scale-mismatch" })
+    {
+        var refusedScale = await Launch(mode, "--render-scale", "0.75");
+        Require(refusedScale.Code == 4 && Field(refusedScale.Output, "runtime_ready", "false") &&
+            Field(refusedScale.Output, "injector_status", "invalid"), mode + " cannot satisfy explicit scale readiness");
+        Require((await Cli("stop", "--session-dir", refusedScale.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+            "stop remains available after " + mode);
+    }
+    var good = await Launch("good", "--steam-app-id", "753640", "--render-scale", "0.750", "--render-preset", "slice-copy-tilt-v1");
+    Require(Field(good.Output,"render_preset","slice-copy-tilt-v1") && Field(good.Output,"requested_render_preset","slice-copy-tilt-v1"),
+        "controller reports matching requested and applied presets");
+    Require(Field(good.Output,"render_scale","0.75") && Field(good.Output,"recommended_width","2101") &&
+        Field(good.Output,"recommended_height","1602") && Field(good.Output,"eye_width","1576") && Field(good.Output,"eye_height","1202"),
+        "launch reports uncapped runtime-relative dimensions rounded independently at a half pixel");
     Require(good.Code == 0 && Field(good.Output, "state", "active") && Field(good.Output, "engine_ready", "true") && Field(good.Output, "runtime_ready", "true"), "launch requires correct live handshake and durable active state in its returned receipt");
     Require(Field(good.Output, "stream_ready", "false"), "runtime readiness does not imply stream readiness");
     Require(File.ReadAllText(Path.Combine(good.Directory, "child-environment.txt")) == "753640\n753640", "Steam application identity is scoped to the child environment");
@@ -92,7 +599,7 @@ try
     File.WriteAllText(Path.Combine(borrowed, "session.yaml"), File.ReadAllText(Path.Combine(good.Directory, "session.yaml")).Replace("owned_process: \"true\"", "owned_process: \"false\""));
     var rejectedStop = await Cli("stop", "--session-dir", borrowed, "--force", "true");
     Require(rejectedStop.Code == 2 && Field((await Cli("status", "--session-dir", good.Directory)).Output, "process_alive", "true"), "stop refuses a borrowed process without touching its owning session");
-    var refused = await Cli("launch", "--exe", Environment.ProcessPath!, "--session-dir", good.Directory, "--prepared", "true");
+    var refused = await Cli("launch", "--exe", ProviderChecks.AppHost, "--session-dir", good.Directory, "--prepared", "true");
     Require(refused.Code == 2, "existing sessions cannot be overwritten");
     var simultaneous = await Launch("good");
     Require(simultaneous.Code == 3 && simultaneous.Output.Contains("Another UGEVR session owns"), "second session cannot share a leased game directory");
@@ -100,6 +607,13 @@ try
     Require(configure.Code == 0 && Field(configure.Output, "operation_result", "acknowledged") && Field(configure.Output, "rendering_active", "false"), "configuration waits for producer acknowledgment");
     var enable = await Cli("configure", "--session-dir", good.Directory, "--enabled", "true", "--recenter", "true", "--timeout-seconds", "2");
     Require(enable.Code == 0 && Field(enable.Output, "acknowledged_revision", "2"), "commands advance revisions and preserve recenter request");
+    int calibrationRevision = 2;
+    foreach (var operation in new[] { "horizontal", "horizon", "rotation", "reset-horizon", "height", "yaw" })
+    {
+        var applied = await Cli("configure", "--session-dir", good.Directory, "--enabled", "true", "--recenter", operation, "--timeout-seconds", "3");
+        Require(applied.Code == 0 && Field(applied.Output,"acknowledged_revision",(++calibrationRevision).ToString())
+            && File.ReadAllText(Path.Combine(good.Directory,"last-recenter.txt")) == operation, "received " + operation);
+    }
     var graceful = await Cli("stop", "--session-dir", good.Directory, "--timeout-seconds", "1");
     Require(graceful.Code == 4 && Field(graceful.Output, "process_alive", "true"), "graceful stop never silently kills a console child");
     var force = await Cli("stop", "--session-dir", good.Directory, "--force", "true", "--timeout-seconds", "3");
@@ -128,7 +642,11 @@ try
     foreach (var warning in new[] { "camera-warning", "tracking-warning", "command-warning" })
     {
         var warned = await Launch(warning);
-        Require(warned.Code == 0 && !Field(warned.Output, "state", "failed") && !Field(warned.Output, "operation_result", "initialization_failed"), warning + " never implies terminal initialization failure");
+        bool accepted = warned.Code == 0 && !Field(warned.Output, "state", "failed") && !Field(warned.Output, "operation_result", "initialization_failed");
+        if (!accepted) Console.Error.WriteLine($"Unexpected {warning} launch exit {warned.Code}: {warned.Output}");
+        if (warning == "camera-warning")
+            Require(Field(warned.Output, "gameplay_input_state", "expired"), "expired input is visible independently of rendering");
+        Require(accepted, warning + " never implies terminal initialization failure");
         await Cli("stop", "--session-dir", warned.Directory, "--force", "true", "--timeout-seconds", "3");
     }
     var legacy = await Launch("legacy-error");
@@ -137,7 +655,9 @@ try
     foreach (var rejected in new[] { "initialization-failure-wrong", "initialization-failure-stale" })
     {
         var failure = await Launch(rejected);
-        Require(failure.Code == 4 && Field(failure.Output, "injector_status", rejected.EndsWith("wrong") ? "identity_mismatch" : "stale") && !Field(failure.Output, "operation_result", "initialization_failed"), rejected + " cannot classify a terminal failure without valid fresh identity");
+        bool refusedIdentity = failure.Code == 4 && Field(failure.Output, "injector_status", rejected.EndsWith("wrong") ? "identity_mismatch" : "stale") && !Field(failure.Output, "operation_result", "initialization_failed");
+        if (!refusedIdentity) Console.Error.WriteLine($"Unexpected {rejected} launch exit {failure.Code}: {failure.Output}");
+        Require(refusedIdentity, rejected + " cannot classify a terminal failure without valid fresh identity");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
     var brokenMonitor = await Launch("good");
@@ -156,6 +676,46 @@ try
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
+    foreach (var mode in new[] { "advancing", "render-paused", "frozen" })
+    {
+        var live = await Launch(mode);
+        Require(live.Code == 0, "start render wait fixture " + mode);
+        var invalidWait = await Cli("disable", "--session-dir", live.Directory, "--wait-for-render", "true");
+        Require(invalidWait.Code == 2 && !File.Exists(Path.Combine(live.Directory, "command.txt")),
+            "reject render wait on disable before writing command");
+        var resume = await Cli("configure", "--session-dir", live.Directory, "--enabled", "true",
+            "--recenter", "yaw", "--wait-for-render", "true", "--timeout-seconds", "2");
+        var fields = resume.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split(": ", 2)).ToDictionary(parts => parts[0], parts => parts[1].Trim('"', '\r'));
+        var advanced = ulong.Parse(fields["submitted_pairs"]) > ulong.Parse(fields["pairs_at_ack"]);
+        Require(Field(resume.Output, "acknowledged_revision", "1") && advanced == (mode != "frozen") &&
+            (mode == "advancing" ? resume.Code == 0 && Field(resume.Output, "operation_result", "acknowledged")
+                                 : resume.Code == 4 && Field(resume.Output, "operation_result", "render_timeout")),
+            "configure waits for fresh active progress after acknowledgment " + mode);
+        if (mode == "frozen")
+        {
+            var waiting = Cli("configure", "--session-dir", live.Directory, "--enabled", "true",
+                "--wait-for-render", "true", "--timeout-seconds", "8");
+            var until = DateTime.UtcNow.AddSeconds(3);
+            while (!Field((await Cli("status", "--session-dir", live.Directory)).Output, "acknowledged_revision", "2")
+                   && DateTime.UtcNow < until) await Task.Delay(50);
+            var off = await Cli("disable", "--session-dir", live.Directory, "--timeout-seconds", "2");
+            var displaced = await waiting;
+            Require(off.Code == 0 && Field(off.Output,"acknowledged_revision","3") &&
+                displaced.Code == 3 && Field(displaced.Output,"operation_result","superseded"),
+                "disable interrupts a render wait without waiting for its deadline");
+        }
+        await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
+    }
+    var interrupted = await Launch("cancel-enable");
+    var cancelReceipt = await Cli("configure", "--session-dir", interrupted.Directory, "--enabled", "true", "--recenter", "true", "--timeout-seconds", "3");
+    Require(cancelReceipt.Code == 3 && Field(cancelReceipt.Output,"operation_result","cancelled") &&
+        Field(cancelReceipt.Output,"cancelled_revision","1") && Field(cancelReceipt.Output,"acknowledged_revision","0"),
+        "cancelled recenter returns a terminal receipt without acknowledgment");
+    var drain = await Cli("disable", "--session-dir", interrupted.Directory, "--timeout-seconds", "3");
+    Require(drain.Code == 0 && Field(drain.Output,"acknowledged_revision","2") && !drain.Output.Contains("cancelled_revision"),
+        "new disable supersedes cancelled enable");
+    await Cli("stop", "--session-dir", interrupted.Directory, "--force", "true", "--timeout-seconds", "3");
     var noack = await Launch("noack"); Require(noack.Code == 0, "initial readiness is independent of command acknowledgment");
     var pending = await Cli("disable", "--session-dir", noack.Directory, "--timeout-seconds", "1");
     Require(pending.Code == 4 && Field(pending.Output, "operation_result", "pending"), "unacknowledged disable remains pending");
@@ -169,14 +729,14 @@ try
     {
         var deployment = Path.GetFullPath(args[1]);
         var gameRoot = Path.Combine(root, "synthetic-game"); Directory.CreateDirectory(gameRoot);
-        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(Environment.ProcessPath!)!)) File.Copy(file, Path.Combine(gameRoot, Path.GetFileName(file)));
-        var gameExe = Path.Combine(gameRoot, Path.GetFileName(Environment.ProcessPath!));
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(ProviderChecks.AppHost)!)) File.Copy(file, Path.Combine(gameRoot, Path.GetFileName(file)));
+        var gameExe = Path.Combine(gameRoot, Path.GetFileName(ProviderChecks.AppHost));
         var payload = Path.Combine(root, "payload"); Directory.CreateDirectory(payload);
         File.WriteAllText(Path.Combine(payload, "injected-a.txt"), "new-a"); File.WriteAllText(Path.Combine(payload, "injected-b.txt"), "new-b");
         File.WriteAllText(Path.Combine(gameRoot, "injected-a.txt"), "original-a"); File.WriteAllText(Path.Combine(gameRoot, "injected-b.txt"), "original-b");
         var mismatchedSession = Path.Combine(root, "mismatched-game-session");
         var originalFiles = Directory.GetFiles(gameRoot, "*", SearchOption.AllDirectories).ToDictionary(path => path, path => System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
-        var mismatched = await Cli("launch", "--exe", Environment.ProcessPath!, "--game-root", gameRoot, "--distribution-root", payload, "--deployment-script", deployment,
+        var mismatched = await Cli("launch", "--exe", ProviderChecks.AppHost, "--game-root", gameRoot, "--distribution-root", payload, "--deployment-script", deployment,
             "--session-dir", mismatchedSession, "--replace-path", "injected-a.txt");
         Require(mismatched.Code == 2 && mismatched.Output.Contains("inside the selected game root") && !Directory.Exists(mismatchedSession), "mismatched launch root is rejected before session creation");
         Require(Directory.GetFiles(gameRoot, "*", SearchOption.AllDirectories).Length == originalFiles.Count && originalFiles.All(file => file.Value.SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file.Key)))), "mismatched launch root cannot mutate any game target file");

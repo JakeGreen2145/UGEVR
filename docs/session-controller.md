@@ -2,35 +2,215 @@
 
 The standalone Windows controller requires the .NET 10 runtime and PowerShell 7 on PATH. It has no Unity or Frame Testbench dependency. The frontend and external test tools can call the same CLI. Frame Testbench remains in its own repository.
 
+## Inspect Unity callback lifetime
+
+Only the first UGEVR injector in the current Mono application domain can start a session. A duplicate logs a warning and never takes over the session files or runtime. This reservation survives failed initialization and component destruction. Keep one installation and restart the player to retry.
+
+Before OpenVR initialization, the injector checks loaded Unity modules for the public static `XRSettings.isDeviceActive` getter. Only if no current getter exists does it try `VRSettings.isDeviceActive`. Some Unity builds retain the legacy name as a stub that always throws. An active device or a failed read of the selected API produces an `initialization_error`. Use a player configured for flat-screen startup. The injector leaves the game's XR state alone. Missing getters provide no evidence either way. This check cannot detect other application domains, native-only XR clients or devices activated later.
+
+The Mono injector binds its managed thread in `Awake`. A fresh `status` reports five fields together. Older injectors omit the group. Partial or inconsistent reports invalidate the heartbeat.
+
+| Field | Meaning |
+| --- | --- |
+| `engine_thread_id` | Managed owner thread ID within the current player process |
+| `engine_callback_state` | `running`, `suspended` or terminal `stopped` |
+| `engine_callback_epoch` | Starts at 1 and increments each time the Unity component resumes |
+| `engine_update_count` | Owner-thread Update callbacks in this epoch. Two are required for engine readiness. |
+| `engine_end_frame_count` | Owner-thread end-of-frame continuations admitted in this epoch, including frames without stereo submission |
+
+Disabling the Unity component withdraws readiness, cancels pending enable work and requests native drain. A resumed component starts fresh counts and rejects continuations from earlier epochs. Use an explicit enable after drain to resume VR. F8 and controller disable leave the component running so it can process commands and observe drain completion. Quit and destroy share one terminal cleanup path. Final callback status cannot prove GPU idle, safe module unload or successful native teardown.
+
+For offline verification run `dotnet run --project tests/ManagedBoundary -c Release -- --engine-callbacks`. With the controller built, run `dotnet run --project controller/checks/UGEVR.Controller.Checks -c Release -- controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll --callbacks-only` for a disposable producer and public CLI. These exercise the managed gate and protocol. Live Unity scheduling and scene replacement require separate checks.
+
+## Wait for an existing or upcoming session
+
+An observer can start before another client issues `launch`. Choose an unused session directory together, or use the path of the running session. Use absolute paths for both arguments.
+
+```powershell
+scripts/UGEVR.ps1 wait-session --session-dir 'X:\Sessions\run-002' --exe 'X:\Games\Example\Example.exe' --timeout-seconds 45 --wait-for-render true
+```
+
+The read-only observer pins the run when the first receipt appears, then pins the PID and creation time. For a known target pass `--expected-run-id` with a canonical lowercase GUID and optionally both `--process-id` and `--process-start-utc-ticks`. A PID alone is insufficient. The default deadline is 30 seconds, with a range of 1–300. Cancellation exits 130 and leaves the launch alone.
+
+To select a particular inspected build, pass `--expected-adapter-sha256 HASH` from the inspection report's `engine_adapter.inputs_sha256`. The observer compares this with the launch receipt. A missing or different fingerprint yields `adapter_mismatch`. Even without this option the recorded fingerprint must stay consistent throughout the wait. The observer does not rescan a running player's files.
+
+Exit 0 returns `operation_result: "session_selected"` and the matching active status. A fresh heartbeat with engine and runtime readiness is required. The render option additionally requires active rendering and at least one submitted pair. Exit 3 indicates refusal, including changed identity or a stop request. Exit 4 indicates timeout. Both carry a `reason`. Invalid options or a malformed session return 2. Use [the frontend](console-frontend.md#select-a-controller-session) for interactive refresh.
+
+This observes a game started through the controller. It cannot adopt a provider's arbitrary replacement process or initialize a second injector. Another PID or run requires a new selection.
+
+## Launch through a cooperative provider
+
+Use only a trusted local launcher that implements the contract below. The player must already have the startup loader and injector installed. A provider may start a player after a timeout, so the controller refuses transient deployment for this route.
+
+```powershell
+scripts/UGEVR.ps1 launch --prepared true --provider-exe 'X:\Tools\MyLauncher.exe' --exe 'X:\Games\Example\Example.exe' --session-dir 'X:\Sessions\run-003' --timeout-seconds 45 --wait-for-render true
+```
+
+1. The controller starts the provider in the player's directory with the absolute player path as its first argument followed by each `--game-arg`. The provider receives the same startup environment as a direct launch. Preserve it in the new player, including `UGEVR_SESSION_ID` and `UGEVR_SESSION_DIRECTORY`. The provider handles its own stdout and stderr.
+2. Start the selected player once. Publish a single immutable `provider.yaml` in the session directory by renaming a completed temporary file. Use the flat protocol with four string fields. Set `schema_version` to `"1"`, `run_id` to the inherited session ID, `process_id` to the player's decimal PID and `process_start_utc_ticks` to its decimal .NET `StartTime.ToUniversalTime().Ticks`. The provider may exit immediately.
+3. The controller pins both executable builds through handoff and checks the new player's path, PID and creation time against the live process. Ownership requires a fresh injector heartbeat matching that player and run. Normal readiness checks still apply. A parallel `wait-session` can observe the startup.
+
+Until handoff, `owned_process` stays false. Cancellation, a mismatch or a missing receipt leaves unverified processes alone. The supervisor records `failure_kind` as `provider_handoff` on rejection. The CLI readiness timer can expire before the supervisor's own handoff timer (both use `--timeout-seconds`). Check final status and inspect any separately running game before launching again. The protocol assumes a trusted provider and private session directory. It does not support Steam client URLs or arbitrary running processes.
+
+## Retry a launch explicitly
+
+Inspect the previous session first. After its owned process has exited and restoration and cleanup have completed, supply the full launch arguments again with a **new** session directory. Add the following two options to that launch, using the reviewed session path and its run ID.
+
+```text
+--retry-session-dir X:\Sessions\run-001 --retry-run-id 1abc1234-0000-4000-8000-123456789abc
+```
+
+The controller checks the previous executable path, executable SHA-256 and profile game ID before creating the new session. If the previous receipt records an adapter fingerprint, retry automatically requires the same inspected inputs. Supplying a different fingerprint cannot override it. Legacy receipts without either adapter field provide only the older identity checks. Direct startup also checks and holds the selected executable open across process creation after deployment.
+
+The new receipt records `retry_of_run_id`, `previous_process_id`, `previous_process_start_utc_ticks` and `previous_failure_kind`. The old receipt stays in place. The controller never copies arguments, profile locations or replacement permissions from it. Supply any required choices explicitly. If the game build changed, use a separately reviewed launch.
+
+## Readiness and identity
+
+Use `launch --wait-for-render true` when the caller needs the first stereo submission. This requires a fresh, active engine and runtime snapshot with rendering active and at least one submitted pair. By default launch waits for the engine and runtime only. A render timeout returns code 4 and leaves the owned session available for status and stop. Neither mode establishes stream or headset readiness.
+
+Status reports `process_identity`. A match requires the recorded PID, creation time and executable path. A mismatch or inaccessible process suppresses readiness even with a fresh heartbeat. A live command checks again under the command lock. A provider that starts another executable needs a separate handoff mechanism. The controller does not follow another PID or infer ownership from the executable name.
+
+Use `--expected-run-id` on configure, disable and stop when acting on a previously displayed session. Pass the canonical lowercase GUID from status. A changed run refuses the action. Compare `requested_revision` with `acknowledged_revision` on a successful disable. The [console frontend](console-frontend.md) also checks live process identity and asks for confirmation.
+
+For a deliberate disable retry, check the status field `last_command_revision` against the acknowledged revision before prompting. Zero means no command exists. Pass the reviewed value as `--expected-command-revision` alongside the run ID. The controller compares it again under the writer lock and refuses to overwrite any intervening command. The initial disable can still preempt a pending enable.
+
+For public configuration and disable commands, a fresh injector acknowledgement can arrive while the supervisor still reports `waiting_for_injector`. If both readiness flags are true, the CLI checks up to five more times at 100 ms intervals within the original deadline. It keeps the last fresh matching acknowledgement and never promotes the supervisor state itself. A receipt can therefore still show a waiting session. The preliminary disable during stop skips this extra wait.
+
+### Local injector timeline
+
+Controller launches write `injector-timeline.yaml` in the session directory. Match `run_id` and `process_id` with the session before using a snapshot. The adapter assembly's module version ID identifies the managed build. Use the deployment receipt for file hashes. The timeline records changes in session state, acknowledged revision, gameplay input state, selected camera instance ID and exceptions delivered through Unity's main-thread log callback. Only null and missing reference exceptions get named categories. Other exceptions share one category. Camera names, message bodies, stacks, images and raw input are excluded. The file stays local.
+
+Each event includes generation, frame, cumulative submitted pairs and the last acknowledged revision at observation. Divide ticks by `ticks_per_second` for elapsed seconds from the timeline origin. The UTC start is an approximate wall-clock anchor. These are observations on the game thread. They cannot establish which draw caused an artifact, catch every game error or measure compositor or streaming latency. Keep game logs and separately requested captures for those investigations.
+
+The last 128 events are held in memory. A changed snapshot is serialized and replaced synchronously on status publication (one-second heartbeat or forced update). A failed write leaves the snapshot dirty until another publication. Check `timeline_total`, `timeline_written` (last persisted sequence), `timeline_dropped` (events evicted from the ring) and `timeline_write_failures` in `injector-status.yaml`. Sudden process termination can lose events after the last successful write. Older builds and launches without a controller session may have no timeline.
+
 The [installed-player inspection command](installed-player-inspection.md) reports bounded file evidence before launch without establishing runtime support.
 
-The [offline profile commands](profiles.md) validate and edit layered tracking settings without starting a session. They report value provenance and do not apply settings to a game.
+The controller checks the Mono adapter before creating a session when the player has a matching `_Data` directory or adjacent `GameAssembly.dll`, the selected payload or prepared installation has the injector DLL, or the caller supplies a game preset or `--expected-adapter-sha256 HASH`. Use the fingerprint from a reviewed inspection to reject a changed installation. Only `mono_candidate` proceeds. The supervisor repeats the check under the game directory lease before deployment or prepared startup. Receipts record `adapter_route` and `adapter_inputs_sha256`. The fingerprint describes predeployment files, so a persistent install or update can require a fresh inspection. Standalone non-player helpers without these signals do not require Unity metadata.
+
+Use [startup profiles](profiles.md#apply-at-startup) with `launch --game-id ID --storage-root PATH` and an optional `--session-config PATH`. The resolved tracking values take precedence over the tracking defaults of any render preset. Editing a profile leaves running sessions unchanged.
 
 Build with `dotnet build controller/UGEVR.Controller -c Release`. Invoke `scripts/UGEVR.ps1` or run the compiled executable directly. An extracted distribution places the controller under `controller/` and deployment scripts under `scripts/`. Only its `payload/` directory belongs in `--distribution-root`.
 
 ```powershell
 scripts/UGEVR.ps1 launch --exe 'X:\Games\Example\Example.exe' --game-root 'X:\Games\Example' --distribution-root 'C:\UGEVR\payload' --deployment-script 'C:\UGEVR\scripts\Deploy-Session.ps1' --session-dir 'C:\UGEVR\sessions\example-001' --game-arg '-force-d3d11' --timeout-seconds 30
 scripts/UGEVR.ps1 status --session-dir 'C:\UGEVR\sessions\example-001'
-scripts/UGEVR.ps1 configure --session-dir 'C:\UGEVR\sessions\example-001' --enabled true --recenter yaw
+scripts/UGEVR.ps1 configure --session-dir 'C:\UGEVR\sessions\example-001' --enabled true --recenter yaw --wait-for-render true
 scripts/UGEVR.ps1 disable --session-dir 'C:\UGEVR\sessions\example-001'
 scripts/UGEVR.ps1 stop --session-dir 'C:\UGEVR\sessions\example-001'
 ```
 
 Each launch requires an empty session directory outside the game and distribution roots. A hidden supervisor holds a lease on the game directory through deployment, process lifetime and restoration. Launch succeeds when the actual injector reports engine and runtime readiness and the owning supervisor has persisted `state: active`. Fresh ready injector flags can arrive before that durable acknowledgment; launch remains pending during that interval. The decision and returned receipt use one status view, without promoting durable waiting, preparing, stopping or failed states. The supervisor continues after the CLI exits. An explicit `--prepared true` development mode skips deployment and requires an already prepared executable. It cannot be mixed with deployment options.
 
-The first version supports direct executable startup. Before creating a session or deploying files, the controller requires the selected executable to be inside the explicit game root and rejects reparse points along that path. Provider launch, late attachment, discovery and a graphical frontend remain unavailable. `--steam-app-id 753640` sets `SteamAppId` and `SteamGameId` in the launched child only, overriding inherited values while preserving the caller's environment. Without this option, the child inherits existing values. This can supply application identity to a Steam-dependent direct launch. It does not implement Steam provider launch.
+For direct startup with deployment, the controller requires the selected executable to be inside the explicit game root and rejects reparse points along that path before creating a session or deploying files. Late attachment, discovery and a graphical frontend remain unavailable. `--steam-app-id 753640` sets `SteamAppId` and `SteamGameId` in the launched child only, overriding inherited values while preserving the caller's environment. Without this option, the child inherits existing values. This can supply application identity to a Steam-dependent direct launch. It does not implement Steam provider launch.
 
 Repeat `--game-arg VALUE` to pass exact child arguments. Repeat `--replace-path RELATIVE_PATH` to select exact deployment conflicts. The controller passes selections as a PowerShell array without interpreting their contents as code. Unselected conflicts fail before game launch. Deployment receipts and backups remain in the session directory for recovery after controller or machine failure. Automatic restart recovery is not implemented; inspect the receipt and use the deployment script's explicit Restore operation after verifying the game has exited.
 
 The controller records the chosen executable and SHA-256, run GUID, PID and process creation ticks. It verifies PID and creation time on every status/command operation. An exited process invalidates readiness even if its last heartbeat file remains. The actual injector must produce a matching run and PID and a heartbeat no older than ten seconds. Process existence alone never sets engine, runtime or stream readiness. This version always reports stream readiness as unavailable; an external test tool must collect peer, returned-image and input evidence separately.
 
-Disable requests the injector's own restoration/drain path and requires a revision acknowledgment. It does not unload the DLL. Recenter accepts `true`, `position`, `yaw`, `height` or `false`. A recenter request requires enabled rendering; the producer keeps it pending until it can apply it. The controller cannot substitute an acknowledgment for engine or GPU safety proof.
+Disable requests the injector's own restoration/drain path and requires a revision acknowledgment. It does not unload the DLL. See [calibration](#calibration) for recenter operations. Both controller and injector reject a disable combined with a recenter operation. An explicit `recenter=false` is valid on disable. An enabled recenter stays attached to its command revision until applied with a valid pose or superseded by a newer command. The controller cannot substitute an acknowledgment for engine or GPU safety proof.
+
+F9 and controller shortcuts require the focused game and active rendering. A local recenter expires after 250 ms and is discarded on tracking interruption, disable or a new session command. F9 does not increment the controller shortcut counter.
 
 Stop requests disable first, then requests `CloseMainWindow` on the exact owned process. A console fixture or a game without a closeable window may remain running. The command reports pending when its deadline expires. `--force true` explicitly permits termination of that process. It does not kill child process trees, original unrelated processes or SteamVR. Stop waits for the supervisor's deployment cleanup, so game exit alone is not successful cleanup. Cleanup failures return a failure and preserve receipts. Monitoring failure stays visible while a live game runs and still permits an explicit owned stop.
 
-A held configuration lease or command-file I/O failure can make the preliminary disable request unavailable. Stop still posts its explicit graceful or forced request to the owning supervisor. Its result separately reports `disable_result` as `acknowledged`, `pending`, `unavailable`, `process_exited` or `not_requested`, with `disable_error` for I/O failure. An unavailable disable does not become a successful injector drain. Graceful stop remains graceful; termination requires `--force true` and applies only to the already verified owned process. Process exit and deployment cleanup remain the stop completion boundary.
+A held writer lease or command-file I/O failure can make the preliminary disable request unavailable. Stop still posts its explicit graceful or forced request to the owning supervisor. Its result separately reports `disable_result` as `acknowledged`, `pending`, `unavailable`, `process_exited` or `not_requested`, with `disable_error` for I/O failure. An unavailable disable does not become a successful injector drain. Termination requires `--force true` and applies only to the already verified owned process. Process exit and deployment cleanup remain the stop completion boundary.
 
 Ctrl+C cancels the current CLI operation. Cancelling launch records a graceful stop request without forcing termination. `--cancel-after-seconds N` provides the same cancellation path with a bounded timer for automation. `--timeout-seconds N` accepts 1 through 300. Deployment operations have a separate 60-second limit. Process stdout and stderr are retained locally up to 65,536 characters each, and remaining output is drained without retention.
+
+## Test game presets
+
+Use one of these optional session presets to reproduce the simulated headset configuration with paired controller input. They require the tested Windows executable name, SHA-256 and matching Steam ID. The executable hash does not cover the game's data or managed assemblies. Use the normal launch path for other builds.
+
+| Launch options | Eye scale | World units per meter | Game changes during VR |
+| --- | --- | --- | --- |
+| `--game-preset firewatch-v1 --steam-app-id 383870` | 1.25 | 1.25 | Paired Rewired Confirm input, loading camera release and recovery, headset FOV, temporary scene-root camera rendering and wedding ring filter |
+| `--game-preset firewatch-observed-v1 --steam-app-id 383870` | 1.25 | 1.25 | Same behavior with the [observed Firewatch controller layout](gameplay-input.md#firewatch-confirmation-and-loading) including axis 2 |
+| `--game-preset firewatch-observed-pause-v1 --steam-app-id 383870` | 1.25 | 1.25 | Observed Firewatch layout with left A for Pause and right A for Confirm |
+| `--game-preset firewatch-observed-menu-v1 --steam-app-id 383870` | 1.25 | 1.25 | Experimental left-stick UI navigation with the observed pause layout. Selection can skip rows. |
+| `--game-preset outer-wilds-v1 --steam-app-id 753640` | 0.75 | 0.875 | Paired analog trigger input, permission to make the session gamepad current, desktop layout flush and full-view loading fade |
+| `--game-preset outer-wilds-right-confirm-v1 --steam-app-id 753640` | 0.75 | 0.875 | Right B plus right trigger for Confirm, right B plus left trigger click held one second for Pause |
+
+Outer Wilds has an optional workaround for a scene teardown exception. To enable it in a disposable copy, set `OuterWildsDestroyedCloudGuard = true` under `[Compatibility]` in `BepInEx/config/dev.codex.unityvrinjector.cfg` before launching with an Outer Wilds game preset. This setting persists in the copy. Set it to `false` to restore the default. Enabling it without the matching preset and tested game assembly fails initialization.
+
+The guard uses BepInEx's Harmony library to patch `QuantumMoon.OnDisable` in memory. While VR is active, it skips that method only if the detached cloud transform is a destroyed Unity wrapper. A live transform or an unassigned field still runs the original method. The prefix passes through while VR is disabled and is removed at injector shutdown. It does not edit game assemblies. See the [simulated test and assembly identity](simulated-openvr-regression.md#outer-wilds-cloud-teardown-guard-2026-12-17). Report this as game-specific assistance.
+
+From the extracted distribution in PowerShell, set `$root` to a disposable game copy. Start the intended SteamVR runtime first. For Outer Wilds use `OuterWilds.exe` and one of the Outer Wilds rows.
+
+```powershell
+$session = Join-Path $env:TEMP ("UGEVR-" + [guid]::NewGuid())
+.\controller\UGEVR.Controller.exe launch --exe "$root\Firewatch.exe" --game-root $root `
+  --game-preset firewatch-v1 --steam-app-id 383870 --session-dir $session `
+  --distribution-root "$PWD\payload" --deployment-script "$PWD\scripts\Deploy-Session.ps1" `
+  --wait-for-render true --timeout-seconds 120 --game-arg -force-d3d11
+.\controller\UGEVR.Controller.exe status --session-dir $session
+# After play
+.\controller\UGEVR.Controller.exe stop --session-dir $session --timeout-seconds 80
+```
+
+All presets enable eye position and view refinement, repeated neutral input admission and camera shortcuts. Defaults include retained tilt and initial slot 2. Slots 1 through 3 are `0,50,0`, `40,0,-80` and `-30,25,50` mm. Keep input experiments off. BepInEx can still create or update its normal config file. Capture settings remain independent.
+
+Use `--render-scale 0.625` to override resolution for one launch. To use [saved settings](profiles.md#saved-render-scale), append `--game-id steam:383870 --storage-root C:\VR\profiles` for Firewatch or substitute `steam:753640` for Outer Wilds. The profile must match the preset's Steam ID. Explicit settings from any profile layer override the corresponding defaults, including tilt, tracking units and individual camera slots. The game preset still selects the input mapping and rendering path. Combining it with `--render-preset` is rejected. Use a controller and injector from the same build.
+
+Check that `game_preset` matches `requested_game_preset` and inspect `gameplay_input_state` for controller admission. Preset acknowledgement confirms configuration only. Physical tracking, controller compatibility and gameplay require separate checks. See [gameplay input](gameplay-input.md) for bindings.
+
+## Calibration
+
+Use [saved camera viewpoints](profiles.md#saved-camera-viewpoints) to change the camera position independently of tracking calibration.
+
+Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter horizontal` while tracking is valid. Replace the last argument with one operation below. The first valid pose sets position and yaw. Later adjustments stay in memory across game camera changes within this process.
+
+| Operation | Effect |
+| --- | --- |
+| `horizontal` | Use current tracking X and Z, keeping height. |
+| `height` | Use current tracking Y, keeping horizontal position. |
+| `position` | Use all three tracking coordinates, keeping rotation. |
+| `yaw` | Take heading after correcting for stored headset tilt. |
+| `horizon` | Treat current headset pitch and roll as level, keeping stored heading. |
+| `rotation` | Use the complete current headset orientation, keeping position. |
+| `reset-horizon` | Remove headset tilt correction while retaining heading. |
+| `true` | Recenter position and yaw, keeping horizon correction. F9 uses this operation. |
+| `false` | Leave calibration unchanged. |
+
+For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
+
+## Experimental rendering presets
+
+For cameras whose world position loses precision through a transform hierarchy, `RefineEyePosition = true` in `[Rendering]` enables up to three correction passes before each eye render. It converts only the measured world position error into a local vector, without translating through the parent again. It skips unparented cameras and errors outside one micrometer to two millimeters. If a full step stalls above ten micrometers, the last pass tries half the step and, if needed and within bounds, one and a half times the step. Each trial must reduce the measured distance to the target or the injector restores the prior local position. This option defaults to false and does not change camera restoration policy or the pose verifier tolerance.
+
+When a translation-only chain above the camera parent cancels a large offset, `RefineEyePosition` can stop at the nearest representable point instead of repeating local writes. This shortcut checks up to eight ancestors beginning at the grandparent. It requires exact identity rotations, unit scales and no additional translation along the affected axes above the cancelling offset. Other cases retain the measured correction path.
+
+For private diagnostic captures, `CaptureEyeHierarchy = true` under `[Diagnostics]` requires a controller session and `CaptureImages`. Each eye records up to 32 camera-to-root local transforms as position XYZ, quaternion XYZW and scale XYZ. The receipt flags a truncated chain and records whether the refinement stopped at the translation limit. Names and siblings are omitted. This is off by default.
+
+The optional `[Rendering]` setting `RefineEyeView = true` preserves the engine's view basis and recomputes its translation from the requested eye position in double precision. It writes only when rounding the result to floats improves the original translation by reducing a residual of at most two millimeters in camera space. It defaults to false. It can be used alongside `RefineEyePosition`. Game code that reads the transform directly can still see rounding errors. Captures record `eyeViews` and `eyeViewReads` at Unity's pre-render callback. Use `verify_captures.py --check-render-view` to check both measurements and retain the transform failure count. See [the Firewatch experiment](simulated-openvr-regression.md#firewatch-render-time-eye-placement-on-view48).
+
+The optional plugin setting `EyeNearClipLimitMeters` in `[Rendering]` caps the near clip distance during eye rendering, including when using a preset. Zero preserves the game setting. Values from 0.01 to 1 metre are converted to game units. An existing closer plane stays unchanged. A smaller distance can reduce depth precision or expose unfinished character geometry. See the [Firewatch comparison](simulated-openvr-regression.md#firewatch-near-clipping) before enabling it.
+
+For diagnosis, `CaptureNearbyRenderers = true` under `[Diagnostics]` with `CaptureImages = true` scans active scene renderers on capture. The camera diagnostics record up to 64 enabled candidates with bounds within one metre of the restored camera and layers in its mask. This scan can stall a frame. It does not establish which objects drew pixels.
+
+Append one of these combinations to a launch for the corresponding simulator settings. Resolution is independently selectable. These presets apply only to this game process and override the rendering, tracking and UI fields below. Omit the preset for normal plugin configuration. No executable or game name selects a preset automatically.
+
+| Test case | Launch arguments |
+| --- | --- |
+| Firewatch with headset FOV | `--render-preset slice-copy-tilt-fov-v1 --render-scale 1.25` |
+| Firewatch with original camera FOV | `--render-preset slice-copy-tilt-v1 --render-scale 1.25` |
+| Outer Wilds | `--render-preset slice-flush-tilt-v1 --render-scale 0.75` |
+
+For games with a dedicated full-screen fade, the flush preset also reads the optional `FullViewCanvasName` key in the plugin's `[UI]` section. In Outer Wilds, set `FullViewCanvasName = LoadManagerFadeCanvas` in `BepInEx/config/dev.codex.unityvrinjector.cfg` before launch. This setting persists in that game configuration. Clear the value to disable it. No game name selects it automatically.
+
+Use the exact name of one active root screen-space overlay canvas. The setting enlarges its entire contents to cover the union of both eye frusta, preserving aspect and adding a 1% margin. Avoid canvases containing prompts or menus. An absent name match leaves the normal panel layout intact. Multiple active matches stop the render pair. This option requires depth slicing and is incompatible with panel-only copying.
+
+All three enable early pose requests, guarded local camera restoration, one unit per meter, game pitch and roll, and a 3.6 m wide overlay at 2 m rendered after image effects with a depth slice. All three leave panel clipping, extra overlay layers, Camera.current restoration and the occlusion remedy off. Copy restricts the composite to whole pixels inside the shared projected panel and requires basic texture copy support. Flush runs pending desktop layout callbacks before selecting the camera. Only one of those two options runs.
+
+The headset FOV preset temporarily sets the scalar camera field of view to twice the larger absolute vertical half-angle of each eye. The full asymmetric projection matrix still controls the view. This removed a circular lighting boundary in [Firewatch tests](simulated-openvr-regression.md#firewatch-lighting-and-truck-transition). Physical lens cameras are refused. An unexpected FOV write during rendering stops the pair and preserves the foreign value.
+
+The depth slice supports canted eyes with or without panel-only copying when all frustum corners face the panel with sufficient clearance. See [depth slicing](overlay-layer-isolation.md). Game tilt can affect comfort and unrelated geometry may enter the slice. These switches leave diagnostics and input permissions unchanged. No preset values are written back to the plugin configuration. BepInEx can still generate configuration files during launch.
+
+## Eye texture resolution
+
+Launch with `--render-scale 1` for the complete OpenVR per-eye recommendation or a decimal from 0.25 through 2 to scale each dimension before creating either target. For example, `--render-scale 0.75` requests 75% of each recommended dimension, about 56% of the original pixel count. The injector rounds half pixels up and rejects zero or unsupported dimensions. Projection tangents, physical eye spacing and world scale stay independent. Changing this setting requires relaunch.
+
+The controller passes this override only to the game process. Without the option, the injector reads `[Rendering] RenderScale` from the BepInEx configuration. The default `auto` preserves the prototype's 1400-pixel long-edge cap. Selecting `auto` explicitly also overrides a local numeric setting. A request requires a matching heartbeat before readiness. Older injectors can still launch without the option.
 
 ## External protocol
 
@@ -40,9 +220,17 @@ The producer inherits `UGEVR_SESSION_ID` and `UGEVR_SESSION_DIRECTORY`. It atomi
 
 The optional `initialization_error` field reports a terminal setup failure separately from ordinary warnings. The managed adapter sets it only when initial adapter or runtime setup fails. It remains after normal command acknowledgments, which can clear `last_error`. A fresh, identity-valid nonempty initialization error immediately returns exit 3 with `state: "failed"`, `failure_kind: "initialization"` and `operation_result: "initialization_failed"`. The controller keeps the owned game alive for inspection or explicit stop. It preserves observed engine readiness and reports runtime/render readiness false. Camera, tracking and command warnings do not become terminal failures. Older producers without this field remain compatible; their freeform errors continue to wait for readiness or timeout.
 
-`command.txt` uses flat `key=value` settings: `run_id`, a positive increasing `revision`, `enabled`, and optional `recenter`. A file lease serializes commands for the session. Acknowledgment means the producer applied that exact revision. Timeouts and unsupported actions stay pending. The CLI never infers application from writing a command file. Command and metadata writers replace files atomically with bounded retries for transient Windows file sharing conflicts.
+`command.txt` uses flat `key=value` settings including `run_id`, a positive increasing `revision`, `enabled`, and optional `recenter`. Acknowledgment means the producer applied that exact revision. The CLI never infers application from writing a command file. Command and metadata writers replace files atomically with bounded retries for transient Windows file sharing conflicts.
 
-Exit codes are 0 for success, 2 for invalid arguments or file access errors, 3 for session or cleanup failure, 4 for timeout or a pending operation, and 130 for cancellation. Pending results include `operation_result` and, for configuration, `requested_revision`. Structured failures can retain `state: "failed"` with a run identity; clients should inspect the session before requesting cleanup.
+The controller serializes enabled requests with `enable.lock` through acknowledgment. It holds `command.lock` only while assigning their revision and publishing the command. A disable, including the preliminary disable during stop, can therefore replace a recenter waiting for a pose. It holds the writer lease through drain acknowledgment or timeout. If a newer disable is on disk when a queued enable reaches the writer, the CLI rejects that stale enable before publication. Issue a fresh enable to resume. A posted stop request prevents further enables.
+
+For re-enable or calibration checks, use `configure --enabled true --wait-for-render true`. The controller saves the submitted count in `pairs_at_ack` when it first observes the requested revision applied. Success requires a later fresh snapshot with the same revision, an active session, ready engine and runtime, active rendering and a larger `submitted_pairs` count. This verifies host submission progress only. Check compositor focus and both headset images separately.
+
+The controller releases the enable lease at acknowledgment. Exit code 4 with `render_timeout` means the command was acknowledged but progress was unconfirmed by the original deadline. Inspect status before retrying a recenter. A newer acknowledged or cancelled revision observed while waiting for acknowledgment or rendering returns `superseded`. Session shutdown during the render wait returns `render_interrupted`. Both return code 3. Omitting the flag preserves acknowledgment-only behavior.
+
+Turning VR off with F8 or encountering a fatal runtime error cancels a pending enable, including any recenter or calibration waiting for a pose. The injector reports `cancelled_revision` until a newer command is acknowledged. The matching CLI request returns `operation_result: "cancelled"` and exit code 3. Retry with a new revision. An automatic pause after tracking loss preserves the pending edit for manual restart. A pending disable still waits for the render bridge to drain.
+
+Exit codes are 0 for success, 2 for invalid arguments or file access errors, 3 for session or cleanup failure, 4 for timeout or a pending operation, and 130 for client cancellation. Pending results include `operation_result` and, for configuration, `requested_revision`. Structured failures can retain `state: "failed"` with a run identity. Clients should inspect the session before requesting cleanup.
 
 ## Checks and evidence limits
 

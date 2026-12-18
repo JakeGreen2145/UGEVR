@@ -4,22 +4,100 @@
 #include <cstdio>
 #include <string>
 #include <mutex>
+#include <condition_variable>
+#include <chrono>
 #include <vector>
 #include <cmath>
+#include <wincodec.h>
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "windowscodecs.lib")
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
+#include "EyeGpuTiming.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
+
+template<class T> struct WicObject {
+    T* ptr = nullptr;
+    ~WicObject() { if (ptr) ptr->Release(); }
+};
+
+// Called only by the evidence worker with a managed RGB24 snapshot. No render
+// context, texture handle, compositor or Unity object crosses this boundary.
+EXPORT HRESULT __cdecl WriteEyePng(const wchar_t* path, const BYTE* rgb, UINT length, UINT width, UINT height) {
+    if (!path || !rgb || !width || !height || width > 16384 || height > 16384 ||
+        length != width * height * 3) return E_INVALIDARG;
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    // Unity's Mono can initialize managed threads as STA. WIC works there too.
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return hr;
+    struct Apartment {
+        bool owned;
+        ~Apartment() { if (owned) CoUninitialize(); }
+    } apartment{SUCCEEDED(hr)};
+    WicObject<IWICImagingFactory> factory;
+    WicObject<IWICStream> stream;
+    WicObject<IWICBitmapEncoder> encoder;
+    WicObject<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory.ptr))) ||
+        FAILED(hr = factory.ptr->CreateStream(&stream.ptr)) ||
+        FAILED(hr = stream.ptr->InitializeFromFilename(path, GENERIC_WRITE)) ||
+        FAILED(hr = factory.ptr->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder.ptr)) ||
+        FAILED(hr = encoder.ptr->Initialize(stream.ptr, WICBitmapEncoderNoCache)) ||
+        FAILED(hr = encoder.ptr->CreateNewFrame(&frame.ptr, nullptr)) ||
+        FAILED(hr = frame.ptr->Initialize(nullptr)) ||
+        FAILED(hr = frame.ptr->SetSize(width, height)) ||
+        FAILED(hr = frame.ptr->SetPixelFormat(&format))) return hr;
+    if (format != GUID_WICPixelFormat24bppBGR) return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+    BYTE row[16384 * 3];
+    const UINT stride = width * 3;
+    for (UINT y = height; y > 0; --y) {
+        const BYTE* src = rgb + (y - 1) * stride;
+        for (UINT i = 0; i < stride; i += 3) {
+            row[i] = src[i + 2];
+            row[i + 1] = src[i + 1];
+            row[i + 2] = src[i];
+        }
+        if (FAILED(hr = frame.ptr->WritePixels(1, stride, stride, row))) return hr;
+    }
+    hr = frame.ptr->Commit();
+    return FAILED(hr) ? hr : encoder.ptr->Commit();
+}
 static std::mutex stateMutex, mirrorMutex;
 static ID3D11Texture2D* textures[2]{};
 static std::vector<ID3D11Texture2D*> retired;
-static std::string mirrorPath;
+static std::string mirrorPath, rightMirrorPath;
 static std::atomic<int> renderStage{0}, mirrorStatus{-1};
 static NativeFrameDiagnostics diag=[] { NativeFrameDiagnostics value{}; value.size=sizeof(value); value.version=1; value.status=BridgeNotReady; value.poseWaitError=BridgeNotReady; value.leftSubmitError=value.rightSubmitError=BridgeNotReady; return value; }();
 static uint64_t waitedGeneration{}, waitedFrame{}, waitedRevision{};
 static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static bool requestedValid{}, poseReady{};
+static std::condition_variable poseCompletion;
 static DWORD renderThread{};
+static EyeGpuTiming eyeTiming;
+
+static void __stdcall TimingEvent(int stage) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(stage<0 || (stage>=6 && stage<8) || stage>=16 || renderThread!=GetCurrentThreadId() || !poseReady ||
+       !requestedValid || !textures[0] || waitedGeneration!=diag.generation ||
+       waitedFrame!=diag.frame || waitedRevision!=diag.textureRevision) return;
+    ID3D11Device* device=nullptr;
+    textures[0]->GetDevice(&device);
+    if(device) {
+        eyeTiming.Mark(unsigned(stage),device,diag);
+        device->Release();
+    }
+}
+EXPORT void* GetEyeTimingEventFunc() { return (void*)&TimingEvent; }
+EXPORT uint64_t ReadEyeGpuTiming(uint64_t generation,double* ms,unsigned length) {
+    if(!ms || (length!=4 && length!=7)) return 0;
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(!eyeTiming.resultFrame || eyeTiming.resultGeneration!=generation || length!=eyeTiming.resultLength) return 0;
+    for(unsigned i=0;i<length;++i) ms[i]=eyeTiming.milliseconds[i];
+    uint64_t frame=eyeTiming.resultFrame;
+    eyeTiming.resultFrame=0;
+    return frame;
+}
 
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
 // The test DLL uses the real exported bridge and WARP textures. Only the runtime
@@ -116,6 +194,19 @@ EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     if(!requestedValid) { poseReady=false; Reject(BridgeStaleFrame); return; }
     if(generation!=diag.generation || frame!=diag.frame) poseReady=false;
     diag.generation=generation; diag.frame=frame;
+    poseCompletion.notify_all();
+}
+
+// Only acknowledge the callback. The caller still checks status, tracking
+// validity and the current texture revision before rendering/submitting.
+EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutMs) {
+    if(!generation || !frame || timeoutMs<0 || timeoutMs>15) return 0;
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+    std::unique_lock<std::mutex> lock(stateMutex);
+    auto current=[&]{return requestedValid && diag.generation==generation && diag.frame==frame;};
+    auto completed=[&]{return diag.completedPoseGeneration==generation && diag.completedPoseFrame==frame;};
+    if(timeoutMs) poseCompletion.wait_until(lock,deadline,[&]{return !current() || completed();});
+    return current() && completed();
 }
 EXPORT int GetNativeFrameDiagnostics(NativeFrameDiagnostics* output, uint32_t size) {
     if(!output || size<sizeof(NativeFrameDiagnostics)) return 0;
@@ -133,76 +224,169 @@ GETTER(GetSubmittedFrames,submittedPairs,uint64_t)
 EXPORT int GetSubmitError(int eye) { std::lock_guard<std::mutex> lock(stateMutex); return eye==0 ? diag.leftSubmitError : diag.rightSubmitError; }
 EXPORT int GetRenderStage() { return renderStage.load(); }
 EXPORT int GetMirrorStatus() { return mirrorStatus.load(); }
-EXPORT void RequestMirrorCapture(const char* path) {
-    std::lock_guard<std::mutex> lock(mirrorMutex); mirrorPath=path ? path : "";
+static uint64_t nextTicket=0, pendingTicket=0, mirrorGeneration=0, mirrorFrame=0;
+EXPORT void RequestStereoMirrorCapture(const char* left, const char* right) {
+    std::lock_guard<std::mutex> lock(mirrorMutex);
+    if(pendingTicket) return;
+    mirrorPath=left ? left : "";
+    rightMirrorPath=right ? right : "";
 }
-static int SaveTexture(ID3D11Device* device, ID3D11Texture2D* source, const std::string& path) {
-    int status = -1;
+EXPORT void RequestMirrorCapture(const char* path) { RequestStereoMirrorCapture(path,nullptr); }
+// Only CPU-owned data crosses from the render event to the evidence worker.
+struct Bitmap {
+    std::string path;
+    D3D11_TEXTURE2D_DESC desc{};
+    std::vector<uint32_t> pixels;
+    int Write() const {
+        const auto& d=desc;
+        FILE* metadata=nullptr;
+        if(!fopen_s(&metadata,(path+".txt").c_str(),"w")) {
+            fprintf(metadata,"width=%u height=%u format=%u arraySize=%u mipLevels=%u sampleCount=%u\n",
+                d.Width,d.Height,d.Format,d.ArraySize,d.MipLevels,d.SampleDesc.Count);
+            fclose(metadata);
+        }
+        FILE* file=nullptr;
+        if(fopen_s(&file,path.c_str(),"wb")) return -4;
+        BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+        fh.bfType=0x4d42; fh.bfOffBits=sizeof(fh)+sizeof(ih); fh.bfSize=fh.bfOffBits+d.Width*d.Height*4;
+        ih.biSize=sizeof(ih); ih.biWidth=d.Width; ih.biHeight=-(LONG)d.Height;
+        ih.biPlanes=1; ih.biBitCount=32; ih.biCompression=BI_RGB;
+        bool ok=fwrite(&fh,sizeof(fh),1,file)==1 && fwrite(&ih,sizeof(ih),1,file)==1 &&
+            fwrite(pixels.data(),sizeof(uint32_t),pixels.size(),file)==pixels.size();
+        return fclose(file)==0 && ok ? 0 : -4;
+    }
+};
+using BitmapBatch=std::vector<Bitmap>;
+static int ReadTexture(ID3D11Device* device,ID3D11Texture2D* source,const std::string& path,BitmapBatch& batch) {
     D3D11_TEXTURE2D_DESC desc; source->GetDesc(&desc);
-    FILE* metadata=nullptr; fopen_s(&metadata,(path+".txt").c_str(),"w");
-    if(metadata) { fprintf(metadata,"width=%u height=%u format=%u arraySize=%u mipLevels=%u sampleCount=%u\n",desc.Width,desc.Height,desc.Format,desc.ArraySize,desc.MipLevels,desc.SampleDesc.Count); fclose(metadata); }
-    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ; desc.MiscFlags = 0;
-    ID3D11Texture2D* staging = nullptr;
-    HRESULT result = device->CreateTexture2D(&desc, nullptr, &staging);
-    ID3D11DeviceContext* context = nullptr; device->GetImmediateContext(&context);
-    if (SUCCEEDED(result)) {
-        context->CopyResource(staging, source);
-        D3D11_MAPPED_SUBRESOURCE mapped;
-        result = context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
-        if (SUCCEEDED(result)) {
-            FILE* file = nullptr; fopen_s(&file, path.c_str(), "wb");
-            if (file) {
-                BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
-                fh.bfType = 0x4d42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + desc.Width * desc.Height * 4;
-                ih.biSize = sizeof(ih); ih.biWidth = desc.Width; ih.biHeight = -(LONG)desc.Height; ih.biPlanes = 1; ih.biBitCount = 32; ih.biCompression = BI_RGB;
-                fwrite(&fh, sizeof(fh), 1, file); fwrite(&ih, sizeof(ih), 1, file);
-                bool rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-                if (rgba || bgra) {
-                    for (UINT y = 0; y < desc.Height; ++y) {
-                        const unsigned char* row = (const unsigned char*)mapped.pData + y * mapped.RowPitch;
-                        for (UINT x = 0; x < desc.Width; ++x) {
-                            unsigned char pixel[4] = {row[x*4 + (rgba ? 2 : 0)],row[x*4+1],row[x*4 + (rgba ? 0 : 2)],255};
-                            fwrite(pixel, 4, 1, file);
-                        }
-                    }
-                    status = 0;
-                } else status = -(int)desc.Format - 1000;
-                fclose(file);
-            } else status = -4;
-            context->Unmap(staging, 0);
-        } else status = -5;
-        staging->Release();
-    } else status = -6;
+    bool rgba=desc.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    bool bgra=desc.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    if(!rgba && !bgra) return -(int)desc.Format-1000;
+    try {
+        batch.emplace_back();
+        batch.back().path=path;
+        batch.back().desc=desc;
+        batch.back().pixels.resize(size_t(desc.Width)*desc.Height);
+    } catch(...) { return -6; }
+    desc.Usage=D3D11_USAGE_STAGING; desc.BindFlags=0; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; desc.MiscFlags=0;
+    ID3D11Texture2D* staging=nullptr;
+    if(FAILED(device->CreateTexture2D(&desc,nullptr,&staging))) return -6;
+    ID3D11DeviceContext* context=nullptr; device->GetImmediateContext(&context);
+    context->CopyResource(staging,source);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT result=context->Map(staging,0,D3D11_MAP_READ,0,&mapped);
+    if(SUCCEEDED(result)) {
+        auto* dst=batch.back().pixels.data();
+        for(UINT y=0;y<desc.Height;++y) {
+            const auto* row=reinterpret_cast<const uint32_t*>(static_cast<const BYTE*>(mapped.pData)+size_t(y)*mapped.RowPitch);
+            for(UINT x=0;x<desc.Width;++x) {
+                const uint32_t p=row[x];
+                const uint32_t bgr=rgba ? ((p&0xffu)<<16)|(p&0xff00u)|((p>>16)&0xffu) : p;
+                *dst++=bgr|0xff000000u;
+            }
+        }
+        context->Unmap(staging,0);
+    }
+    staging->Release();
     context->Release();
-    return status;
+    return SUCCEEDED(result) ? 0 : -5;
 }
 
-static void CaptureMirror(Runtime& runtime) {
+static std::condition_variable mirrorReady;
+static bool staged=false;
+static BitmapBatch stagedImages;
+static int stagedResult;
+EXPORT uint64_t BeginDeferredMirrorCapture(const char* left,const char* right,uint64_t generation,uint64_t frame) {
+    std::lock_guard<std::mutex> lock(mirrorMutex);
+    if(pendingTicket || !mirrorPath.empty() || !left || !*left) return 0;
+    mirrorPath=left;
+    rightMirrorPath=right ? right : "";
+    mirrorGeneration=generation;
+    mirrorFrame=frame;
+    staged=false;
+    mirrorStatus=BridgeNotReady;
+    return pendingTicket=++nextTicket;
+}
+static int WriteBatch(const BitmapBatch& batch) {
+    try {
+        for(const auto& image:batch) if(image.Write()) return -4;
+        return 0;
+    } catch(...) { return -4; }
+}
+static void FinishMirror(uint64_t ticket,int result,BitmapBatch& batch) {
+    // Legacy direct requests retain synchronous completion.
+    if(!ticket) { mirrorStatus=result ? result : WriteBatch(batch); return; }
+    std::lock_guard<std::mutex> lock(mirrorMutex);
+    if(ticket!=pendingTicket) return;
+    stagedImages.swap(batch);
+    stagedResult=result;
+    staged=true;
+    mirrorReady.notify_one();
+}
+EXPORT int WriteDeferredMirrorCapture(uint64_t ticket) {
+    BitmapBatch batch;
+    std::unique_lock<std::mutex> lock(mirrorMutex);
+    if(!ticket || ticket!=pendingTicket) return BridgeNotReady;
+    bool ready=mirrorReady.wait_for(lock,std::chrono::seconds(3),[ticket]{return staged || pendingTicket!=ticket;});
+    if(ticket!=pendingTicket) return BridgeNotReady;
+    if(!ready) { mirrorPath.clear(); rightMirrorPath.clear(); }
+    pendingTicket=0;
+    batch.swap(stagedImages);
+    int result=ready ? stagedResult : BridgeNotReady;
+    lock.unlock();
+    if(!result) result=WriteBatch(batch);
+    mirrorStatus=result;
+    return result;
+}
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+EXPORT int TestStageTexture(ID3D11Device* device,ID3D11Texture2D* texture,uint64_t ticket) {
+    BitmapBatch batch;
     std::string path;
     { std::lock_guard<std::mutex> lock(mirrorMutex); path.swap(mirrorPath); }
+    int result=ReadTexture(device,texture,path,batch);
+    FinishMirror(ticket,result,batch);
+    return result;
+}
+#else
+static int SaveMirror(Runtime& runtime,ID3D11Device* device,vr::EVREye eye,const std::string& path,BitmapBatch& batch) {
+    ID3D11ShaderResourceView* view=nullptr;
+    auto error=runtime.compositor->GetMirrorTextureD3D11(eye,device,(void**)&view);
+    if(error!=vr::VRCompositorError_None || !view) return error ? (int)error : BridgeNotReady;
+    ID3D11Resource* resource=nullptr; view->GetResource(&resource);
+    ID3D11Texture2D* source=nullptr;
+    if(resource) { resource->QueryInterface(__uuidof(ID3D11Texture2D),(void**)&source); resource->Release(); }
+    int result=source ? ReadTexture(device,source,path,batch) : BridgeInvalidTextures;
+    if(source) source->Release();
+    runtime.compositor->ReleaseMirrorTextureD3D11(view);
+    return result;
+}
+#endif
+static void CaptureMirror(Runtime& runtime) {
+    std::string path,right; uint64_t ticket; BitmapBatch batch;
+    {
+        std::lock_guard<std::mutex> lock(mirrorMutex);
+        ticket=pendingTicket;
+        if(ticket && (mirrorGeneration!=diag.generation || mirrorFrame!=diag.frame)) return;
+        path.swap(mirrorPath);
+        right.swap(rightMirrorPath);
+    }
     if(path.empty()) return;
     if(!textures[0] || !textures[1] || diag.status!=BridgeOk || !diag.submittedPairs ||
         diag.completedSubmitGeneration!=diag.generation || diag.completedSubmitFrame!=diag.frame ||
         waitedRevision!=diag.textureRevision || diag.leftSubmitError || diag.rightSubmitError) {
-        mirrorStatus=BridgeNotReady; return;
+        FinishMirror(ticket,BridgeNotReady,batch); return;
     }
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
-    mirrorStatus=BridgeRuntimeUnavailable;
+    FinishMirror(ticket,BridgeRuntimeUnavailable,batch);
 #else
     ID3D11Device* device=nullptr; textures[0]->GetDevice(&device);
-    if(!device) { mirrorStatus=BridgeInvalidTextures; return; }
-    int saved=SaveTexture(device,textures[0],path+"-submitted.bmp");
-    if(saved!=0) { mirrorStatus=saved; device->Release(); return; }
-    ID3D11ShaderResourceView* view=nullptr;
-    auto error=runtime.compositor->GetMirrorTextureD3D11(vr::Eye_Left,device,(void**)&view);
-    if(error!=vr::VRCompositorError_None || !view) { mirrorStatus=error ? (int)error : BridgeNotReady; device->Release(); return; }
-    ID3D11Resource* resource=nullptr; view->GetResource(&resource);
-    ID3D11Texture2D* source=nullptr;
-    if(resource) { resource->QueryInterface(__uuidof(ID3D11Texture2D),(void**)&source); resource->Release(); }
-    if(!source) mirrorStatus=BridgeInvalidTextures;
-    else { mirrorStatus=SaveTexture(device,source,path); source->Release(); }
-    runtime.compositor->ReleaseMirrorTextureD3D11(view); device->Release();
+    if(!device) { FinishMirror(ticket,BridgeInvalidTextures,batch); return; }
+    int saved=ReadTexture(device,textures[0],path+"-submitted.bmp",batch);
+    if(!saved && !right.empty()) saved=ReadTexture(device,textures[1],right+"-submitted.bmp",batch);
+    if(!saved) saved=SaveMirror(runtime,device,vr::Eye_Left,path,batch);
+    if(!saved && !right.empty()) saved=SaveMirror(runtime,device,vr::Eye_Right,right,batch);
+    device->Release();
+    FinishMirror(ticket,saved,batch);
 #endif
 }
 static void __stdcall RenderEvent(int eventId) {
@@ -213,21 +397,27 @@ static void __stdcall RenderEvent(int eventId) {
     renderThread=thread;
     ReleaseRetired();
     if(eventId==3) {
+        eyeTiming.Drain();
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
-        { std::lock_guard<std::mutex> mirrorLock(mirrorMutex); mirrorPath.clear(); }
+        poseCompletion.notify_all();
+        { std::lock_guard<std::mutex> mirrorLock(mirrorMutex); mirrorPath.clear(); rightMirrorPath.clear(); }
         renderStage=30; return;
     }
     struct Completion {
         int event; uint64_t generation, frame;
         ~Completion() {
-            if(event==0) { diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame; }
+            if(event==0) {
+                diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
+                poseCompletion.notify_all();
+            }
             if(event==1) { diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame; }
         }
     } completion{eventId,diag.generation,diag.frame};
     if(eventId==1) diag.leftSubmitError=diag.rightSubmitError=BridgeNotReady;
     if(eventId==0) {
+        if(eyeTiming.next) eyeTiming.Collect();
         // Legacy callers retain their original signatures but must set frame
         // identity through the additive API to receive verified transport.
         diag.poseWaitError=BridgeNotReady;
@@ -294,5 +484,7 @@ static void __stdcall RenderEvent(int eventId) {
     if(diag.status==BridgeOk) ++diag.submittedPairs;
     else ++diag.rejectedEvents;
     if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) Reject(BridgeStaleFrame);
+    if(eyeTiming.Complete() && eyeTiming.generation==generation && eyeTiming.frame==frame &&
+       eyeTiming.revision==revision && diag.status==BridgeOk) eyeTiming.submitted=true;
 }
 EXPORT void* GetRenderEventFunc() { return (void*)&RenderEvent; }

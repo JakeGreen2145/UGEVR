@@ -6,19 +6,25 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Valve.VR;
 
-internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false)
+internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bool ControllerWindow = false, long? ExpectedProcessStartUtcTicks = null, bool HeadPose = false, bool TimingHistory = false, bool TimingWindow = false, bool ShortPulse = false)
 {
     public static ProbeOptions Parse(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--timing-window")
+            return new ProbeOptions(false, null, TimingHistory: true, TimingWindow: true);
+        if (args.Length == 1 && args[0] == "--timing-history")
+            return new ProbeOptions(false, null, TimingHistory: true);
         bool controllers = false;
         bool window = false;
         bool head = false;
+        bool shortPulse = false;
         long? start = null;
         uint? expectedPid = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--controllers" && !controllers) controllers = true;
             else if (args[i] == "--controller-window" && !window) window = true;
+            else if (args[i] == "--short-pulse" && !shortPulse) shortPulse = true;
             else if (args[i] == "--head-pose" && !head) head = true;
             else if (args[i] == "--expected-process-start-utc-ticks" && start == null && ++i < args.Length)
             {
@@ -40,9 +46,9 @@ internal sealed record ProbeOptions(bool Controllers, uint? ExpectedScenePid, bo
             }
             else throw new ArgumentException("Unknown, duplicate or incomplete probe option.");
         }
-        if ((controllers && window) || (controllers || window) != expectedPid.HasValue || window != start.HasValue || (head && !window))
+        if ((controllers && window) || (controllers || window) != expectedPid.HasValue || window != start.HasValue || (head && !window) || (shortPulse && (!window || head)))
             throw new ArgumentException("Select --controllers with a PID, or --controller-window with a PID and process start UTC ticks.");
-        return new ProbeOptions(controllers, expectedPid, window, start, head);
+        return new ProbeOptions(controllers, expectedPid, window, start, head, ShortPulse: shortPulse);
     }
 }
 
@@ -112,6 +118,16 @@ internal static class ControllerProbe
 {
     public static readonly int DeviceLimit = Math.Min(64, (int)OpenVR.k_unMaxTrackedDeviceCount);
     public static readonly uint StateSize = checked((uint)Marshal.SizeOf<VRControllerState_t>());
+
+    public static ControllerSnapshot CaptureOneShot(IControllerReadback source, uint expectedPid, IWindowClock clock)
+    {
+        // A newly connected legacy client can report neutral on its first poll
+        // even during a held trigger. Never merge samples or wait for a press.
+        var initial = Capture(source, expectedPid);
+        if (initial.Status != "observed") return initial;
+        clock.Sleep(.12);
+        return Capture(source, expectedPid);
+    }
 
     public static ControllerSnapshot Capture(IControllerReadback source, uint expectedPid, bool headPose = false)
     {

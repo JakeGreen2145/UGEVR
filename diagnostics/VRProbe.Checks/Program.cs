@@ -23,6 +23,14 @@ if (args.Length == 1 && args[0] == "--fake-drained-sdk") {
 int count = 0;
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); count++; }
 void Reject(string[] args) { bool rejected = false; try { ProbeOptions.Parse(args); } catch (ArgumentException) { rejected = true; } Check(rejected, string.Join(" ", args)); }
+Check(ProbeOptions.Parse(new[] { "--timing-history" }).TimingHistory, "HMD frame history");
+Check(!ProbeOptions.Parse(Array.Empty<string>()).TimingHistory, "history is opt-in");
+Check(ProbeOptions.Parse(new[] { "--timing-window" }) is { TimingHistory: true, TimingWindow: true }, "bounded timing window");
+Check(!ProbeOptions.Parse(new[] { "--timing-history" }).TimingWindow, "history remains a single sample");
+Reject(new[] { "--timing-window", "--timing-history" });
+Reject(new[] { "--timing-window", "--controllers" });
+Reject(new[] { "--timing-history", "--timing-history" });
+Reject(new[] { "--controllers", "--expected-scene-pid", "123", "--timing-history" });
 Check(!ProbeOptions.Parse(Array.Empty<string>()).Controllers, "default remains HMD mode");
 Check(ProbeOptions.Parse(new[] { "--controllers", "--expected-scene-pid", "123" }).ExpectedScenePid == 123, "controller PID");
 Check(ProbeOptions.Parse(new[] { "--expected-scene-pid", "4294967295", "--controllers" }).ExpectedScenePid == uint.MaxValue, "full uint PID");
@@ -48,6 +56,19 @@ var missing = new FakeReadback(null, null);
 Check(ControllerProbe.Capture(missing, 123).Status == "scene_focus_mismatch" && missing.ReadCalls == 0, "missing compositor guard");
 
 var source = new FakeReadback(123, 123);
+var settling = new FakeClock();
+var cold = new FakeReadback(123, 123);
+cold.OnPoses = () => cold.NoControllers = cold.PoseCalls == 0;
+var fresh = ControllerProbe.CaptureOneShot(cold, 123, settling);
+Check(settling.ElapsedSeconds == .12 && cold.PoseCalls == 2 && fresh.Controllers.Length > 0,
+    "one-shot discards the cold read and reports the second poll");
+var lost = new FakeReadback(123, 456) { FocusChangeAfterReads = 2 };
+var refused = ControllerProbe.CaptureOneShot(lost, 123, new FakeClock());
+Check(refused.Status == "scene_focus_mismatch" && refused.Controllers.Length == 0 && lost.PoseCalls == 1,
+    "focus lost during settling discards the first result");
+var wrongScene = new FakeClock();
+Check(ControllerProbe.CaptureOneShot(new FakeReadback(456, 123), 123, wrongScene).Controllers.Length == 0 &&
+    wrongScene.ElapsedSeconds == 0, "one-shot refuses a mismatched scene without retry");
 var observed = ControllerProbe.Capture(source, 123);
 Check(observed.Status == "observed" && observed.Controllers.Length == 2, "controller class filter");
 Check(source.Indices.Count == ControllerProbe.DeviceLimit && source.Indices[^1] < 64, "bounded enumeration");
@@ -124,6 +145,17 @@ Check(samplesCount == 300 && samples.Count == 300 && clock.ElapsedSeconds >= 15,
 Check(samples[^1].Sequence == 299 && samples[^1].ElapsedSeconds < 15 && clock.MinSleep >= .049999, "20Hz no catchup burst");
 Check(!windowOptions.HeadPose && !json.Contains("headPose"), "head opt-in absent by default including JSON");
 var headArgs = new[] { "--controller-window", "--expected-scene-pid", "123", "--expected-process-start-utc-ticks", "7", "--head-pose" };
+var pulseArgs = new[] { "--controller-window", "--expected-scene-pid", "123", "--expected-process-start-utc-ticks", "7", "--short-pulse" };
+Check(ProbeOptions.Parse(pulseArgs).ShortPulse, "short pulse window accepted");
+Reject(new[] { "--short-pulse" });
+Reject(new[] { "--controllers", "--expected-scene-pid", "123", "--short-pulse" });
+Reject([.. pulseArgs, "--short-pulse"]);
+Reject([.. headArgs, "--short-pulse"]);
+var pulseClock = new FakeClock();
+var pulseSamples = new List<WindowSample>();
+ControllerWindow.Run(new FakeReadback(123, 123), new FakeIdentity(7, 7), pulseClock, 123, 7, pulseSamples.Add, shortPulse: true);
+Check(pulseSamples.Count == 300 && pulseSamples[^1].ElapsedSeconds < 6 && pulseClock.ElapsedSeconds >= 5.99999 &&
+    pulseClock.MinSleep >= .019999, "short window bounded to six seconds at up to 50Hz");
 Check(ProbeOptions.Parse(headArgs).HeadPose, "head option accepted with bounded controller window");
 Reject(new[] { "--head-pose" });
 Reject(new[] { "--controllers", "--expected-scene-pid", "123", "--head-pose" });

@@ -5,8 +5,9 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean }
-public sealed record ProfileSetting(string Name, ProfileValueType Type, string DefaultValue, Func<string, string> Validate);
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds }
+public enum ApplyRequirement { Live, Restart }
+public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
@@ -14,13 +15,25 @@ public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue>
 
 public static class ProfileModel
 {
+    public const string PluginDefault = "plugin";
+    public const string PluginScale = PluginDefault;
+    static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
+        ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
-            ["Tracking.UnitsPerMeter"] = new("Tracking.UnitsPerMeter", ProfileValueType.Single, "1", value =>
+            ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
+                value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
+            ["Rendering.PoseCompletionWaitMs"] = new("Rendering.PoseCompletionWaitMs", ProfileValueType.Milliseconds, ApplyRequirement.Restart, PluginDefault,
+                value => value == PluginDefault ? value : Ugevr.PoseCompletionBudget.Validate(value)),
+            ["Tracking.CameraPreset1"] = CameraPreset(1),
+            ["Tracking.CameraPreset2"] = CameraPreset(2),
+            ["Tracking.CameraPreset3"] = CameraPreset(3),
+            ["Tracking.CameraSlot"] = new("Tracking.CameraSlot", ProfileValueType.CameraSlot, ApplyRequirement.Live, "0", Ugevr.CameraOffset.ValidateSlot),
+            ["Tracking.UnitsPerMeter"] = new("Tracking.UnitsPerMeter", ProfileValueType.Single, ApplyRequirement.Live, "1", value =>
                 float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && float.IsFinite(number) && number > 0
                     ? number.ToString("R", CultureInfo.InvariantCulture) : throw new FormatException("Tracking.UnitsPerMeter must be finite and positive.")),
-            ["Tracking.RetainGamePitchAndRoll"] = new("Tracking.RetainGamePitchAndRoll", ProfileValueType.Boolean, "false", value =>
+            ["Tracking.RetainGamePitchAndRoll"] = new("Tracking.RetainGamePitchAndRoll", ProfileValueType.Boolean, ApplyRequirement.Live, "false", value =>
                 bool.TryParse(value, out var flag) ? flag ? "true" : "false" : throw new FormatException("Tracking.RetainGamePitchAndRoll must be true or false."))
         });
 
@@ -50,11 +63,11 @@ public static class ProfileModel
             if (line.StartsWith('[') && line.EndsWith(']'))
             {
                 section = line[1..^1];
-                if (section != "Tracking" || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
                 continue;
             }
             var equal = line.IndexOf('=');
-            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] and key=value settings.");
+            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
             var key = section + "." + line[..equal].Trim();
             if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim()))) throw new FormatException("Duplicate profile setting: " + key);
         }
@@ -65,11 +78,18 @@ public static class ProfileModel
     {
         if (layer.Revision < 0) throw new FormatException("Invalid profile revision.");
         var text = new StringBuilder("# UGEVR profile revision: " + layer.Revision.ToString(CultureInfo.InvariantCulture) + "\n");
-        if (layer.Values.Count != 0) text.Append("[Tracking]\n");
+        string? section = null;
         foreach (var pair in layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var value = Validate(pair.Key, pair.Value);
-            text.Append(pair.Key["Tracking.".Length..]).Append('=').Append(value).Append('\n');
+            int dot = pair.Key.IndexOf('.');
+            string next = pair.Key[..dot];
+            if (section != next)
+            {
+                section = next;
+                text.Append('[').Append(section).Append("]\n");
+            }
+            text.Append(pair.Key[(dot + 1)..]).Append('=').Append(value).Append('\n');
         }
         return text.ToString();
     }
@@ -118,15 +138,15 @@ public sealed class ProfileStore
         CheckPath(file);
         if (Directory.Exists(file)) throw new IOException("Profile settings path is a directory.");
         if (!File.Exists(file)) return Empty();
-        return ProfileModel.Parse(ReadText(file));
+        return ProfileModel.Parse(ReadRawText(file));
     }
-    static string ReadText(string file)
+    internal static string ReadRawText(string file)
     {
         CheckPath(file);
         using var stream = OpenRead(file);
         if (stream.Length > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true), false);
-        return reader.ReadToEnd().TrimStart('\uFEFF');
+        return reader.ReadToEnd();
     }
     static FileStream OpenRead(string file)
     {
@@ -153,7 +173,10 @@ public sealed class ProfileStore
             if (Directory.Exists(directory)) throw new FormatException("Shared profile directory needs profile.yaml identity metadata.");
             return new() { ["shared_profile"] = "absent", ["build_evidence"] = "unverified" };
         }
-        var data = FlatYaml.Parse(ReadText(metadata));
+        return ValidateMetadata(FlatYaml.Parse(ReadRawText(metadata).TrimStart('\uFEFF')), requestedBuild);
+    }
+    internal Dictionary<string, string> ValidateMetadata(Dictionary<string, string> data, string? requestedBuild)
+    {
         if (data.Keys.Any(key => key is not ("schema_version" or "profile_id" or "game_id" or "build_sha256"))) throw new FormatException("Unsupported profile metadata field.");
         if (data.GetValueOrDefault("schema_version") != "1") throw new FormatException("Unsupported profile schema version.");
         if (!Guid.TryParseExact(data.GetValueOrDefault("profile_id"), "D", out var profile) || profile == Guid.Empty || profile.ToString("D") != data.GetValueOrDefault("profile_id")) throw new FormatException("Invalid profile ID.");
@@ -170,7 +193,8 @@ public sealed class ProfileStore
         var metadata = SharedMetadata(build);
         if (sessionFile != null && !File.Exists(sessionFile)) throw new FileNotFoundException("Selected session profile does not exist.");
         var global = Read(ScopeFile("global"));
-        var shared = Read(Path.Combine(GameDirectory, "shared", "config.txt"));
+        // A first import can publish the entire directory after the metadata check.
+        var shared = metadata["shared_profile"] == "absent" ? Empty() : Read(Path.Combine(GameDirectory, "shared", "config.txt"));
         var personal = Read(ScopeFile("personal"));
         var session = sessionFile == null ? Empty() : Read(Path.GetFullPath(sessionFile));
         var values = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal), ("session", session));
@@ -199,15 +223,25 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|import|rollback.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
-        o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
+        if (action is "export" or "import") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
+        else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
         var store = new ProfileStore(root, o.Required("game-id"));
         string? build = o.Has("build-sha256") ? o.Required("build-sha256") : null;
         if (build != null && !ProfileStore.ValidHash(build)) throw new ArgumentException("--build-sha256 must contain 64 lowercase hexadecimal characters.");
         var output = new Dictionary<string, string> { ["schema_version"] = "1", ["game_id"] = store.GameId, ["operation"] = action, ["runtime_applied"] = "false" };
-        if (action is "validate" or "resolve")
+        if (action is "export" or "import")
+        {
+            ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output);
+        }
+        else if (action == "rollback")
+        {
+            ProfilePackages.Rollback(store, o.Required("rollback-id"), o.Required("build-sha256"), output);
+        }
+        else if (action is "validate" or "resolve")
         {
             if (o.Has("scope") || o.Has("setting") || o.Has("value") || o.Has("expected-revision")) throw new ArgumentException("Read-only profile commands cannot edit a scope.");
             var resolved = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, build);
@@ -216,6 +250,9 @@ internal static class ProfileCli
             foreach (var pair in resolved.Values)
             {
                 string key = pair.Key.Replace('.', '_'); output[key] = pair.Value.Value; output[key + "_source"] = pair.Value.Source;
+                var descriptor = ProfileModel.Settings[pair.Key];
+                output[key + "_apply"] = descriptor.Apply.ToString().ToLowerInvariant();
+                output[key + "_type"] = descriptor.Type.ToString();
             }
             output["global_revision"] = resolved.GlobalRevision.ToString(CultureInfo.InvariantCulture);
             output["personal_revision"] = resolved.PersonalRevision.ToString(CultureInfo.InvariantCulture);

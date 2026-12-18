@@ -1,8 +1,110 @@
-# Offline game profiles
+# Game profiles
 
-The controller's `profile` commands validate, resolve and edit declarative profiles without starting Unity, SteamVR or Frame Testbench. This first module supports `Tracking.UnitsPerMeter` as a finite positive single-precision number and `Tracking.RetainGamePitchAndRoll` as a Boolean. Their built-in defaults are `1` and `false`. The typed descriptors, validation and serializers are shared by these commands.
+The controller's `profile` commands validate, resolve and edit declarative profiles without starting Unity, SteamVR or Frame Testbench. Alongside three saved viewpoints, the controller supports `Tracking.UnitsPerMeter` as a finite positive single-precision number and `Tracking.RetainGamePitchAndRoll` as a Boolean. Their built-in defaults are `1` and `false`. The typed descriptors, validation and serializers are shared by these commands.
 
-These commands do not apply settings to a running or launching game. Every result reports `runtime_applied: "false"`. Startup deployment and revisioned live application remain separate work. Diagnostic activation flags, bindings, selectors, executable plugins/scripts and portable packages are unsupported here; unknown settings fail visibly.
+Profile editing and inspection report `runtime_applied: "false"`. To use the saved values, select a profile explicitly at launch. The current session can switch between the viewpoints loaded at launch. Unknown settings reject the profile.
+
+Use [profile export and import](profile-packages.md) for build-specific shared settings. Personal overrides and calibration stay local.
+
+## Review and apply saved changes
+
+Use a session launched with an explicit store and game ID on a controller that supports preview. Supply the same session overlay path if one was used. In PowerShell 7, review the YAML before running the second command.
+
+```powershell
+$selection = @('--session-dir', 'C:\VR\run', '--game-id', 'steam:383870', '--storage-root', 'C:\VR\profiles')
+scripts/UGEVR.ps1 profile preview @selection
+scripts/UGEVR.ps1 profile apply @selection --expected-plan 'REVIEWED_PLAN_SHA256'
+```
+
+Replace the placeholder with the preview's 64-character digest. The controller re-resolves the same layers while holding the command leases. The digest binds the run, acknowledged revision, current camera and tracking, source selection, saved revisions and proposed settings. A different snapshot requires another review. Fresh active rendering is required. Neither operation enables a disabled session.
+
+The `current_*` and `desired_*` fields show the effective and proposed choices. Each setting reports its source, apply requirement and pending state. For render scale, `plugin` delegates the choice to the plugin and `render_scale` shows the reported allocation scale. The three preset definitions are launch values. The current slot can be `custom`. Applying a saved slot replaces any custom offset. Inspect `profile resolve` for typed descriptors without a running session.
+
+- `unchanged` leaves the command revision alone.
+- `live_pending` allows one command for units per meter, tilt and slot. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the reviewed plan. A timeout leaves the result uncertain. Check status before another preview.
+- `restart_required` means render scale, the pose wait budget or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
+
+The [baseline review](profile-application.md) records the original scope and outstanding live-build checks. Desktop and headset client synchronization still needs separate validation.
+
+## Apply at startup
+
+**Outer Wilds needs game-relative tilt.** Both Outer Wilds `--game-preset` options retain tilt unless a profile explicitly disables it. With only a `--render-preset`, a selected profile that omits tilt defaults to false and can leave the campfire scene sideways. Use `--session-config docs/examples/OuterWilds/tracking.txt` from the repository or set `RetainGamePitchAndRoll=true` under `[Tracking]`. The [one-setting example](examples/OuterWilds/tracking.txt) preserves the scale from lower layers. The plugin’s full BepInEx configuration is a separate file and cannot be passed as a tracking profile.
+
+Append `--game-id steam:753640 --storage-root C:\VR\profiles` to the [launch command](session-controller.md). Both options are required together. Use an existing store directory. A supplied Steam app ID must agree with the Steam profile ID. A profile ID alone does not set Steam's environment. Optionally add `--session-config C:\VR\once.txt` for a final layer.
+
+Launch validates all layers and checks any shared build fingerprint against the executable before creating a session or deploying files. Missing keys use the selected game preset's defaults or, without a game preset, the built-in defaults. The child reads the snapshot before initializing VR. The injector never writes the overrides to the game config. Omitting all profile options restores normal preset and plugin behavior on the next launch.
+
+The receipt records `profile_game_id`, global and personal revisions, each `requested_Tracking_*` value and its `Tracking_*_source`. A fresh runtime-ready status must report matching `Tracking_UnitsPerMeter` and `Tracking_RetainGamePitchAndRoll` for launch to succeed. Use `--wait-for-render true` to also require a submitted pair. If a legacy injector omits the fields, check status and stop the owned session.
+
+## Adjust tracking during a session
+
+Launch with a profile and wait for active rendering. Use the same session directory to adjust world scale or game-camera tilt. This example changes both and selects a saved viewpoint in a single revision.
+
+```powershell
+scripts/UGEVR.ps1 configure --session-dir C:\VR\sessions\example --enabled true --units-per-meter 1.25 --retain-game-tilt true --camera-preset 2
+scripts/UGEVR.ps1 status --session-dir C:\VR\sessions\example
+```
+
+Omit either tracking option to keep its current value. Scale changes physical translation, eye separation, camera offsets and UI distances in game units. It leaves the render target size alone. Keep tilt enabled in Outer Wilds. Changing either value can move the view suddenly. Adjust while stationary.
+
+Look for `operation_result` equal to `acknowledged`. The launch values stay in `Tracking_*`. After the first live edit, read both active values from `live_Tracking_UnitsPerMeter` and `live_Tracking_RetainGamePitchAndRoll`. The last tracking edit has its own `tracking_revision`. Disable and resume preserve the edit. To revert, send the original values again. To keep changes across runs, save the corresponding profile settings separately.
+
+## Saved pose completion wait
+
+`Rendering.PoseCompletionWaitMs` is a restart-only integer in milliseconds. Use decimal digits from `0` through `15` without signs or leading zeros. The default `plugin` delegates to the plugin or preset and clears any inherited launch override. Explicit `0` forces asynchronous polling. Positive budgets let the injector briefly wait for the exact render-thread pose callback at the end of a Unity frame. This can improve temporal history continuity and can slow the game thread. See [pose completion wait](injector-session-protocol.md#pose-completion-wait).
+
+For a single session use a session overlay with separate lines for `[Rendering]` and `PoseCompletionWaitMs=12`. To save it in a personal profile, supply the revision returned by profile resolution.
+
+```powershell
+scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profiles --scope personal --expected-revision 1 --setting Rendering.PoseCompletionWaitMs --value 12
+```
+
+At startup the controller records the selected layer in `pose_completion_wait_ms_source`. A nonempty `requested_pose_completion_wait_ms` must match the injector's `pose_completion_wait_ms` before launch can succeed. Older injectors can run only with no explicit budget. A preview compares the saved request with the original request, so switching from delegated to explicit selection still requires a restart even if the current budget coincides.
+
+## Saved render scale
+
+Set `Rendering.RenderScale` to change the eye texture allocation on the next profile launch. This leaves the field of view, tracking units and camera offsets unchanged.
+
+| Value | Effect |
+| --- | --- |
+| `plugin` (default) | Let the plugin choose its configured scale. This also overrides a lower profile layer without forcing a resolution. |
+| `auto` | Apply the original 1400-pixel longest-axis cap to the runtime recommendation. |
+| `0.25` through `2` | Multiply each recommended dimension by this decimal. Use `1` for the runtime recommendation. |
+
+Use the current personal revision in place of `0` when editing an existing profile.
+
+```powershell
+scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profiles --scope personal --expected-revision 0 --setting Rendering.RenderScale --value 0.75
+```
+
+For a single session, add `[Rendering]` and `RenderScale=0.75` on separate lines in the session file. An explicit launch `--render-scale` overrides every profile layer. With a [game preset](session-controller.md#test-game-presets), an omitted scale or `plugin` uses the preset scale. Offline resolution does not select a game preset. Check the launch receipt for the effective defaults.
+
+Check `Rendering_RenderScale` and `Rendering_RenderScale_source` in profile resolution. At launch, `render_scale_source` records the winning layer or override. An empty `requested_render_scale` delegates allocation to the plugin. Otherwise the controller requires the injector to report a matching `render_scale`, `eye_width` and `eye_height` based on the reported runtime recommendation. Edits leave running sessions unchanged.
+
+## Saved camera viewpoints
+
+Each profile can store three camera offsets under `[Tracking]`. All components are whole millimeters from -10000 to 10000 in right, up, forward order. A positive Y raises the viewpoint. The camera follows game orientation according to the tilt setting. The offset moves both eyes and the UI together, before physical head motion. It does not move the player or check collisions. Start with small changes to avoid clipping.
+
+```ini
+[Tracking]
+RetainGamePitchAndRoll=true
+CameraPreset1=0,50,0
+CameraPreset2=40,0,-80
+CameraPreset3=-30,25,50
+CameraSlot=1
+```
+
+Save each setting with the usual revision check, for example `profile save --game-id steam:753640 --storage-root C:\VR\profiles --scope personal --expected-revision 0 --setting Tracking.CameraPreset1 --value 0,50,0`. Use the actual current personal revision. Save `Tracking.CameraSlot` to choose the launch viewpoint. Unset slots have zero offset and the default slot 0 is the original viewpoint.
+
+On a running session, use one of these commands. Quote comma-separated values in PowerShell.
+
+```powershell
+scripts/UGEVR.ps1 configure --session-dir $session --enabled true --camera-preset 2
+scripts/UGEVR.ps1 configure --session-dir $session --enabled true --camera-offset-mm '0,75,-50'
+scripts/UGEVR.ps1 configure --session-dir $session --enabled true --camera-preset 0
+```
+
+The controller reads the three slots from the launch snapshot. Changes to saved values take effect on the next launch. Live commands set an absolute offset and leave the saved slots unchanged. A custom offset or slot 0 also works without a profile. Check `camera_offset` on the acknowledged receipt. The value includes the slot or `custom` followed by the three millimeter components. Calibration and the selected offset survive game camera changes.
 
 ## Resolve and edit
 

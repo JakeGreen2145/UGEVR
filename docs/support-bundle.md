@@ -1,0 +1,77 @@
+# Review a smoke support bundle
+
+This local diagnostic implements part of [#40](https://github.com/JakeGreen2145/UGEVR/issues/40).
+Use Python 3.12 with PyYAML in a trusted local checkout. Pick a completed smoke run
+under `evidence/`. Supply its directory name, with no path components. Run from
+the repository root. The first command previews all selected fields without writing.
+
+```powershell
+$run = 'smoke-d533ab33c99f4628890c7364026ee587'
+python diagnostics/support_bundle.py $run --select outcome build timing
+```
+
+Inspect the YAML contents, privacy disclosures, omitted sections and inventory.
+Remove unwanted section names and repeat the preview. After review, substitute
+the top-level SHA-256 for the placeholder and use the same selection.
+
+```powershell
+$approved = '<reviewed SHA-256>'
+python diagnostics/support_bundle.py $run --select outcome build timing --approve $approved
+Get-FileHash -LiteralPath "evidence/support-$approved.zip" -Algorithm SHA256
+```
+
+The exporter rebuilds the archive in memory and refuses changed bytes or an
+existing output. It writes only to the local evidence directory and has no
+upload step. Check that the resulting file hash matches before sharing manually.
+A failed write can leave a partial file. Discard an incomplete file after checking
+its path and hash. The ZIP contains a versioned YAML manifest with member sizes
+and SHA-256 hashes plus one YAML document per selected section.
+
+| Section | Included fields and limits |
+| --- | --- |
+| `outcome` | Game name, reported scenario and worker verdicts, restoration, runtime stop, staged copy removal and categories of reported failures. Error messages are excluded. |
+| `build` | Source revision, dirty flag and archive and manifest fingerprints. These identifiers can reveal a private build. |
+| `configuration` | Last injector heartbeat's tracking scale and tilt, render scale, camera slot and offset in millimeters, and acknowledged and tracking revisions. These can reveal personal calibration. Both live tracking fields must be present together with an acknowledged tracking revision. This is one snapshot, not a history of the settings used at every checkpoint. |
+| `timing` | Window validity, Unity eye and tick-to-submit samples, SteamVR client intervals and total render GPU time from compositor history. These groups have independent sampling windows. Streaming data is unavailable. |
+| `timeline` | Last 128 transitions at most, event sequence, relative stopwatch ticks and frequency, generation, frame, submitted pairs, revision, drop count and write failures. Input/session states and exception categories are allowlisted. Camera identifiers and absolute timestamps are omitted. |
+
+To review just the transition history, run
+`python diagnostics/support_bundle.py $run --select timeline`. This selection
+also reads the session's `receipt.yaml` and `injector-status.yaml` (256 KiB each
+maximum) and `injector-timeline.yaml` (64 KiB maximum). The executable must match
+the scenario. The receipt, status and snapshot must agree on run and process,
+and retained sequences and loss counters must agree with the published status.
+A missing or inconsistent selected timeline stops export. A nonzero drop count
+means earlier events are missing. A zero count cannot establish continuous
+tracking or the absence of errors between transitions.
+
+The v1 format is unchanged. A receipt can still quote its decimal process ID.
+The status and snapshot must use integer process IDs and timeline counters,
+including sequence numbers. Boolean and floating-point substitutes are rejected.
+The written count must equal the total, with exactly `max(0, total - 128)`
+drops. A successful retry can therefore report earlier write failures. If a
+timeline is unavailable, you can still review and approve other sections by
+omitting `timeline` from the selection.
+
+All selections read the smoke runner's `report.json` (maximum 256 KiB). Missing
+or invalid fields become YAML null. A missing, malformed or oversized report
+fails collection. Invalid timing windows are diagnostic only. The summary
+preserves reported outcomes without establishing physical usability, support
+status or provenance. The approval binds exported bytes, so changes confined
+to excluded data do not invalidate approval.
+
+This first format excludes raw logs, paths, run identifiers, images, dumps,
+saves and arbitrary attachments. It has no reproduction steps
+or attachment picker yet. Use a local disk outside
+cloud-sync folders. The tool refuses linked run directories and reports but
+cannot control external sync software or a concurrently modified checkout.
+
+Timeline review also uses the smoke audit dependencies (NumPy and Pillow).
+Run `python -m unittest discover -s tests -p test_support_bundle.py` for focused
+offline coverage of inventory, approval, privacy and failure handling.
+On Windows with the .NET Framework 4 C# compiler, the flood test compiles
+`src/SessionTimeline.cs` in a temporary directory, forces one failed flush,
+then checks the recovered snapshot through preview and approved ZIP export.
+It uses a fixture receipt and a status document built from the writer's counters.
+The test skips when the compiler is absent. It measures neither player overhead
+nor live session behavior.

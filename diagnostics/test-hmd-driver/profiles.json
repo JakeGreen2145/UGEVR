@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "survey": "https://store.steampowered.com/hwsurvey/",
+  "month": "2026-11",
+  "input": "unityvrtest",
+  "assumptions": "Simulated only. Use panel pixels as driver recommendations, symmetric unit tangents and synthetic IPDs. Index uses a five degree outward eye stress case. Both hands use the same diagnostic joystick and trigger bindings. Actual vendor optics, streaming, controller mappings and timing are unknown.",
+  "profiles": [
+    {"id":"quest3", "name":"Meta Quest 3", "width":2064, "height":2208, "hz":90, "ipdMm":64, "cant":0, "source":"https://www.meta.com/quest/compare/"},
+    {"id":"quest2", "name":"Oculus Quest 2", "width":1832, "height":1920, "hz":72, "ipdMm":63, "cant":0, "source":"https://www.meta.com/quest/products/quest-2/tech-specs/"},
+    {"id":"quest3s", "name":"Meta Quest 3S", "width":1832, "height":1920, "hz":90, "ipdMm":68, "cant":0, "source":"https://www.meta.com/quest/compare/"},
+    {"id":"index", "name":"Valve Index HMD", "width":1440, "height":1600, "hz":120, "ipdMm":64, "cant":5, "source":"https://www.valvesoftware.com/en/index/headset/"},
+    {"id":"frame", "name":"Valve Steam Frame", "width":2160, "height":2160, "hz":90, "ipdMm":66, "cant":0, "source":"https://store.steampowered.com/hardware/steamframe"}
+  ]
+}

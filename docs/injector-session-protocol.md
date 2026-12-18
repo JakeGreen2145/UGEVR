@@ -1,10 +1,14 @@
 # Injector session protocol, version 1
 
+The controller clears inherited `UGEVR_CAMERA_PRESETS` for every game process. A profiled launch sets it to the three resolved comma-separated offset vectors in slot order, joined by `|`. The [optional controller shortcuts](gameplay-input.md#camera-shortcuts) use that snapshot. Their status carries an immutable `startup_camera_offset`, the current `camera_offset` and a separate `camera_shortcut_count`. A physical input event does not advance `acknowledged_revision`. A pending desktop command takes priority over a new gesture. A shortcut reports a change to the injector's camera settings only. It provides no evidence of game action delivery or physical headset presentation.
+
 The production session controller starts a game with `UGEVR_SESSION_ID` set to a GUID and `UGEVR_SESSION_DIRECTORY` set to an absolute per-session directory. The Mono plugin has no dependency on Frame Testbench. Without either environment variable it operates standalone; an incomplete or invalid session configuration prevents initialization and logs the reason.
 
 The plugin atomically replaces `injector-status.yaml` at least once per second while Unity's `Update` callback runs, including when VR rendering is disabled. Paused or blocked engine callbacks can make the status stale. The controller treats a file older than ten seconds as stale. A heartbeat does not prove GPU progress or a physical headset connection.
 
-Transient Windows replacement contention receives up to three retries after 5, 10 and 20 milliseconds. Only atomic replacement is retried. Exhaustion preserves the previous complete status file, cleans the temporary file and reports an error for the next heartbeat; it does not crash the engine callback or overwrite the destination in place. A subsequent successful publication clears its transient status-write error. Readers should allow read, write and delete sharing.
+The injector retries atomic replacement after 5, 10 and 20 milliseconds on transient Windows contention. Exhaustion preserves the previous complete status file, cleans the temporary file and reports an error for the next heartbeat. A subsequent successful publication clears the transient write error.
+
+The controller opens the heartbeat with read, write and delete sharing. It gets the timestamp, size and contents from the same open file so a newer replacement cannot make an older reading appear fresh. It retries I/O errors after 2, 4, 8 and 16 milliseconds. If the file remains absent the controller reports `missing`. Parse errors, stale timestamps and identity mismatches still fail the readiness check.
 
 ```yaml
 schema_version: 1
@@ -22,6 +26,14 @@ last_error: ''
 
 `engine_ready` requires at least two recurring `Update` callbacks. `runtime_ready` means OpenVR initialized and the compositor and targets are available. `rendering_active` requires a recent acknowledged, successful paired submission while enabled. `submitted_pairs` is the bridge's count of successful paired submissions, not evidence of game images on a headset. The controller validates both `run_id` and `process_id` against its owned target identity. Timestamp freshness is distinct from all readiness fields.
 
+A launch may set `UGEVR_RENDER_SCALE` on the child. After checking both allocated textures, the injector publishes `render_scale`, `recommended_width`, `recommended_height`, `eye_width` and `eye_height`. The controller records `requested_render_scale` in the session and checks the scale and dimensions before reporting readiness. Missing fields on a legacy producer are allowed only without an explicit request. See [eye texture resolution](session-controller.md#eye-texture-resolution).
+
+The controller clears inherited `UGEVR_RENDER_PRESET` and supplies only the explicit `requested_render_preset` on the child. The injector reports `render_preset` after settings validation. A runtime-ready producer must match the request, with absence equivalent to no preset. An unrequested preset also invalidates readiness. See [experimental rendering presets](session-controller.md#experimental-rendering-presets).
+
+For [camera viewpoints](profiles.md#saved-camera-viewpoints), the controller clears inherited `UGEVR_CAMERA_OFFSET` and passes the selected launch value on profiled runs. The startup variable, status field `camera_offset` and optional command field `camera` share the format `slot:X,Y,Z`. Components are signed integer millimeters in the game camera basis after applying the game tilt policy. Slot 0 requires a zero vector. Slots 1 through 3 use the resolved launch snapshot. The controller sends `custom` for unsaved adjustments. For example, `camera=2:40,0,-80` requests slot two with 40 mm right and 80 mm back. Camera commands require enabled rendering. The plugin waits for a valid tracked pose, applies any simultaneous recenter and offset, then acknowledges the revision. This confirms the active settings. Check a subsequent capture for the resulting eye positions.
+
+For [startup profiles](profiles.md#apply-at-startup), the controller clears inherited `UGEVR_TRACKING_UNITS` and `UGEVR_TRACKING_TILT` on every game launch. It supplies both together only for a selected profile. The injector reads the invariant positive float and lowercase Boolean before VR initialization. A partial or invalid pair fails initialization. A runtime-ready injector must echo both applied values for a profiled launch. The controller compares scale numerically at single precision and tilt exactly. A mismatch invalidates readiness. Profile revisions describe the launch snapshot independently of live command revisions.
+
 The external producer atomically replaces `command.txt` with flat UEVR-style `key=value` lines. It serializes revisions within one run. The file is at most 4096 bytes; unknown or duplicated keys, malformed values and a mismatched run are rejected with `last_error` and no acknowledgment.
 
 ```ini
@@ -31,13 +43,99 @@ enabled=true
 recenter=yaw
 ```
 
-`revision` is a positive signed 64-bit integer. `enabled` is exactly `true` or `false`. Optional `recenter` supports `true` for full tracked position and yaw, `position`, `yaw`, `height`, and `false` for no operation. Recenter needs enabled rendering and a valid tracked head sample. A disabled command with recenter remains unacknowledged with an error. Stale revisions have no side effects. A received command is acknowledged only after application, not after parsing. Disable waits for the native render callback to release its owned texture references; recenter waits for a valid sample.
+`revision` is a positive signed 64-bit integer. `enabled` is exactly `true` or `false`. Optional `recenter` supports `true` for full tracked position and yaw, `position`, `horizontal`, `yaw`, `height`, `horizon`, `rotation`, `reset-horizon`, and `false` for no operation. Recenter needs enabled rendering and a valid tracked head sample. A disabled command with recenter remains unacknowledged with an error. Stale revisions have no side effects. A received command is acknowledged only after application, not after parsing. Disable waits for the native render callback to release its owned texture references; recenter waits for a valid sample.
+
+Profiled sessions accept optional `units_per_meter` (positive finite single) and `retain_game_tilt` (`true` or `false`) with `enabled=true`. Validation covers the entire command before application. A valid pose applies the supplied fields together with any camera and recenter request. Omitted fields retain their current values. The startup report remains immutable. After an edit, `tracking_revision` identifies the last tracking command and accompanies both [live values](profiles.md#adjust-tracking-during-a-session). Its value can lag the acknowledged revision after unrelated commands. Acknowledgment can precede the first submitted pair with the new settings. After resume, wait for fresh active rendering and an increased pair count before recording recovery.
 
 The initial origin captures head position and yaw once. A game-camera replacement never recalibrates tracking. `UnitsPerMeter`, configured in the plugin's `Tracking` section, scales both head translation and eye separation. It defaults to one and must be finite and positive. Game position and horizontal yaw provide the default anchor. `RetainGamePitchAndRoll` explicitly permits game tilt; tracked head tilt and full eye-to-head orientation always remain live. Composition uses world-space position/rotation, so nonuniform parent scale does not stretch eye separation.
 
 Each eye pair borrows one selected camera after the normal game frame. Both eyes use the same anchor and tracked sample. A restoration scope restores transform, target, projection, view, viewport, occlusion, background and clear flags even when rendering throws. This does not prove arbitrary game render callbacks have no gameplay side effects. Those effects and per-eye temporal history need runtime probes. `Application.runInBackground` is borrowed while VR is enabled and restored on disable/failure when the value still matches the injector's assignment.
 
+For a single perspective camera in a fixed split-screen layout, set `CameraViewport = 0,0.5,0,0.5,1` under `[Rendering]` in the injector configuration and restart. This selects the right half of display zero. The fields are the zero-based display index (0–7) followed by normalized left, bottom, width and height, with decimal points and no spaces. Match the `targetDisplay` and `rect` in the desktop camera diagnostics. Empty retains automatic main-camera selection and depth fallback.
+
+Without a stack, explicit selection requires exactly one active, loaded perspective camera with that exact rectangle and no target texture. The selected camera renders each eye at full eye size and regains its desktop rectangle afterward. A missing or ambiguous match suspends selection. A change detected after restoration discards the pair before submission. The selector does not separate shared HUDs or identify a player whose camera moves between rectangles.
+
+For an experimental Built-in two-camera stack, supply both exact camera names in scene-first order. For example, a full-screen scene camera named Player with a child named Hands uses
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,1,1
+CameraStack = Player,Hands
+```
+
+Both names must resolve uniquely on the selected display and viewport. The viewmodel must be a direct child at zero local position and identity rotation with greater camera depth, depth-only clearing and a nonempty layer mask disjoint from the scene and any separate UI pass. The injector renders the scene first, then draws the child into the same eye target with the tracked view, asymmetric eye frustum and child's near/far planes. It restores the child's camera settings before separate UI rendering. A missing or duplicate child pre-render callback, changed culling or conflicting camera state rejects the pair.
+
+Leave desktop jitter, the Outer Wilds TAA adapter and the current-camera restoration experiment off. Borrowed overlay canvases require `OverlayAfterImageEffects`. An empty `CameraStack` disables the extra render. This path does not support independent viewmodel offsets, extra stack members, scriptable pipelines or isolation of game callback side effects.
+
+Controlled checks use `dotnet run --project tests/ManagedBoundary -c Release -- --camera-lifetime` for camera selection, render arguments and restoration. The [standalone stack probe](simulator-feedback.md#standalone-built-in-camera-stack) verifies pixel coverage, eye positions and recovery in a real Unity player. The [packaged stack route](simulator-feedback.md#packaged-stack-with-the-simulated-headset) runs the injector through the controller and simulated SteamVR. Game-specific callback behavior, headset presentation and physical gameplay still require separate verification.
+
+For the experimental Universal Render Pipeline (URP) route, select one base camera with an exact desktop viewport. For example, the controlled Unity 2019.4.31f1 Mono player uses
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,0.5,1
+UseUniversalCameraPass = true
+```
+
+This restart setting defaults to false. It checks the Unity version, active pipeline asset, retained camera-data properties and render events. The [controlled player](simulator-feedback.md#universal-render-pipeline-base-camera) pins URP 7.7.1. The injector checks API availability and asset type, not the package patch number. Keep canvas borrowing, culling override, desktop jitter, Outer Wilds TAA and current-camera experiment off. Leave post-processing off on both cameras. With an empty `CameraStack`, the base camera must have no overlays. An unsupported route fails explicitly and leaves those game settings alone.
+
+For a URP viewmodel, add `CameraStack = Player,Hands` with the exact base and overlay names. The same aligned depth-only child and viewport restrictions apply as above. The base camera's existing URP stack must contain just that child, configured as Overlay with Clear Depth enabled. The injector temporarily matches the overlay target and viewport to the eye and applies its own clip range to the eye projection. URP renders the overlay within the base call. The injector restores the child after each eye.
+
+The injector calls `Camera.Render` on the base separately for each eye. Each camera must emit one ordered begin/end event pair, base first, while retaining its expected target, projection, view and pipeline asset. A changed asset between eyes, nested rendering, or missing or changed callbacks invalidate the result. Capture mode samples the eye view at the SRP begin event. This route does not establish compatibility with custom renderer features, HDRP or other Unity releases.
+
+### High Definition Render Pipeline
+
+For the experimental Unity 2019.4.31f1 Mono HDRP path, select a single desktop viewport and opt in at startup. The controlled scene uses HDRP 7.7.1.
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,0.5,1
+UseHighDefinitionCameraPass = true
+```
+
+Leave URP, camera stacks, canvas borrowing, desktop jitter, culling overrides, the Outer Wilds TAA adapter and the current-camera experiment off. The selected camera must have HDAdditionalCameraData with anti-aliasing set to None or TemporalAntialiasing, dynamic resolution off, no custom render and no fullscreen passthrough. The injector checks Unity version, pipeline type and retained APIs. It does not check the exact HDRP patch version.
+
+Each disabled eye camera copies the selected camera and HD settings and retains its own HDRP history. The injector detaches the eye target after rendering and releases both cameras on failure, camera replacement or disable. The route checks for a single begin/end callback per eye with the expected view, projection, target and pipeline. Camera-specific gameplay scripts and custom render hooks are not copied. Changing the anti-aliasing mode starts a fresh pair of cameras. A change between eyes invalidates the pair.
+
+When the selected camera uses temporal anti-aliasing (TAA), HDRP supplies its own projection jitter and sharpening. The injector checks for synchronized nonzero jitter, separate read and write handles, and continuity from each eye's previous write to its next read. A camera configured for TAA with the effective post-processing pass disabled can fail these checks. The injector does not enable missing effects or change the game's pipeline settings. The [controlled temporal test](simulator-feedback.md#hdrp-temporal-anti-aliasing) covers moving unlit markers.
+
+When Unity advances multiple frames between eye pairs, object motion can refer to a newer frame than the retained image. The optional startup setting `[Rendering] ResetHdrpHistoryOnFrameGap = true` requests an HDRP post-processing history reset on the two private TAA cameras after each such gap. This defaults to false. A reset can also affect exposure and motion blur. At a steady one-pair-per-two-frames cadence every pair starts fresh, so there is no multi-frame smoothing. The desktop history is untouched. `EarlyPose` can shorten the gap but does not guarantee consecutive rendering.
+
+### Pose completion wait
+
+A [profile pose budget](profiles.md#saved-pose-completion-wait) takes precedence over the plugin and preset. Without a render preset, the plugin setting `[Rendering] PoseCompletionWaitMs` accepts an integer from 0 to 15. Zero keeps asynchronous polling and is the default. A positive value allows the end-of-frame callback to consume a render-thread pose in the same Unity frame as the request. The injector checks completion first. If necessary it flushes pending graphics commands and waits once for that request's exact generation and frame. The budget applies to the native condition wait. Graphics dispatch, lock acquisition and thread scheduling can add time. A timeout keeps the same request pending. The existing tracking, camera, texture and submit checks remain in force. Pair the plugin with the corresponding native bridge.
+
+This option can stall the game thread. Capture JSON reports the configured budget, cumulative wait attempts and completions during those waits, and total measured game-thread milliseconds including the flush. Requests already complete at the first check do not count as waits. The counters span disable and resume within the same injector instance.
+
+### Shared rendering and culling settings
+
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.
+
+For a Built-in camera with a fixed desktop frustum, set `UseEyeCullingMatrix = true` under `[Rendering]` in the injector configuration and launch without a render or game preset. This option defaults to false. It asks Unity to compute culling from each eye's view and projection. It leaves the occlusion setting and layer mask alone. The private UI camera always resets its own culling matrix after copying scene settings.
+
+The opt-in path requires exactly one observed scene camera pre-render callback per eye. A missing or repeated callback, or a culling matrix mismatch observed there or after rendering, rejects the pair before submission. The injector restores the desktop override or automatic behavior on disposal. Unity exposes values, so a fixed override identical to both automatic desktop and first-eye matrices is indistinguishable from automatic behavior. The checks cannot detect a temporary override that disappears before observation or prove what geometry the engine actually culled.
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --eye-culling` for asymmetric edge-point, callback and restoration fixtures. Live visibility and occlusion still need independent game evidence.
+
+### Shared desktop jitter sample
+
+For a Built-in perspective camera that exposes its current sample after desktop rendering, set `UseDesktopJitter = true` under `[Rendering]` without a game or render preset. Leave this experimental option off unless the game's projection difference is known to be temporal jitter. A small lens shift can look identical. Games that clear their sample before the manual eye pair will supply zero jitter.
+
+At pair entry the injector compares the scene camera's projection and non-jittered projection. Only horizontal and vertical perspective offsets of at most one desktop pixel per axis are accepted. Both eyes receive the same displacement in pixels at the current eye dimensions, each relative to its own asymmetric projection. The private after-effects UI camera retains its stable projection including any oblique depth slice. The scene camera's two desktop matrices are restored when the pair ends.
+
+A missing or repeated scene pre-render observation, or a change to either matrix observed at pre-render or after the render, rejects the pair. This mode leaves temporal filtering, motion vectors and effect history buffers under game control. It cannot prevent a game effect from sharing history between eyes. The managed fixture `dotnet run --project tests/ManagedBoundary -c Release -- --eye-jitter` checks projected pixel displacement, callback failures and restoration. Live temporal image quality remains unverified.
+
+### Outer Wilds temporal anti-aliasing history
+
+The experimental `[Compatibility]` setting `OuterWildsSeparateTaaHistory = true` is off by default. Use it only with the inspected Outer Wilds Mono build. It requires `UseDesktopJitter` and `UseEyeCullingMatrix` to be off. It never enables anti-aliasing. Cameras without an active desktop TAA history skip this adapter. The startup log records selection separately from the first verified pair.
+
+The adapter checks the loaded `Assembly-CSharp-firstpass` module ID `b429b490-3062-4760-8a79-df71bad3cdec` and file SHA-256 `ce30bc71c71b2b7455dc6d2fb98a36fc79dbbe78f6d8701e71587fd358b5c6f5`. Static inspection found that `PostProcessingBehaviour.OnPreCull` initializes the current TAA component and passes the projection delegate to it. The component generates a pixel offset, advances an eight-sample sequence and replaces its temporary history during rendering. Its disable method releases the held history. These are build-specific assumptions.
+
+During each manual scene render the adapter borrows the component slot and the unoccupied jitter delegate. Two separate effect instances retain independent history textures. The delegate adds the same pixel offset to each asymmetric frustum. Verification requires one projection call, one matching camera pre-render observation, synchronized sample advancement and distinct fresh textures of the expected dimensions. Cancellation defers component restoration until the render unwinds. Camera or owner changes, generation changes, size changes, interrupted pairs and gaps in frame IDs invalidate history. Drain releases the injector's histories through their own disable methods.
+
+After verifying each eye, the adapter retains the texture identity and sample index. It rechecks both histories at pair commit and before reuse, including allocation, dimensions, reset flags and desktop aliases. Loss between frames starts both eyes fresh. A changed history immediately before borrowing it or a failed commit retires the pair and refuses that submission. Cleanup preserves replacement desktop components and delegates and returns a shared eye texture at most once.
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --taa-history` for controlled component checks. No live activation or image-quality pass is established. Other post-processing state, motion-vector generation and shaders remain game-owned. Live validation needs an active TAA camera, moving geometry, separate desktop and eye observations, and cleanup checks.
 
 OpenVR raw projection bounds keep their original signs. Its `top` output describes the -Y edge and `bottom` the +Y edge, as documented in [Valve's projection contract](https://github.com/ValveSoftware/openvr/blob/master/docs/Driver_API_Documentation.md). Unity receives `Frustum(left*near,right*near,top*near,bottom*near,near,far)`. Negating and swapping those Y bounds incorrectly reflected Steam Frame's vertical asymmetry; symmetric simulated-headset tests did not expose it. Controlled checks compare both eyes against independently observed runtime projection matrices. Physical alignment still requires the corrected distribution to be exercised.
 
@@ -116,3 +214,11 @@ A loading-scene camera can itself be a descendant RectTransform of a selected ov
 The standalone `diagnostics/VRProbe` also reports both eyes' raw tangents and the equivalent unit-near Unity frustum bounds without needing injector redeployment. It is a separate runtime observer. A cropped OpenVR headset screenshot cannot alone establish a vertical stereo defect; compare the actual applied eye poses, raw frustums and projected corresponding rays first.
 
 Run `dotnet run --project tests/ManagedBoundary/ManagedBoundary.csproj -c Release` for known transform, scale/recenter, canted-eye and restoration checks, plus a separate producer process that writes commands through the external file boundary. The camera fixture verifies the restoration code's assignments but does not simulate Unity's native camera lifetime. Clean managed builds against both game assembly sets do not establish same-binary runtime compatibility; the physical gameplay gate remains outstanding.
+
+## Stereo capture correlation v1
+
+For opt-in controller captures the v2 eye JSON carries a `correlation` object. The timeline advertises `capture_correlation_version: 1`. The capture records the acknowledged command revision and elapsed Stopwatch ticks at metadata collection, using the timeline's UTC anchor and frequency. This time describes the application checkpoint. Compositor and streaming timestamps remain unavailable. Use the outer generation and vrFrameId for native frame identity, frame for filenames and gameFrame for the Unity callback.
+
+`diagnostics.measure_simulated_eyes.audit` checks run, PID, adapter module, runtime, capability and clock against the session records. Within a run, ticks and acknowledged revision cannot decrease in numeric capture order. Its local compatibility summary carries the receipt's build hashes and Unity/runtime details. Missing dimensions are null and require independent evidence before assigning a compatibility cell. The join detects accidental mismatches. It does not authenticate files or prove which pixels the runtime displayed.
+
+Older captures without either version marker remain readable. A missing marker on just one side fails the audit. A standalone injector without a controller writes null correlation and cannot satisfy this session audit. Raw identifiers stay in local evidence and are excluded from the curated support timeline.

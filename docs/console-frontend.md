@@ -1,0 +1,86 @@
+# UGEVR console frontend
+
+This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
+
+## Read-only views
+
+In an extracted development package use `controller/UGEVR.Frontend.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
+
+```powershell
+dotnet build frontend/UGEVR.Frontend -c Release
+$ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
+& $ui inspect 'X:\Games\Example\Example.exe'
+& $ui session 'X:\Sessions\Example'
+```
+
+Press **R** and Enter to repeat the read. Enter alone exits. A controller read has a 20-second deadline. The first read error remains visible during refresh. Exit 0 indicates a successful read, including partial or unavailable states. Exit 2 indicates a failed read or invalid arguments.
+
+Inspection summarizes architecture, Unity, scripting backend and loader evidence. When available, it shows the adapter route, inspected input fingerprint and next step. A Mono candidate still requires runtime verification. Use the [full inspection report](installed-player-inspection.md) for individual files and missing method signatures. The frontend never executes the selected game.
+
+Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
+
+## Select a controller session
+
+Use `wait-session` with an existing or upcoming controller launch. The directory may be absent when waiting begins. No game is launched, attached or changed.
+
+```powershell
+& $ui wait-session --session-dir 'X:\Sessions\Example' --exe 'X:\Games\Example\Example.exe' --timeout-seconds 60
+```
+
+For a specific launch, add `--expected-run-id GUID`. For a known running game, supply both `--process-id PID` and `--process-start-utc-ticks TICKS` from the intended process. A PID alone can be reused. The wait defaults to 30 seconds and accepts 1 through 300 seconds. The frontend gives the controller an additional 20 seconds to start and return its result.
+
+Selection requires an active controller-owned process, a fresh matching injector heartbeat and engine and runtime readiness. Add `--wait-for-render true` to require active rendering with at least one submitted stereo pair. Neither mode confirms headset delivery. After selection, **R** reads status for the pinned run and process without repeating selection. Reopen the view explicitly for a replacement run.
+
+The initial wait returns exit 3 on a mismatch or terminal session and exit 4 on timeout. The screen shows the controller reason and a next check. Exit 2 indicates invalid arguments, a failed read or a changed identity on refresh. Once selected, exit 0 means the last read succeeded. A refreshed session can show lost readiness.
+
+## Display preferences
+
+Choose **spacious** to leave a blank line after each field or **compact** for adjacent rows. **Expanded** labels spell out fields such as process identifier and stereo pairs submitted. **Short** labels keep the original aligned columns. The choices apply to subsequent inspection, session and recovery screens. They leave every confirmation and command unchanged.
+
+```powershell
+& $ui preferences show
+& $ui preferences save spacious expanded
+& $ui preferences reset
+```
+
+The first save creates `%LOCALAPPDATA%\UGEVR\Frontend\preferences.yaml`. Reset writes the defaults shown below if a preferences file already exists. Reading defaults creates no file. Set `UGEVR_FRONTEND_HOME` to an absolute directory to isolate settings for tests. These three flat YAML fields are the entire schema. The frontend never saves a target, session, command or automatic launch choice.
+
+```yaml
+schema_version: "1"
+spacing: "compact"
+labels: "short"
+```
+
+Save and reset use an exclusive writer lock and atomic replacement. If a preferences file is malformed, unreadable or has an unsupported schema, the frontend warns and displays built-in defaults. Preference commands return exit 2 and preserve the file. Review it and move it aside before saving a replacement.
+
+## Disable VR for the selected run
+
+```powershell
+& $ui disable 'X:\Sessions\Example'
+```
+
+Check the displayed executable, process and run. Type `DISABLE` followed by a space and the exact run ID shown. Any other response cancels. The frontend checks for an active owned process, matching image and creation time, and a fresh injector before and after confirmation. Each disable request includes the expected run ID and a five-second controller timeout. Disable leaves the game and deployment in place.
+
+If the controller reports a pending revision or acknowledges it while rendering remains active, **R** reviews the first result and checks whether one retry is safe. Enter exits. An outstanding command blocks retry. A late acknowledgement with rendering inactive ends the operation successfully without another request. Only an acknowledged revision that remains current with rendering active can be retried. Type the full `DISABLE` confirmation again. The frontend rechecks identity and status, then the controller checks the expected revision under its writer lock. A changed run, process or command blocks retry. A missing or ambiguous receipt provides no retry option. There is no automatic resend.
+
+Exit 0 requires the same identity, a fresh acknowledgement for the new requested revision and a report of inactive rendering. This does not establish input release or restoration. Exit 4 means the request is pending. Exit 2 means cancelled, refused or unconfirmed. After an unconfirmed or pending request, check session status before acting again. A command may have reached the game even if the controller timed out.
+
+## Request game exit
+
+Save your progress first. Run `UGEVR.Frontend stop <absolute-session-directory>` and type `STOP` followed by a space and the displayed run ID. Enter alone cancels. The frontend checks ownership and the live process again after confirmation. It can request a graceful exit for an active, waiting or failed session even if its injector is unresponsive. It never requests forced termination.
+
+The receipt separates disable acknowledgement, process exit, cleanup and deployment restoration. Exit 0 requires confirmed exit and completed cleanup, with deployment restored or inapplicable. A pending disable does not prove input release. Exit 4 means stop is pending. Inspect the session before trying another action.
+
+For a fresh matching profile session, the status screen also shows the render scale, tracking units, tilt, camera offset and last acknowledged command revision. See [profile preview and apply](profiles.md) to review saved changes.
+
+## Checks and limits
+
+Run the independent process and heartbeat fixtures with PowerShell 7.
+
+```powershell
+pwsh -NoProfile -File tests/Test-Frontend.ps1
+pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
+pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
+```
+
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. The controller supports [cooperative launcher handoff](session-controller.md#launch-through-a-cooperative-provider) for prepared players. Attachment to arbitrary running processes remains unavailable. Refresh repeats a read only. Use the [session controller for explicit launch retry](session-controller.md#retry-a-launch-explicitly).

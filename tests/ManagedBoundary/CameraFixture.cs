@@ -1,6 +1,6 @@
 using UnityEngine.SceneManagement;
-// Only the members borrowed by CameraState are modeled. This fixture verifies
-// restoration, not native Unity object destruction or Camera.Render behavior.
+// Model camera restoration and lifetime signals. Native Unity destruction and
+// Camera.Render behavior still require a running player.
 namespace UnityEngine
 {
     public class Object
@@ -99,9 +99,12 @@ namespace UnityEngine
     public struct Vector3 {
         public float x,y,z; public Vector3(float x,float y,float z) {this.x=x;this.y=y;this.z=z;}
         public float sqrMagnitude {get {return x*x+y*y+z*z;}}
+        public static Vector3 operator +(Vector3 a,Vector3 b) {return new Vector3(a.x+b.x,a.y+b.y,a.z+b.z);}
+        public static Vector3 operator -(Vector3 a,Vector3 b) {return new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);}
+        public static Vector3 operator *(Vector3 a,float b) {return new Vector3(a.x*b,a.y*b,a.z*b);}
         public static bool operator ==(Vector3 a,Vector3 b) {var d=new Vector3(a.x-b.x,a.y-b.y,a.z-b.z);return d.sqrMagnitude<9.9999994E-11f;}
         public static bool operator !=(Vector3 a,Vector3 b) {return !(a==b);}
-        public override bool Equals(object other) {return other is Vector3 && this==(Vector3)other;}
+        public override bool Equals(object other) {return other is Vector3 v && x==v.x && y==v.y && z==v.z;}
         public override int GetHashCode() {return x.GetHashCode()^y.GetHashCode()^z.GetHashCode();}
     }
     public struct Quaternion {
@@ -109,10 +112,34 @@ namespace UnityEngine
         public static float Dot(Quaternion a,Quaternion b) {return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
         public static bool operator ==(Quaternion a,Quaternion b) {return Dot(a,b)>.999999f;}
         public static bool operator !=(Quaternion a,Quaternion b) {return !(a==b);}
-        public override bool Equals(object other) {return other is Quaternion && this==(Quaternion)other;}
+        public override bool Equals(object other) {return other is Quaternion q && x==q.x && y==q.y && z==q.z && w==q.w;}
         public override int GetHashCode() {return x.GetHashCode()^y.GetHashCode()^z.GetHashCode()^w.GetHashCode();}
     }
-    public struct Matrix4x4 { public float Marker;public float[] Elements; public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } } }
+    public struct Matrix4x4
+    {
+        public float Marker;
+        public float[] Elements;
+        public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b)
+        {
+            var result = new Matrix4x4 { Elements = new float[16] };
+            for(int col=0;col<4;col++)
+                for(int row=0;row<4;row++)
+                    for(int k=0;k<4;k++)
+                        result.Elements[row+4*col]+=a[row,k]*b[k,col];
+            return result;
+        }
+        public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } }
+        public float this[int row,int column]
+        {
+            get { return this[row+4*column]; }
+            set
+            {
+                // A write to a Unity matrix copy cannot mutate the saved matrix.
+                Elements=Elements==null?new float[16]:(float[])Elements.Clone();
+                Elements[row+4*column]=value;
+            }
+        }
+    }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
     public class Shader : Object {}
     public class Texture : Object {}
@@ -121,6 +148,9 @@ namespace UnityEngine
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
     public class RenderTexture : Object
     {
+        public int width,height;
+        public bool created=true;
+        public bool IsCreated() { return created; }
         static RenderTexture savedActive;
         public static int ActiveQueries;
         public static bool ThrowActive;
@@ -138,10 +168,20 @@ namespace UnityEngine
         public System.Func<Quaternion,Quaternion> LocalRotationSetter;
         public virtual Quaternion localRotation {get {return savedLocalRotation;} set {savedLocalRotation=LocalRotationSetter==null?value:LocalRotationSetter(value);} }
         public Transform parent;
+        int sibling;
+        public int GetSiblingIndex() { return sibling; }
+        public void SetSiblingIndex(int index) { sibling=index; }
+        public virtual void SetParent(Transform next, bool keepWorld)
+        {
+            if(parent!=null) --parent.childCount;
+            parent=next;
+            sibling=parent==null?0:parent.childCount++;
+        }
         public virtual Vector3 lossyScale {get;set;}=new Vector3(1,1,1);
         public virtual Matrix4x4 localToWorldMatrix {get;set;}
         public virtual Matrix4x4 worldToLocalMatrix {get;set;}
         public System.Func<Vector3,Vector3> InversePoint;
+        public virtual Vector3 InverseTransformVector(Vector3 value) {return value;}
         public Vector3 InverseTransformPoint(Vector3 value) {if(InversePoint!=null)return InversePoint(value);return new Vector3(value.x-position.x,value.y-position.y,value.z-position.z);}
     }
     public class RectTransform : Transform
@@ -151,8 +191,11 @@ namespace UnityEngine
         public Vector3 AnchorReference;
         public Vector3 WorldParentOffset;
         public Vector3 DerivedLocalReadOffset;
-        public Vector3 anchoredPosition3D {get {return anchored;} set {anchored=value;local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,value.z+AnchorReference.z);} }
-        public override Vector3 localPosition {get {return new Vector3(local.x+DerivedLocalReadOffset.x,local.y+DerivedLocalReadOffset.y,local.z+DerivedLocalReadOffset.z);} set {local=value;anchored=new Vector3(value.x-AnchorReference.x,value.y-AnchorReference.y,value.z-AnchorReference.z);} }
+        public int AnchoredWrites;
+        public int LocalReads;
+        public Vector2 anchoredPosition {get {return new Vector2(anchored.x,anchored.y);} }
+        public Vector3 anchoredPosition3D {get {return new Vector3(anchored.x,anchored.y,localPosition.z);} set {++AnchoredWrites;anchored=value;local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,value.z);} }
+        public override Vector3 localPosition {get {++LocalReads;return new Vector3(local.x+DerivedLocalReadOffset.x,local.y+DerivedLocalReadOffset.y,local.z+DerivedLocalReadOffset.z);} set {local=value;anchored=new Vector3(value.x-AnchorReference.x,value.y-AnchorReference.y,value.z);} }
         public override Vector3 position
         {
             get {var value=localPosition;return new Vector3(value.x+WorldParentOffset.x,value.y+WorldParentOffset.y,value.z+WorldParentOffset.z);}
@@ -195,10 +238,22 @@ namespace UnityEngine
         public static System.Action ForceAction;
         public static void ForceUpdateCanvases() { if (ForceAction!=null) ForceAction(); }
         public bool isActiveAndEnabled=true,isRootCanvas=true;
-        public int targetDisplay,sortingOrder,sortingLayerID;
-        public bool overrideSorting,pixelPerfect,overridePixelPerfect;
-        public AdditionalCanvasShaderChannels additionalShaderChannels;
-        public float planeDistance,scaleFactor=1,referencePixelsPerUnit=100;
+        public int SettingsWrites;
+        public System.Action SortingRead,SortingWrite;
+        int display,order,layerId;
+        bool sort,pixel,pixelOverride;
+        AdditionalCanvasShaderChannels channels;
+        float scale=1,pixels=100;
+        public int targetDisplay {get=>display;set {++SettingsWrites;display=value;}}
+        public int sortingOrder {get {SortingRead?.Invoke();return order;} set {++SettingsWrites;SortingWrite?.Invoke();order=value;}}
+        public int sortingLayerID {get=>layerId;set {++SettingsWrites;layerId=value;}}
+        public bool overrideSorting {get=>sort;set {++SettingsWrites;sort=value;}}
+        public bool pixelPerfect {get=>pixel;set {++SettingsWrites;pixel=value;}}
+        public bool overridePixelPerfect {get=>pixelOverride;set {++SettingsWrites;pixelOverride=value;}}
+        public AdditionalCanvasShaderChannels additionalShaderChannels {get=>channels;set {++SettingsWrites;channels=value;}}
+        public float scaleFactor {get=>scale;set {++SettingsWrites;scale=value;}}
+        public float referencePixelsPerUnit {get=>pixels;set {++SettingsWrites;pixels=value;}}
+        public float planeDistance;
         public Camera worldCamera;
         public System.Action<RenderMode> ModeSetter;
         RenderMode mode;
@@ -210,10 +265,34 @@ namespace UnityEngine
         public Canvas[] NestedCanvases;
         public Renderer[] WorldRenderers=new Renderer[0];
         public Component[] ClipComponents=new Component[0];
-        public T[] GetComponentsInChildren<T>(bool inactive) { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
+        T[] Children<T>() { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
+        // Model the result storage of the two Unity query overloads.
+        public T[] GetComponentsInChildren<T>(bool inactive) { return (T[])Children<T>().Clone(); }
+        public void GetComponentsInChildren<T>(bool inactive, System.Collections.Generic.List<T> results)
+        {
+            if (!inactive) throw new System.Exception("Expected inactive children in overlay inventory");
+            results.Clear();
+            results.AddRange(Children<T>());
+        }
     }
     public class Camera : Component
     {
+        public delegate void CameraCallback(Camera camera);
+        public static CameraCallback onPreRender;
+        public int pixelWidth,pixelHeight;
+        public Matrix4x4 nonJitteredProjectionMatrix;
+        public bool useJitteredProjectionMatrixForTransparentRendering;
+        public bool orthographic;
+        public float depth;
+        public static Camera[] DesktopCameras = new Camera[0];
+        public static int allCamerasCount { get { return DesktopCameras.Length; } }
+        public static int GetAllCameras(Camera[] buffer)
+        {
+            DesktopCameras.CopyTo(buffer, 0);
+            return DesktopCameras.Length;
+        }
+        public float fieldOfView=55;
+        public bool usePhysicalProperties {get;set;}
         static Camera savedCurrent;
         public static int CurrentQueries;
         public static System.Action CurrentGetterAction;
@@ -233,6 +312,16 @@ namespace UnityEngine
         public Matrix4x4 worldToCameraMatrix { get { return AutomaticView?new Matrix4x4 {Marker=12+transform.position.x}:view; } set { view=value;AutomaticView=false; } }
         public void ResetProjectionMatrix() { AutomaticProjection=true; }
         public void ResetWorldToCameraMatrix() {if(ResetViewAction!=null)ResetViewAction();AutomaticView=true; }
+        Matrix4x4 culling;
+        public bool AutomaticCulling=true;
+        public int CullingReads,CullingWrites,CullingResets;
+        public System.Action<Matrix4x4> CullingSetter;
+        public Matrix4x4 cullingMatrix
+        {
+            get { ++CullingReads; return AutomaticCulling ? projectionMatrix*worldToCameraMatrix : culling; }
+            set { ++CullingWrites; if(CullingSetter!=null)CullingSetter(value); culling=value; AutomaticCulling=false; }
+        }
+        public void ResetCullingMatrix() { ++CullingResets; AutomaticCulling=true; }
         public Rect rect;
         public bool useOcclusionCulling;
         public Color backgroundColor;
@@ -241,11 +330,22 @@ namespace UnityEngine
         public float nearClipPlane=1,farClipPlane=2500;
         public bool enabled;
         public RenderingPath renderingPath;
+        public DepthTextureMode depthTextureMode;
+        public bool allowHDR,allowMSAA;
         public System.Action RenderAction;
         public void Render() {if(RenderAction!=null) RenderAction();}
-        public void CopyFrom(Camera source) {targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;}
+        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
     }
+    public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}
     public enum RenderingPath {Forward,DeferredShading}
+}
+namespace UnityEngine.Rendering
+{
+    public static class GraphicsSettings
+    {
+        public static object currentRenderPipeline { get; set; }
+        public static object renderPipelineAsset { get; set; }
+    }
 }
 namespace UnityEngine.SceneManagement
 {
@@ -256,6 +356,8 @@ namespace UnityEngine.SceneManagement
         public UnityEngine.GameObject[] Roots;
         public System.Action RootsQueryAction;
         public bool IsValid() {return Valid;}
+        public static bool operator ==(Scene left,Scene right) => left.handle == right.handle;
+        public static bool operator !=(Scene left,Scene right) => left.handle != right.handle;
         public override int GetHashCode() {return handle;}
         public override bool Equals(object other) {return other is Scene && ((Scene)other).handle==handle;}
         public int rootCount {get {return Roots==null?0:Roots.Length;}}
@@ -263,6 +365,12 @@ namespace UnityEngine.SceneManagement
     }
     public static class SceneManager
     {
+        public static event System.Action<Scene,Scene> activeSceneChanged;
+        public static event System.Action<Scene> sceneUnloaded;
+        public static int ActiveObservers => activeSceneChanged?.GetInvocationList().Length ?? 0;
+        public static int UnloadObservers => sceneUnloaded?.GetInvocationList().Length ?? 0;
+        public static void ChangeActive(Scene previous,Scene next) => activeSceneChanged?.Invoke(previous,next);
+        public static void Unload(Scene scene) => sceneUnloaded?.Invoke(scene);
         public static System.Collections.Generic.List<Scene> Scenes=new System.Collections.Generic.List<Scene>();
         public static int sceneCount {get {return Scenes.Count;}}
         public static Scene GetSceneAt(int index) {return Scenes[index];}

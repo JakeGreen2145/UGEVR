@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace UGEVR.Controller;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly CancellationTokenSource Cancellation = new();
     public static async Task<int> Main(string[] args)
@@ -14,11 +14,15 @@ internal static class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-arg VALUE] [--steam-app-id ID] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--recenter true|position|yaw|height|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nProfile commands are offline; they do not apply settings to a game.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
+                Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
+                Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
+            if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
+                return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
             if (args[0] == "inspect") return PlayerInspectionCli.Run(args.Skip(1).ToArray());
             var o = new Options(args.Skip(1).ToArray());
@@ -26,6 +30,7 @@ internal static class Program
             return args[0] switch
             {
                 "launch" => await Launch(o), "supervise" => await Supervise(o), "status" => Status(o),
+                "wait-session" => await WaitSession(o),
                 "configure" => await Command(o, o.Boolean("enabled"), o.Has("recenter") ? o.Required("recenter") : null),
                 "disable" => await Command(o, false, null), "stop" => await Stop(o),
                 "attach" => throw new ArgumentException("Late attachment is unavailable. Use startup launch."),
@@ -43,12 +48,17 @@ internal static class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "session-dir", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256");
+        bool waitForRender = o.Boolean("wait-for-render", false);
+        var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
+        var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
         var directory = DirectoryPath(o); var executable = Path.GetFullPath(o.Required("exe"));
         if (!File.Exists(executable)) throw new ArgumentException("Executable does not exist.");
         _ = Timeout(o);
         if (o.Has("steam-app-id") && (!uint.TryParse(o.Required("steam-app-id"), NumberStyles.None, CultureInfo.InvariantCulture, out var steamId) || steamId == 0)) throw new ArgumentException("--steam-app-id must be a positive decimal Steam application ID.");
         bool prepared = o.Boolean("prepared", false);
+        if (o.Has("provider-exe") && !prepared)
+            throw new ArgumentException("Provider launch requires --prepared true. An unseen target could outlive transient deployment.");
         if (prepared && (o.Has("deployment-script") || o.Has("game-root") || o.Has("distribution-root") || o.Has("replace-path"))) throw new ArgumentException("Prepared mode cannot include deployment options.");
         if (!prepared)
         {
@@ -60,18 +70,101 @@ internal static class Program
             RejectReparsePoints(executable);
         }
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any()) throw new ArgumentException("Use an empty, unique session directory. Existing sessions are never overwritten.");
-        Directory.CreateDirectory(directory);
-        // CreateNew gives simultaneous launch callers one owner of this directory.
-        using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
         var run = Guid.NewGuid().ToString("D");
-        FlatYaml.Write(SessionPath(directory), new()
+        var launch = new Dictionary<string,string>
         {
             ["schema_version"] = "1", ["run_id"] = run, ["state"] = "preparing", ["executable"] = executable,
             ["process_id"] = "0", ["process_start_utc_ticks"] = "0", ["owned_process"] = "true", ["last_error"] = "",
+            ["requested_render_scale"] = renderScale,
+            ["render_scale_source"] = renderScale.Length == 0 ? "plugin" : "command_line",
+            ["requested_pose_completion_wait_ms"] = "",
+            ["pose_completion_wait_ms_source"] = "plugin",
+            ["requested_render_preset"] = renderPreset,
             ["prepared_mode"] = prepared ? "true" : "false", ["deployment_restored"] = prepared ? "not_applicable" : "false",
             ["executable_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))).ToLowerInvariant(),
             ["cleanup_complete"] = "false"
-        });
+        };
+        if (o.Has("provider-exe"))
+            PrepareProvider(o, launch);
+        if (o.Has("game-preset"))
+        {
+            var game = Ugevr.GamePreset.Parse(o.Required("game-preset"));
+            if (o.Has("render-preset"))
+                throw new ArgumentException("--game-preset already selects the rendering path. Remove --render-preset.");
+            game.CheckTarget(o.Required("steam-app-id"), Path.GetFileName(executable), launch["executable_sha256"]);
+            launch["requested_game_preset"] = game.Name;
+            if (renderScale.Length == 0)
+            {
+                launch["requested_render_scale"] = game.Scale;
+                launch["render_scale_source"] = game.Name;
+            }
+            launch["requested_render_preset"] = game.Render;
+            launch["profile_game_id"] = "steam:" + game.SteamId;
+            void SetTracking(string key, string value)
+            {
+                launch["requested_Tracking_" + key] = value;
+                launch["Tracking_" + key + "_source"] = game.Name;
+            }
+            SetTracking("UnitsPerMeter", game.Units);
+            SetTracking("RetainGamePitchAndRoll", "true");
+            SetTracking("CameraSlot", "2");
+            SetTracking("CameraPreset1", "0,50,0");
+            SetTracking("CameraPreset2", "40,0,-80");
+            SetTracking("CameraPreset3", "-30,25,50");
+        }
+        if (o.Has("game-id") || o.Has("storage-root") || o.Has("session-config"))
+        {
+            var store = new ProfileStore(o.Required("storage-root"), o.Required("game-id"));
+            if (launch.TryGetValue("profile_game_id", out var presetId) && store.GameId != presetId)
+                throw new ArgumentException("Profile game ID must match the selected game preset.");
+            if (!Directory.Exists(store.Root)) throw new ArgumentException("Selected profile store must exist.");
+            if (store.GameId.StartsWith("steam:", StringComparison.Ordinal) && o.Has("steam-app-id") &&
+                store.GameId != "steam:" + o.Required("steam-app-id"))
+                throw new ArgumentException("Profile game ID conflicts with --steam-app-id.");
+            string? overlay = o.Has("session-config") ? o.Required("session-config") : null;
+            var profile = store.Resolve(overlay, launch["executable_sha256"]);
+            launch["profile_binding"] = ProfileBinding(store, overlay);
+            launch["profile_game_id"] = store.GameId;
+            launch["profile_global_revision"] = Number(profile.GlobalRevision);
+            launch["profile_personal_revision"] = Number(profile.PersonalRevision);
+            foreach (var entry in profile.Metadata) launch[entry.Key] = entry.Value;
+            // Preserve the pre-layer baseline for later resets, including game presets.
+            launch["baseline_scale"] = launch["requested_render_scale"];
+            launch["baseline_scale_source"] = launch["render_scale_source"];
+            foreach (var field in TrackingFields)
+                launch["baseline_" + field] = launch.GetValueOrDefault("requested_" + field, "");
+            foreach (var (field, setting) in SelectedSettings(launch, profile))
+            {
+                launch["requested_" + field] = setting.Value;
+                launch[field + "_source"] = setting.Source;
+            }
+        }
+        if (launch.ContainsKey("profile_game_id"))
+            launch["requested_camera_offset"] = Preset(launch, launch["requested_Tracking_CameraSlot"]).ToString();
+        string? expected = o.Has("expected-adapter-sha256") ? o.Required("expected-adapter-sha256") : null;
+        if (o.Has("retry-session-dir") || o.Has("retry-run-id"))
+        {
+            var previous = CheckRetry(o, launch);
+            if (previous != null && expected != null && !previous.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Retry requires the previous adapter inputs. Review changed builds in a new launch.");
+            expected ??= previous;
+        }
+        // Prepared non-player helpers and generic deployment fixtures have no Unity payload.
+        var parent = Path.GetDirectoryName(executable)!;
+        var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
+        if (expected != null || o.Has("game-preset") ||
+            Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
+            File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
+            File.Exists(Path.Combine(payload, "BepInEx", "plugins", "UnityVRInjector", "UnityVRInjector.dll")))
+        {
+            var adapter = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected);
+            launch["adapter_route"] = adapter.Route;
+            launch["adapter_inputs_sha256"] = adapter.InputsSha256!;
+        }
+        Directory.CreateDirectory(directory);
+        // CreateNew gives simultaneous launch callers one owner of this directory.
+        using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        FlatYaml.Write(SessionPath(directory), launch);
         var start = SelfStart(); start.ArgumentList.Add("supervise");
         foreach (var argument in o.Arguments) start.ArgumentList.Add(argument);
         using var supervisor = Process.Start(start) ?? throw new InvalidOperationException("Cannot start supervisor.");
@@ -85,7 +178,9 @@ internal static class Program
                 if (view.GetValueOrDefault("failure_kind") == "initialization")
                 { view["operation_result"] = "initialization_failed"; FlatYaml.Print(view); return 3; }
                 if (view["state"] is "failed" or "stopped") { FlatYaml.Print(view); return 3; }
-                if (LaunchReady(view)) { FlatYaml.Print(view); return 0; }
+                if (LaunchReady(view) && (!waitForRender ||
+                    (view["rendering_active"] == "true" && ulong.TryParse(view.GetValueOrDefault("submitted_pairs"), out var pairs) && pairs > 0)))
+                { FlatYaml.Print(view); return 0; }
                 await Task.Delay(100, Cancellation.Token);
             }
             var pending = View(directory); pending["operation_result"] = "readiness_timeout";
@@ -101,6 +196,13 @@ internal static class Program
     // Decide and print from one view; status never promotes durable session state.
     private static bool LaunchReady(Dictionary<string,string> view) =>
         view.GetValueOrDefault("state") == "active" && view.GetValueOrDefault("engine_ready") == "true" && view.GetValueOrDefault("runtime_ready") == "true";
+
+    // A live command acknowledgement can race the supervisor's 200 ms state write.
+    // Prefer a subsequent coherent receipt without upgrading the persisted state.
+    private static bool AwaitSupervisor(Dictionary<string,string> view) =>
+        view["state"] == "waiting_for_injector" && view["injector_status"] == "fresh" &&
+        view["engine_ready"] == "true" && view["runtime_ready"] == "true" &&
+        view.GetValueOrDefault("failure_kind") != "initialization";
 
     private static ProcessStartInfo SelfStart()
     {
@@ -136,15 +238,52 @@ internal static class Program
             Directory.CreateDirectory(lockDirectory);
             try { gameLease = new FileStream(Path.Combine(lockDirectory, leaseKey + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); leaseHeld = true; }
             catch (IOException) { throw new IOException("Another UGEVR session owns this game directory."); }
+            if (session.TryGetValue("adapter_inputs_sha256", out var expected))
+                PlayerInspection.CheckLaunch(session["executable"], session["executable_sha256"], expected);
             if (!o.Boolean("prepared", false)) await Deployment(o, directory, "Deploy", 0);
             var start = new ProcessStartInfo(session["executable"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(session["executable"])! };
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
+            start.Environment.Remove("UGEVR_TRACKING_UNITS");
+            start.Environment.Remove("UGEVR_TRACKING_TILT");
+            start.Environment.Remove(Ugevr.CameraOffset.EnvironmentKey);
+            start.Environment.Remove(Ugevr.CameraOffset.SlotsKey);
+            if (session.ContainsKey("profile_game_id"))
+            {
+                start.Environment["UGEVR_TRACKING_UNITS"] = session["requested_Tracking_UnitsPerMeter"];
+                start.Environment["UGEVR_TRACKING_TILT"] = session["requested_Tracking_RetainGamePitchAndRoll"];
+                start.Environment[Ugevr.CameraOffset.EnvironmentKey] = session["requested_camera_offset"];
+                start.Environment[Ugevr.CameraOffset.SlotsKey] = string.Join("|",
+                    Enumerable.Range(1,3).Select(n => session["requested_Tracking_CameraPreset" + n]));
+            }
+            start.Environment.Remove(Ugevr.EyeTargetSize.EnvironmentKey);
+            start.Environment.Remove(Ugevr.PoseCompletionBudget.EnvironmentKey);
+            if (session.GetValueOrDefault("requested_pose_completion_wait_ms") is { Length: > 0 } wait)
+                start.Environment[Ugevr.PoseCompletionBudget.EnvironmentKey] = Ugevr.PoseCompletionBudget.Validate(wait);
+            start.Environment.Remove(Ugevr.GamePreset.EnvironmentKey);
+            if (session.TryGetValue("requested_game_preset", out var gamePreset))
+                start.Environment[Ugevr.GamePreset.EnvironmentKey] = gamePreset;
+            start.Environment.Remove(Ugevr.RenderPreset.EnvironmentKey);
+            if (session.GetValueOrDefault("requested_render_preset") is { Length: > 0 } preset)
+                start.Environment[Ugevr.RenderPreset.EnvironmentKey] = preset;
+            if (session.GetValueOrDefault("requested_render_scale") is { Length: > 0 } scale)
+                start.Environment[Ugevr.EyeTargetSize.EnvironmentKey] = scale;
             if (o.Has("steam-app-id")) { start.Environment["SteamAppId"] = o.Required("steam-app-id"); start.Environment["SteamGameId"] = o.Required("steam-app-id"); }
-            game = Process.Start(start) ?? throw new InvalidOperationException("Game process did not start.");
-            var stdout = Drain(game.StandardOutput, Path.Combine(directory, "process-stdout.log"));
-            var stderr = Drain(game.StandardError, Path.Combine(directory, "process-stderr.log"));
+            Task stdout = Task.CompletedTask, stderr = Task.CompletedTask;
+            if (session.ContainsKey("provider_executable"))
+            {
+                try { game = await ProviderHandoff(start, directory, session, Timeout(o)); }
+                catch { session["failure_kind"] = "provider_handoff"; throw; }
+                session["owned_process"] = "true";
+            }
+            else
+            {
+                using var playerBuild = PinBuild(session["executable"], session["executable_sha256"]);
+                game = Process.Start(start) ?? throw new InvalidOperationException("Game process did not start.");
+                stdout = Drain(game.StandardOutput, Path.Combine(directory, "process-stdout.log"));
+                stderr = Drain(game.StandardError, Path.Combine(directory, "process-stderr.log"));
+            }
             session["process_id"] = Number(game.Id);
             session["process_start_utc_ticks"] = Number(game.StartTime.ToUniversalTime().Ticks);
             session["state"] = "waiting_for_injector"; FlatYaml.Write(SessionPath(directory), session);
@@ -258,33 +397,102 @@ internal static class Program
         foreach (var key in new[] { "state", "executable", "process_id", "process_start_utc_ticks", "owned_process", "last_error", "cleanup_complete" }) if (!session.ContainsKey(key)) throw new FormatException("Missing session field: " + key);
         return session;
     }
-    private static bool IsAlive(Dictionary<string, string> session)
+    private static string ProcessIdentity(Dictionary<string, string> session)
     {
-        if (!int.TryParse(session.GetValueOrDefault("process_id"), out var pid) || pid <= 0 || !long.TryParse(session.GetValueOrDefault("process_start_utc_ticks"), out var ticks)) return false;
-        try { using var process = Process.GetProcessById(pid); return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == ticks; }
-        catch (ArgumentException) { return false; }
-    }
-    private static Dictionary<string, string> View(string directory)
-    {
-        var session = ReadSession(directory);
-        var view = new Dictionary<string, string>(session)
-        {
-            ["process_alive"] = IsAlive(session) ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
-            ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
-        };
-        var path = Path.Combine(directory, "injector-status.yaml");
-        if (!File.Exists(path)) return view;
+        if (!int.TryParse(session["process_id"], out var pid) || pid <= 0 ||
+            !long.TryParse(session["process_start_utc_ticks"], out var ticks) || ticks <= 0)
+            return "unrecorded";
         try
         {
-            var producer = FlatYaml.Read(path);
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited) return "exited";
+            if (process.StartTime.ToUniversalTime().Ticks != ticks) return "creation_time_mismatch";
+            var image = process.MainModule?.FileName;
+            if (string.IsNullOrEmpty(image)) return "unavailable";
+            return string.Equals(image, session["executable"], StringComparison.OrdinalIgnoreCase)
+                ? "matched" : "executable_mismatch";
+        }
+        catch (ArgumentException) { return "exited"; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { return "unavailable"; }
+    }
+
+    private static bool IsAlive(Dictionary<string, string> session)
+    {
+        var identity = ProcessIdentity(session);
+        if (identity is "unavailable" or "executable_mismatch" ||
+            identity == "creation_time_mismatch" && session["cleanup_complete"] != "true")
+            throw new InvalidOperationException("Cannot verify session process: " + identity);
+        return identity == "matched";
+    }
+
+    private static Dictionary<string, string> View(string directory) => View(directory, ReadSession(directory));
+
+    private static Dictionary<string, string> View(string directory, Dictionary<string,string> session)
+    {
+        var identity = ProcessIdentity(session);
+        var view = new Dictionary<string, string>(session)
+        {
+            ["process_identity"] = identity, ["process_alive"] = identity == "matched" ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
+            ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
+        };
+        // Only a fresh producer can supply live callback observations.
+        foreach (var field in CallbackFields) view.Remove(field);
+        if (identity is "creation_time_mismatch" or "executable_mismatch" or "unavailable")
+        {
+            view["injector_status"] = identity == "unavailable" ? "identity_unavailable" : "identity_mismatch";
+            return view;
+        }
+        var path = Path.Combine(directory, "injector-status.yaml");
+        try
+        {
+            var producer = FlatYaml.ReadHeartbeat(path, out var modifiedUtc);
             if (producer.GetValueOrDefault("schema_version") != "1" || producer.GetValueOrDefault("run_id") != session["run_id"] || producer.GetValueOrDefault("process_id") != session["process_id"])
             { view["injector_status"] = "identity_mismatch"; return view; }
-            if (view["process_alive"] != "true" || DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > TimeSpan.FromSeconds(10))
+            var age = DateTime.UtcNow - modifiedUtc;
+            if (view["process_alive"] != "true" || age > TimeSpan.FromSeconds(10) || age < TimeSpan.FromSeconds(-1))
             { view["injector_status"] = "stale"; return view; }
             foreach (var boolean in new[] { "engine_ready", "runtime_ready", "rendering_active" })
                 if (producer.GetValueOrDefault(boolean) is not ("true" or "false")) throw new FormatException("Invalid injector boolean: " + boolean);
             if (!long.TryParse(producer.GetValueOrDefault("acknowledged_revision"), out var ack) || ack < 0 || !ulong.TryParse(producer.GetValueOrDefault("submitted_pairs"), out _)) throw new FormatException("Invalid injector counter.");
+            if (producer.TryGetValue("cancelled_revision", out var cancelled))
+            {
+                if (!long.TryParse(cancelled, NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision <= ack)
+                    throw new FormatException("Invalid cancelled revision.");
+                view["cancelled_revision"] = Number(revision);
+            }
             if (producer.GetValueOrDefault("runtime") != "openvr") throw new FormatException("Unsupported runtime in this protocol version.");
+            if (producer["runtime_ready"] == "true")
+            {
+                CheckEyeTarget(producer, view);
+                if (producer.TryGetValue("gameplay_input_state", out var inputState))
+                {
+                    if (inputState is not ("waiting" or "active" or "disabled" or "releasing" or "stopped" or
+                                           "expired" or "recovering" or "recovered" or "cleanup_unconfirmed"))
+                        throw new FormatException("Invalid gameplay input state.");
+                    view["gameplay_input_state"] = inputState;
+                }
+                CheckLiveTracking(producer, view, ack);
+                if (producer.TryGetValue("camera_offset", out var camera))
+                {
+                    var actual = Ugevr.CameraOffset.Parse(camera);
+                    if (actual.Slot != "custom" && actual.ToString() != Preset(session, actual.Slot).ToString())
+                        throw new FormatException("Injector camera offset differs from the selected slot.");
+                    view["camera_offset"] = actual.ToString();
+                }
+                if (producer.TryGetValue("camera_shortcut_count",out var count))
+                {
+                    if (!ulong.TryParse(count,NumberStyles.None,CultureInfo.InvariantCulture,out var actions)
+                        || !session.ContainsKey("profile_game_id") || !view.ContainsKey("camera_offset")
+                        || producer.GetValueOrDefault("startup_camera_offset") != session.GetValueOrDefault("requested_camera_offset"))
+                        throw new FormatException("Invalid camera shortcut status.");
+                    view["camera_shortcut_count"]=actions.ToString(CultureInfo.InvariantCulture);
+                }
+                if (ack == 0 && view.GetValueOrDefault("camera_shortcut_count","0") == "0" &&
+                    view.GetValueOrDefault("camera_offset", "0:0,0,0") != session.GetValueOrDefault("requested_camera_offset", "0:0,0,0"))
+                    throw new FormatException("Injector startup camera does not match launch request.");
+            }
+            CheckEngineCallbacks(producer, view);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
@@ -296,57 +504,300 @@ internal static class Program
                 view["runtime_ready"] = "false"; view["rendering_active"] = "false";
             }
         }
+        catch (FileNotFoundException) { return view; }
         catch (Exception e) when (e is IOException or FormatException or JsonException)
         { view["injector_status"] = "invalid"; view["injector_error"] = e.Message; }
         return view;
     }
-    private static int Status(Options o) { o.Allow("session-dir"); FlatYaml.Print(View(DirectoryPath(o))); return 0; }
+    private static readonly string[] CallbackFields =
+        ["engine_callback_state", "engine_callback_epoch", "engine_update_count", "engine_end_frame_count", "engine_thread_id"];
 
-    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true)
+    private static void CheckEngineCallbacks(Dictionary<string,string> producer, Dictionary<string,string> view)
     {
-        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds");
-        if (recenter is not (null or "true" or "false" or "position" or "yaw" or "height")) throw new ArgumentException("Unsupported recenter operation.");
-        if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
-        var directory = DirectoryPath(o); var session = ReadSession(directory);
-        if (!IsAlive(session)) throw new InvalidOperationException("The owned process is no longer alive.");
-        FileStream? lease = null; var deadline = DateTime.UtcNow + Timeout(o);
-        while (lease is null && DateTime.UtcNow < deadline)
+        if (!CallbackFields.Any(producer.ContainsKey)) return; // Older heartbeat without callback telemetry.
+        var state = producer.GetValueOrDefault("engine_callback_state");
+        var culture = CultureInfo.InvariantCulture;
+        if (state is not ("running" or "suspended" or "stopped") ||
+            !long.TryParse(producer.GetValueOrDefault("engine_callback_epoch"), NumberStyles.None, culture, out var epoch) || epoch <= 0 ||
+            !long.TryParse(producer.GetValueOrDefault("engine_update_count"), NumberStyles.None, culture, out var updates) || updates < 0 ||
+            !long.TryParse(producer.GetValueOrDefault("engine_end_frame_count"), NumberStyles.None, culture, out var frames) || frames < 0 ||
+            !int.TryParse(producer.GetValueOrDefault("engine_thread_id"), NumberStyles.None, culture, out var thread) || thread <= 0)
+            throw new FormatException("Invalid or incomplete engine callback report.");
+        if ((producer["engine_ready"] == "true") != (state == "running" && updates >= 2) ||
+            state != "running" && (producer["runtime_ready"] == "true" || producer["rendering_active"] == "true"))
+            throw new FormatException("Engine callback state disagrees with readiness.");
+        foreach (var field in CallbackFields) view[field] = producer[field];
+    }
+
+    private static void CheckLiveTracking(Dictionary<string,string> producer, Dictionary<string,string> view, long ack)
+    {
+        const string units = "live_Tracking_UnitsPerMeter", tilt = "live_Tracking_RetainGamePitchAndRoll";
+        if (!producer.ContainsKey("tracking_revision") && !producer.ContainsKey(units) && !producer.ContainsKey(tilt)) return;
+        if (!view.ContainsKey("profile_game_id") ||
+            !long.TryParse(producer.GetValueOrDefault("tracking_revision"), NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
+            || revision <= 0 || revision > ack || !producer.ContainsKey(units)
+            || producer.GetValueOrDefault(tilt) is not ("true" or "false"))
+            throw new FormatException("Invalid live tracking report.");
+        view[units] = ProfileModel.Validate("Tracking.UnitsPerMeter", producer[units]);
+        view[tilt] = producer[tilt];
+        view["tracking_revision"] = Number(revision);
+    }
+
+    private static void CheckEyeTarget(Dictionary<string,string> producer, Dictionary<string,string> view)
+    {
+        if (view.ContainsKey("profile_game_id"))
         {
-            try { lease = new FileStream(Path.Combine(directory, "command.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            const string units = "Tracking_UnitsPerMeter", tilt = "Tracking_RetainGamePitchAndRoll";
+            if (!float.TryParse(producer.GetValueOrDefault(units), NumberStyles.Float, CultureInfo.InvariantCulture, out var applied)
+                || !float.IsFinite(applied) || applied <= 0 ||
+                applied != float.Parse(view["requested_" + units], CultureInfo.InvariantCulture) ||
+                producer.GetValueOrDefault(tilt) != view["requested_" + tilt])
+                throw new FormatException("Injector tracking settings do not match launch profile.");
+            view[units] = producer[units];
+            view[tilt] = producer[tilt];
+        }
+        var game = producer.GetValueOrDefault("game_preset", "");
+        if (game != view.GetValueOrDefault("requested_game_preset", ""))
+            throw new FormatException("Injector game preset does not match launch request.");
+        if (game.Length > 0) view["game_preset"] = game;
+        var preset = producer.GetValueOrDefault("render_preset", "");
+        if (preset != view.GetValueOrDefault("requested_render_preset", ""))
+            throw new FormatException("Injector render preset does not match launch request.");
+        if (preset.Length > 0) view["render_preset"] = preset;
+        var wait = view.GetValueOrDefault("requested_pose_completion_wait_ms", "");
+        if (producer.TryGetValue("pose_completion_wait_ms", out var appliedWait))
+        {
+            if (wait.Length != 0 && wait != appliedWait)
+                throw new FormatException("Injector applied a different pose completion wait.");
+            view["pose_completion_wait_ms"] = Ugevr.PoseCompletionBudget.Validate(appliedWait);
+        }
+        else if (wait.Length != 0)
+            throw new FormatException("Injector did not acknowledge the requested pose completion wait.");
+        var requested = view.GetValueOrDefault("requested_render_scale", "");
+        if (!producer.TryGetValue("render_scale", out var scale))
+        {
+            if (requested.Length != 0) throw new FormatException("Injector did not acknowledge the requested render scale.");
+            return; // Older injectors have no eye allocation report.
+        }
+        if (requested.Length != 0 && requested != scale)
+            throw new FormatException("Injector applied a different render scale.");
+        uint Dimension(string key) =>
+            uint.TryParse(producer.GetValueOrDefault(key), NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0
+                ? value : throw new FormatException("Invalid injector dimension: " + key);
+        try
+        {
+            var target = new Ugevr.EyeTargetSize(Dimension("recommended_width"), Dimension("recommended_height"), scale, 16384);
+            if (Dimension("eye_width") != target.Width || Dimension("eye_height") != target.Height)
+                throw new FormatException("Injector eye dimensions disagree with the runtime recommendation and render scale.");
+        }
+        catch (ArgumentException error) { throw new FormatException(error.Message, error); }
+        foreach (var field in new[] { "render_scale", "recommended_width", "recommended_height", "eye_width", "eye_height" })
+            view[field] = producer[field];
+    }
+
+    private static int Status(Options o)
+    {
+        o.Allow("session-dir");
+        var directory = DirectoryPath(o);
+        var view = View(directory);
+        view["last_command_revision"] = Number(LastCommand(Path.Combine(directory, "command.txt")).Revision);
+        CheckRun(ReadSession(directory), view["run_id"]);
+        FlatYaml.Print(view);
+        return 0;
+    }
+
+    private static Ugevr.CameraOffset Preset(Dictionary<string,string> session, string slot)
+    {
+        if (Ugevr.CameraOffset.ValidateSlot(slot) == "0") return Ugevr.CameraOffset.Default;
+        if (!session.TryGetValue("requested_Tracking_CameraPreset" + slot, out var mm))
+            throw new FormatException("Camera slots require a launch with --game-id and --storage-root.");
+        return Ugevr.CameraOffset.Parse(slot + ":" + mm);
+    }
+
+    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline)
+    {
+        while (DateTime.UtcNow < deadline)
+        {
+            try { return new FileStream(Path.Combine(directory, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) { await Task.Delay(100, Cancellation.Token); }
         }
-        if (lease is null) throw new IOException("Another command is pending; command lock deadline expired.");
-        using (lease)
+        throw new IOException("Another command is pending; command lock deadline expired.");
+    }
+
+    private static (long Revision, bool Disabled) LastCommand(string path)
+    {
+        try
         {
-            var path = Path.Combine(directory, "command.txt"); long revision = 1;
-            if (File.Exists(path))
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            long? revision = null;
+            bool disabled = false;
+            while (reader.ReadLine() is string line)
             {
-                var prior = File.ReadAllLines(path).FirstOrDefault(x => x.StartsWith("revision=", StringComparison.Ordinal));
-                if (prior is null || !long.TryParse(prior[9..], out var previous) || previous < 0 || previous == long.MaxValue) throw new FormatException("Invalid prior command revision.");
-                revision = previous + 1;
+                if (line == "enabled=false") disabled = true;
+                if (!line.StartsWith("revision=", StringComparison.Ordinal)) continue;
+                if (revision.HasValue || !long.TryParse(line[9..], out var number) || number < 0 || number == long.MaxValue)
+                    throw new FormatException("Invalid prior command revision.");
+                revision = number;
             }
-            FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n" + (recenter is not null ? "recenter=" + recenter + "\n" : ""));
+            return (revision ?? throw new FormatException("Missing prior command revision."), disabled);
+        }
+        catch (FileNotFoundException) { return (0, false); }
+    }
+
+    private static void CheckRun(Dictionary<string,string> session, string expected)
+    {
+        if (!Guid.TryParseExact(expected, "D", out var id) || id.ToString("D") != expected ||
+            session["run_id"] != expected)
+            throw new InvalidOperationException("Session run changed. Review current status before retrying.");
+    }
+
+    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
+    {
+        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
+        if (o.Has("expected-command-revision") && (!o.Has("expected-run-id") || enabled))
+            throw new ArgumentException("A disable revision guard requires --expected-run-id and disabled rendering.");
+        bool waitForRender = o.Boolean("wait-for-render", false);
+        if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
+        if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
+        if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
+        var directory = DirectoryPath(o); var session = ReadSession(directory);
+        if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
+        var units = o.Has("units-per-meter") ? ProfileModel.Validate("Tracking.UnitsPerMeter", o.Required("units-per-meter")) : null;
+        var tilt = o.Has("retain-game-tilt") ? ProfileModel.Validate("Tracking.RetainGamePitchAndRoll", o.Required("retain-game-tilt")) : null;
+        if ((units != null || tilt != null) && (!enabled || !session.ContainsKey("profile_game_id")))
+            throw new ArgumentException("Tracking changes require enabled rendering and a launch profile.");
+        if (o.Has("camera-preset") && o.Has("camera-offset-mm"))
+            throw new ArgumentException("Select either a camera preset or a custom offset.");
+        var camera = o.Has("camera-preset") ? Preset(session, o.Required("camera-preset"))
+            : o.Has("camera-offset-mm") ? Ugevr.CameraOffset.Parse("custom:" + o.Required("camera-offset-mm")) : null;
+        if (!enabled && camera != null) throw new ArgumentException("Camera adjustment requires enabled rendering.");
+        if (!IsAlive(session)) throw new InvalidOperationException("The owned process is no longer alive.");
+        var deadline = DateTime.UtcNow + Timeout(o);
+        var path = Path.Combine(directory, "command.txt");
+        var queuedAt = enabled ? LastCommand(path).Revision : 0;
+        // Serialize calibration edits through acknowledgment. A disable needs
+        // only the writer lock, which it retains through the native drain.
+        using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline) : null;
+        using (var lease = await CommandLease(directory, "command.lock", deadline))
+        {
+            var locked = ReadSession(directory);
+            CheckRun(locked, session["run_id"]);
+            if (!IsAlive(locked) || locked["process_id"] != session["process_id"] ||
+                locked["process_start_utc_ticks"] != session["process_start_utc_ticks"] ||
+                locked["executable"] != session["executable"])
+                throw new InvalidOperationException("Session process changed before command.");
+            var prior = LastCommand(path);
+            if (o.Has("expected-command-revision") && o.Required("expected-command-revision") != Number(prior.Revision))
+                throw new InvalidOperationException("Command changed. Review current status before retrying.");
+            if (enabled && prior.Disabled && prior.Revision > queuedAt)
+                throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
+            if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
+                throw new InvalidOperationException("Cannot enable a stopping session.");
+            if (apply != null)
+            {
+                var plan = Preview(apply);
+                if (plan["plan_sha256"] != apply.Required("expected-plan") || plan["run_id"] != session["run_id"])
+                    throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
+                if (plan["operation_result"] != "live_pending")
+                {
+                    FlatYaml.Print(plan);
+                    return plan["operation_result"] == "unchanged" ? 0 : 4;
+                }
+                units = plan["desired_Tracking_UnitsPerMeter"];
+                tilt = plan["desired_Tracking_RetainGamePitchAndRoll"];
+                camera = Preset(session, plan["desired_Tracking_CameraSlot"]);
+            }
+            long revision = prior.Revision + 1;
+            FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n"
+                + (recenter is not null ? "recenter=" + recenter + "\n" : "")
+                + (units != null ? "units_per_meter=" + units + "\n" : "")
+                + (tilt != null ? "retain_game_tilt=" + tilt + "\n" : "")
+                + (camera != null ? "camera=" + camera + "\n" : ""));
+            if (enabled) lease.Dispose();
+            ulong? pairsAtAck = null;
+            int Finish(Dictionary<string,string> receipt, string result, int code)
+            {
+                receipt["operation_result"] = result;
+                receipt["requested_revision"] = Number(revision);
+                if (pairsAtAck.HasValue) receipt["pairs_at_ack"] = pairsAtAck.Value.ToString(CultureInfo.InvariantCulture);
+                if (emit) FlatYaml.Print(receipt);
+                return code;
+            }
             while (DateTime.UtcNow < deadline)
             {
                 var view = View(directory);
+                if (view["run_id"] != session["run_id"]) throw new InvalidOperationException("Session changed during command.");
+                if (pairsAtAck.HasValue && (view["process_alive"] != "true" || view["state"] is "failed" or "stopping" or "stopped"))
+                    return Finish(view, "render_interrupted", 3);
+                if (enabled && view["injector_status"] == "fresh" &&
+                    (long.Parse(view["acknowledged_revision"], CultureInfo.InvariantCulture) > revision ||
+                     (long.TryParse(view.GetValueOrDefault("cancelled_revision"), out var cancelled) && cancelled > revision)))
+                    return Finish(view, "superseded", 3);
+                if (enabled && view["injector_status"] == "fresh" && view.GetValueOrDefault("cancelled_revision") == Number(revision))
+                {
+                    return Finish(view, "cancelled", 3);
+                }
                 if (view["injector_status"] == "fresh" && view.GetValueOrDefault("acknowledged_revision") == Number(revision))
-                { view["operation_result"] = "acknowledged"; if (emit) FlatYaml.Print(view); return 0; }
+                {
+                    // Stop's internal drain should return immediately. For public commands
+                    // keep the last matching receipt if a later observation is unavailable.
+                    if (!emit) return 0;
+                    for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
+                         DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
+                    {
+                        await Task.Delay(100, Cancellation.Token);
+                        Dictionary<string,string> next;
+                        try { next = View(directory); }
+                        catch (Exception e) when (e is IOException or FormatException) { break; }
+                        if (next["run_id"] != session["run_id"]) throw new InvalidOperationException("Session changed during acknowledgment.");
+                        if (next["injector_status"] != "fresh" ||
+                            next.GetValueOrDefault("acknowledged_revision") != Number(revision)) break;
+                        view = next;
+                    }
+                    if (camera != null && view.GetValueOrDefault("camera_offset") != camera.ToString())
+                        throw new InvalidOperationException("Acknowledged camera offset does not match command.");
+                    if ((units != null || tilt != null) &&
+                        (view.GetValueOrDefault("tracking_revision") != Number(revision) ||
+                         (units != null && view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != units) ||
+                         (tilt != null && view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") != tilt)))
+                        throw new InvalidOperationException("Acknowledged tracking settings do not match command.");
+                    if (apply != null) view["applied_plan_sha256"] = apply.Required("expected-plan");
+                    if (waitForRender)
+                    {
+                        var pairs = ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture);
+                        if (!pairsAtAck.HasValue)
+                        {
+                            // The first matching heartbeat can still describe the
+                            // preceding frame. Let disable/stop interrupt this wait.
+                            pairsAtAck = pairs;
+                            enableLease!.Dispose();
+                        }
+                        else if (LaunchReady(view) && view["rendering_active"] == "true" && pairs > pairsAtAck.Value)
+                            return Finish(view, "acknowledged", 0);
+                    }
+                    else return Finish(view, "acknowledged", 0);
+                }
                 if (view["process_alive"] != "true") break;
                 await Task.Delay(100, Cancellation.Token);
             }
-            var pending = View(directory); pending["operation_result"] = "pending"; pending["requested_revision"] = Number(revision); if (emit) FlatYaml.Print(pending); return 4;
+            var pending = View(directory);
+            CheckRun(pending, session["run_id"]);
+            return Finish(pending, pairsAtAck.HasValue ? "render_timeout" : "pending", 4);
         }
     }
     private static async Task<int> Stop(Options o)
     {
-        o.Allow("session-dir", "timeout-seconds", "force", "cancel-after-seconds");
+        o.Allow("session-dir", "timeout-seconds", "force", "cancel-after-seconds", "expected-run-id");
         var directory = DirectoryPath(o); var session = ReadSession(directory); var timeout = Timeout(o); bool force = o.Boolean("force", false);
+        if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
         if (session.GetValueOrDefault("owned_process") != "true") throw new InvalidOperationException("This session does not own the process.");
         string disableResult = "not_requested";
         string? disableError = null;
         Dictionary<string, string> StopView()
         {
             var view = View(directory);
+            CheckRun(view, session["run_id"]);
             view["disable_result"] = disableResult;
             if (disableError is not null) view["disable_error"] = disableError;
             return view;
@@ -355,23 +806,24 @@ internal static class Program
         {
             try
             {
-                var result = await Command(new Options(new[] { "--session-dir", directory, "--timeout-seconds", "1" }), false, null, emit: false);
+                var result = await Command(new Options(new[] { "--session-dir", directory, "--timeout-seconds", "1", "--expected-run-id", session["run_id"] }), false, null, emit: false);
                 disableResult = result == 0 ? "acknowledged" : "pending";
             }
             catch (InvalidOperationException) when (!IsAlive(ReadSession(directory))) { disableResult = "process_exited"; }
             catch (IOException error)
             {
-                // Another configuration command may retain its lease while
-                // tracking is unavailable. It cannot veto an explicit stop.
+                // A held writer lease cannot veto an explicit stop.
                 // The supervisor still owns and verifies the actual process.
                 disableResult = "unavailable"; disableError = error.Message;
             }
         }
+        CheckRun(ReadSession(directory), session["run_id"]);
         FlatYaml.Write(Path.Combine(directory, "stop-request.yaml"), new() { ["run_id"] = session["run_id"], ["force"] = force ? "true" : "false" });
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             var current = ReadSession(directory);
+            CheckRun(current, session["run_id"]);
             if (!IsAlive(current) && current.GetValueOrDefault("cleanup_complete") == "true" && current["state"] is "stopped" or "failed") { FlatYaml.Print(StopView()); return current["state"] == "failed" ? 3 : 0; }
             await Task.Delay(100, Cancellation.Token);
         }
