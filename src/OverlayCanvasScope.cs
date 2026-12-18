@@ -14,6 +14,7 @@ namespace Ugevr
         const int RootLimit=64,RectLimit=8192;
         readonly List<CanvasState> canvases=new List<CanvasState>();
         readonly List<CanvasState> inactiveCanvases=new List<CanvasState>();
+        List<Renderer> worldRenderers;
         readonly List<RectState> rects;
         CameraLocalRestoration guardedCache;
         RectState guardedCameraRect,guardedParentRect;
@@ -200,6 +201,8 @@ namespace Ugevr
         {
             internal readonly List<RectState> Active=new List<RectState>();
             internal readonly HashSet<int> Seen=new HashSet<int>();
+            internal readonly HashSet<int> InactiveSeen=new HashSet<int>();
+            internal readonly List<Renderer> WorldRenderers=new List<Renderer>();
             // Reuse only result storage. Every root is queried again each pair.
             internal readonly List<CanvasRenderer> Renderers=new List<CanvasRenderer>();
             internal readonly List<Canvas> Nested=new List<Canvas>();
@@ -228,6 +231,8 @@ namespace Ugevr
             public void Dispose()
             {
                 Release(Renderers);
+                Release(WorldRenderers);
+                InactiveSeen.Clear();
                 Release(Nested);
                 Release(Descendants);
                 foreach(var state in Active)
@@ -276,7 +281,8 @@ namespace Ugevr
             PlaneDistance=(float)Math.Max(near+margin,Math.Min(far-margin,planeDistanceMeters*unitsPerMeter));
             OverlayPanelGeometry.PixelScale(panelWidthMeters,1,1);
             var seen=buffer==null?new HashSet<int>():buffer.Seen;
-            var inactiveSeen=new HashSet<int>();
+            var inactiveSeen=buffer?.InactiveSeen??new HashSet<int>();
+            worldRenderers=buffer?.WorldRenderers;
             var renderers=buffer?.Renderers??new List<CanvasRenderer>();
             var nestedCanvases=buffer?.Nested??new List<Canvas>();
             var descendants=buffer?.Descendants??new List<RectTransform>();
@@ -615,13 +621,20 @@ namespace Ugevr
                 SortingOrder=canvas.sortingOrder,SortingLayer=canvas.sortingLayerID,TargetDisplay=canvas.targetDisplay,
                 OverrideSorting=canvas.overrideSorting,PixelPerfect=canvas.pixelPerfect,OverridePixelPerfect=canvas.overridePixelPerfect,ShaderChannels=canvas.additionalShaderChannels};
         }
-        static bool HasActiveWorldRenderer(Canvas canvas)
+        bool HasActiveWorldRenderer(Canvas canvas)
         {
-            Renderer[] renderers=canvas.GetComponentsInChildren<Renderer>(true);
-            if(renderers.Length>RectLimit) throw new InvalidOperationException("Inactive canvas renderer query exceeds 8192 objects; use an explicit UI adapter.");
-            foreach(Renderer renderer in renderers)
-                if(renderer!=null && renderer.enabled && renderer.gameObject.activeInHierarchy) return true;
-            return false;
+            // Game callbacks can replace descendants between either eye and
+            // restoration. Reuse storage only, never the previous query result.
+            if(worldRenderers==null) worldRenderers=new List<Renderer>();
+            try
+            {
+                canvas.GetComponentsInChildren(true,worldRenderers);
+                if(worldRenderers.Count>RectLimit) throw new InvalidOperationException("Inactive canvas renderer query exceeds 8192 objects; use an explicit UI adapter.");
+                foreach(Renderer renderer in worldRenderers)
+                    if(renderer!=null && renderer.enabled && renderer.gameObject.activeInHierarchy) return true;
+                return false;
+            }
+            finally {worldRenderers.Clear();}
         }
         static bool CanvasSettingsEqual(CanvasState state)
         {

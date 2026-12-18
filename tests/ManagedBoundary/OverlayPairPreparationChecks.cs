@@ -211,6 +211,48 @@ static class OverlayPairPreparationChecks
         long smallInventory=Inventory();
         Console.WriteLine("Warm overlay inventory bytes, 1 rectangle="+smallInventory+" 2711 rectangles and 2710 renderers="+fullInventory);
         check(fullInventory<=smallInventory+1024,"Warm child queries avoid per-component result arrays");
+        // Outer Wilds title had 14 protected canvases and six validation passes.
+        // Vary the synthetic renderer count independently of the captured count.
+        var protectedRoots=new Canvas[15];
+        protectedRoots[0]=canvas;
+        for(int i=1;i<protectedRoots.Length;i++) protectedRoots[i]=new Canvas {isActiveAndEnabled=false};
+        canvas.NestedCanvases=protectedRoots;
+        long ProtectedPair()
+        {
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            using(var lease=buffer.Begin())
+            using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true))
+                for(int pass=0;pass<6;pass++) overlay.ValidateInactiveCanvases("fixture");
+            return GC.GetAllocatedBytesForCurrentThread()-start;
+        }
+        ProtectedPair();
+        long emptyPair=ProtectedPair();
+        for(int i=1;i<protectedRoots.Length;i++)
+        {
+            var items=protectedRoots[i].WorldRenderers=new Renderer[32];
+            for(int j=0;j<items.Length;j++) items[j]=new Renderer {enabled=false};
+        }
+        ProtectedPair();
+        long populatedPair=ProtectedPair();
+        Console.WriteLine("Warm protected inventory and six passes bytes, empty="+emptyPair+" 32 renderers per canvas="+populatedPair);
+        check(populatedPair<=emptyPair+256,"Fresh inactive renderer queries reuse result storage across callbacks");
+        using(var lease=buffer.Begin())
+        using(var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,null,false,lease,true))
+        {
+            check(lease.InactiveSeen.Count==14 && lease.WorldRenderers.Count==0,"Protected admission releases renderer references");
+            overlay.ValidateInactiveCanvases("before replacement");
+            protectedRoots[14].WorldRenderers=new[]{new Renderer {enabled=true}};
+            bool refused=false;
+            try {overlay.ValidateInactiveCanvases("after replacement");}
+            catch(InvalidOperationException error) {refused=error.Message.Contains("active world renderer");}
+            check(refused && lease.WorldRenderers.Count==0,"Detect replaced renderer and release early-return results");
+        }
+        protectedRoots[14].WorldRenderers=new Renderer[8193];
+        bool oversized=false;
+        try {ProtectedPair();} catch(InvalidOperationException error) {oversized=error.Message.Contains("8192");}
+        check(oversized && buffer.InactiveSeen.Count==0 && buffer.WorldRenderers.Count==0 &&
+            buffer.WorldRenderers.Capacity<=8192,"Failed protected admission releases identities and oversized renderer storage");
+        canvas.NestedCanvases=new[]{canvas};
         canvas.Rects=roots;
         long Measure(OverlayCanvasScope.RectBuffer storage)
         {
