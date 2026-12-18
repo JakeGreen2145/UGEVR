@@ -11,6 +11,15 @@ public sealed partial class StackProbe
     readonly int[] temporalCameraIds=new int[2];
     readonly object[] oldHistory=new object[2];
 
+    readonly bool[] resetHistory=new bool[2];
+
+    partial void ObserveReset(object history,int eye)
+    {
+        var field=typeof(HDCamera).GetField("resetPostProcessingHistory",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+        resetHistory[eye]=(bool)field.GetValue(history);
+    }
+
     partial void EnableTemporal()
     {
         moving.GetComponent<Renderer>().motionVectorGenerationMode=MotionVectorGenerationMode.Object;
@@ -75,9 +84,13 @@ public sealed partial class StackProbe
                 lastWrite[0]!=lastRead[1] && lastRead[0]!=lastWrite[1],"TAA textures crossed eyes");
         ++temporalPairs;
         if(injected)
+        {
+            Require(resetHistory[0]==resetHistory[1],"Asymmetric temporal reset");
+            if(resetHistory[0]) Debug.Log("STACK_TAA_RESET "+gameFrame);
             Debug.Log("STACK_TAA "+gameFrame+" "+temporalPairs+" "+
                       lastRead[0].GetInstanceID()+" "+lastWrite[0].GetInstanceID()+" "+
                       lastRead[1].GetInstanceID()+" "+lastWrite[1].GetInstanceID());
+        }
     }
 
     readonly RenderTexture[] motion=new RenderTexture[2];

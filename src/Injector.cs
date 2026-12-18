@@ -571,6 +571,8 @@ public class Injector : BaseUnityPlugin
                    restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa!=null)
                     throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP, stack, UI, culling, current-camera or jitter adapters.");
                 highDefinition=new HighDefinitionCameraPass();
+                highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
+                    "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
             }
             Publish(true);
             InitializeRuntime();

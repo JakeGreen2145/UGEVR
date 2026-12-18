@@ -20,6 +20,7 @@ namespace Ugevr
         Camera owner,rendering;
         TemporalHistory temporal;
         bool usingTaa;
+        public bool ResetHistoryOnFrameGap { get; set; }
         object asset;
         Matrix4x4 view,projection;
         EyeView evidence;
@@ -103,7 +104,8 @@ namespace Ugevr
         sealed class TemporalHistory
         {
             readonly MethodInfo lookup,previous,current;
-            readonly FieldInfo jitter;
+            readonly FieldInfo jitter,reset;
+            readonly int[] lastFrame=new int[2];
             readonly int slot;
             readonly object[] written=new object[2],read=new object[2];
             Vector4 leftJitter;
@@ -116,9 +118,20 @@ namespace Ugevr
                 previous=type.GetMethod("GetPreviousFrameRT",new[]{typeof(int)});
                 current=type.GetMethod("GetCurrentFrameRT",new[]{typeof(int)});
                 jitter=type.GetField("taaJitter");
+                reset=type.GetField("resetPostProcessingHistory",BindingFlags.NonPublic|BindingFlags.Instance);
                 slot=Convert.ToInt32(Enum.Parse(assembly.GetType(ns+"HDCameraFrameHistoryType",true),"TemporalAntialiasing"));
                 if(lookup==null || previous==null || current==null || jitter==null)
                     throw new InvalidOperationException("HDRP TAA history API unavailable.");
+            }
+
+            // Object motion only describes the immediately preceding Unity
+            // tick. A retained eye may have missed that tick while waiting
+            // for pose or submission. Reset only the private HDRP histories.
+            public void Prepare(Camera camera,int eye)
+            {
+                if(reset==null) throw new InvalidOperationException("HDRP post-process reset unavailable.");
+                if(written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1)
+                    reset.SetValue(lookup.Invoke(null,new object[]{camera,0}),true);
             }
 
             public void Check(Camera camera,int eye)
@@ -136,6 +149,7 @@ namespace Ugevr
                    ReferenceEquals(before,written[1-eye]) || ReferenceEquals(after,written[1-eye]) ||
                    ReferenceEquals(before,read[1-eye]) || ReferenceEquals(after,read[1-eye]))
                     throw new InvalidOperationException("HDRP TAA history missing, shared or discontinuous.");
+                lastFrame[eye]=Time.frameCount;
                 written[eye]=after;
                 read[eye]=before;
             }
@@ -197,6 +211,7 @@ namespace Ugevr
                 copy.Invoke(data,new object[]{hd});
                 foreach(var field in extra) field.SetValue(hd,field.GetValue(data));
                 persistent.SetValue(hd,true);
+                if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
                 begin.AddEventHandler(null,onBegin);
                 try

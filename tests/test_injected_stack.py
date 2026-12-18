@@ -68,7 +68,9 @@ class StackAuditChecks(unittest.TestCase):
         log = self.log.split("STACK_FRAME")[0]
         for start, camera, texture in ((5, 10, 100), (66, 20, 200)):
             for offset in range(32):
-                frame = start+offset
+                frame = start+offset+int(offset >= 31)
+                if offset in (0, 31):
+                    log += f"STACK_TAA_RESET {frame}\n"
                 if offset == 7:
                     log += f"STACK_MOTION {frame} 0 0.00001\nSTACK_MOTION {frame} 1 0\n"
                 a = texture+offset%2
@@ -77,7 +79,13 @@ class StackAuditChecks(unittest.TestCase):
                         f"STACK_HD {frame} {camera} {camera+1}\nSTACK_FRAME {frame} {frame-4} BEBE True\n")
         def replay(text):
             return verify(self.folder, text, hd=True, temporal=True)
-        self.assertEqual(replay(log)["temporalPairsByGeneration"], [32, 32])
+        metrics = replay(log)
+        self.assertEqual(metrics["temporalPairsByGeneration"], [32, 32])
+        self.assertEqual((metrics["gapResets"], metrics["continuousPairs"]), (2, 60))
+        with self.assertRaisesRegex(ValueError, "reset cadence"):
+            replay(log.replace("STACK_TAA_RESET 37", "MISSING 37"))
+        with self.assertRaisesRegex(ValueError, "reset cadence"):
+            replay(log + "STACK_TAA_RESET 15\n")
         for bad in (log.replace("STACK_MOTION 12", "MISSING 12"), log.replace("0.00001", "0.01")):
             with self.assertRaisesRegex(ValueError, "motion"):
                 replay(bad)

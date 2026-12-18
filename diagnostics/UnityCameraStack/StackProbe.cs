@@ -38,6 +38,7 @@ public sealed partial class StackProbe : MonoBehaviour
     partial void VerifyTemporal();
     partial void SnapshotMotion(ScriptableRenderContext context, Camera camera, int eye);
     partial void ReleaseMotion();
+    partial void ObserveReset(object history,int eye);
 
     static void Require(bool ok, string message)
     {
@@ -164,6 +165,7 @@ public sealed partial class StackProbe : MonoBehaviour
             hdMismatch |= camera==scene || camera.enabled || (!injected && camera.targetTexture!=targets[eye]) ||
                 (histories[eye]!=null && (replacement ? ReferenceEquals(history,histories[eye]) :
                     !ReferenceEquals(history,histories[eye]) || hdEyes[eye]!=camera));
+            if(injected) ObserveReset(history,eye);
             hdEyes[eye]=camera;
             histories[eye]=history;
             order+="B";
