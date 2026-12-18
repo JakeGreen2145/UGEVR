@@ -1,0 +1,81 @@
+using System;
+using System.Runtime.InteropServices;
+using Handoff = Ugevr.OpenXRD3D11Handoff;
+
+namespace Ugevr
+{
+    // Bind Issue to CommandBuffer.IssuePluginEventAndData. Use a single producer.
+    internal sealed class OpenXRD3D11Host
+    {
+        internal delegate void Issue(IntPtr callback, int eventId, IntPtr data);
+        internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained }
+        internal enum Restart { None, Session, Device, Instance, Exit }
+        internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
+            AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
+            EndFailed, LossPending, Submitted, Predicted }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Status
+        {
+            internal ulong Generation, Finished, Abandoned;
+            internal Phase State;
+            internal int Tick, SessionState;
+            internal Restart RequiredRestart;
+            internal int Stage;
+            internal Outcome LastOutcome;
+            internal uint LoaderError;
+            internal int Failure, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
+            internal IntPtr FailedCall;
+        }
+
+        const string Library = "UGEVR.OpenXR.dll";
+        [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr UgevrXr11Create(string path, IntPtr texture, int format);
+        [DllImport(Library)] static extern IntPtr UgevrXr11Event();
+        [DllImport(Library)] static extern int UgevrXr11Tick(IntPtr token);
+        [DllImport(Library)] static extern int UgevrXr11Take(IntPtr token, out Handoff.Prediction prediction);
+        [DllImport(Library)] static extern int UgevrXr11Queue(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
+        [DllImport(Library)] static extern int UgevrXr11Stop(IntPtr token);
+        [DllImport(Library)] static extern int UgevrXr11Read(IntPtr token, out Status status);
+        [DllImport(Library)] static extern int UgevrXr11Release(IntPtr token);
+
+        readonly IntPtr token;
+        readonly IntPtr callback;
+
+        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat)
+        {
+            if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
+                throw new ArgumentException("Expected a trusted loader path");
+            callback = UgevrXr11Event();
+            token = UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
+            if (token == IntPtr.Zero) throw new InvalidOperationException("D3D11 host creation refused");
+        }
+
+        bool Schedule(Issue issue, int ticket)
+        {
+            if (ticket == 0) return false;
+            issue(callback, ticket, token);
+            return true;
+        }
+
+        internal bool Tick(Issue issue) { return Schedule(issue, UgevrXr11Tick(token)); }
+        internal bool Take(out Handoff.Prediction prediction) { return UgevrXr11Take(token, out prediction) != 0; }
+        internal bool Submit(Issue issue, Handoff.Frame id, IntPtr left, IntPtr right)
+        {
+            return left != IntPtr.Zero && right != IntPtr.Zero &&
+                Schedule(issue, UgevrXr11Queue(token, ref id, left, right));
+        }
+        internal bool Skip(Issue issue, Handoff.Frame id)
+        {
+            return Schedule(issue, UgevrXr11Queue(token, ref id, IntPtr.Zero, IntPtr.Zero));
+        }
+        internal bool Read(out Status status) { return UgevrXr11Read(token, out status) != 0; }
+        internal bool Stop(Issue issue)
+        {
+            if (UgevrXr11Stop(token) == 0) return false;
+            issue(callback, 0, token);
+            return true;
+        }
+        internal bool Release() { return UgevrXr11Release(token) != 0; }
+    }
+}

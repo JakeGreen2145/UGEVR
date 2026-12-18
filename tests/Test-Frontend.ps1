@@ -20,7 +20,14 @@ function Write-Receipt($Name, $Fields) {
         "$($field.Key): " + (ConvertTo-Json -Compress -InputObject $field.Value)
     }
     Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
-    [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true)
+    # Match the producer's bounded retry when a reader briefly holds the destination.
+    for ($attempt = 0; ; $attempt++) {
+        try { [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true); break }
+        catch [IO.IOException] {
+            if ($attempt -ge 9) { throw }
+            Start-Sleep -Milliseconds 20
+        }
+    }
 }
 function Assert-Contains($Output, $Expected) {
     foreach ($item in $Expected) {
@@ -126,7 +133,11 @@ function Test-Disable($Case, $Revision, $Expected, $ExitCode, $Retry='') {
             throw 'Overwrote a newer command'
         }
     } finally {
-        if (!$child.HasExited) { $child.Kill() }
+        if (!$child.HasExited) {
+            # The fixture owns both this prompt and the controller command holding command.lock.
+            $child.Kill($true)
+            $child.WaitForExit()
+        }
         $child.Dispose()
     }
 }

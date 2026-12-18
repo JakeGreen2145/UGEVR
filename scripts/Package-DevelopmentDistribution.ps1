@@ -7,6 +7,7 @@ param(
     [string]$Version,
     [string]$BepInExArchive,
     [switch]$DisableBepInExDiskLog,
+    [switch]$IncludeOpenXRHost,
     [string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion
 )
 $ErrorActionPreference='Stop'
@@ -29,6 +30,7 @@ if(-not $Version) { $Version='0.1.0-dev.'+$revision.Substring(0,12) }
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$') { throw 'Version must be a simple package version.' }
 $dirty=[bool](& git -C $repo status --porcelain --untracked-files=normal)
 $sourceFiles=@('src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','frontend/UGEVR.Frontend/*.cs','frontend/UGEVR.Frontend/*.csproj','scripts/templates/BepInEx-5.4.23.5.cfg','scripts/Build-Prototype.ps1','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/Deployment-Receipt.ps1','scripts/Manage-Installation.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
+if ($IncludeOpenXRHost) { $sourceFiles += @('scripts/Build-OpenXRD3D11Host.ps1','vendor/openxr/*.h','vendor/openxr/LICENSE') }
 $sourceEntries=@($sourceFiles | ForEach-Object { Get-ChildItem -Path (Join-Path $repo $_) -File } | Sort-Object FullName -Unique | ForEach-Object {
     [pscustomobject]@{ Path=[IO.Path]::GetRelativePath($repo,$_.FullName).Replace('\','/'); Hash=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
@@ -55,6 +57,10 @@ foreach($source in $sourceEntries) {
 }
 $dirty=$dirty -or [bool](& git -C $repo status --porcelain --untracked-files=normal)
 $null=New-Item -ItemType Directory -Path $package
+if ($IncludeOpenXRHost) {
+    $hostBuild = Join-Path $stage 'openxr'
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild
+}
 $payload=Join-Path $package 'payload'
 $null=New-Item -ItemType Directory -Path $payload,(Join-Path $package 'controller'),(Join-Path $package 'scripts'),(Join-Path $package 'docs'),(Join-Path $package 'vendor')
 # Copy the official release, never arbitrary local loader plugins/configuration.
@@ -80,7 +86,7 @@ foreach($name in 'UGEVR.Frontend.exe','UGEVR.Frontend.dll','UGEVR.Frontend.deps.
 }
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-Session.ps1'),(Join-Path $repo 'scripts/Deployment-Receipt.ps1'),(Join-Path $repo 'scripts/Manage-Installation.ps1'),(Join-Path $repo 'scripts/UGEVR.ps1') -Destination (Join-Path $package 'scripts')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/examples') -Destination (Join-Path $package 'docs') -Recurse
-foreach($name in @('simulated-openvr-regression.md','camera-local-restoration-experiment.md','development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
+foreach($name in @('simulated-openvr-regression.md','camera-local-restoration-experiment.md','development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','profile-packages.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
     $source=Join-Path $repo ('docs/'+$name)
     if(Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $package 'docs') }
 }
@@ -89,6 +95,12 @@ Copy-Item -LiteralPath (Join-Path $repo 'vendor/BepInEx-LICENSE'),(Join-Path $re
 $dotnetRoot=Split-Path (Get-Command dotnet -CommandType Application).Source -Parent
 Copy-Item -LiteralPath (Join-Path $dotnetRoot 'LICENSE.txt') -Destination (Join-Path $package 'vendor/DotNetHost-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $dotnetRoot 'ThirdPartyNotices.txt') -Destination (Join-Path $package 'vendor/DotNetHost-ThirdPartyNotices.txt')
+if ($IncludeOpenXRHost) {
+    $hostDirectory = New-Item -ItemType Directory -Path (Join-Path $package 'experimental/openxr-d3d11')
+    Copy-Item -LiteralPath (Join-Path $hostBuild 'UGEVR.OpenXR.dll') -Destination $hostDirectory.FullName
+    Copy-Item -LiteralPath (Join-Path $repo 'vendor/openxr') -Recurse -Destination (Join-Path $package 'vendor/openxr')
+    Copy-Item -Path (Join-Path $repo 'docs/openxr-d3d11-*.md') -Destination (Join-Path $package 'docs')
+}
 $instructions=@(
     'UGEVR development distribution','',
     'Status: experimental S1. Physical gameplay is unvalidated.',
@@ -103,6 +115,9 @@ $instructions=@(
     'Game assemblies, PDBs, local evidence and Frame Testbench are excluded.',
     'Do not treat this development package as a passed physical compatibility gate.'
 ) -join "`n"
+if ($IncludeOpenXRHost) {
+    $instructions+="`n`nThe experimental OpenXR D3D11 host is outside payload/. It has no loader or automatic activation. See docs/openxr-d3d11-host.md."
+}
 if($DisableBepInExDiskLog) {
     $instructions+="`n`nBepInEx disk logging is disabled in this package. Collect the Unity player log for diagnostics."
 }
@@ -127,6 +142,7 @@ $headers=[ordered]@{
     openvr_revision=(Get-Content -LiteralPath (Join-Path $repo 'vendor/OpenVR-commit.txt')).Trim();
     ugevr_license='not-declared'; manifest_self_hash='excluded'
 }
+if ($IncludeOpenXRHost) { $headers.openxr_d3d11_host='experimental/openxr-d3d11/UGEVR.OpenXR.dll' }
 foreach($entry in $headers.GetEnumerator()) { $lines.Add($entry.Key+': '+(Scalar $entry.Value)) }
 $lines.Add('source_files:')
 foreach($source in $sourceEntries) {

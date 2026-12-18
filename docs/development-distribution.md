@@ -74,3 +74,9 @@ For source-side verification, put Python 3 on PATH so the test can generate a di
 The verification extracts to a fresh test directory, checks declared hashes and file omissions, starts the extracted controller CLI, and exercises deployment/restoration through the extracted script with a controlled child executable. The child represents a live injector handshake and does not launch Unity, SteamVR, a game or a headset. It verifies that no developer-only source path is needed by the extracted CLI or deployment operation.
 
 The checks keep functional package behavior separate from the physical gate. Native/compositor/GPU behavior, actual game lifetime, headset stream readiness and 3 to 5 minutes of physical gameplay remain required evidence.
+
+## Optional OpenXR D3D11 host
+
+Add `-IncludeOpenXRHost` to the package command to build the [managed render host](openxr-d3d11-host.md) for integration work. The manifest records the production DLL at `experimental/openxr-d3d11/UGEVR.OpenXR.dll`, plus source hashes for the Khronos headers and license. The distribution check verifies their contents and rejects an undeclared or misplaced host. It also rejects bundled OpenXR loaders.
+
+The default package omits this DLL. Neither package activates OpenXR during game deployment. Live Unity scheduling and runtime qualification remain open.
