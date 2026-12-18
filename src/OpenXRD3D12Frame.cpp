@@ -1,0 +1,145 @@
+#include "OpenXRD3D12Frame.h"
+
+namespace ugevr::openxr {
+
+XrResult D3D12Frame::Initialize() {
+    if (!images.empty()) return XR_ERROR_CALL_ORDER_INVALID;
+    if (!owner.session || !owner.space || !owner.color || owner.graphics.type != XR_TYPE_GRAPHICS_BINDING_D3D12_KHR ||
+        !xr.enumerate || !xr.wait || !xr.begin || !xr.locate || !xr.acquire ||
+        !xr.waitImage || !xr.release || !xr.end)
+        return XR_ERROR_VALIDATION_FAILURE;
+
+    if (copy.Poll() != d3d12::Result::Ready) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    uint32_t count = 0;
+    auto result = xr.enumerate(owner.color, 0, &count, nullptr);
+    if (result != XR_SUCCESS) return result;
+    if (!count) return XR_ERROR_RUNTIME_FAILURE;
+    std::vector<XrSwapchainImageD3D12KHR> table(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+    uint32_t written = 0;
+    result = xr.enumerate(owner.color, count, &written,
+        reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
+    if (result != XR_SUCCESS) return result;
+    if (written != count) return XR_ERROR_RUNTIME_FAILURE;
+    for (const auto& image : table)
+        if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
+    images.swap(table);
+    return XR_SUCCESS;
+}
+
+D3D12StereoReport D3D12Frame::Run(uint64_t generation, uint64_t number, D3D12StereoSource& producer) noexcept {
+    std::array<XrView, 2> predicted{};
+    auto report = Predict(generation, number, predicted);
+    if (report.outcome != Outcome::Predicted) return {report, {}, {}};
+    return Finish(report.frame, &producer);
+}
+
+Report D3D12Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted) noexcept {
+    if (images.empty()) return {{generation, number, 0}};
+    auto report = loop.Predict(generation, number);
+    if (report.outcome == Outcome::Predicted) predicted = views;
+    return report;
+}
+
+D3D12StereoReport D3D12Frame::Finish(const Frame& frame, D3D12StereoSource* producer) noexcept {
+    source = producer;
+    acquired.reset();
+    transfer.reset();
+    auto report = loop.Finish(frame, producer != nullptr);
+    source = nullptr;
+    if ((acquired && *acquired >= images.size()) || transfer == d3d12::Result::DeviceLost ||
+        transfer == d3d12::Result::SignalFailed) {
+        report.teardownRequired = true;
+        loop.Stop();
+    }
+    return {report, acquired, transfer};
+}
+
+int32_t D3D12Frame::WaitFrame(int64_t& time, bool& render) noexcept {
+    XrFrameWaitInfo info{XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState state{XR_TYPE_FRAME_STATE};
+    auto result = xr.wait(owner.session, &info, &state);
+    if (XR_SUCCEEDED(result)) {
+        time = state.predictedDisplayTime;
+        render = state.shouldRender == XR_TRUE;
+    }
+    return result;
+}
+
+int32_t D3D12Frame::BeginFrame() noexcept {
+    XrFrameBeginInfo info{XR_TYPE_FRAME_BEGIN_INFO};
+    return xr.begin(owner.session, &info);
+}
+
+int32_t D3D12Frame::LocateStereo(const Frame& frame, bool& valid) noexcept {
+    XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr,
+        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, frame.displayTime, owner.space};
+    XrViewState state{XR_TYPE_VIEW_STATE};
+    views.fill(XrView{XR_TYPE_VIEW});
+    uint32_t count = 0;
+    auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
+    constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+    valid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
+    return result;
+}
+
+int32_t D3D12Frame::Acquire(uint32_t& index) noexcept {
+    XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    auto result = xr.acquire(owner.color, &info, &index);
+    if (XR_SUCCEEDED(result)) acquired = index;
+    return result;
+}
+
+int32_t D3D12Frame::WaitImage(int64_t timeout) noexcept {
+    XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, timeout};
+    return xr.waitImage(owner.color, &info);
+}
+
+bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
+    if (index >= images.size()) return false;
+    const auto status = copy.Poll();
+    if (status != d3d12::Result::Ready && status != d3d12::Result::Complete) {
+        transfer = status;
+        return false;
+    }
+    auto* target = images[index].texture;
+    auto eyes = source->Render(frame, views);
+    // Reject even an unselected runtime image before inspecting either eye.
+    for (const auto& image : images) {
+        if (eyes.left.resource == image.texture || eyes.right.resource == image.texture) {
+            transfer = d3d12::Result::InvalidTexture;
+            return false;
+        }
+    }
+    // XR_KHR_D3D12_enable orders release on the binding queue. Copy enqueues
+    // both restores before returning. Its fence guards reuse and destruction.
+    transfer = copy.Copy(eyes.producer, frame.generation,
+        {eyes.left, eyes.right, {target, D3D12_RESOURCE_STATE_RENDER_TARGET}});
+    if (transfer != d3d12::Result::Queued) return false;
+    const auto desc = target->GetDesc();
+    extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
+    return true;
+}
+
+int32_t D3D12Frame::Release() noexcept {
+    XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    return xr.release(owner.color, &info);
+}
+
+int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
+    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO, nullptr, frame.displayTime, owner.blend};
+    if (!project) return xr.end(owner.session, &info);
+
+    XrCompositionLayerProjectionView pair[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
+            views[i].fov, {owner.color, {{0, 0}, extent}, i}};
+    }
+    XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
+        0, owner.space, 2, pair};
+    const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+    info.layerCount = 1;
+    info.layers = &base;
+    return xr.end(owner.session, &info);
+}
+
+}
