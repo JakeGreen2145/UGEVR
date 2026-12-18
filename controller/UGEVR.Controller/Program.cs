@@ -500,6 +500,37 @@ internal static class Program
         return Ugevr.CameraOffset.Parse(slot + ":" + mm);
     }
 
+    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline)
+    {
+        while (DateTime.UtcNow < deadline)
+        {
+            try { return new FileStream(Path.Combine(directory, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { await Task.Delay(100, Cancellation.Token); }
+        }
+        throw new IOException("Another command is pending; command lock deadline expired.");
+    }
+
+    private static (long Revision, bool Disabled) LastCommand(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            long? revision = null;
+            bool disabled = false;
+            while (reader.ReadLine() is string line)
+            {
+                if (line == "enabled=false") disabled = true;
+                if (!line.StartsWith("revision=", StringComparison.Ordinal)) continue;
+                if (revision.HasValue || !long.TryParse(line[9..], out var number) || number < 0 || number == long.MaxValue)
+                    throw new FormatException("Invalid prior command revision.");
+                revision = number;
+            }
+            return (revision ?? throw new FormatException("Missing prior command revision."), disabled);
+        }
+        catch (FileNotFoundException) { return (0, false); }
+    }
+
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render");
@@ -518,27 +549,26 @@ internal static class Program
             : o.Has("camera-offset-mm") ? Ugevr.CameraOffset.Parse("custom:" + o.Required("camera-offset-mm")) : null;
         if (!enabled && camera != null) throw new ArgumentException("Camera adjustment requires enabled rendering.");
         if (!IsAlive(session)) throw new InvalidOperationException("The owned process is no longer alive.");
-        FileStream? lease = null; var deadline = DateTime.UtcNow + Timeout(o);
-        while (lease is null && DateTime.UtcNow < deadline)
+        var deadline = DateTime.UtcNow + Timeout(o);
+        var path = Path.Combine(directory, "command.txt");
+        var queuedAt = enabled ? LastCommand(path).Revision : 0;
+        // Serialize calibration edits through acknowledgment. A disable needs
+        // only the writer lock, which it retains through the native drain.
+        using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline) : null;
+        using (var lease = await CommandLease(directory, "command.lock", deadline))
         {
-            try { lease = new FileStream(Path.Combine(directory, "command.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) { await Task.Delay(100, Cancellation.Token); }
-        }
-        if (lease is null) throw new IOException("Another command is pending; command lock deadline expired.");
-        using (lease)
-        {
-            var path = Path.Combine(directory, "command.txt"); long revision = 1;
-            if (File.Exists(path))
-            {
-                var prior = File.ReadAllLines(path).FirstOrDefault(x => x.StartsWith("revision=", StringComparison.Ordinal));
-                if (prior is null || !long.TryParse(prior[9..], out var previous) || previous < 0 || previous == long.MaxValue) throw new FormatException("Invalid prior command revision.");
-                revision = previous + 1;
-            }
+            var prior = LastCommand(path);
+            if (enabled && prior.Disabled && prior.Revision > queuedAt)
+                throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
+            if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
+                throw new InvalidOperationException("Cannot enable a stopping session.");
+            long revision = prior.Revision + 1;
             FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n"
                 + (recenter is not null ? "recenter=" + recenter + "\n" : "")
                 + (units != null ? "units_per_meter=" + units + "\n" : "")
                 + (tilt != null ? "retain_game_tilt=" + tilt + "\n" : "")
                 + (camera != null ? "camera=" + camera + "\n" : ""));
+            if (enabled) lease.Dispose();
             ulong? pairsAtAck = null;
             int Finish(Dictionary<string,string> receipt, string result, int code)
             {
@@ -554,8 +584,9 @@ internal static class Program
                 if (view["run_id"] != session["run_id"]) throw new InvalidOperationException("Session changed during command.");
                 if (pairsAtAck.HasValue && (view["process_alive"] != "true" || view["state"] is "failed" or "stopping" or "stopped"))
                     return Finish(view, "render_interrupted", 3);
-                if (pairsAtAck.HasValue && view["injector_status"] == "fresh" &&
-                    (view["acknowledged_revision"] != Number(revision) || view.ContainsKey("cancelled_revision")))
+                if (enabled && view["injector_status"] == "fresh" &&
+                    (long.Parse(view["acknowledged_revision"], CultureInfo.InvariantCulture) > revision ||
+                     (long.TryParse(view.GetValueOrDefault("cancelled_revision"), out var cancelled) && cancelled > revision)))
                     return Finish(view, "superseded", 3);
                 if (enabled && view["injector_status"] == "fresh" && view.GetValueOrDefault("cancelled_revision") == Number(revision))
                 {
@@ -592,7 +623,7 @@ internal static class Program
                             // The first matching heartbeat can still describe the
                             // preceding frame. Let disable/stop interrupt this wait.
                             pairsAtAck = pairs;
-                            lease.Dispose();
+                            enableLease!.Dispose();
                         }
                         else if (LaunchReady(view) && view["rendering_active"] == "true" && pairs > pairsAtAck.Value)
                             return Finish(view, "acknowledged", 0);
@@ -634,8 +665,7 @@ internal static class Program
             catch (InvalidOperationException) when (!IsAlive(ReadSession(directory))) { disableResult = "process_exited"; }
             catch (IOException error)
             {
-                // Another configuration command may retain its lease while
-                // tracking is unavailable. It cannot veto an explicit stop.
+                // A held writer lease cannot veto an explicit stop.
                 // The supervisor still owns and verifies the actual process.
                 disableResult = "unavailable"; disableError = error.Message;
             }
