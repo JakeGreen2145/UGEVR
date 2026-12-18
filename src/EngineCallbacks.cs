@@ -16,6 +16,21 @@ namespace Ugevr
         public long Updates { get; private set; }
         public long EndFrames { get; private set; }
 
+        // Separate plugin loads have separate statics but share the Unity domain.
+        // Never release this marker on failure or destroy. Native callbacks may
+        // still be in flight and this adapter cannot prove safe reinitialization.
+        public bool StartInjector()
+        {
+            const string key="UGEVR.Mono.Injector.Started";
+            var domain=System.AppDomain.CurrentDomain;
+            lock(domain)
+            {
+                if(owner!=null || domain.GetData(key)!=null) return false;
+                domain.SetData(key,true);
+                return Start();
+            }
+        }
+
         public bool Start()
         {
             if(owner!=null) return false;

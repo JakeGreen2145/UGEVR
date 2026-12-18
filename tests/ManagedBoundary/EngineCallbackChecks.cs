@@ -91,6 +91,28 @@ internal static class EngineCallbackChecks
         RejectInactive("stopped");
         Reject(() => gate.EndFrame(suspended), "queued callback after suspended teardown");
         CheckHeartbeat(assert);
+        CheckStartup(assert);
+        ExistingXrChecks.Run();
+    }
+
+    static void CheckStartup(Action<bool,string> assert)
+    {
+        var first = new EngineCallbacks();
+        var duplicate = new EngineCallbacks();
+        assert(first.StartInjector() && first.Update(), "First injector owns the domain");
+        assert(!first.StartInjector() && first.Updates == 1, "Duplicate Awake preserves the owner epoch");
+        assert(!duplicate.StartInjector() && !duplicate.Update() && !duplicate.EndFrame(0) &&
+               !duplicate.Suspend() && !duplicate.Resume() && !duplicate.Stop() && duplicate.ThreadId == 0,
+               "Second injector cannot enter callbacks or run teardown");
+        assert(first.Suspend() && !duplicate.StartInjector() && first.Resume() && first.Update(),
+               "Suspending preserves exclusive ownership");
+        assert(first.Stop() && !duplicate.StartInjector(), "Destroy cannot authorize runtime reinitialization");
+
+        // A fresh assembly has separate statics, as with two plugin copies.
+        var type = typeof(EngineCallbacks);
+        var copy = System.Reflection.Assembly.Load(File.ReadAllBytes(type.Assembly.Location)).GetType(type.FullName, true);
+        assert(copy != type && !(bool)copy.GetMethod("StartInjector").Invoke(Activator.CreateInstance(copy), null),
+               "Another assembly copy cannot take over the same Unity domain");
     }
 
     static void CheckHeartbeat(Action<bool,string> assert)

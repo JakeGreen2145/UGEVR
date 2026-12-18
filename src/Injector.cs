@@ -177,7 +177,11 @@ public class Injector : BaseUnityPlugin
 
     void Awake()
     {
-        if(!callbacks.Start()) return;
+        if(!callbacks.StartInjector())
+        {
+            Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
+            return;
+        }
         Logger.LogInfo("BOOT Unity="+Application.unityVersion+" game="+Application.productName+" graphics="+SystemInfo.graphicsDeviceType);
         try
         {
@@ -193,6 +197,7 @@ public class Injector : BaseUnityPlugin
                 "Per-axis multiplier of the runtime recommendation (0.25 to 2). 1 uses native recommendation. auto retains the 1400-pixel cap. Restart required.").Value);
             if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
                 throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
+            ExistingXr.RequireInactive();
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
             if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
                 "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)

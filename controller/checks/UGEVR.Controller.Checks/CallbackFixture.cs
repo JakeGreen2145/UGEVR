@@ -22,7 +22,8 @@ internal static class CallbackFixture
             return true;
         }
 
-        if (!gate.Start() || !gate.Update() || !gate.EndFrame(1) || !gate.Update() ||
+        if (!gate.StartInjector() || new EngineCallbacks().StartInjector() ||
+            !gate.Update() || !gate.EndFrame(1) || !gate.Update() ||
             !gate.EndFrame(1) || !Report("suspend")) return 1;
         if (!gate.Suspend() || !Report("resume")) return 2;
         if (!gate.Resume() || gate.EndFrame(1) || !gate.Update() || !Report("continue")) return 3;
