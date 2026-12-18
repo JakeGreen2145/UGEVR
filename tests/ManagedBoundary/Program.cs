@@ -492,6 +492,16 @@ class Program
             session.GameplayInputState="active";
             session.AcknowledgedRevision=7;
             session.Publish(now.AddSeconds(1),"test",true,true,true,5,false,2,11);
+            using(var doc=System.Text.Json.JsonDocument.Parse(session.CaptureCorrelationJson()))
+            {
+                var c=doc.RootElement;
+                Assert(c.GetProperty("runId").GetString()==id && c.GetProperty("processId").GetInt32()==4321 &&
+                    c.GetProperty("revision").GetInt64()==7 && c.GetProperty("ticks").GetInt64()>=0 &&
+                    initial.Contains("capture_correlation_version: 1") &&
+                    initial.Contains(c.GetProperty("startUtc").GetString()) &&
+                    initial.Contains(c.GetProperty("adapterMvid").GetString()) &&
+                    c.GetProperty("ticksPerSecond").GetInt64()==Stopwatch.Frequency,"Capture shares the timeline identity and clock");
+            }
             session.UnityException("NullReferenceException: private message",2,12,6);
             session.UnityException("private message",2,12,6);
             session.GameplayInputState="private input";

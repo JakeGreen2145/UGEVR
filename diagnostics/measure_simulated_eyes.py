@@ -4,6 +4,7 @@ Uses recorded poses. Independent runtime pose checks still require verify_captur
 """
 import argparse
 import json
+from uuid import UUID
 from pathlib import Path
 
 import numpy as np
@@ -183,15 +184,50 @@ def probe_eyes(pid, probes):
     return probes[0]["eyeToHead"]
 
 
+def correlated_captures(paths, receipt, timeline):
+    """Validate metadata in render order before measuring each submitted pair."""
+    version = timeline.get("capture_correlation_version")
+    if "capture_correlation_version" in timeline:
+        require(type(version) is int and version == 1, "Unsupported capture correlation version")
+        require(timeline["run_id"] == receipt["run_id"]
+                and type(timeline["process_id"]) is int and timeline["process_id"] == int(receipt["process_id"])
+                and timeline["runtime"] == receipt["runtime"] == "openvr"
+                and timeline["clock"] == "stopwatch" and type(timeline["ticks_per_second"]) is int
+                and timeline["ticks_per_second"] > 0 and isinstance(timeline["start_utc"], str)
+                and timeline["start_utc"].endswith("Z") and UUID(timeline["adapter_mvid"]).int != 0,
+                "Capture timeline does not match session")
+        expected = dict(version=1, capability="stereo_capture", runId=timeline["run_id"],
+                        processId=timeline["process_id"], adapterMvid=timeline["adapter_mvid"],
+                        runtime=timeline["runtime"], clock=timeline["clock"], startUtc=timeline["start_utc"],
+                        ticksPerSecond=timeline["ticks_per_second"])
+    ticks = revision = 0
+    for path in sorted(paths, key=lambda p: int(p.stem[8:])):
+        data = json.loads(path.read_bytes())
+        if version is None:
+            require("correlation" not in data, "Missing capture timeline identity")
+        else:
+            c = data.get("correlation")
+            require(isinstance(c, dict) and all(type(c.get(k)) is type(v) and c[k] == v
+                                               for k, v in expected.items())
+                    and type(c.get("ticks")) is int and c["ticks"] >= ticks
+                    and type(c.get("revision")) is int and c["revision"] >= revision
+                    and all(type(data.get(k)) is int and data[k] >= 0 for k in ("generation", "vrFrameId")),
+                    f"Invalid capture correlation at {path.name}")
+            ticks, revision = c["ticks"], c["revision"]
+        yield path, data
+
+
 def audit(folder, canted=False):
-    pid = int(yaml.safe_load((folder / "receipt.yaml").read_bytes())["process_id"])
+    receipt = yaml.safe_load((folder / "receipt.yaml").read_bytes())
+    pid = int(receipt["process_id"])
+    snapshot = folder / "injector-timeline.yaml"
+    timeline = yaml.safe_load(snapshot.read_bytes()) if snapshot.exists() else {}
     eyes = probe_eyes(pid, [json.loads(p.read_bytes()) for p in folder.glob("probe-*.json")])
     images = folder / "UnityVR-evidence"
     failures, errors = {}, []
     view_failures, view_errors = {}, []
     bounds, misses, axis_probes, finish_probes = {}, {}, {}, {}
-    for path in completed_captures(images):
-        data = json.loads(path.read_bytes())
+    for path, data in correlated_captures(completed_captures(images), receipt, timeline):
         frame = data["frame"]
         details = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())
         require(path.name == f"capture-{frame}.json" and data["gameCameraRestored"] is True
@@ -223,7 +259,11 @@ def audit(folder, canted=False):
     render = (dict(max_absolute_error_xyz=np.max(view_errors, axis=0).tolist(),
                    failed_frames=view_failures, passed=not view_failures) if view_errors else None)
     require(not bounds or len(bounds) == len(errors), "Incomplete hierarchy evidence")
-    return dict(session=folder.name, axis_probes=axis_probes, finish_probes=finish_probes, missed_coordinates=misses, hierarchy_bounds=bounds, render_view=render, stereo_pairs=len(errors), max_absolute_error_xyz=np.max(errors, axis=0).tolist(),
+    return dict(session=folder.name, capture_correlation_version=timeline.get("capture_correlation_version"),
+                compatibility={key: receipt.get(key) for key in (
+                    "executable_sha256", "adapter_inputs_sha256", "unity_version", "runtime",
+                    "scripting_backend", "graphics_api", "render_pipeline")},
+                axis_probes=axis_probes, finish_probes=finish_probes, missed_coordinates=misses, hierarchy_bounds=bounds, render_view=render, stereo_pairs=len(errors), max_absolute_error_xyz=np.max(errors, axis=0).tolist(),
                 failed_frames=failures, passed=not failures and not view_failures, physical_gameplay_validated=False)
 
 

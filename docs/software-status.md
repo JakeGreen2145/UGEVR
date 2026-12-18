@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · implementation checkpoint `cec2688` plus the OpenXR adapter and compatibility replay.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
+**18 December 2026 · gameplay checkpoint `79d2d06`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Neither game has a complete five-profile gameplay result at this checkpoint. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -15,6 +15,8 @@ The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers
 | Valve Steam Frame | Passed | Pending | Pending |
 
 The [driver matrix](simulator-feedback.md#five-simulated-headset-profiles) passed on one build. The [Index Firewatch run](simulator-feedback.md#named-headset-gameplay) passed five checkpoints with input release, save checks and deployment restoration. Pending means a passing named gameplay receipt has yet to be recorded here. Earlier [two-game results](simulated-openvr-regression.md) used a separate simulated configuration.
+
+The first Quest 2 Firewatch run failed the input audit after the same camera was selected twice. The revised audit in `cea71cd` passed replay with input released through the interruption. A new passing run is required.
 
 The first named Index expedition in Outer Wilds reached the campfire and preserved all six save hashes. A `QuantumMoon.OnDisable` exception appeared after the compatibility guard was removed. This invalidates the run even though the gameplay checks succeeded. The [shutdown audit](simulator-feedback.md#named-headset-gameplay) now rejects the retained run. A previous unmodified control also exhibited this callback failure.
 
@@ -40,6 +42,7 @@ The [compatibility inventory](compatibility-matrix.md) replayed six packaged run
 ## Current work
 
 - [#61](https://github.com/JakeGreen2145/UGEVR/issues/61) owns live game runs and profile receipts. Reuse the verified distribution while comparing headset profiles.
+- [#40](https://github.com/JakeGreen2145/UGEVR/issues/40) adds [capture correlation](injector-session-protocol.md#stereo-capture-correlation-v1) with offline verification. The existing gameplay distribution predates this metadata.
 - [#43](https://github.com/JakeGreen2145/UGEVR/issues/43) needs a runtime session owner and integration with Unity eye production.
 - [#44](https://github.com/JakeGreen2145/UGEVR/issues/44) covers D3D12 queue ownership, resource lifetime and transfer.
 - [#45](https://github.com/JakeGreen2145/UGEVR/issues/45) covers input ownership and neutral handoff.
