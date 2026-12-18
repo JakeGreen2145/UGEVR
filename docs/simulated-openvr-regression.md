@@ -2,6 +2,12 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Recenter command lifecycle, 2026-12-17
+
+Run `694bb3f299164fae95ffea741e19368c` used clean revision `72edd37`, archive `UGEVR-recenter151.zip` (SHA-256 `31f3a6e7ff3fcc10c9b90823a07e112ccf4517af3202e20b60be3a8cd1cc70fa`) and the short simulated Firewatch route. Revision 1 disabled rendering and input. Revision 2 enabled VR with yaw recenter. Input initially reported waiting and then active with rendering resumed on that revision. Five submitted stereo checkpoints passed, including a 9.76° turn and 0.95 game units of forward movement. The runner observed three neutral readbacks, controller release, deployment restoration, three unchanged save hashes, runtime shutdown and staged copy removal.
+
+The live route verifies the command sequence. The separate managed checks use a known 60° heading to verify the yaw change and preservation of height. They also reject disabled recenter commands from the external producer, preserve an enabled session edit through local shortcut cancellation and discard expired or ineligible F9 requests. Both game reference builds passed and the managed suite passed 3,684 checks. The 181 CLI checks used the preceding `context150` controller with the updated test producer. No physical keyboard or headset claim follows from these checks.
+
 ## Firewatch canvas context verification, 2026-12-17
 
 Run `ebfdf85a1ece4d2dba5618c27d765147` used clean revision `08856bf`, archive `UGEVR-context150.zip` (SHA-256 `636d38fb0df6de0d3a9a60a6d0010a2892ec043f0146ed47bd55326739ac782b`), canted simulated eyes, scale 1.25 and a 3840 × 2160 client. The timed pause route passed seven stereo checkpoints and ten neutral input samples. The runner verified three save hashes and deployment restoration, stopped SteamVR and removed the staged copy in 194.67 seconds overall. All 28 raw captures were on X:.

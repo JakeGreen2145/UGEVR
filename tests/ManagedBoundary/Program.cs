@@ -534,7 +534,7 @@ class Program
         var disable=Poll("revision=1\nenabled=false\nrecenter=false");
         Assert(disable!=null && !disable.Enabled && !disable.NeedsPose,"Explicit false remains a valid disable");
         var origin=new TrackingOrigin();
-        var head=Rigid(new Position(2,3,4),Orientation.Identity);
+        var head=Rigid(new Position(2,3,4),Orientation.Yaw(Math.PI/3));
         var shortcuts=new PoseCommands();
         bool keyboard;
         shortcuts.RequestShortcut(1,true,false);
@@ -552,6 +552,10 @@ class Program
         shortcuts.RequestShortcut(5.1,false,true);
         Assert(shortcuts.ApplyShortcut(5.25,true,origin,head,out keyboard) && keyboard && origin.Center.Y==3 &&
             !shortcuts.HasShortcut,"F9 applies once at expiry and retains keyboard attribution");
+        Near(origin.Yaw.Y,.5,"F9 records the current sixty-degree heading");
+        shortcuts.RequestShortcut(6,false,true);
+        Assert(shortcuts.ApplyShortcut(6.01,true,origin,head,out keyboard) && !keyboard,
+            "Controller shortcut retains its own attribution");
         origin=new TrackingOrigin();
         disable.Recenter="true";
         Assert(!PoseCommands.ApplySession(session,disable,true,origin,head,ref units,ref tilt) &&
@@ -563,6 +567,8 @@ class Program
         Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
             session.AppliedCamera.X==10 && origin.Offset.X==10 && session.AcknowledgedRevision==1,
             "Apply camera and tracking before acknowledgment");
+        Near(origin.Yaw.Y,.5,"Session yaw recenter records the current sixty-degree heading");
+        Near(origin.Center.Y,0,"Yaw-only command leaves the previous height unchanged");
         Assert(units==.75 && !tilt && Poll(prefix+"units_per_meter=1")==null,"Applied edit rejects stale overwrite");
         edit=Poll("revision=2\nenabled=true\nretain_game_tilt=true");
         session.ApplyTracking(edit,ref units,ref tilt); session.Acknowledge(edit);
