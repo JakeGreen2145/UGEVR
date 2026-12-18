@@ -135,6 +135,9 @@ try {
     $out = "DISABLE $($session.run_id)" | & $frontend disable $folder | Out-String
     Assert-Contains $out @('Disable requires an active owned process')
     if (Test-Path -LiteralPath "$folder/command.txt") { throw 'Disabled an unowned session' }
+    $out = "STOP $($session.run_id)" | & $frontend stop $folder | Out-String
+    Assert-Contains $out @('Stop requires a matching live process')
+    if (Test-Path -LiteralPath "$folder/stop-request.yaml") { throw 'Stopped an unowned session' }
     $session.owned_process='true'
     Test-Disable cancel 0 'Cancelled. No command sent' 2
     Test-Disable replace 0 'Session identity changed' 2
@@ -142,8 +145,52 @@ try {
     Test-Disable stillRendering 2 'No matching acknowledgement with rendering inactive' 2
     Test-Disable ack 3 'Disable acknowledged for revision 3' 0
     'PASS disable ownership, confirmation, run replacement, pending and acknowledgement'
+
+    $out = '' | & $frontend stop $folder | Out-String
+    Assert-Contains $out @('Cancelled. No command sent')
+    if (Test-Path -LiteralPath "$folder/stop-request.yaml") { throw 'Stop sent without confirmation' }
+
+    # A disposable process exits on stdin close. No game or VR runtime is started.
+    $fixture=Start-FrontendPrompt session
+    try {
+        $session.executable=$frontend
+        $session.process_id="$($fixture.Id)"
+        $session.process_start_utc_ticks="$($fixture.StartTime.ToUniversalTime().Ticks)"
+        $session.state='failed'
+        $session.deployment_restored='false'
+        Write-Receipt session $session
+        $child=Start-FrontendPrompt stop
+        try {
+            $child.StandardInput.WriteLine("STOP $($session.run_id)")
+            $child.StandardInput.Close()
+            $deadline=[datetime]::UtcNow.AddSeconds(10)
+            while (!(Test-Path -LiteralPath "$folder/stop-request.yaml")) {
+                if ($child.HasExited -or [datetime]::UtcNow -gt $deadline) { throw 'Missing stop request' }
+                Start-Sleep -Milliseconds 30
+            }
+            $request=Get-Content -LiteralPath "$folder/stop-request.yaml" -Raw
+            Assert-Contains $request @($session.run_id,'force: "false"')
+            $fixture.StandardInput.Close()
+            if (!$fixture.WaitForExit(2000)) { throw 'Fixture remained alive' }
+            $session.state='stopped'
+            $session.cleanup_complete='true'
+            $session.deployment_restored='true'
+            Write-Receipt completed $session
+            [IO.File]::Move("$folder/completed.yaml","$folder/session.yaml",$true)
+            $text=$child.StandardOutput.ReadToEndAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+            Assert-Contains $text @('Game exited and controller cleanup completed', 'Files restored true', 'Disable       pending')
+            if (!$child.WaitForExit(2000) -or $child.ExitCode) { throw 'Stop failed' }
+        } finally {
+            if (!$child.HasExited) { $child.Kill() }
+            $child.Dispose()
+        }
+    } finally {
+        if (!$fixture.HasExited) { $fixture.Kill() }
+        $fixture.Dispose()
+    }
+    'PASS confirmed graceful exit, ownership, cancellation and independent cleanup receipt'
 } finally {
-    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock') {
+    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock','stop-request.yaml','completed.yaml') {
         $file = Join-Path $folder $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

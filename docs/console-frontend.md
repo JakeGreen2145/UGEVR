@@ -27,6 +27,14 @@ Check the displayed executable, process and run. Type `DISABLE` followed by a sp
 
 Exit 0 requires the same identity, a fresh acknowledgement for the new requested revision and a report of inactive rendering. This does not establish input release or restoration. Exit 4 means the request is pending. Exit 2 means cancelled, refused or unconfirmed. After an unconfirmed or pending request, check session status before acting again. A command may have reached the game even if the controller timed out.
 
+## Request game exit
+
+Save your progress first. Run `UGEVR.Frontend stop <absolute-session-directory>` and type `STOP` followed by a space and the displayed run ID. Enter alone cancels. The frontend checks ownership and the live process again after confirmation. It can request a graceful exit for an active, waiting or failed session even if its injector is unresponsive. It never requests forced termination.
+
+The receipt separates disable acknowledgement, process exit, cleanup and deployment restoration. Exit 0 requires confirmed exit and completed cleanup, with deployment restored or inapplicable. A pending disable does not prove input release. Exit 4 means stop is pending. Inspect the session before trying another action.
+
+For a fresh matching profile session, the status screen also shows the render scale, tracking units, tilt, camera offset and last acknowledged command revision. See [profile preview and apply](profiles.md) to review saved changes.
+
 ## Checks and limits
 
 Run the independent process and heartbeat fixtures with PowerShell 7.
@@ -35,4 +43,4 @@ Run the independent process and heartbeat fixtures with PowerShell 7.
 pwsh -NoProfile -File tests/Test-Frontend.ps1
 ```
 
-The fixtures use a temporary receipt and the test shell as the live process. They require no installation or VR runtime. Provider handoff, running-process selection, session termination from this frontend, launch retry, persisted preferences, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
+The fixtures use temporary receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection, launch retry, persisted preferences, packaging and persistent installation remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.

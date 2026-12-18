@@ -20,7 +20,7 @@ internal static class Program
         catch (OperationCanceledException)
         {
             if (!child.HasExited) child.Kill();
-            throw new IOException(arguments[0] == "disable" ? "Controller timed out. Inspect session status before another attempt."
+            throw new IOException(arguments[0] is "disable" or "stop" ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
         return (child.ExitCode, await output);
@@ -94,6 +94,13 @@ internal static class Program
         Console.WriteLine($"Process       {process}\nInjector      {Display(view["injector_status"])} (controller heartbeat)");
         Console.WriteLine($"Engine ready  {Field("engine_ready")}\nRuntime ready {Field("runtime_ready")}");
         Console.WriteLine($"Rendering     {Field("rendering_active")}\nPairs so far  {Field("submitted_pairs")}");
+        if (trusted && view.ContainsKey("profile_game_id"))
+        {
+            string Tracking(string field) => Field(view.ContainsKey("tracking_revision") ? "live_" + field : field);
+            Console.WriteLine($"Render scale  {Field("render_scale")}\nUnits/meter   {Tracking("Tracking_UnitsPerMeter")}");
+            Console.WriteLine($"Keep tilt     {Tracking("Tracking_RetainGamePitchAndRoll")}\nCamera (mm)   {Field("camera_offset")}");
+            Console.WriteLine($"Command ack   {Field("acknowledged_revision")}");
+        }
         Console.WriteLine($"Stream        {Display(view["stream_status"])}\nHeadset image unverified");
         foreach (var reason in new[] { view["last_error"], view.GetValueOrDefault("injector_error") }.Distinct())
             if (!string.IsNullOrWhiteSpace(reason)) Console.WriteLine($"Reported      {Display(reason)}");
@@ -120,25 +127,56 @@ internal static class Program
         return revision;
     }
 
-    static async Task<int> Disable(string directory)
+    static void RequireStopTarget(Dictionary<string,string> view)
+    {
+        var target = Identify(view);
+        if (!Guid.TryParseExact(target.Run, "D", out var id) || id == Guid.Empty || id.ToString("D") != target.Run ||
+            view["owned_process"] != "true" || view["state"] is not ("active" or "failed" or "waiting_for_injector") ||
+            MatchProcess(target, view["process_alive"]) != "matched")
+            throw new IOException("Stop requires a matching live process owned by this session.");
+    }
+
+    static async Task<int> Recover(string directory, bool stop)
     {
         var view = await ReadStatus(directory, null);
         var target = ShowStatus(view);
-        RequireActive(view);
-        Console.WriteLine($"Type DISABLE {target.Run} to disable VR and leave the game running. Enter cancels.");
-        if (Console.ReadLine() != $"DISABLE {target.Run}")
+        if (stop) RequireStopTarget(view);
+        else RequireActive(view);
+        string confirmation = (stop ? "STOP " : "DISABLE ") + target.Run;
+        string action = stop ? "request game exit and cleanup. Save your progress first" : "disable VR and leave the game running";
+        Console.WriteLine($"Type {confirmation} to {action}. Enter cancels.");
+        if (Console.ReadLine() != confirmation)
         {
             Console.WriteLine("Cancelled. No command sent.");
             return 2;
         }
 
         // Confirmation may have taken arbitrarily long. Recheck the entire identity before sending.
-        long prior = RequireActive(await ReadStatus(directory, target));
-        var (exit, text) = await Query("disable", "--session-dir", directory, "--expected-run-id", target.Run,
+        var current = await ReadStatus(directory, target);
+        if (stop) RequireStopTarget(current);
+        long prior = stop ? 0 : RequireActive(current);
+        var (exit, text) = await Query(stop ? "stop" : "disable", "--session-dir", directory, "--expected-run-id", target.Run,
                                       "--timeout-seconds", "5");
         var response = FlatYaml.Parse(text);
         if (response.TryGetValue("error", out var error))
             throw new IOException(error);
+        if (stop)
+        {
+            if (Identify(response) != target) throw new IOException("Stop receipt belongs to another process.");
+            Console.WriteLine($"Disable       {Display(response["disable_result"])}");
+            Console.WriteLine($"Cleanup done  {Display(response["cleanup_complete"])}");
+            Console.WriteLine($"Files restored {Display(response.GetValueOrDefault("deployment_restored", "unknown"))}");
+            if (exit == 4 && response["operation_result"] == "stop_pending")
+            {
+                Console.WriteLine("Stop pending. Inspect session status before another attempt.");
+                return 4;
+            }
+            if (exit != 0 || response["state"] != "stopped" || response["process_alive"] != "false" ||
+                response["cleanup_complete"] != "true" || response["deployment_restored"] is not ("true" or "not_applicable"))
+                throw new IOException("Exit or cleanup unconfirmed. Inspect the session receipt.");
+            Console.WriteLine("Game exited and controller cleanup completed.");
+            return 0;
+        }
         if (Identify(response) != target || !long.TryParse(response.GetValueOrDefault("requested_revision"), out long revision)
             || revision <= prior)
             throw new IOException("Mismatched run, process or command revision.");
@@ -170,9 +208,9 @@ internal static class Program
 
     static async Task<int> Main(string[] args)
     {
-        if (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable") || !Path.IsPathFullyQualified(args[1]))
+        if (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1]))
         {
-            Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable <absolute session directory>");
+            Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             return 2;
         }
         Identity? selected = null;
@@ -183,7 +221,7 @@ internal static class Program
             Console.WriteLine($"UGEVR   {Display(args[1])}");
             try
             {
-                if (args[0] == "disable") return await Disable(args[1]);
+                if (args[0] is "disable" or "stop") return await Recover(args[1], args[0] == "stop");
                 if (args[0] == "inspect") await Inspect(args[1]);
                 else selected = ShowStatus(await ReadStatus(args[1], selected));
                 result = 0;
@@ -191,9 +229,9 @@ internal static class Program
             catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException
                 or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
-                if (args[0] == "disable")
+                if (args[0] is "disable" or "stop")
                 {
-                    Console.WriteLine($"Disable unconfirmed. {Display(e.Message)}");
+                    Console.WriteLine($"{(args[0] == "stop" ? "Stop" : "Disable")} unconfirmed. {Display(e.Message)}");
                     return 2;
                 }
                 firstError ??= Display(e.Message);
