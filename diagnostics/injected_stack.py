@@ -20,6 +20,7 @@ def verify_temporal(log, frames, cameras):
     rows = re.findall(r"^STACK_TAA (\d+) (\d+) (-?\d+) (-?\d+) (-?\d+) (-?\d+)", log, re.M)
     require(len(rows) == len(frames) == len(cameras), "Missing TAA receipts")
     groups = []
+    expected_motion = set()
     previous_frame = 0
     for row in rows:
         frame, pair, *textures = map(int, row)
@@ -39,10 +40,18 @@ def verify_temporal(log, frames, cameras):
         if pair > 1:
             a, b, c, d = group[1]
             require(textures == [b, a, d, c], "TAA read/write rotation changed")
+        if pair % 32 == 8:
+            expected_motion.update(((frame, 0), (frame, 1)))
         group[1:] = [textures, pair]
     counts = [group[2] for group in groups]
     require(len(counts) == 2 and min(counts) >= 8, "Expected a full TAA cycle on both sides of restart")
-    return counts
+    motion = re.findall(r"^STACK_MOTION (\d+) ([01]) (\S+)", log, re.M)
+    require(len(motion) == len(expected_motion) and
+            {(int(frame), int(eye)) for frame, eye, _ in motion} == expected_motion,
+            "Missing or duplicate motion samples")
+    errors = [float(error) for _, _, error in motion]
+    require(all(0 <= error < .0001 for error in errors), "Invalid motion vector")
+    return dict(temporalPairsByGeneration=counts, motionEyes=len(errors), maxMotionErrorUv=max(errors))
 
 
 def check_temporal_marker(channel, points, half_size):
@@ -85,6 +94,8 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
         require(d["generation"] == generation and frame > previous, "Stale pair after controller restart")
         previous = frame
         tick, order, restored = frames[frame]
+        if temporal:
+            require(d.get("earlyPose") is True, "Expected EarlyPose for temporal captures")
         if hd:
             ids = cameras.get(frame, ())
             require(len(set(ids)) == 2 and 0 not in ids, "Missing or shared HDRP cameras")
@@ -118,7 +129,7 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
     metrics = dict(pairs=3, generations=[1, 1, 3], nativeReferenceDrains=drains,
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
     if temporal:
-        metrics["temporalPairsByGeneration"] = temporal_counts
+        metrics.update(temporal_counts)
     return metrics
 
 
@@ -141,7 +152,7 @@ def run(name, package, universal=False, overlay=False, hd=False):
         stream.write("[Rendering]\nCameraViewport = 0,0,0,0.5,1\n")
         if overlay:
             stream.write("CameraStack = Player,Hands\n")
-        stream.write("UseHighDefinitionCameraPass = true\n" if hd else
+        stream.write("UseHighDefinitionCameraPass = true\nEarlyPose = true\n" if hd else
                      "UseUniversalCameraPass = true\n" if universal else
                      "CameraStack = Player,Hands\nUseEyeCullingMatrix = true\n")
         stream.write("RenderScale = 0.5\nRefineEyeView = true\n"

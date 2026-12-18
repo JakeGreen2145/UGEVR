@@ -21,7 +21,7 @@ class StackAuditChecks(unittest.TestCase):
             (self.folder/f"stack{index}.frame").write_text(str(index))
             self.log += f"STACK_FRAME {tick+4} {tick} SHSH True\n"
             view = [[1,0,0,0],[0,1,0,0],[0,0,-1,0],[0,0,0,1]]
-            data = dict(frame=index, gameFrame=tick+4, generation=(1,1,3)[index], eyeViews=[view,view])
+            data = dict(earlyPose=True, frame=index, gameFrame=tick+4, generation=(1,1,3)[index], eyeViews=[view,view])
             (self.images/f"capture-{index}.json").write_text(json.dumps(data))
             image = Image.new("RGB", (256,256))
             draw = ImageDraw.Draw(image)
@@ -69,6 +69,8 @@ class StackAuditChecks(unittest.TestCase):
         for start, camera, texture in ((5, 10, 100), (66, 20, 200)):
             for offset in range(32):
                 frame = start+offset
+                if offset == 7:
+                    log += f"STACK_MOTION {frame} 0 0.00001\nSTACK_MOTION {frame} 1 0\n"
                 a = texture+offset%2
                 b = texture+1-offset%2
                 log += (f"STACK_TAA {frame} {offset+1} {a} {b} {a+2} {b+2}\n"
@@ -76,6 +78,9 @@ class StackAuditChecks(unittest.TestCase):
         def replay(text):
             return verify(self.folder, text, hd=True, temporal=True)
         self.assertEqual(replay(log)["temporalPairsByGeneration"], [32, 32])
+        for bad in (log.replace("STACK_MOTION 12", "MISSING 12"), log.replace("0.00001", "0.01")):
+            with self.assertRaisesRegex(ValueError, "motion"):
+                replay(bad)
         for bad in (log.replace("STACK_TAA 5 ", "MISSING 5 "), log.replace(" 100 101 102 103", " 100 101 102 101"),
                     log.replace(" 101 100 103 102", " 100 101 102 103"), log.replace("STACK_TAA 6 2", "STACK_TAA 6 3"),
                     log.replace(" 200 201 202 203", " 100 101 102 103")):

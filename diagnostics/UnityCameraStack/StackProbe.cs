@@ -36,6 +36,8 @@ public sealed partial class StackProbe : MonoBehaviour
     int temporalPairs;
     partial void EnableTemporal();
     partial void VerifyTemporal();
+    partial void SnapshotMotion(ScriptableRenderContext context, Camera camera, int eye);
+    partial void ReleaseMotion();
 
     static void Require(bool ok, string message)
     {
@@ -173,7 +175,13 @@ public sealed partial class StackProbe : MonoBehaviour
     {
         if(highDefinition && (measuring || (injected && camera!=map && camera.targetTexture!=null)))
         {
-            hdMismatch |= camera!=hdEyes[order.Length==1?0:1];
+            int eye=order.Length==1?0:1;
+            hdMismatch |= camera!=hdEyes[eye];
+            if(injected || pairs>=6)
+            {
+                try { SnapshotMotion(context,camera,eye); }
+                catch(Exception ex) { Fail(ex); }
+            }
             order+="E";
             return;
         }
@@ -501,6 +509,7 @@ public sealed partial class StackProbe : MonoBehaviour
     }
     void OnDestroy()
     {
+        ReleaseMotion();
         Camera.onPreRender -= Observe;
         RenderPipelineManager.beginCameraRendering -= Begin;
         RenderPipelineManager.endCameraRendering -= End;

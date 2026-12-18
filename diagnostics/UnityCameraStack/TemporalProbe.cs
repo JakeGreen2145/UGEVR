@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 
 // Compiled into the HDRP probe only. Inspect the actual texture identities
@@ -12,6 +13,7 @@ public sealed partial class StackProbe
 
     partial void EnableTemporal()
     {
+        moving.GetComponent<Renderer>().motionVectorGenerationMode=MotionVectorGenerationMode.Object;
         var data=scene.GetComponent<HDAdditionalCameraData>();
         data.customRenderingSettings=true;
         foreach(var flag in new[]{ FrameSettingsField.Postprocess, FrameSettingsField.Antialiasing,
@@ -66,6 +68,7 @@ public sealed partial class StackProbe
                     "TAA textures did not alternate");
             lastWrite[eye]=write;
             lastRead[eye]=read;
+            if(temporalPairs>0 && (!injected || temporalPairs%32==7)) CheckMotion(eye);
             if(!injected) CheckTemporalPixels(eye,ReadEye(eye));
         }
         Require(lastWrite[0]!=lastWrite[1] && lastRead[0]!=lastRead[1] &&
@@ -75,6 +78,69 @@ public sealed partial class StackProbe
             Debug.Log("STACK_TAA "+gameFrame+" "+temporalPairs+" "+
                       lastRead[0].GetInstanceID()+" "+lastWrite[0].GetInstanceID()+" "+
                       lastRead[1].GetInstanceID()+" "+lastWrite[1].GetInstanceID());
+    }
+
+    readonly RenderTexture[] motion=new RenderTexture[2];
+    readonly float[] expectedMotion=new float[2];
+    Texture2D motionPixels;
+
+    partial void SnapshotMotion(ScriptableRenderContext context,Camera camera,int eye)
+    {
+        if(injected && temporalPairs%32!=7) return;
+        // HDRP reuses one motion texture. Copy the marker centers before
+        // another camera draws, then read the two snapshots after both eyes.
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var pipeline=typeof(RenderPipelineManager).GetProperty("currentPipeline",
+            flags|System.Reflection.BindingFlags.Static).GetValue(null,null);
+        var manager=typeof(HDRenderPipeline).GetProperty("sharedRTManager",flags).GetValue(pipeline,null);
+        var source=((RTHandle)manager.GetType().GetMethod("GetMotionVectorsBuffer",flags)
+            .Invoke(manager,new object[]{false})).rt;
+        if(motion[eye]==null)
+        {
+            motion[eye]=new RenderTexture(2,1,0,source.graphicsFormat);
+            Require(motion[eye].Create(),"Motion snapshot allocation failed");
+        }
+        var m=camera.projectionMatrix*camera.worldToCameraMatrix;
+        var current=m.MultiplyPoint(moving.position);
+        float previousX=injected?-.5f+((ticks-1)%61)/240f:moving.position.x-1f/32;
+        var prior=m.MultiplyPoint(new Vector3(previousX,0,2));
+        expectedMotion[eye]=(current.x-prior.x)*.5f;
+        var fixedPoint=m.MultiplyPoint(new Vector3(.125f,0,.5f));
+        int width=camera.targetTexture.width;
+        int y=camera.targetTexture.height/2;
+        using(var commands=new CommandBuffer())
+        {
+            commands.CopyTexture(source,0,0,(int)((current.x+1)*.5f*width),y,1,1,motion[eye],0,0,0,0);
+            commands.CopyTexture(source,0,0,(int)((fixedPoint.x+1)*.5f*width),y,1,1,motion[eye],0,0,1,0);
+            context.ExecuteCommandBuffer(commands);
+        }
+    }
+
+    void CheckMotion(int eye)
+    {
+        if(motionPixels==null) motionPixels=new Texture2D(2,1,TextureFormat.RGBAFloat,false,true);
+        var saved=RenderTexture.active;
+        try
+        {
+            RenderTexture.active=motion[eye];
+            motionPixels.ReadPixels(new Rect(0,0,2,1),0,0,false);
+        }
+        finally { RenderTexture.active=saved; }
+        var red=motionPixels.GetPixel(0,0);
+        var green=motionPixels.GetPixel(1,0);
+        float error=Mathf.Max(Mathf.Abs(red.r-expectedMotion[eye]),Mathf.Abs(red.g),
+                              Mathf.Abs(green.r),Mathf.Abs(green.g));
+        Require(error<.0001f,"Motion error "+error+" eye "+eye+" expected "+expectedMotion[eye]+
+                " observed "+red.r+","+red.g+" stationary "+green.r+","+green.g);
+        if(injected) Debug.Log("STACK_MOTION "+gameFrame+" "+eye+" "+
+            error.ToString("R",System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    partial void ReleaseMotion()
+    {
+        foreach(var rt in motion) if(rt!=null) rt.Release();
+        if(motionPixels!=null) Destroy(motionPixels);
     }
 
     void CheckTemporalPixels(int eye,Color32[] colors)

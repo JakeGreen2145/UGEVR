@@ -184,6 +184,9 @@ namespace Ugevr
                 var camera=rendering=eyes[eye];
                 camera.CopyFrom(source);
                 camera.enabled=false;
+                // HDRP normally asks Unity for previous model matrices during
+                // the motion pass. Set the flags before culling on owned eyes.
+                if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
                 camera.transform.position=source.transform.position;
                 camera.transform.rotation=source.transform.rotation;
                 camera.targetTexture=source.targetTexture;
