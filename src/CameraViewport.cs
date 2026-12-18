@@ -10,6 +10,7 @@ namespace Ugevr
         readonly int display;
         readonly Rect rect;
         readonly string sceneName,viewmodelName;
+        public bool UniversalStack { get; set; }
         public Camera Viewmodel { get; private set; }
         public bool Stacked { get { return sceneName!=null; } }
         Camera[] candidates=new Camera[8];
@@ -62,7 +63,7 @@ namespace Ugevr
         Camera Resolve(out Camera child)
         {
             child=null;
-            if(Stacked && !ViewmodelPass.BuiltIn)
+            if(Stacked && !UniversalStack && !ViewmodelPass.BuiltIn)
             {
                 Failure="CameraStack requires a verified Built-in render pipeline.";
                 return null;

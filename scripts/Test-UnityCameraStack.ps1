@@ -3,9 +3,11 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [string]$Injector = "$PSScriptRoot\..\src\bin\Release\net35\UnityVRInjector.dll",
     [string]$Package,
-    [switch]$Universal
+    [switch]$Universal,
+    [switch]$UniversalOverlay
 )
 $ErrorActionPreference='Stop'
+if($UniversalOverlay){$Universal=$true}
 $repo=(Resolve-Path "$PSScriptRoot\..").ProviderPath
 $Editor=(Resolve-Path -LiteralPath $Editor).ProviderPath
 if($Package){
@@ -51,7 +53,7 @@ try {
         $safeToRemove=$false
         try {
             $options=@()
-            if($Universal){$options+='-Universal'}
+            if($UniversalOverlay){$options+='-UniversalOverlay'} elseif($Universal){$options+='-Universal'}
             & powershell.exe -NoProfile -File "$PSScriptRoot\Invoke-InjectedStack.ps1" -Run $run -Package $Package @options
             if($LASTEXITCODE){throw "Stack integration failed. See $logs"}
             $report=Get-Content -LiteralPath "$logs\result.json" -Raw | ConvertFrom-Json
@@ -71,7 +73,9 @@ try {
     Copy-Item -LiteralPath $Injector -Destination "$project\Player\UnityVRInjector.dll"
     $digest=(Get-FileHash -LiteralPath "$project\Player\UnityVRInjector.dll").Hash
     $buildMs=$timer.ElapsedMilliseconds
-    Invoke-StackProcess "$project\Player\Stack.exe" @('-batchmode','-force-d3d11') "$logs\player.log" 60
+    $playerOptions=@('-batchmode','-force-d3d11')
+    if($UniversalOverlay){$playerOptions+='-stack-overlay'}
+    Invoke-StackProcess "$project\Player\Stack.exe" $playerOptions "$logs\player.log" 60
     if(Select-String -LiteralPath "$logs\player.log" -Quiet -Pattern '^STACK_FAILURE|^\S*Exception:|^Shader error'){
         throw "Player reported a runtime or shader error. See $logs"
     }
@@ -79,7 +83,7 @@ try {
     if($lines.Count -ne 1){throw "Missing or duplicate player result in $logs"}
     $result=$lines[0].Matches[0].Groups[1].Value | ConvertFrom-Json
     if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or
-       $result.universal -ne $Universal.IsPresent -or !$result.faultRestored -or (!$Universal -and !$result.edgeCulled) -or
+       $result.overlay -ne $UniversalOverlay.IsPresent -or $result.universal -ne $Universal.IsPresent -or !$result.faultRestored -or (!$Universal -and !$result.edgeCulled) -or
        $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
         throw "Invalid player result in $logs"
     }

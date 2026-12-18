@@ -98,7 +98,8 @@ namespace Ugevr
         public void RecordOwnedEyePose() {if(localRestoration!=null)localRestoration.RecordOwnedEyePose();}
         // Compare desktop and first-eye values before resetting. An override
         // that matches the eye default needs a second comparison on disposal.
-        public void PrepareEyeCulling()
+        public void PrepareEyeCulling() { PrepareEyeCulling(true); }
+        internal void PrepareEyeCulling(bool watchBuiltIn)
         {
             if(restored) throw new ObjectDisposedException("CameraState");
             if(!inspectCulling) throw new InvalidOperationException("Eye culling was not selected before borrowing the camera.");
@@ -117,13 +118,13 @@ namespace Ugevr
             }
             eyeCallbacks=0;
             cullingChanged=false;
-            if(!watchingCulling)
+            if(watchBuiltIn && !watchingCulling)
             {
                 Camera.onPreRender+=ObserveCulling;
                 watchingCulling=true;
             }
         }
-        void ObserveCulling(Camera rendering)
+        internal void ObserveCulling(Camera rendering)
         {
             if(rendering!=camera || rendering==null) return;
             ++eyeCallbacks;

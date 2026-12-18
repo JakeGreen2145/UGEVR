@@ -16,7 +16,7 @@ from .run_smoke import ROOT, PROBE, check_deployed_files, package_identity, veri
 from .smoke_scenarios import capture, require
 
 
-def verify(folder, log, universal=False):
+def verify(folder, log, universal=False, overlay=False):
     report = audit(folder, canted=True)
     require(report["passed"] and report["render_view"]["passed"] and report["stereo_pairs"] == 3,
             "Expected three verified stereo submissions")
@@ -36,7 +36,7 @@ def verify(folder, log, universal=False):
         require(d["generation"] == generation and frame > previous, "Stale pair after controller restart")
         previous = frame
         tick, order, restored = frames[frame]
-        expected_order = "BEBE" if universal else "SHSH"
+        expected_order = "BEHFBEHF" if overlay else "BEBE" if universal else "SHSH"
         require(order == expected_order and restored == "True", f"Frame {frame} camera or restoration failure")
         offsets.add(frame-tick)
         positions.add(tick % 61)
@@ -59,7 +59,7 @@ def verify(folder, log, universal=False):
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
 
 
-def run(name, package, universal=False):
+def run(name, package, universal=False, overlay=False):
     require(re.fullmatch("unity-stack-[0-9a-f]{32}", name), "Invalid stack run")
     settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
     require(settings["steamvr"]["forcedDriver"] == "unityvrtest" and settings["driver_unityvrtest"]["cantedEyes"],
@@ -76,6 +76,8 @@ def run(name, package, universal=False):
     cfg.parent.mkdir(parents=True, exist_ok=True)
     with cfg.open("x") as stream:
         stream.write("[Rendering]\nCameraViewport = 0,0,0,0.5,1\n")
+        if overlay:
+            stream.write("CameraStack = Player,Hands\n")
         stream.write("UseUniversalCameraPass = true\n" if universal else
                      "CameraStack = Player,Hands\nUseEyeCullingMatrix = true\n")
         stream.write("RenderScale = 0.5\nRefineEyeView = true\n"
@@ -91,6 +93,8 @@ def run(name, package, universal=False):
     args = [controller, "launch", "--exe", exe, "--game-root", root, "--session-dir", folder,
             "--distribution-root", package/"payload", "--deployment-script", package/"scripts/Deploy-Session.ps1",
             "--wait-for-render", "true", "--timeout-seconds", "70"]
+    if overlay:
+        args += ["--game-arg", "-stack-overlay"]
     for arg in ["-stack-injected", "-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "800",
                 "-screen-height", "600", "-logFile", player_log]:
         args += ["--game-arg", arg]
@@ -126,8 +130,8 @@ def run(name, package, universal=False):
                     and stop["cleanup_complete"] == stop["deployment_restored"] == "true", "Player cleanup incomplete")
             verify_restored_payload(folder, {"executable": str(exe)}, payload)
             (base/"restored").touch(exist_ok=False)
-    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal)
-    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal,
+    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay)
+    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay,
                   workerMs=round((time.monotonic()-start)*1000))
     (base/"result.json").write_text(json.dumps(result))
 
@@ -137,9 +141,10 @@ if __name__ == "__main__":
         require(re.fullmatch("unity-stack-[0-9a-f]{32}", sys.argv[2]), "Invalid stack run")
         base = ROOT/"evidence"/sys.argv[2]
         log = (base/"player.log").read_text(encoding="utf-8", errors="replace")
-        universal = json.loads((base/"result.json").read_bytes()).get("universal", False)
-        print(json.dumps(dict(scope="recorded frames", metrics=verify(base/"session", log, universal))))
-    elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] == "--universal"):
-        run(sys.argv[1], Path(sys.argv[2]), len(sys.argv) == 4)
+        result = json.loads((base/"result.json").read_bytes())
+        metrics = verify(base/"session", log, result.get("universal", False), result.get("overlay", False))
+        print(json.dumps(dict(scope="recorded frames", metrics=metrics)))
+    elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay")):
+        run(sys.argv[1], Path(sys.argv[2]), len(sys.argv) == 4, sys.argv[-1] == "--universal-overlay")
     else:
         raise SystemExit("Use --replay RUN or launch via Test-UnityCameraStack.ps1 -Package")

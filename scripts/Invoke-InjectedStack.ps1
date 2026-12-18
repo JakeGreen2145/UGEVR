@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^unity-stack-[a-f0-9]{32}$')][string]$Run,
     [Parameter(Mandatory)][string]$Package,
-    [switch]$Universal
+    [switch]$Universal,
+    [switch]$UniversalOverlay
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
@@ -27,7 +28,7 @@ try {
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -CantedEyes -StartMonitorWithSlowShutdown *> "$logs/start.log"
     $started=$true
     $options=@()
-    if($Universal){$options+='--universal'}
+    if($UniversalOverlay){$options+='--universal-overlay'} elseif($Universal){$options+='--universal'}
     & python -B -m diagnostics.injected_stack $Run $Package @options *> "$logs/worker.log"
     if($LASTEXITCODE){throw "Stack worker failed. See $logs/worker.log"}
 } finally {

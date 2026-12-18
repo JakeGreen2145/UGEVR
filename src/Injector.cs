@@ -207,7 +207,7 @@ public class Injector : BaseUnityPlugin
             viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
                 "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
                 Config.Bind("Rendering","CameraStack","",
-                "Optional Built-in scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
+                "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
             session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
@@ -555,12 +555,13 @@ public class Injector : BaseUnityPlugin
             if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
                 throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
-                "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no stack or post-processing.").Value)
+                "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
             {
-                if(viewport==null || viewport.Stacked || captureOverlayCanvases || useEyeCullingMatrix ||
+                if(viewport==null || captureOverlayCanvases || useEyeCullingMatrix ||
                    restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa!=null)
-                    throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without Built-in stack, UI, culling, current-camera or jitter adapters.");
+                    throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
                 universal=new UniversalCameraPass();
+                viewport.UniversalStack=true;
             }
             Publish(true);
             InitializeRuntime();
@@ -1376,7 +1377,14 @@ public class Injector : BaseUnityPlugin
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 {
-                    if(universal!=null) universal.Render(camera,eyeView,pairPipeline);
+                    if(universal!=null && stacked)
+                    {
+                        var child=viewport.Viewmodel;
+                        if(child==null) throw new InvalidOperationException("Selected URP overlay disappeared.");
+                        universal.RenderStack(camera,eyeView,pairPipeline,child,
+                            EyeCameraProjection.Projection(eye,child.nearClipPlane,child.farClipPlane));
+                    }
+                    else if(universal!=null) universal.Render(camera,eyeView,pairPipeline);
                     else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
@@ -1393,7 +1401,7 @@ public class Injector : BaseUnityPlugin
                 if(!cameras.Valid(selection)) break;
                 if(jitter!=null) jitter.Verify();
                 if(useEyeCullingMatrix) restore.VerifyEyeCulling();
-                if(stacked)
+                if(stacked && universal==null)
                 {
                     var child=viewport.Viewmodel;
                     if(child==null) throw new InvalidOperationException("Selected viewmodel camera disappeared.");

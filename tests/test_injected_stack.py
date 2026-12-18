@@ -56,6 +56,12 @@ class StackAuditChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"blue layer"):
             verify(self.folder, self.log)
 
+    def test_overlay_requires_one_complete_stack_per_eye(self):
+        self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEHFBEHF"), True, True)["pairs"], 3)
+        for order in ("BEBE", "BEHFBE", "BHFEBHFE", "BEHFHFBEHF"):
+            with self.assertRaisesRegex(ValueError, "camera or restoration"):
+                verify(self.folder, self.log.replace("SHSH", order), True, True)
+
     def test_universal_requires_one_begin_and_end_per_eye(self):
         self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEBE"), True)["pairs"], 3)
         for order in ("SHSH", "BBEE", "BEB", "BEBEBE"):
