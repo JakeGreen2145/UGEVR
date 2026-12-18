@@ -41,7 +41,12 @@ namespace Ugevr
                 sliceProjections[SliceEye] = rendering.projectionMatrix;
                 ++sliceReads[SliceEye];
             }
-            if (Eye < 0 || rendering != camera) return;
+            if (rendering == camera) RecordEye(rendering);
+        }
+
+        internal void RecordEye(Camera rendering)
+        {
+            if (Eye < 0) return;
             observed[Eye] = rendering.worldToCameraMatrix;
             ++reads[Eye];
         }

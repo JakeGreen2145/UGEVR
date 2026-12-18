@@ -83,6 +83,20 @@ For a URP viewmodel, add `CameraStack = Player,Hands` with the exact base and ov
 
 The injector calls `Camera.Render` on the base separately for each eye. Each camera must emit one ordered begin/end event pair, base first, while retaining its expected target, projection, view and pipeline asset. A changed asset between eyes, nested rendering, or missing or changed callbacks invalidate the result. Capture mode samples the eye view at the SRP begin event. This route does not establish compatibility with custom renderer features, HDRP or other Unity releases.
 
+### High Definition Render Pipeline
+
+For the experimental Unity 2019.4.31f1 Mono HDRP path, select a single desktop viewport and opt in at startup. The controlled scene uses HDRP 7.7.1.
+
+```ini
+[Rendering]
+CameraViewport = 0,0,0,0.5,1
+UseHighDefinitionCameraPass = true
+```
+
+Leave URP, camera stacks, canvas borrowing, desktop jitter, culling overrides, the Outer Wilds TAA adapter and the current-camera experiment off. The selected camera must have HDAdditionalCameraData with anti-aliasing set to None, dynamic resolution off, no custom render and no fullscreen passthrough. The injector checks Unity version, pipeline type and retained APIs. It does not check the exact HDRP patch version.
+
+Each disabled eye camera copies the selected camera and HD settings and retains its own HDRP history. The injector detaches the eye target after rendering and releases both cameras on failure, camera replacement or disable. The route checks for a single begin/end callback per eye with the expected view, projection, target and pipeline. Camera-specific gameplay scripts and custom render hooks are not copied. Independent history objects alone do not prove correct temporal effects or motion vectors.
+
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.
 
 For a Built-in camera with a fixed desktop frustum, set `UseEyeCullingMatrix = true` under `[Rendering]` in the injector configuration and launch without a render or game preset. This option defaults to false. It asks Unity to compute culling from each eye's view and projection. It leaves the occlusion setting and layer mask alone. The private UI camera always resets its own culling matrix after copying scene settings.

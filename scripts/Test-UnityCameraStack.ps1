@@ -4,10 +4,12 @@ param(
     [string]$Injector = "$PSScriptRoot\..\src\bin\Release\net35\UnityVRInjector.dll",
     [string]$Package,
     [switch]$Universal,
-    [switch]$UniversalOverlay
+    [switch]$UniversalOverlay,
+    [switch]$HighDefinition
 )
 $ErrorActionPreference='Stop'
 if($UniversalOverlay){$Universal=$true}
+if($HighDefinition -and $Universal){throw 'Choose one render pipeline'}
 $repo=(Resolve-Path "$PSScriptRoot\..").ProviderPath
 $Editor=(Resolve-Path -LiteralPath $Editor).ProviderPath
 if($Package){
@@ -33,6 +35,15 @@ try {
     New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
     $dependencies=@{'com.unity.modules.physics'='1.0.0';'com.unity.modules.jsonserialize'='1.0.0'}
     $builder='BuildStackPlayer.Build'
+    $buildTimeout=240
+    if($HighDefinition){
+        $dependencies['com.unity.render-pipelines.high-definition']='7.7.1'
+        $dependencies['com.unity.ugui']='1.0.0'
+        $dependencies['com.unity.modules.imgui']='1.0.0'
+        $builder='HighDefinitionStackBuild.Build'
+        $buildTimeout=600
+        Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\HighDefinitionStackBuild.cs" -Destination "$project\Assets\Editor"
+    }
     if($Universal){
         $dependencies['com.unity.render-pipelines.universal']='7.7.1'
         $builder='UniversalStackBuild.Build'
@@ -47,13 +58,13 @@ try {
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\BuildStackPlayer.cs" -Destination "$project\Assets\Editor"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackProbe.cs" -Destination "$project\Assets"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackCalibration.cs" -Destination "$project\Assets"
-    Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod',$builder) "$logs\editor.log" 240
+    Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod',$builder) "$logs\editor.log" $buildTimeout
     if($Package){
         $buildMs=$timer.ElapsedMilliseconds
         $safeToRemove=$false
         try {
             $options=@()
-            if($UniversalOverlay){$options+='-UniversalOverlay'} elseif($Universal){$options+='-Universal'}
+            if($HighDefinition){$options+='-HighDefinition'} elseif($UniversalOverlay){$options+='-UniversalOverlay'} elseif($Universal){$options+='-Universal'}
             & powershell.exe -NoProfile -File "$PSScriptRoot\Invoke-InjectedStack.ps1" -Run $run -Package $Package @options
             if($LASTEXITCODE){throw "Stack integration failed. See $logs"}
             $report=Get-Content -LiteralPath "$logs\result.json" -Raw | ConvertFrom-Json
@@ -83,7 +94,9 @@ try {
     if($lines.Count -ne 1){throw "Missing or duplicate player result in $logs"}
     $result=$lines[0].Matches[0].Groups[1].Value | ConvertFrom-Json
     if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or
-       $result.overlay -ne $UniversalOverlay.IsPresent -or $result.universal -ne $Universal.IsPresent -or !$result.faultRestored -or (!$Universal -and !$result.edgeCulled) -or
+       $result.overlay -ne $UniversalOverlay.IsPresent -or $result.universal -ne $Universal.IsPresent -or
+       $result.highDefinition -ne $HighDefinition.IsPresent -or !$result.faultRestored -or
+       (!$Universal -and !$HighDefinition -and !$result.edgeCulled) -or
        $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
         throw "Invalid player result in $logs"
     }

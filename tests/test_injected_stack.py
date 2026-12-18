@@ -56,6 +56,14 @@ class StackAuditChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"blue layer"):
             verify(self.folder, self.log)
 
+    def test_hdrp_requires_stable_separate_cameras_replaced_after_restart(self):
+        log = self.log.replace("SHSH", "BEBE") + "STACK_HD 5 -1 -2\nSTACK_HD 35 -1 -2\nSTACK_HD 66 -3 -4\n"
+        self.assertEqual(verify(self.folder, log, hd=True)["pairs"], 3)
+        for bad in (log.replace("-3 -4", "-1 -4"), log.replace("35 -1", "35 -3"),
+                    log.replace("-1 -2", "-1 -1"), log.replace("STACK_HD 66", "STACK_HD 67")):
+            with self.assertRaisesRegex(ValueError, "HDRP cameras"):
+                verify(self.folder, bad, hd=True)
+
     def test_overlay_requires_one_complete_stack_per_eye(self):
         self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEHFBEHF"), True, True)["pairs"], 3)
         for order in ("BEBE", "BEHFBE", "BHFEBHFE", "BEHFHFBEHF"):

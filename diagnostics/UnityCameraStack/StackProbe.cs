@@ -9,7 +9,12 @@ using UnityEngine.Rendering;
 public sealed class StackProbe : MonoBehaviour
 {
     public Shader shader;
-    public bool universal;
+    public bool universal, highDefinition;
+    bool Srp { get { return universal || highDefinition; } }
+    readonly Camera[] hdEyes=new Camera[2];
+    readonly object[] histories=new object[2];
+    MethodInfo hdHistory;
+    bool hdMismatch;
     const int Size = 256;
     Camera scene, hands, map;
     RenderTexture mapTarget;
@@ -21,7 +26,7 @@ public sealed class StackProbe : MonoBehaviour
     object worldMode;
     MethodInfo render, find;
     object selector;
-    object universalPass;
+    object pipelinePass;
     bool measuring, done, faultRestored, edgeCulled;
     bool injected,overlay;
     int gameFrame;
@@ -51,7 +56,10 @@ public sealed class StackProbe : MonoBehaviour
         obj.layer = layer;
         obj.transform.position = position;
         obj.transform.localScale = Vector3.one * size;
-        obj.GetComponent<Renderer>().sharedMaterial = new Material(shader) { color = color };
+        var material=new Material(shader);
+        if(highDefinition) material.SetColor("_UnlitColor",color);
+        else material.color=color;
+        obj.GetComponent<Renderer>().sharedMaterial=material;
         return obj.transform;
     }
 
@@ -77,7 +85,22 @@ public sealed class StackProbe : MonoBehaviour
             moving = Quad(8, Color.red, new Vector3(0,0,2), .25f);
             Quad(9, Color.green, new Vector3(.125f,0,.5f), .0625f);
             Quad(10, Color.blue, new Vector3(0,0,.4f), .125f);
-            if(universal)
+            if(highDefinition)
+            {
+                var asset=GraphicsSettings.currentRenderPipeline.GetType();
+                Require(asset.Name=="HDRenderPipelineAsset","HDRP unavailable");
+                var data=asset.Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData",true);
+                var extra=scene.gameObject.AddComponent(data);
+                var clear=data.GetField("clearColorMode");
+                clear.SetValue(extra,Enum.Parse(clear.FieldType,"Color"));
+                data.GetField("backgroundColorHDR").SetValue(extra,Color.black);
+                hdHistory=asset.Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDCamera",true).GetMethod("GetOrCreate");
+                hands.enabled=false;
+                scene.cullingMask |= 1<<9;
+                RenderPipelineManager.beginCameraRendering += Begin;
+                RenderPipelineManager.endCameraRendering += End;
+            }
+            else if(universal)
             {
                 Require(GraphicsSettings.currentRenderPipeline != null &&
                         GraphicsSettings.currentRenderPipeline.GetType().Name=="UniversalRenderPipelineAsset",
@@ -107,10 +130,10 @@ public sealed class StackProbe : MonoBehaviour
             for(int i=0;i<4;i++) calibration[i]=new StackCalibration(dll,i%2,i>=2);
             state = dll.GetType("Ugevr.CameraState", true);
             worldMode = Enum.Parse(dll.GetType("Ugevr.CameraTransformRestoration",true),"World");
-            if(universal) universalPass=Activator.CreateInstance(dll.GetType("Ugevr.UniversalCameraPass",true));
-            render = (universal?universalPass.GetType():dll.GetType("Ugevr.ViewmodelPass", true)).GetMethod(overlay?"RenderStack":"Render");
+            if(Srp) pipelinePass=Activator.CreateInstance(dll.GetType(highDefinition?"Ugevr.HighDefinitionCameraPass":"Ugevr.UniversalCameraPass",true));
+            render = (Srp?pipelinePass.GetType():dll.GetType("Ugevr.ViewmodelPass", true)).GetMethod(overlay?"RenderStack":"Render");
             var viewport = dll.GetType("Ugevr.CameraViewport", true);
-            selector = viewport.GetMethod("Parse").Invoke(null, new object[]{"0,0,0,0.5,1",universal && !overlay?"":"Player,Hands"});
+            selector = viewport.GetMethod("Parse").Invoke(null, new object[]{"0,0,0,0.5,1",Srp && !overlay?"":"Player,Hands"});
             if(overlay) viewport.GetProperty("UniversalStack").SetValue(selector,true,null);
             find = viewport.GetMethod("Find");
             Quad(8, new Color(1,1,0), new Vector3(-2.32f,0,2), .125f);
@@ -127,19 +150,38 @@ public sealed class StackProbe : MonoBehaviour
 
     void Begin(ScriptableRenderContext context,Camera camera)
     {
+        if(highDefinition && (measuring || (injected && camera!=map && camera.targetTexture!=null)))
+        {
+            int eye=String.IsNullOrEmpty(order)?0:1;
+            var history=hdHistory.Invoke(null,new object[]{camera,0});
+            bool replacement=injected && hdEyes[eye]==null;
+            hdMismatch |= camera==scene || camera.enabled || (!injected && camera.targetTexture!=targets[eye]) ||
+                (histories[eye]!=null && (replacement ? ReferenceEquals(history,histories[eye]) :
+                    !ReferenceEquals(history,histories[eye]) || hdEyes[eye]!=camera));
+            hdEyes[eye]=camera;
+            histories[eye]=history;
+            order+="B";
+            return;
+        }
         if(measuring || (injected && camera!=map && camera.targetTexture!=null)) order+=camera==scene?"B":camera==hands?"H":"?";
     }
     void End(ScriptableRenderContext context,Camera camera)
     {
+        if(highDefinition && (measuring || (injected && camera!=map && camera.targetTexture!=null)))
+        {
+            hdMismatch |= camera!=hdEyes[order.Length==1?0:1];
+            order+="E";
+            return;
+        }
         if(measuring || (injected && camera!=map && camera.targetTexture!=null)) order+=camera==scene?"E":camera==hands?"F":"?";
     }
 
     void OverrideProjection(ScriptableRenderContext context,Camera camera)
     {
-        if(camera==(overlay?hands:scene)) camera.projectionMatrix=Matrix4x4.Perspective(45,1,.3f,100);
+        if(highDefinition || camera==(overlay?hands:scene)) camera.projectionMatrix=Matrix4x4.Perspective(45,1,.3f,100);
     }
 
-    void CheckUniversalFault(object pipeline)
+    void CheckPipelineFault(object pipeline)
     {
         var saved=scene.projectionMatrix;
         var childSaved=hands.projectionMatrix;
@@ -149,20 +191,20 @@ public sealed class StackProbe : MonoBehaviour
             scene.targetTexture=targets[0];
             scene.projectionMatrix=calibration[0].Projection(.3f,100);
             RenderPipelineManager.beginCameraRendering+=OverrideProjection;
-            try { render.Invoke(universalPass,overlay?
+            try { render.Invoke(pipelinePass,highDefinition?new object[]{scene,null,pipeline,0}:overlay?
                 new object[]{scene,null,pipeline,hands,calibration[0].Projection(.01f,1)}:
                 new object[]{scene,null,pipeline}); }
             catch(TargetInvocationException e)
             {
                 if(!(e.InnerException is InvalidOperationException) ||
-                   !e.InnerException.Message.Contains("URP eye camera callbacks")) throw;
+                   !e.InnerException.Message.Contains("eye camera callbacks")) throw;
                 rejected=true;
             }
             finally { RenderPipelineManager.beginCameraRendering-=OverrideProjection; }
         }
         Require(rejected && scene.targetTexture==null && scene.projectionMatrix==saved &&
                 hands.targetTexture==null && hands.projectionMatrix==childSaved && hands.rect.Equals(scene.rect),
-                "URP callback override was not rejected and restored");
+                "Pipeline callback override was not rejected and restored");
         faultRestored=true;
     }
 
@@ -218,6 +260,13 @@ public sealed class StackProbe : MonoBehaviour
                     scene.rect.Equals(desktop) && hands.rect.Equals(desktop) &&
                     scene.transform.position==Vector3.zero && scene.transform.rotation==Quaternion.identity &&
                     map.targetTexture==mapTarget && map.cullingMask==(1<<10);
+                if(highDefinition)
+                {
+                    restored &= !hdMismatch && hdEyes[0]!=null && hdEyes[1]!=null &&
+                        hdEyes[0].targetTexture==null && hdEyes[1].targetTexture==null &&
+                        histories[0]!=null && histories[1]!=null && !ReferenceEquals(histories[0],histories[1]);
+                    if(restored) Debug.Log("STACK_HD "+gameFrame+" "+hdEyes[0].GetInstanceID()+" "+hdEyes[1].GetInstanceID());
+                }
                 Debug.Log("STACK_FRAME "+gameFrame+" "+ticks+" "+order+" "+restored);
             }
             order="";
@@ -259,24 +308,24 @@ public sealed class StackProbe : MonoBehaviour
         {
             Require(ticks==pairs+1,"Simulation tick count changed");
             Require((Camera)find.Invoke(selector,null)==scene &&
-                    (Camera)selector.GetType().GetProperty("Viewmodel").GetValue(selector,null)==(universal && !overlay?null:hands),
+                    (Camera)selector.GetType().GetProperty("Viewmodel").GetValue(selector,null)==(Srp && !overlay?null:hands),
                     "Stack selection failed");
-            object pipeline=universal?universalPass.GetType().GetMethod("Select").Invoke(universalPass,null):null;
+            object pipeline=Srp?pipelinePass.GetType().GetMethod("Select").Invoke(pipelinePass,null):null;
             if(pairs==0)
             {
-                if(universal) CheckUniversalFault(pipeline);
+                if(Srp) CheckPipelineFault(pipeline);
                 else CheckFault();
             }
             bool canted=pairs>=3;
             var fixedCull=Matrix4x4.Perspective(55,1,.3f,100)*scene.worldToCameraMatrix;
-            if(canted && !universal) scene.cullingMatrix=fixedCull;
-            if(pairs==3 && !universal) CheckFixedCulling();
+            if(canted && !Srp) scene.cullingMatrix=fixedCull;
+            if(pairs==3 && !Srp) CheckFixedCulling();
             order = "";
             measuring = true;
             var desktop = scene.rect;
             var saved = hands.projectionMatrix;
             using (var restore=(IDisposable)Activator.CreateInstance(state,
-                       new object[]{scene,null,worldMode,null,canted && !universal}))
+                       new object[]{scene,null,worldMode,null,canted && !Srp}))
             {
                 for(int i=0;i<2;i++)
                 {
@@ -285,9 +334,15 @@ public sealed class StackProbe : MonoBehaviour
                     scene.rect = new Rect(0,0,1,1);
                     scene.targetTexture = targets[i];
                     scene.projectionMatrix = optics.Projection(.3f,100);
+                    if(highDefinition)
+                    {
+                        render.Invoke(pipelinePass,new object[]{scene,null,pipeline,i});
+                        Require(hdEyes[i]!=null && hdEyes[i].targetTexture==null,"HDRP retained an eye target");
+                        continue;
+                    }
                     if(universal)
                     {
-                        render.Invoke(universalPass,overlay?
+                        render.Invoke(pipelinePass,overlay?
                             new object[]{scene,null,pipeline,hands,optics.Projection(hands.nearClipPlane,hands.farClipPlane)}:
                             new object[]{scene,null,pipeline});
                         Require(hands.targetTexture==null && hands.rect.Equals(desktop) &&
@@ -304,8 +359,11 @@ public sealed class StackProbe : MonoBehaviour
                 }
             }
             measuring = false;
-            Require(universal || !canted || scene.cullingMatrix==fixedCull,"Desktop culling matrix lost");
-            Require(order==(overlay?"BEHFBEHF":universal?"BEBE":"SHSH") && ticks==pairs+1,"Unexpected manual camera order " + order);
+            if(highDefinition)
+                Require(!hdMismatch && histories[0]!=null && histories[1]!=null &&
+                        !ReferenceEquals(histories[0],histories[1]),"HDRP eye histories missing, changed or shared");
+            Require(Srp || !canted || scene.cullingMatrix==fixedCull,"Desktop culling matrix lost");
+            Require(order==(overlay?"BEHFBEHF":Srp?"BEBE":"SHSH") && ticks==pairs+1,"Unexpected manual camera order " + order);
             Require(scene.targetTexture==null && scene.rect.Equals(desktop) &&
                     scene.transform.position==Vector3.zero && scene.transform.rotation==Quaternion.identity &&
                     map.targetTexture==mapTarget &&
@@ -314,9 +372,10 @@ public sealed class StackProbe : MonoBehaviour
             for(int eye=0;eye<2;eye++) Measure(eye);
             if(++pairs==6)
             {
+                if(highDefinition) ((IDisposable)pipelinePass).Dispose();
                 done = true;
                 Debug.Log("STACK_RESULT " + JsonUtility.ToJson(new Result {
-                    unity=Application.unityVersion, universal=universal, overlay=overlay, ticks=ticks, pairs=pairs, maxPixelError=maxError,
+                    unity=Application.unityVersion, highDefinition=highDefinition, universal=universal, overlay=overlay, ticks=ticks, pairs=pairs, maxPixelError=maxError,
                     faultRestored=faultRestored, cantedEyes=cantedEyes, edgeCulled=edgeCulled
                 }));
                 Application.Quit(0);
@@ -350,6 +409,9 @@ public sealed class StackProbe : MonoBehaviour
             if(colors[i].g>200) { green++; gx+=x; }
             if(colors[i].b>200) blue++;
         }
+        if(red!=256 || green!=256 || blue!=0)
+            Debug.Log("STACK_PIXELS center="+colors[128*Size+128]+" scene="+colors[128*Size+106]+
+                      " hands="+colors[128*Size+176]+" shaderSupported="+shader.isSupported);
         Require(red==256 && green==256 && blue==0,
                 "Unexpected layer coverage " + red + "/" + green + "/" + blue);
         float eyeX = eye==0 ? -.032f : .032f;
@@ -421,7 +483,7 @@ public sealed class StackProbe : MonoBehaviour
         public string unity;
         public int ticks,pairs,cantedEyes;
         public float maxPixelError;
-        public bool faultRestored,edgeCulled,universal,overlay;
+        public bool faultRestored,edgeCulled,universal,overlay,highDefinition;
     }
     void OnDestroy()
     {

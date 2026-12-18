@@ -188,6 +188,7 @@ public class Injector : BaseUnityPlugin
     CameraLifetime cameras;
     CameraViewport viewport;
     UniversalCameraPass universal;
+    HighDefinitionCameraPass highDefinition;
     ulong submittedPairs;
 
     void Awake()
@@ -562,6 +563,14 @@ public class Injector : BaseUnityPlugin
                     throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
                 universal=new UniversalCameraPass();
                 viewport.UniversalStack=true;
+            }
+            if(Config.Bind("Rendering","UseHighDefinitionCameraPass",false,
+                "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value)
+            {
+                if(universal!=null || viewport==null || viewport.Stacked || captureOverlayCanvases || useEyeCullingMatrix ||
+                   restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa!=null)
+                    throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP, stack, UI, culling, current-camera or jitter adapters.");
+                highDefinition=new HighDefinitionCameraPass();
             }
             Publish(true);
             InitializeRuntime();
@@ -1008,6 +1017,7 @@ public class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        if(highDefinition!=null) highDefinition.Dispose();
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1170,6 +1180,7 @@ public class Injector : BaseUnityPlugin
         long selection=cameras.Select(camera);
         if (selection==0)
         {
+            if(highDefinition!=null) highDefinition.Dispose();
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
@@ -1179,6 +1190,7 @@ public class Injector : BaseUnityPlugin
         if (session!=null && session.LastError.StartsWith("camera: ")) session.LastError="";
         if (selection!=pendingCamera)
         {
+            if(highDefinition!=null) highDefinition.Dispose();
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1257,14 +1269,14 @@ public class Injector : BaseUnityPlugin
         using (var jitter=useDesktopJitter?new EyeJitterScope(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=new CameraState(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
-        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null):null)
+        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null && highDefinition==null):null)
         using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
         using (var body=eyeBodyFilter==null?null:eyeBodyFilter.Begin(camera,unitsPerMeter))
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             var optics=new StereoOptics(system);
-            var pairPipeline=universal==null?null:universal.Select();
+            var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(fullViewCanvas))
             {
                 for(int i=0;i<2;i++)
@@ -1377,7 +1389,8 @@ public class Injector : BaseUnityPlugin
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 {
-                    if(universal!=null && stacked)
+                    if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
+                    else if(universal!=null && stacked)
                     {
                         var child=viewport.Viewmodel;
                         if(child==null) throw new InvalidOperationException("Selected URP overlay disappeared.");

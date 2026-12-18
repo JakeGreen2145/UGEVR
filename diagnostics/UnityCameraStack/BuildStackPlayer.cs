@@ -10,12 +10,14 @@ public static class BuildStackPlayer
         BuildScene(false);
     }
 
-    public static void BuildScene(bool universal)
+    public static void BuildScene(bool universal, bool highDefinition = false)
     {
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var probe = new GameObject("Stack probe").AddComponent<StackProbe>();
         probe.universal = universal;
-        probe.shader = Shader.Find(universal ? "Universal Render Pipeline/Unlit" : "Unlit/Color");
+        probe.highDefinition = highDefinition;
+        probe.shader = Shader.Find(highDefinition ? "HDRP/Unlit" :
+            universal ? "Universal Render Pipeline/Unlit" : "Unlit/Color");
         if (!probe.shader || !EditorSceneManager.SaveScene(scene, "Assets/Stack.unity"))
             throw new System.Exception("Unable to prepare camera stack scene");
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);

@@ -16,7 +16,7 @@ from .run_smoke import ROOT, PROBE, check_deployed_files, package_identity, veri
 from .smoke_scenarios import capture, require
 
 
-def verify(folder, log, universal=False, overlay=False):
+def verify(folder, log, universal=False, overlay=False, hd=False):
     report = audit(folder, canted=True)
     require(report["passed"] and report["render_view"]["passed"] and report["stereo_pairs"] == 3,
             "Expected three verified stereo submissions")
@@ -28,6 +28,9 @@ def verify(folder, log, universal=False, overlay=False):
     require(drains == 2, "Expected native reference drain at disable and stop")
     images = folder/"UnityVR-evidence"
     offsets, positions, errors = set(), set(), []
+    hd_samples = re.findall(r"^STACK_HD (\d+) (-?\d+) (-?\d+)", log, re.M)
+    cameras = {int(frame): (int(left), int(right)) for frame, left, right in hd_samples}
+    require(len(cameras) == len(hd_samples) and bool(cameras) == hd, "Inconsistent HDRP evidence")
     previous = 0
     for i, generation in enumerate((1, 1, 3)):
         number = int((folder/f"stack{i}.frame").read_text())
@@ -36,7 +39,16 @@ def verify(folder, log, universal=False, overlay=False):
         require(d["generation"] == generation and frame > previous, "Stale pair after controller restart")
         previous = frame
         tick, order, restored = frames[frame]
-        expected_order = "BEHFBEHF" if overlay else "BEBE" if universal else "SHSH"
+        if hd:
+            ids = cameras.get(frame, ())
+            require(len(set(ids)) == 2 and 0 not in ids, "Missing or shared HDRP cameras")
+            if i == 0:
+                original = ids
+            elif i == 1:
+                require(ids == original, "Unstable HDRP cameras")
+            else:
+                require(set(original).isdisjoint(ids), "Stale HDRP cameras after restart")
+        expected_order = "BEHFBEHF" if overlay else "BEBE" if universal or hd else "SHSH"
         require(order == expected_order and restored == "True", f"Frame {frame} camera or restoration failure")
         offsets.add(frame-tick)
         positions.add(tick % 61)
@@ -59,7 +71,7 @@ def verify(folder, log, universal=False, overlay=False):
                 movingPositions=len(positions), maxHorizontalErrorPx=float(max(errors)))
 
 
-def run(name, package, universal=False, overlay=False):
+def run(name, package, universal=False, overlay=False, hd=False):
     require(re.fullmatch("unity-stack-[0-9a-f]{32}", name), "Invalid stack run")
     settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
     require(settings["steamvr"]["forcedDriver"] == "unityvrtest" and settings["driver_unityvrtest"]["cantedEyes"],
@@ -78,7 +90,8 @@ def run(name, package, universal=False, overlay=False):
         stream.write("[Rendering]\nCameraViewport = 0,0,0,0.5,1\n")
         if overlay:
             stream.write("CameraStack = Player,Hands\n")
-        stream.write("UseUniversalCameraPass = true\n" if universal else
+        stream.write("UseHighDefinitionCameraPass = true\n" if hd else
+                     "UseUniversalCameraPass = true\n" if universal else
                      "CameraStack = Player,Hands\nUseEyeCullingMatrix = true\n")
         stream.write("RenderScale = 0.5\nRefineEyeView = true\n"
                      "[Tracking]\nRetainGamePitchAndRoll = true\nUnitsPerMeter = 0.875\n"
@@ -130,8 +143,8 @@ def run(name, package, universal=False, overlay=False):
                     and stop["cleanup_complete"] == stop["deployment_restored"] == "true", "Player cleanup incomplete")
             verify_restored_payload(folder, {"executable": str(exe)}, payload)
             (base/"restored").touch(exist_ok=False)
-    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay)
-    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay,
+    metrics = verify(folder, player_log.read_text(encoding="utf-8", errors="replace"), universal, overlay, hd)
+    result = dict(run=name, package=identity, metrics=metrics, restored=True, universal=universal, overlay=overlay, highDefinition=hd,
                   workerMs=round((time.monotonic()-start)*1000))
     (base/"result.json").write_text(json.dumps(result))
 
@@ -142,9 +155,11 @@ if __name__ == "__main__":
         base = ROOT/"evidence"/sys.argv[2]
         log = (base/"player.log").read_text(encoding="utf-8", errors="replace")
         result = json.loads((base/"result.json").read_bytes())
-        metrics = verify(base/"session", log, result.get("universal", False), result.get("overlay", False))
+        metrics = verify(base/"session", log, result.get("universal", False), result.get("overlay", False),
+                         result.get("highDefinition", False))
         print(json.dumps(dict(scope="recorded frames", metrics=metrics)))
-    elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay")):
-        run(sys.argv[1], Path(sys.argv[2]), len(sys.argv) == 4, sys.argv[-1] == "--universal-overlay")
+    elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay", "--high-definition")):
+        run(sys.argv[1], Path(sys.argv[2]), sys.argv[-1] in ("--universal", "--universal-overlay"),
+            sys.argv[-1] == "--universal-overlay", sys.argv[-1] == "--high-definition")
     else:
         raise SystemExit("Use --replay RUN or launch via Test-UnityCameraStack.ps1 -Package")
