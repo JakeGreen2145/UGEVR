@@ -99,7 +99,7 @@ Packaged run `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` used clean revision 
 
 ```powershell
 powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition
-powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-0f86767
+powershell.exe -NoProfile -File scripts/Test-UnityCameraStack.ps1 -HighDefinition -Package dist/UGEVR-hdrp42-de29b12
 ```
 
 The disposable player uses Unity 2019.4.31f1, Windows Mono, D3D11, linear color and HDRP 7.7.1. Allow up to 600 seconds for the editor build. Run `unity-stack-723ba1aac84c48d39126493a5fb514a2` with the default volume failed the layer test with 3,189 red, 3,397 green and 642 blue pixels. The probe now disables post-processing and exposure in its own pipeline asset. The injector leaves the game's asset untouched. Pixel thresholds are unchanged.
@@ -110,11 +110,15 @@ Packaged run `unity-stack-683fad1aa11f439faadb1129cbee3628` used clean revision 
 
 #### HDRP temporal anti-aliasing
 
-The standalone `-HighDefinition` route now runs the six geometry pairs first, then switches the source camera to temporal anti-aliasing for 16 additional parallel pairs. It enables post-processing, anti-aliasing and motion vectors on the controlled camera while leaving exposure, bloom and tonemapping off. The packaged route still uses the original non-temporal scene.
+The standalone `-HighDefinition` route now runs the six geometry pairs first, then switches the source camera to temporal anti-aliasing for 16 additional parallel pairs. It enables post-processing, anti-aliasing and motion vectors on the controlled camera while leaving exposure, bloom and tonemapping off. The packaged route enables TAA at startup and uses the simulator?s canted eyes.
 
 Run `unity-stack-7b2ca70967ce45239b7ba82625b056b2` passed 22 pairs in 22 ticks. The probe verified replacement of both HDCamera objects at the mode switch, two complete eight-sample Halton jitter cycles in each eye and four distinct alternating history textures. The red marker advanced two pixels per tick alongside a fixed green marker. The test requires the inner 12?12 pixels of each marker to remain visible, rejects channel values above 128 outside its 20?20 region and rejects blue contamination. Maximum horizontal centroid error was 1.126 pixels rounded up against a 1.5-pixel limit. The separate geometry test retained its 0.51-pixel limit and exact canted classifications.
 
-Build time was 231.791 s and player time was 4.604 s. Built-in regression `unity-stack-f48d16d5683b4b82be85c52b49208fb4` passed six pairs and the fixed-culling control in 2.834 s after build. These results do not quantify faint trails below threshold, verify motion vector values directly or cover canted TAA, lit materials, packaged TAA or physical presentation.
+Build time was 231.791 s and player time was 4.604 s. Built-in regression `unity-stack-f48d16d5683b4b82be85c52b49208fb4` passed six pairs and the fixed-culling control in 2.834 s after build. The packaged route requires a full jitter cycle on each side of a controller restart. For every logged pair the player checks both Halton offsets and all four alternating history textures. Replay verifies the sequence numbers, camera IDs, read/write texture IDs and their replacement on restart. For each of the six captured images it projects the two markers through the recorded eye view. The check requires the marker core inside a two-pixel border and rejects channel values above 128 beyond a two-pixel outer margin. The horizontal center check retains its one-pixel limit at the original threshold of 200.
+
+Packaged run `unity-stack-3385a7c8f20e4da0871ba1a7c9757fb2` on `d79022e` failed the horizontal test. The moving marker trailed by up to 1.437 pixels rounded up. The static marker stayed within 0.321 pixels. The player logged one eye pair every two Unity frames. History rotation passed, deployment was restored and the simulator stopped. The follow-up fixture explicitly selects `EarlyPose` to request poses sooner. The injector sets the depth and motion flags on its own TAA cameras before rendering. The one-pixel limit stays unchanged.
+
+The probe samples HDRP?s shared motion buffer at both marker centers before the next camera replaces it. It compares signed horizontal and vertical values against the projected movement from the preceding Unity tick and zero for the stationary marker. The packaged route samples pair 8 and every 32 pairs thereafter in each generation. Error must stay below 0.0001 in normalized image coordinates. These checks do not quantify faint trails below threshold or cover lit materials or physical presentation.
 
 ## Affected-game integration
 
