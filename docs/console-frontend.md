@@ -1,6 +1,6 @@
 # UGEVR console frontend
 
-This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Pass the absolute path to a player executable or an existing game session directory.
+This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
 
 ## Read-only views
 
@@ -18,6 +18,20 @@ Press **R** and Enter to repeat the read. Enter alone exits. A controller read h
 Inspection summarizes architecture, Unity, scripting backend and loader evidence. Use the [full inspection report](installed-player-inspection.md) for individual files. The frontend never executes the selected game.
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
+
+## Select a controller session
+
+Use `wait-session` with an existing or upcoming controller launch. The directory may be absent when waiting begins. No game is launched, attached or changed.
+
+```powershell
+& $ui wait-session --session-dir 'X:\Sessions\Example' --exe 'X:\Games\Example\Example.exe' --timeout-seconds 60
+```
+
+For a specific launch, add `--expected-run-id GUID`. For a known running game, supply both `--process-id PID` and `--process-start-utc-ticks TICKS` from the intended process. A PID alone can be reused. The wait defaults to 30 seconds and accepts 1 through 300 seconds. The frontend gives the controller an additional 20 seconds to start and return its result.
+
+Selection requires an active controller-owned process, a fresh matching injector heartbeat and engine and runtime readiness. Add `--wait-for-render true` to require active rendering with at least one submitted stereo pair. Neither mode confirms headset delivery. After selection, **R** reads status for the pinned run and process without repeating selection. Reopen the view explicitly for a replacement run.
+
+The initial wait returns exit 3 on a mismatch or terminal session and exit 4 on timeout. The screen shows the controller reason and a next check. Exit 2 indicates invalid arguments, a failed read or a changed identity on refresh. Once selected, exit 0 means the last read succeeded. A refreshed session can show lost readiness.
 
 ## Display preferences
 
@@ -66,6 +80,7 @@ Run the independent process and heartbeat fixtures with PowerShell 7.
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
 pwsh -NoProfile -File tests/Test-FrontendPreferences.ps1
+pwsh -NoProfile -File tests/Test-FrontendSelection.ps1
 ```
 
-The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, running-process selection and launch retry remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.
+The fixtures use temporary preferences and receipts, the test shell and a disposable console process. They require no installation or VR runtime. Provider handoff, attachment to arbitrary running processes and launch retry remain open. Refresh repeats a read only. Use the [session controller](session-controller.md) for other supported ownership-aware commands.

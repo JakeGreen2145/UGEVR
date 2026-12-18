@@ -10,14 +10,16 @@ internal static class Program
 
     static string Display(string value) => string.Concat(value.Select(c => char.IsControl(c) ? ' ' : c));
 
-    static async Task<(int Exit, string Text)> Query(params string[] arguments)
+    static Task<(int Exit, string Text)> Query(params string[] arguments) => Query(20, arguments);
+
+    static async Task<(int Exit, string Text)> Query(int seconds, string[] arguments)
     {
         var command = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
         command.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.dll"));
         foreach (var argument in arguments) command.ArgumentList.Add(argument);
         using var child = Process.Start(command) ?? throw new IOException("Cannot start the controller.");
         var output = child.StandardOutput.ReadToEndAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         try { await child.WaitForExitAsync(deadline.Token); }
         catch (OperationCanceledException)
         {
@@ -69,6 +71,59 @@ internal static class Program
 
     static Identity Identify(Dictionary<string, string> view) =>
         new(view["run_id"], view["executable"], view["process_id"], view["process_start_utc_ticks"]);
+
+    static async Task<(int Exit, string Directory, Identity? Target)> WaitForSelection(string[] args)
+    {
+        var options = new Options(args[1..]);
+        options.Allow("session-dir", "exe", "expected-run-id", "process-id", "process-start-utc-ticks",
+                      "wait-for-render", "timeout-seconds");
+        string directory = options.Required("session-dir");
+        string executable = options.Required("exe");
+        if (!Path.IsPathFullyQualified(directory) || !Path.IsPathFullyQualified(executable))
+            throw new ArgumentException("Select an absolute session directory and executable path.");
+        if (options.Has("process-id") != options.Has("process-start-utc-ticks"))
+            throw new ArgumentException("Supply process ID and creation time together.");
+        int seconds = options.Integer("timeout-seconds", 30, 1, 300);
+        bool render = options.Boolean("wait-for-render", false);
+        if (!options.Has("timeout-seconds")) args = [.. args, "--timeout-seconds", "30"];
+        preferences.Field("Session path", Display(directory), "Selected game session directory");
+        preferences.Field("Executable", Display(executable), "Selected game executable");
+        Console.WriteLine($"Waiting up to {seconds} seconds for the controller session. No game will be launched.");
+        var (exit, text) = await Query(seconds + 20, args);
+        var view = FlatYaml.Parse(text);
+        if (exit is 3 or 4)
+        {
+            Console.WriteLine(exit == 4 ? "Session selection timed out." : "Session selection refused.");
+            preferences.Field("Result", Display(view["operation_result"]), "Controller result");
+            preferences.Field("Reason", Display(view["reason"]), "Controller reason");
+            Console.WriteLine(view["reason"] switch
+            {
+                "waiting_for_session" or "waiting_for_process" => "Check the controller launch and session directory.",
+                "waiting_for_runtime" => "Check VR runtime initialization and the injector log.",
+                "waiting_for_render" => "Check rendering and stereo submissions in the current session.",
+                "session_failed" or "session_stopped" or "session_stopping" or "stop_requested" =>
+                    "Review the session error and cleanup receipt.",
+                "waiting_for_engine" or "waiting_for_supervisor" or "injector_missing" or "injector_stale" =>
+                    "Review the injector heartbeat and controller status.",
+                _ => "Check the selected executable, process identity and run ID."
+            });
+            return (exit, directory, null);
+        }
+        if (exit != 0) throw new IOException(view.GetValueOrDefault("error", "Session selection failed."));
+        var target = Identify(view);
+        if (view["operation_result"] != "session_selected" || view["state"] != "active" ||
+            view["owned_process"] != "true" || view["process_identity"] != "matched" ||
+            view["injector_status"] != "fresh" || view["engine_ready"] != "true" || view["runtime_ready"] != "true" ||
+            (render && (view["rendering_active"] != "true" || !ulong.TryParse(view["submitted_pairs"], out var pairs) || pairs == 0)) ||
+            !string.Equals(target.Path, Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase) ||
+            (options.Has("expected-run-id") && options.Required("expected-run-id") != target.Run) ||
+            (options.Has("process-id") && (options.Required("process-id") != target.Pid ||
+                                           options.Required("process-start-utc-ticks") != target.Ticks)) ||
+            MatchProcess(target, view["process_alive"]) != "matched")
+            throw new IOException("Selection no longer matches a ready game session. Review the target and try again.");
+        Console.WriteLine("Selected game session. Headset delivery requires a separate check.");
+        return (0, directory, ShowStatus(view));
+    }
 
     static async Task<Dictionary<string, string>> ReadStatus(string directory, Identity? selected)
     {
@@ -289,9 +344,11 @@ internal static class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
-        if (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1]))
+        bool wait = args.FirstOrDefault() == "wait-session";
+        if (!wait && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
+            Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
         }
@@ -300,17 +357,33 @@ internal static class Program
         int result;
         do
         {
-            Console.WriteLine($"UGEVR   {Display(args[1])}");
             try
             {
-                if (args[0] is "disable" or "stop") return await Recover(args[1], args[0] == "stop");
-                if (args[0] == "inspect") await Inspect(args[1]);
-                else selected = ShowStatus(await ReadStatus(args[1], selected));
+                if (wait)
+                {
+                    var selection = await WaitForSelection(args);
+                    if (selection.Exit != 0) return selection.Exit;
+                    selected = selection.Target;
+                    args = ["session", selection.Directory];
+                    wait = false;
+                }
+                else
+                {
+                    Console.WriteLine($"UGEVR   {Display(args[1])}");
+                    if (args[0] is "disable" or "stop") return await Recover(args[1], args[0] == "stop");
+                    if (args[0] == "inspect") await Inspect(args[1]);
+                    else selected = ShowStatus(await ReadStatus(args[1], selected));
+                }
                 result = 0;
             }
-            catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException
+            catch (Exception e) when (e is IOException or FormatException or JsonException or KeyNotFoundException or ArgumentException
                 or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
+                if (wait)
+                {
+                    Console.WriteLine($"Session selection failed. {Display(e.Message)}");
+                    return 2;
+                }
                 if (args[0] is "disable" or "stop")
                 {
                     Console.WriteLine($"{(args[0] == "stop" ? "Stop" : "Disable")} unconfirmed. {Display(e.Message)}");
