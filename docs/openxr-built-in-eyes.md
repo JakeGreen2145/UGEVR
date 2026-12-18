@@ -1,17 +1,56 @@
 # OpenXR Built-in eye producer (#43)
 
-OpenXRBuiltInEyes is compiled into the net35 injector and has no live call site.
-It covers a single perspective desktop camera with a full color or skybox
-clear in the Built-in pipeline. The owner supplies a CameraLifetime selection,
-an initialized TrackingOrigin, positive game units per meter, game tilt policy,
-a [scheduler](openxr-d3d11-scheduler.md) and two dedicated RenderTextures.
-Use the token from CameraLifetime.Select. The owner handles calibration,
-recenter and selection changes. No fallback camera is chosen.
+The net35 assembly includes OpenXRBuiltInOwner for a controlled player.
+There is no automatic activation or injector call site. The supported source
+is one perspective desktop camera with a full color or skybox clear.
+
+## Controlled player contract
+
+1. On the Unity main thread, reserve OpenXR exclusively before constructing
+   the owner. Keep OpenVR disabled until drain completes. Pass a live,
+   side-effect-free reservation check that returns false if OpenVR is selected,
+   starting or active. The owner also reserves the existing UGEVR startup
+   marker across plugin copies in this Unity domain before allocating anything.
+   Another owner or the OpenVR injector cannot start until this owner has
+   released the scheduler and retired its targets. Failed construction returns
+   the reservation after cleanup. OpenVR startup keeps its marker even after
+   disable or destruction because queued work may survive. The external check
+   still covers other domains and third-party runtime owners. This class
+   does not probe or start OpenVR. Supply a canonical absolute drive
+   path to a trusted openxr_loader.dll. The coordinator establishes trust in
+   the directory and file. No loader discovery or fallback runs.
+2. Construct once with
+   `new OpenXRBuiltInOwner(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt)`.
+   Use positive finite scale. Construction requires Built-in D3D11 and creates
+   a 1x1 bootstrap before reserving the [scheduler](openxr-d3d11-scheduler.md).
+   A constructor exception leaves no owner to pump.
+3. Call `owner.Pump(selectedDesktopCamera)` once per main-thread pass outside
+   camera callbacks. Pass null during camera gaps. Never pump the producer or
+   scheduler separately. The first valid stereo prediction captures position
+   and yaw even during a camera gap. Camera switches preserve calibration.
+   The first selected valid pair allocates two dedicated depth-backed,
+   linear ARGB32 targets at the predicted dimensions. The requested DXGI
+   format is 28. Only native validation can establish actual typed storage.
+4. Inspect LastPass, Submitted, Skipped, Calibrated, Stopping, Failure and
+   Drained. Counts describe returned scheduling results. Use
+   `owner.Read(out status)` for the [native snapshot](openxr-d3d11-host.md),
+   including actual outcomes and teardown results. False means unavailable.
+   Capture failure details before stop and the cached final snapshot after
+   drain. A failed host, refused completion, lost reservation, changed lease
+   or render exception stops pumping and throws. Log the exception.
+5. For normal stop or a Pump failure, call `owner.TryDrain()` on successive
+   main-thread passes until true. Do this while the render stream still runs.
+   False or an exception requires keeping the owner, reservation and module
+   alive and retrying on a later pass. Never resume Pump. Only verified native
+   drain and token release allow texture retirement, including partial
+   allocations. If the stream disappears, retain ownership. Fence outstanding
+   callbacks before unloading the module. Construct a fresh owner for resize
+   or recovery only after successful drain.
 
 ## Ordering and lifetime
 
-Call producer.Pump(token) once per Unity main-thread pass outside camera
-render callbacks. Use only this producer for that scheduler. A tick without
+The owner passes the CameraLifetime token and decoded stereo pair directly
+to the producer inside the scheduler callback. A tick without
 a prediction performs no camera work. The RecordEyes delegate prepares both
 [views](openxr-stereo.md) from one prediction and one desktop anchor before
 the first render. Each uses its own reflected rotation, translation and
@@ -34,16 +73,11 @@ detaches its callback and target and
 restores RenderTexture.active even after exceptions. Global game callbacks
 can still affect a render. The checks cannot detect all transient changes.
 
-Supply distinct created 2D ARGB32 or BGRA32 targets with depth, no MSAA
-or mipmaps, matching sRGB and predicted size. The owner must ensure exact
-[transfer compatibility](openxr-d3d11-transfer.md), including device,
-DXGI format, orientation and color encoding. Keep the producer, scheduler,
-bootstrap, module and textures alive. Never externally write, resize or
-release the pair during the lease. On resize, stop or Pump exception, call
-producer.TryDrain on successive passes until true before retiring resources
-or constructing a replacement. Only the private camera object is destroyed
-by the producer. Preserve the scheduler's final status and fence callbacks
-before unloading. A submitted pass reports scheduling only.
+The owner keeps both dedicated targets alive through drain. Never externally
+write, resize or release them. Verify [transfer compatibility](openxr-d3d11-transfer.md),
+including device, DXGI format, orientation and color encoding, in the controlled
+player. The producer destroys its private camera after scheduler release.
+The owner then retires the targets and bootstrap.
 
 ## Desktop evidence
 
@@ -52,7 +86,9 @@ The controlled surface substitutes Unity, the pipeline flag and native host.
 It compiles the production selection, scheduler, handoff, stereo math and
 producer. It records render and event order, checks frame identity, cant,
 frusta, scale and calibration, exercises stale selection, target and camera
-changes, and checks exception cleanup and delayed drain. Run
+changes, and checks exception cleanup and delayed drain. Owner checks cover
+exclusive admission, camera gaps, one take per pass, calibration, partial
+allocation, resize, resource replacement, interrupted stop and refused release. Run
 `./scripts/Test-OpenXRStereo.ps1` for the independent math fixtures.
 
 Compile the production project separately for each Managed directory with

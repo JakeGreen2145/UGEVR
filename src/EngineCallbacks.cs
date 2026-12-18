@@ -17,16 +17,42 @@ namespace Ugevr
         public long EndFrames { get; private set; }
 
         // Separate plugin loads have separate statics but share the Unity domain.
-        // Never release this marker on failure or destroy. Native callbacks may
+        const string RouteKey = "UGEVR.Mono.Injector.Started";
+
+        // The controlled OpenXR host can release its own reservation after verified
+        // drain. A stale owner must never clear another plugin's startup marker.
+        internal sealed class OpenXRReservation
+        {
+            readonly System.AppDomain domain = System.AppDomain.CurrentDomain;
+
+            internal OpenXRReservation()
+            {
+                lock (domain)
+                {
+                    if (domain.GetData(RouteKey) != null)
+                        throw new System.InvalidOperationException("Another UGEVR route owns this Unity domain.");
+                    domain.SetData(RouteKey, this);
+                }
+            }
+
+            internal void Release()
+            {
+                lock (domain)
+                {
+                    if (ReferenceEquals(domain.GetData(RouteKey), this)) domain.SetData(RouteKey, null);
+                }
+            }
+        }
+
+        // Never release the OpenVR marker on failure or destroy. Native callbacks may
         // still be in flight and this adapter cannot prove safe reinitialization.
         public bool StartInjector()
         {
-            const string key="UGEVR.Mono.Injector.Started";
             var domain=System.AppDomain.CurrentDomain;
             lock(domain)
             {
-                if(owner!=null || domain.GetData(key)!=null) return false;
-                domain.SetData(key,true);
+                if(owner!=null || domain.GetData(RouteKey)!=null) return false;
+                domain.SetData(RouteKey,true);
                 return Start();
             }
         }
