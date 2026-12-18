@@ -17,7 +17,8 @@ namespace Ugevr
         readonly int[] sliceReads;
         internal int SliceEye = -1;
 
-        internal EyeView(Camera camera, Camera slice = null)
+        readonly bool builtIn;
+        internal EyeView(Camera camera, Camera slice = null, bool builtIn = true)
         {
             this.camera = camera;
             this.slice = slice;
@@ -28,10 +29,11 @@ namespace Ugevr
                 sliceProjections = new Matrix4x4[2];
                 sliceReads = new int[2];
             }
-            Camera.onPreRender += Observe;
+            this.builtIn=builtIn;
+            if(builtIn) Camera.onPreRender += Observe;
         }
 
-        void Observe(Camera rendering)
+        internal void Observe(Camera rendering)
         {
             if (SliceEye >= 0 && rendering == slice && slice != null)
             {
@@ -44,7 +46,7 @@ namespace Ugevr
             ++reads[Eye];
         }
 
-        public void Dispose() { Camera.onPreRender -= Observe; }
+        public void Dispose() { if(builtIn) Camera.onPreRender -= Observe; }
 
         internal string Json()
         {

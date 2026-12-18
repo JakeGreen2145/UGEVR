@@ -1,7 +1,8 @@
 # Internal child of Test-UnityCameraStack. Keep OpenVR overrides process-local.
 param(
     [Parameter(Mandatory)][ValidatePattern('^unity-stack-[a-f0-9]{32}$')][string]$Run,
-    [Parameter(Mandatory)][string]$Package
+    [Parameter(Mandatory)][string]$Package,
+    [switch]$Universal
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
@@ -25,7 +26,9 @@ try {
     }
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -CantedEyes -StartMonitorWithSlowShutdown *> "$logs/start.log"
     $started=$true
-    & python -B -m diagnostics.injected_stack $Run $Package *> "$logs/worker.log"
+    $options=@()
+    if($Universal){$options+='--universal'}
+    & python -B -m diagnostics.injected_stack $Run $Package @options *> "$logs/worker.log"
     if($LASTEXITCODE){throw "Stack worker failed. See $logs/worker.log"}
 } finally {
     try {

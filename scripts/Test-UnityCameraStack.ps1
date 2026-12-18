@@ -2,7 +2,8 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [string]$Injector = "$PSScriptRoot\..\src\bin\Release\net35\UnityVRInjector.dll",
-    [string]$Package
+    [string]$Package,
+    [switch]$Universal
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot\..").ProviderPath
@@ -29,6 +30,12 @@ New-Item -ItemType Directory -Path $logs,$project | Out-Null
 try {
     New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
     $dependencies=@{'com.unity.modules.physics'='1.0.0';'com.unity.modules.jsonserialize'='1.0.0'}
+    $builder='BuildStackPlayer.Build'
+    if($Universal){
+        $dependencies['com.unity.render-pipelines.universal']='7.7.1'
+        $builder='UniversalStackBuild.Build'
+        Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\UniversalStackBuild.cs" -Destination "$project\Assets\Editor"
+    }
     if($Package){
         foreach($module in 'imageconversion','imgui','vr','xr'){$dependencies["com.unity.modules.$module"]='1.0.0'}
         $dependencies['com.unity.ugui']='1.0.0'
@@ -38,12 +45,14 @@ try {
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\BuildStackPlayer.cs" -Destination "$project\Assets\Editor"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackProbe.cs" -Destination "$project\Assets"
     Copy-Item -LiteralPath "$repo\diagnostics\UnityCameraStack\StackCalibration.cs" -Destination "$project\Assets"
-    Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildStackPlayer.Build') "$logs\editor.log" 240
+    Invoke-StackProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod',$builder) "$logs\editor.log" 240
     if($Package){
         $buildMs=$timer.ElapsedMilliseconds
         $safeToRemove=$false
         try {
-            & powershell.exe -NoProfile -File "$PSScriptRoot\Invoke-InjectedStack.ps1" -Run $run -Package $Package
+            $options=@()
+            if($Universal){$options+='-Universal'}
+            & powershell.exe -NoProfile -File "$PSScriptRoot\Invoke-InjectedStack.ps1" -Run $run -Package $Package @options
             if($LASTEXITCODE){throw "Stack integration failed. See $logs"}
             $report=Get-Content -LiteralPath "$logs\result.json" -Raw | ConvertFrom-Json
             $report | Add-Member buildMs $buildMs
@@ -69,8 +78,9 @@ try {
     $lines=@(Select-String -LiteralPath "$logs\player.log" -Pattern '^STACK_RESULT (.+)$')
     if($lines.Count -ne 1){throw "Missing or duplicate player result in $logs"}
     $result=$lines[0].Matches[0].Groups[1].Value | ConvertFrom-Json
-    if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or $result.faultRestored -ne $true -or
-       $result.edgeCulled -ne $true -or $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
+    if($result.pairs -ne 6 -or $result.ticks -ne 6 -or $result.cantedEyes -ne 6 -or
+       $result.universal -ne $Universal.IsPresent -or !$result.faultRestored -or (!$Universal -and !$result.edgeCulled) -or
+       $null -eq $result.maxPixelError -or $result.maxPixelError -gt .51){
         throw "Invalid player result in $logs"
     }
     $report=[ordered]@{run=$run; injectorSha256=$digest; buildMs=$buildMs; playerMs=($timer.ElapsedMilliseconds-$buildMs); result=$result}

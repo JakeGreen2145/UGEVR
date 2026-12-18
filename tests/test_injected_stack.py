@@ -55,3 +55,9 @@ class StackAuditChecks(unittest.TestCase):
         Image.new("RGB",(256,256),"blue").save(path)
         with self.assertRaisesRegex(ValueError,"blue layer"):
             verify(self.folder, self.log)
+
+    def test_universal_requires_one_begin_and_end_per_eye(self):
+        self.assertEqual(verify(self.folder, self.log.replace("SHSH", "BEBE"), True)["pairs"], 3)
+        for order in ("SHSH", "BBEE", "BEB", "BEBEBE"):
+            with self.assertRaisesRegex(ValueError, "camera or restoration"):
+                verify(self.folder, self.log.replace("SHSH", order), True)

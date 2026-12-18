@@ -187,6 +187,7 @@ public class Injector : BaseUnityPlugin
     float phaseStarted, nextReport, lastSubmittedAt;
     CameraLifetime cameras;
     CameraViewport viewport;
+    UniversalCameraPass universal;
     ulong submittedPairs;
 
     void Awake()
@@ -553,6 +554,14 @@ public class Injector : BaseUnityPlugin
                 throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
             if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
                 throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
+            if(Config.Bind("Rendering","UseUniversalCameraPass",false,
+                "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no stack or post-processing.").Value)
+            {
+                if(viewport==null || viewport.Stacked || captureOverlayCanvases || useEyeCullingMatrix ||
+                   restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa!=null)
+                    throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without Built-in stack, UI, culling, current-camera or jitter adapters.");
+                universal=new UniversalCameraPass();
+            }
             Publish(true);
             InitializeRuntime();
             if(!isActiveAndEnabled) OnDisable();
@@ -1247,13 +1256,14 @@ public class Injector : BaseUnityPlugin
         using (var jitter=useDesktopJitter?new EyeJitterScope(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=new CameraState(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
-        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null):null)
+        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null):null)
         using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
         using (var body=eyeBodyFilter==null?null:eyeBodyFilter.Begin(camera,unitsPerMeter))
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             var optics=new StereoOptics(system);
+            var pairPipeline=universal==null?null:universal.Select();
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(fullViewCanvas))
             {
                 for(int i=0;i<2;i++)
@@ -1366,7 +1376,8 @@ public class Injector : BaseUnityPlugin
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 {
-                    if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
+                    if(universal!=null) universal.Render(camera,eyeView,pairPipeline);
+                    else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     if(taa!=null) taa.VerifyEye();
