@@ -113,6 +113,14 @@ try
     {
         var stalled = await Launch("waiting-pose");
         Require(stalled.Code == 0, "launch pending pose fixture");
+        var runId = JsonSerializer.Deserialize<string>(stalled.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..]);
+        foreach (var action in new[] { "disable", "stop" })
+        {
+            var wrong = await Cli(action, "--session-dir", stalled.Directory, "--expected-run-id", Guid.NewGuid().ToString("D"));
+            Require(wrong.Code == 2 && wrong.Output.Contains("Session run changed") &&
+                !File.Exists(Path.Combine(stalled.Directory, "command.txt")) &&
+                !File.Exists(Path.Combine(stalled.Directory, "stop-request.yaml")), action + " refuses another run before writing");
+        }
         var waiting = Cli("configure", "--session-dir", stalled.Directory, "--enabled", "true",
             "--recenter", "yaw", "--timeout-seconds", "5");
         var until = DateTime.UtcNow.AddSeconds(3);
@@ -123,9 +131,9 @@ try
             "--timeout-seconds", "1");
         Require(overlap.Code == 2 && overlap.Output.Contains("command lock deadline"),
             "second enable cannot replace pending pose edit");
-        var off = await Cli("disable", "--session-dir", stalled.Directory, "--timeout-seconds", "2");
+        var off = await Cli("disable", "--session-dir", stalled.Directory, "--timeout-seconds", "2", "--expected-run-id", runId);
         var displaced = await waiting;
-        Require(off.Code == 0 && Field(off.Output,"acknowledged_revision","2") &&
+        Require(off.Code == 0 && Field(off.Output,"requested_revision","2") && Field(off.Output,"acknowledged_revision","2") &&
             Field(off.Output,"rendering_active","false"), "disable preempts unacknowledged recenter");
         Require(displaced.Code == 3 && Field(displaced.Output,"operation_result","superseded") &&
             Field(displaced.Output,"requested_revision","1"), "interrupted recenter cannot claim disable receipt");
@@ -139,11 +147,16 @@ try
         until = DateTime.UtcNow.AddSeconds(3);
         while (!File.Exists(marker) && DateTime.UtcNow < until) await Task.Delay(25);
         Require(File.Exists(marker), "producer received second recenter before graceful stop");
-        var stopping = await Cli("stop", "--session-dir", stalled.Directory, "--timeout-seconds", "1");
+        var stopping = await Cli("stop", "--session-dir", stalled.Directory, "--timeout-seconds", "1", "--expected-run-id", runId);
         Require(Field(stopping.Output, "disable_result", "acknowledged") &&
             Field((await retryPose).Output, "operation_result", "superseded"),
             "graceful stop drains during pending recenter with render wait");
         await Cli("stop", "--session-dir", stalled.Directory, "--force", "true", "--timeout-seconds", "3");
+    }
+    if (args.ElementAtOrDefault(1) == "--recovery-only")
+    {
+        Console.WriteLine($"Completed {checks} public recovery checks.");
+        return 0;
     }
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.

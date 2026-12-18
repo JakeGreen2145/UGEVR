@@ -14,7 +14,7 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status|disable|stop --session-dir PATH [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nLate attachment and provider launch are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 return 0;
@@ -528,14 +528,22 @@ internal static partial class Program
         catch (FileNotFoundException) { return (0, false); }
     }
 
+    private static void CheckRun(Dictionary<string,string> session, string expected)
+    {
+        if (!Guid.TryParseExact(expected, "D", out var id) || id.ToString("D") != expected ||
+            session["run_id"] != expected)
+            throw new InvalidOperationException("Session run changed. Review current status before retrying.");
+    }
+
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
-        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render");
+        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
         if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
         var directory = DirectoryPath(o); var session = ReadSession(directory);
+        if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
         var units = o.Has("units-per-meter") ? ProfileModel.Validate("Tracking.UnitsPerMeter", o.Required("units-per-meter")) : null;
         var tilt = o.Has("retain-game-tilt") ? ProfileModel.Validate("Tracking.RetainGamePitchAndRoll", o.Required("retain-game-tilt")) : null;
         if ((units != null || tilt != null) && (!enabled || !session.ContainsKey("profile_game_id")))
@@ -554,6 +562,7 @@ internal static partial class Program
         using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline) : null;
         using (var lease = await CommandLease(directory, "command.lock", deadline))
         {
+            CheckRun(ReadSession(directory), session["run_id"]);
             var prior = LastCommand(path);
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
@@ -641,29 +650,28 @@ internal static partial class Program
                         else if (LaunchReady(view) && view["rendering_active"] == "true" && pairs > pairsAtAck.Value)
                             return Finish(view, "acknowledged", 0);
                     }
-                    else
-                    {
-                        view["operation_result"] = "acknowledged";
-                        FlatYaml.Print(view);
-                        return 0;
-                    }
+                    else return Finish(view, "acknowledged", 0);
                 }
                 if (view["process_alive"] != "true") break;
                 await Task.Delay(100, Cancellation.Token);
             }
-            return Finish(View(directory), pairsAtAck.HasValue ? "render_timeout" : "pending", 4);
+            var pending = View(directory);
+            CheckRun(pending, session["run_id"]);
+            return Finish(pending, pairsAtAck.HasValue ? "render_timeout" : "pending", 4);
         }
     }
     private static async Task<int> Stop(Options o)
     {
-        o.Allow("session-dir", "timeout-seconds", "force", "cancel-after-seconds");
+        o.Allow("session-dir", "timeout-seconds", "force", "cancel-after-seconds", "expected-run-id");
         var directory = DirectoryPath(o); var session = ReadSession(directory); var timeout = Timeout(o); bool force = o.Boolean("force", false);
+        if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
         if (session.GetValueOrDefault("owned_process") != "true") throw new InvalidOperationException("This session does not own the process.");
         string disableResult = "not_requested";
         string? disableError = null;
         Dictionary<string, string> StopView()
         {
             var view = View(directory);
+            CheckRun(view, session["run_id"]);
             view["disable_result"] = disableResult;
             if (disableError is not null) view["disable_error"] = disableError;
             return view;
@@ -672,7 +680,7 @@ internal static partial class Program
         {
             try
             {
-                var result = await Command(new Options(new[] { "--session-dir", directory, "--timeout-seconds", "1" }), false, null, emit: false);
+                var result = await Command(new Options(new[] { "--session-dir", directory, "--timeout-seconds", "1", "--expected-run-id", session["run_id"] }), false, null, emit: false);
                 disableResult = result == 0 ? "acknowledged" : "pending";
             }
             catch (InvalidOperationException) when (!IsAlive(ReadSession(directory))) { disableResult = "process_exited"; }
@@ -683,11 +691,13 @@ internal static partial class Program
                 disableResult = "unavailable"; disableError = error.Message;
             }
         }
+        CheckRun(ReadSession(directory), session["run_id"]);
         FlatYaml.Write(Path.Combine(directory, "stop-request.yaml"), new() { ["run_id"] = session["run_id"], ["force"] = force ? "true" : "false" });
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             var current = ReadSession(directory);
+            CheckRun(current, session["run_id"]);
             if (!IsAlive(current) && current.GetValueOrDefault("cleanup_complete") == "true" && current["state"] is "stopped" or "failed") { FlatYaml.Print(StopView()); return current["state"] == "failed" ? 3 : 0; }
             await Task.Delay(100, Cancellation.Token);
         }
