@@ -31,6 +31,7 @@ and SHA-256 hashes plus one YAML document per selected section.
 | --- | --- |
 | `outcome` | Game name, reported scenario and worker verdicts, restoration, runtime stop, staged copy removal and categories of reported failures. Error messages are excluded. |
 | `build` | Source revision, dirty flag and archive and manifest fingerprints. These identifiers can reveal a private build. |
+| `configuration` | Last injector heartbeat's tracking scale and tilt, render scale, camera slot and offset in millimeters, and acknowledged and tracking revisions. These can reveal personal calibration. Both live tracking fields must be present together with an acknowledged tracking revision. This is one snapshot, not a history of the settings used at every checkpoint. |
 | `timing` | Window validity, Unity eye and tick-to-submit samples, SteamVR client intervals and total render GPU time from compositor history. These groups have independent sampling windows. Streaming data is unavailable. |
 | `timeline` | Last 128 transitions at most, event sequence, relative stopwatch ticks and frequency, generation, frame, submitted pairs, revision, drop count and write failures. Input/session states and exception categories are allowlisted. Camera identifiers and absolute timestamps are omitted. |
 
@@ -52,8 +53,8 @@ status or provenance. The approval binds exported bytes, so changes confined
 to excluded data do not invalidate approval.
 
 This first format excludes raw logs, paths, run identifiers, images, dumps,
-saves and arbitrary attachments. It has no reproduction steps,
-effective configuration or attachment picker yet. Use a local disk outside
+saves and arbitrary attachments. It has no reproduction steps
+or attachment picker yet. Use a local disk outside
 cloud-sync folders. The tool refuses linked run directories and reports but
 cannot control external sync software or a concurrently modified checkout.
 

@@ -45,7 +45,7 @@ class SupportBundleTests(unittest.TestCase):
         args = [self.run, "--select", "timing", "outcome"]
         preview = yaml.safe_load(self.cli(*args))
         self.assertEqual(list(self.root.glob("*.zip")), [])
-        self.assertEqual(preview["manifest"]["omitted"], ["build", "timeline"])
+        self.assertEqual(preview["manifest"]["omitted"], ["build", "timeline", "configuration"])
         self.assertIn("Game name", str(preview["manifest"]["privacy"]))
         self.assertNotIn("SECRET", str(preview))
         self.assertNotIn(self.run, str(preview))
@@ -108,6 +108,43 @@ class SupportBundleTests(unittest.TestCase):
         for run in ("../" + self.run, "//server/share", "smoke-abc"):
             with self.assertRaises(SystemExit):
                 self.cli(run, "--select", "build")
+
+    def test_configuration_uses_acknowledged_live_pair_and_excludes_raw_records(self):
+        folder = self.path.parent / "session"
+        folder.mkdir()
+        identity = dict(run_id="SECRET", process_id=7654321)
+        (folder/"receipt.yaml").write_text(json.dumps(dict(identity, executable=r"C:\SECRET\Firewatch.exe")))
+        status = dict(identity, acknowledged_revision=5, Tracking_UnitsPerMeter="1.25",
+                      Tracking_RetainGamePitchAndRoll=True, camera_offset="custom:40,0,-80",
+                      render_scale="auto", last_error="SECRET")
+        path = folder/"injector-status.yaml"
+        path.write_text(json.dumps(status))
+        args = [self.run, "--select", "configuration"]
+        initial = yaml.safe_load(self.cli(*args))
+        self.assertEqual(initial["contents"]["configuration.yaml"]["unitsPerMeter"], 1.25)
+        status.update(tracking_revision=3, live_Tracking_UnitsPerMeter="0.875",
+                      live_Tracking_RetainGamePitchAndRoll=False)
+        path.write_text(json.dumps(status))
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--approve", initial["sha256"])
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertNotIn("SECRET", str(preview))
+        self.assertNotIn("7654321", str(preview))
+        self.assertIn("millimeters", str(preview["manifest"]["privacy"]))
+        self.assertEqual(preview["contents"]["configuration.yaml"], dict(acknowledgedRevision=5,
+                         trackingRevision=3, unitsPerMeter=.875, retainGamePitchAndRoll=False,
+                         renderScale="auto", cameraSlot="custom", cameraOffsetMm=[40, 0, -80]))
+        for change in (dict(run_id="other"), dict(process_id=1), dict(tracking_revision=6),
+                       dict(camera_offset="SECRET"), dict(camera_offset="0:1,0,0"),
+                       dict(live_Tracking_UnitsPerMeter="NaN"),
+                       dict(live_Tracking_RetainGamePitchAndRoll="false"), dict(render_scale="inf")):
+            path.write_text(json.dumps(dict(status, **change)))
+            with self.assertRaises(SystemExit):
+                self.cli(*args)
+        del status["live_Tracking_UnitsPerMeter"]
+        path.write_text(json.dumps(status))
+        with self.assertRaises(SystemExit):
+            self.cli(*args)
 
     def test_timeline_retains_loss_and_order_without_identifiers_or_free_text(self):
         folder = self.path.parent / "session"

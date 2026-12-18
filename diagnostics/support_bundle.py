@@ -13,7 +13,7 @@ import yaml
 
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence"
-SECTIONS = ("outcome", "build", "timing", "timeline")
+SECTIONS = ("outcome", "build", "timing", "timeline", "configuration")
 LIMIT = 256 * 1024
 
 
@@ -43,18 +43,55 @@ def load_report(root, run):
     return report
 
 
-def timeline_summary(root, run, report):
+def session_records(root, run, report):
+    folder = root / run / "session"
+    receipt = yaml.safe_load(read_local(root, folder / "receipt.yaml"))
+    status = yaml.safe_load(read_local(root, folder / "injector-status.yaml"))
+    if (PureWindowsPath(receipt["executable"]).name != report["scenario"] + ".exe"
+            or not receipt["run_id"] or receipt["run_id"] != status["run_id"]
+            or type(status["process_id"]) is not int or status["process_id"] <= 0
+            or int(receipt["process_id"]) != status["process_id"]):
+        raise ValueError("Unexpected session identity")
+    return receipt, status
+
+
+def configuration_summary(status):
+    # Both live tracking values are published together with their own revision.
+    revision = status["acknowledged_revision"]
+    live = status.get("tracking_revision")
+    if (type(revision) is not int or revision < 0 or
+            ("tracking_revision" in status and (type(live) is not int or not 0 < live <= revision))):
+        raise ValueError("Invalid configuration revision")
+    fields = ("Tracking_UnitsPerMeter", "Tracking_RetainGamePitchAndRoll")
+    if any(("live_" + key in status) != (live is not None) for key in fields):
+        raise ValueError("Incomplete live configuration")
+    prefix = "live_" if live is not None else ""
+    units, tilt = (status[prefix + key] for key in fields)
+    scale = status["render_scale"]
+    camera = status["camera_offset"]
+    if (type(tilt) is not bool or not isinstance(units, str) or len(units) > 32
+            or not 0 < float(units) <= 3.403e38 or not isinstance(scale, str)
+            or (scale != "auto" and not .25 <= float(scale) <= 2)
+            or not re.fullmatch(r"(?:[0-3]|custom):-?[0-9]{1,5}(?:,-?[0-9]{1,5}){2}", camera)):
+        raise ValueError("Invalid reported configuration")
+    slot, offset = camera.split(":")
+    mm = [int(component) for component in offset.split(",")]
+    if any(abs(value) > 10000 for value in mm) or (slot == "0" and any(mm)):
+        raise ValueError("Invalid camera offset")
+    return dict(acknowledgedRevision=revision, trackingRevision=live,
+                unitsPerMeter=float(units), retainGamePitchAndRoll=tilt,
+                renderScale="auto" if scale == "auto" else float(scale),
+                cameraSlot=slot, cameraOffsetMm=mm)
+
+
+def timeline_summary(root, run, receipt, status):
     if __package__:
         from .verify_simulated_gameplay import audit_timeline_snapshot
     else:
         from verify_simulated_gameplay import audit_timeline_snapshot
 
     folder = root / run / "session"
-    receipt = yaml.safe_load(read_local(root, folder / "receipt.yaml"))
-    status = yaml.safe_load(read_local(root, folder / "injector-status.yaml"))
     snapshot = yaml.safe_load(read_local(root, folder / "injector-timeline.yaml", 65536))
-    if PureWindowsPath(receipt["executable"]).name != report["scenario"] + ".exe":
-        raise ValueError("Unexpected timeline game")
     row = dict(run=receipt["run_id"], pid=int(receipt["process_id"]))
     audit_timeline_snapshot(folder, row, status, snapshot)
     header = ("capacity", "total", "dropped", "write_failures", "ticks_per_second")
@@ -131,7 +168,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def prepare(report, selected, *, timeline=None):
+def prepare(report, selected, *, timeline=None, configuration=None):
     if not selected or not set(selected) <= set(SECTIONS):
         raise ValueError("Select one or more known sections")
     documents = {}
@@ -146,9 +183,14 @@ def prepare(report, selected, *, timeline=None):
         if timeline is None:
             raise ValueError("Selected timeline unavailable")
         disclosure.append("Session and input transitions, camera changes, error categories and relative timing")
+    if "configuration" in selected:
+        if configuration is None:
+            raise ValueError("Selected configuration unavailable")
+        disclosure.append("Last reported render scale, tracking calibration, revision and camera offset in millimeters")
+    collected = {"timeline": timeline, "configuration": configuration}
     for section in SECTIONS:
         if section in selected:
-            documents[section + ".yaml"] = timeline if section == "timeline" else summary(report, section)
+            documents[section + ".yaml"] = collected[section] if section in collected else summary(report, section)
     files = {name: encode(value) for name, value in documents.items()}
     manifest = dict(schema="ugevr.simulated-smoke-support.v1", source="simulated smoke report",
                     privacy=disclosure, omitted=[s for s in SECTIONS if s not in selected],
@@ -171,8 +213,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = load_report(EVIDENCE, args.run)
-        timeline = timeline_summary(EVIDENCE, args.run, report) if "timeline" in args.select else None
-        preview, data = prepare(report, args.select, timeline=timeline)
+        collected = {}
+        if {"configuration", "timeline"}.intersection(args.select):
+            receipt, status = session_records(EVIDENCE, args.run, report)
+            if "timeline" in args.select:
+                collected["timeline"] = timeline_summary(EVIDENCE, args.run, receipt, status)
+            if "configuration" in args.select:
+                collected["configuration"] = configuration_summary(status)
+        preview, data = prepare(report, args.select, **collected)
         if args.approve is None:
             print(encode(preview).decode(), end="")
             return
