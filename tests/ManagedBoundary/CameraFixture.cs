@@ -1,6 +1,6 @@
 using UnityEngine.SceneManagement;
-// Only the members borrowed by CameraState are modeled. This fixture verifies
-// restoration, not native Unity object destruction or Camera.Render behavior.
+// Model camera restoration and lifetime signals. Native Unity destruction and
+// Camera.Render behavior still require a running player.
 namespace UnityEngine
 {
     public class Object
@@ -266,6 +266,8 @@ namespace UnityEngine
     public class Camera : Component
     {
         public static System.Action<Camera> onPreRender;
+        public bool orthographic;
+        public float depth;
         public float fieldOfView=55;
         public bool usePhysicalProperties {get;set;}
         static Camera savedCurrent;
@@ -313,6 +315,8 @@ namespace UnityEngine.SceneManagement
         public UnityEngine.GameObject[] Roots;
         public System.Action RootsQueryAction;
         public bool IsValid() {return Valid;}
+        public static bool operator ==(Scene left,Scene right) => left.handle == right.handle;
+        public static bool operator !=(Scene left,Scene right) => left.handle != right.handle;
         public override int GetHashCode() {return handle;}
         public override bool Equals(object other) {return other is Scene && ((Scene)other).handle==handle;}
         public int rootCount {get {return Roots==null?0:Roots.Length;}}
@@ -320,6 +324,12 @@ namespace UnityEngine.SceneManagement
     }
     public static class SceneManager
     {
+        public static event System.Action<Scene,Scene> activeSceneChanged;
+        public static event System.Action<Scene> sceneUnloaded;
+        public static int ActiveObservers => activeSceneChanged?.GetInvocationList().Length ?? 0;
+        public static int UnloadObservers => sceneUnloaded?.GetInvocationList().Length ?? 0;
+        public static void ChangeActive(Scene previous,Scene next) => activeSceneChanged?.Invoke(previous,next);
+        public static void Unload(Scene scene) => sceneUnloaded?.Invoke(scene);
         public static System.Collections.Generic.List<Scene> Scenes=new System.Collections.Generic.List<Scene>();
         public static int sceneCount {get {return Scenes.Count;}}
         public static Scene GetSceneAt(int index) {return Scenes[index];}

@@ -101,6 +101,50 @@ static class GamepadBindingChecks
         check(binding.Dual.Resumed && binding.Dual.Status=="active" && Hub.Adds==2,"Recovered session gamepad retains lifetime");
         binding.Tick(true,false,2,651);Hub.NormalUpdate();binding.Tick(true,false,2,651.1);
         check(binding.Complete && binding.Dual.ReleaseObserved && binding.Dual.Reason=="focus_lost","Session gamepad releases on focus loss");
+        foreach(string scenario in new[]{"stable","changed","focus","late_focus","generation","timed","timeout","cancel","off"})
+        {
+            var activity=new RenderActivity();
+            using var lifetime=new CameraLifetime(activity);
+            var original=new UnityEngine.Camera {enabled=true};
+            var selected=lifetime.Select(original);
+            lifetime.Submitted(selected,0);
+            Hub.Reset();f=new Fixture();binding=f.Binding(sessionInput:scenario!="timed");
+            binding.Dual.RepeatResume=scenario!="off";
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            f.Pair.Left.Y=.8;binding.Tick(true,true,1,.3);Hub.NormalUpdate();
+            bool eligible=scenario!="timed" && scenario!="off";
+            int recycled=original.GetInstanceID();
+            UnityEngine.Object.Destroy(original);
+            check(lifetime.TakeLoss() && !lifetime.Submitted(selected,.4),"Destroyed input camera rejects delayed acknowledgement "+scenario);
+            check(!binding.PauseForScene(2,.4) && binding.PauseForScene(1,.4)==eligible &&
+                  !binding.PauseForScene(1,.4),"Only live repeated session can pause once on camera loss "+scenario);
+            if(!eligible) {binding.Cancel("test_end",.5);continue;}
+            if(scenario=="cancel")binding.Cancel("component_disabled",.45);
+            if(scenario!="timeout")Hub.NormalUpdate();
+            binding.Tick(false,scenario!="focus",scenario=="generation"?2UL:1UL,2.6);
+            check(Hub.Removes==1 && Hub.Adds==1,"Scene release drains the old device "+scenario);
+            var replacement=new UnityEngine.Camera {enabled=true,InstanceIdOverride=recycled};
+            long current=lifetime.Select(replacement);
+            int beforeSettle=f.DualReads;
+            for(int i=0;i<16;i++)
+            {
+                double now=2.75+i*.125;
+                lifetime.Submitted(current,now);
+                binding.Tick(activity.CameraReady(recycled,now),scenario!="late_focus" || i!=4,1,now);
+            }
+            check(f.DualReads==beforeSettle,"No source sampling until replacement camera settles "+scenario);
+            lifetime.Submitted(current,4.75);
+            binding.Tick(activity.CameraReady(recycled,4.75),true,1,4.75);
+            check(Hub.Adds==1,"Unsettled camera and held movement cannot readmit "+scenario);
+            f.Pair.Left.Y=0;
+            if(scenario=="changed")f.Pair.Left.Identity="changed";
+            for(int i=0;i<2;i++) binding.Tick(true,true,1,5+i*.1);
+            check(Hub.Adds==1,"Two fresh neutral samples insufficient "+scenario);
+            binding.Tick(true,true,1,5.2);
+            check(scenario=="stable"?Hub.Adds==2 && binding.Dual.Queues==0 && binding.DualFeedState=="active":
+                  Hub.Adds==1,"Camera recovery requires confirmed release, identity, focus and generation "+scenario);
+            binding.Cancel("test_end",6);
+        }
         foreach(bool tracking in new[]{false,true})
         foreach(string mode in new[]{"restart","draining","changed","lost_packet","timeout","unconfirmed","disabled","timed","cancelled","fault"})
         {

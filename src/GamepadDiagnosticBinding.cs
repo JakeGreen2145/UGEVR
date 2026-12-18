@@ -23,6 +23,7 @@ namespace Ugevr
     {
         readonly int ownerThread;
         bool disabledBySession,resumePending;
+        ulong sceneGeneration;
         readonly Func<LegacyRightSample> readSingle;
         readonly Func<LegacyPairSample> readDual;
         readonly Func<LegacyCancelPairSample> readCancel;
@@ -86,10 +87,16 @@ namespace Ugevr
         public void Tick(bool enabled,bool focused,ulong generation,double now)
         {
             if(!OwnerThread()) return;
+            if(sceneGeneration!=0 && (!focused || generation!=sceneGeneration))
+            {
+                sceneGeneration=0;
+                resumePending=false;
+                if(!Releasing && !Dual.Complete) Dual.Cancel("scene_recovery_interrupted",now);
+            }
             if(resumePending && Dual.Complete)
             {
                 resumePending=false;
-                var next=Dual.ResumeOnce(now);
+                var next=Dual.ResumeOnce(now,sceneGeneration);
                 if(next==null) LastError="dual_resume_refused";
                 else Dual=next;
             }
@@ -112,6 +119,7 @@ namespace Ugevr
                 if(enabled && focused && !Dual.Complete && !Releasing)
                     try {input=readDual();}catch(Exception error){input.UnavailableReason="reader_exception:"+error.GetType().FullName;}
                 LastPair=input;Dual.Tick(enabled,focused,generation,input,now);
+                if(!resumePending && (Dual.Started || Dual.Complete)) sceneGeneration=0;
             }
         }
         internal string DualFeedState
@@ -125,6 +133,13 @@ namespace Ugevr
                 return Dual.Complete?"stopped":Dual.Started?"active":"waiting";
             }
         }
+        internal bool PauseForScene(ulong generation,double now)
+        {
+            if(!OwnerThread() || generation==0 || Dual==null || !Dual.PauseForScene(generation,now)) return false;
+            sceneGeneration=generation;
+            resumePending=true;
+            return true;
+        }
         public void RequestDualResume()
         {
             if(!OwnerThread() || !disabledBySession) return;
@@ -134,6 +149,7 @@ namespace Ugevr
         public void Pause(string reason,double now)
         {
             if(!OwnerThread()) return;
+            sceneGeneration=0;
             resumePending=false;
             disabledBySession=reason=="session_disabled" && Dual!=null &&
                 ((Dual.Started && !Releasing && Dual.CanResume) || Dual.RestartAvailable);
@@ -144,6 +160,7 @@ namespace Ugevr
         public void Cancel(string reason,double now)
         {
             if(!OwnerThread()) return;
+            sceneGeneration=0;
             disabledBySession=resumePending=false;
             if(CancelDual!=null)CancelDual.Cancel(reason,now);
             else if(Single!=null) Single.Cancel(reason,now);

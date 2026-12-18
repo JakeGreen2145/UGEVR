@@ -53,7 +53,7 @@ namespace Ugevr
         bool resumeConsumed,restartRequested;
         // Focus or tracking alone must never recreate a device. Only an explicit
         // disable can arm recovery, including while neutral release drains.
-        bool Interrupted {get {return Reason=="focus_lost" || Reason=="tracking_lost";}}
+        bool Interrupted {get {return Reason=="focus_lost" || Reason=="tracking_lost" || Reason=="camera_lost";}}
         internal bool RestartAvailable {get {return sessionInput && RepeatResume && started && ending && Interrupted && CanResume;}}
         public int ResumeCount {get;private set;}
         public bool Resumed {get {return ResumeCount!=0;}}
@@ -125,10 +125,12 @@ namespace Ugevr
             return true;
         }
         void ResetAdmission() {NeutralReads=0;candidate=new LegacyPairSample();candidateGeneration=0;}
-        internal OpenVrDualGamepadDiagnostic ResumeOnce(double now)
+        internal OpenVrDualGamepadDiagnostic ResumeOnce(double now,ulong sceneGeneration=0)
         {
+            bool scene=Reason=="camera_lost" && sceneGeneration!=0 && generation==sceneGeneration &&
+                RestartAvailable && RemoveAttempts==1;
             if(!CanResume || !finished || !ReleaseObserved ||
-               (Reason!="session_disabled" && !(restartRequested && RestartAvailable && RemoveAttempts==1)) ||
+               (Reason!="session_disabled" && !scene && !(restartRequested && RestartAvailable && RemoveAttempts==1)) ||
                pad==null || !pad.CleanupConfirmed || !Finite(now) || now<lastTick || Expired(now))
                 return null;
             resumeConsumed=true;
@@ -243,6 +245,14 @@ namespace Ugevr
             if(!Finite(now) || now<lastTick) {End("clock_invalid",lastTick,true);return;}
             lastTick=now;
             End(runtimeGeneration==generation?"tracking_lost":"runtime_generation_changed",now,false);
+        }
+        internal bool PauseForScene(ulong runtimeGeneration,double now)
+        {
+            if(!sessionInput || !RepeatResume || !Started || ending || !CanResume ||
+               runtimeGeneration!=generation || !Finite(now) || now<lastTick) return false;
+            lastTick=now;
+            End("camera_lost",now,false);
+            return true;
         }
         public void Pause(string reason,double now)
         {

@@ -30,6 +30,13 @@ namespace Ugevr
                 lastSubmit - cameraSince >= CameraSettleSeconds;
         }
 
+        public void CameraChanged()
+        {
+            // Existing feeds may span a live camera switch. Even a recycled
+            // instance ID must earn a new interval of acknowledged pairs.
+            submittedCamera = 0;
+        }
+
         public void SkipPanelPair()
         {
             retrying |= Active;

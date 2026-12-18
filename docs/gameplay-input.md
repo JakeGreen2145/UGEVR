@@ -4,6 +4,14 @@ The [test game presets](session-controller.md#test-game-presets) select paired i
 
 Set `GameplayInputProfile` under `[Input]` in the game’s `BepInEx/config/dev.codex.unityvrinjector.cfg` before starting a controller-owned session. The default `none` leaves the existing timed diagnostics unchanged. Select one exact mapping. Keep `AllowOpenVrGamepadDiagnostic`, `AllowRewiredInputDiagnostic` and `AllowEngineInputExperiment` off. A conflicting input diagnostic or unknown gameplay profile refuses the paired route. Image capture is optional.
 
+## Camera changes during gameplay
+
+The Mono injector reselects a desktop camera for each stereo pair. It drops a selection when the active scene changes, the selected scene unloads, or the camera becomes unavailable or moves between scenes. A late render acknowledgment still counts toward the native submit total. It cannot reopen gameplay input for a replacement camera, even when Unity recycles the instance ID. A switch between two live cameras preserves an existing feed and resets the settling period for new admission.
+
+For Outer Wilds game presets, losing the selected camera while focused releases the paired gamepad. Recovery requires confirmed neutral release and device removal, the same runtime generation and controller identities, and continued focus. Wait for two seconds of steady submissions on the replacement camera and return both hands to neutral for three fresh samples. Held values are never replayed. A stop or unconfirmed cleanup cancels recovery. This automatic path is limited to the preset and does not enable timed diagnostics. Firewatch profiles with a configured loading camera use their existing loading release and admission procedure on camera loss.
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --camera-lifetime` for the managed camera and gamepad fixtures. These model Unity lifetime events and controlled device state. Real game scene transitions still require runtime verification.
+
 ## Outer Wilds
 
 ```ini

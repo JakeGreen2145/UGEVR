@@ -68,7 +68,7 @@ public class Injector : BaseUnityPlugin
     bool waitForRewiredCamera, waitOnRewiredResume;
     bool gameplayGamepad;
     bool allowRewiredResume, recoverRewiredExpiry;
-    int pendingStartCameraId;
+    long pendingCamera;
     double nextRewiredReport;
     RewiredSourceObservation rewiredSourceObservation;
     double nextRewiredSourceReport;
@@ -172,7 +172,7 @@ public class Injector : BaseUnityPlugin
     string evidenceDir, trackingDiagnostic;
     readonly PoseCommands poseCommands=new PoseCommands();
     float phaseStarted, nextReport, lastSubmittedAt;
-    Camera lastCamera;
+    CameraLifetime cameras;
     ulong submittedPairs;
 
     void Awake()
@@ -184,6 +184,7 @@ public class Injector : BaseUnityPlugin
             session=new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
             session.Callbacks=callbacks;
+            cameras=new CameraLifetime(renderActivity);
             session.UseBackgroundFiles();
             if(session.Available) Application.logMessageReceived+=OnUnityLog;
             origin.Offset=session.AppliedCamera;
@@ -624,8 +625,16 @@ public class Injector : BaseUnityPlugin
         }
         if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
         TryEarlyPose();
+        bool cameraLost=cameras!=null && cameras.TakeLoss();
+        if(cameraLost)
+        {
+            poseCommands.CancelShortcut();
+            if(active && !draining && pending==null && Application.isFocused && gameplayGamepad &&
+               session.AppliedGamePreset.Length!=0 && gamepadBinding.PauseForScene(generation,InputClock()))
+                gamepadPauseUpdate=updateCount;
+        }
         TickGamepadDiagnostic();
-        TickRewiredDiagnostic();
+        TickRewiredDiagnostic(cameraLost);
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
         Publish(false);
@@ -648,6 +657,7 @@ public class Injector : BaseUnityPlugin
     bool InputEnabled(bool started)
     {
         return !quitting && active && runtimeReady && !draining && !tracking.Paused &&
+            cameras.Current!=null &&
             renderActivity.AllowsInput(started,InputClock());
     }
     double InputClock() {return Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;}
@@ -658,7 +668,10 @@ public class Injector : BaseUnityPlugin
         // Do not register a device while the game is still loading its input
         // actions. After admission keep normal release and camera-change rules.
         if (gameplayGamepad && (!gamepadBinding.Started || gamepadBinding.Complete))
+        {
+            Camera lastCamera=cameras.Current;
             enabled=enabled && lastCamera!=null && renderActivity.CameraReady(lastCamera.GetInstanceID(),now);
+        }
         // A pause can run inside Update before this tick. Reading the device
         // again in that same Update cannot confirm a queued neutral event.
         if(gamepadPauseUpdate!=updateCount)
@@ -710,9 +723,10 @@ public class Injector : BaseUnityPlugin
             nextInputReport=0;TickGamepadDiagnostic();
         }
     }
-    void TickRewiredDiagnostic()
+    void TickRewiredDiagnostic(bool cameraLost=false)
     {
-        bool loading=rewiredLoadingCamera!=null && lastCamera!=null && lastCamera.name==rewiredLoadingCamera;
+        Camera lastCamera=cameras==null?null:cameras.Current;
+        bool loading=rewiredLoadingCamera!=null && (cameraLost || (lastCamera!=null && lastCamera.name==rewiredLoadingCamera));
         bool menuConfirm=rewiredConfirmCamera!=null && lastCamera!=null && lastCamera.name==rewiredConfirmCamera &&
             rewiredFiveDiagnostic.ConfirmDelivered;
         if((loading || menuConfirm) && rewiredFiveDiagnostic.Started && pending==null && active && Application.isFocused)
@@ -943,7 +957,8 @@ public class Injector : BaseUnityPlugin
             int bridgeStatus=GetBridgeStatus();
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
-            renderActivity.Submitted(InputClock(),pendingStartCameraId); lastSubmittedAt=Time.realtimeSinceStartup; phase=0;
+            if(cameras.Submitted(pendingCamera,InputClock())) lastSubmittedAt=Time.realtimeSinceStartup;
+            phase=0;
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
         if (phase==0)
@@ -1016,16 +1031,16 @@ public class Injector : BaseUnityPlugin
         if(captureOverlayCanvases && flushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
-        if (camera==null)
+        long selection=cameras.Select(camera);
+        if (selection==0)
         {
-            renderActivity.Interrupt(); phase=0;
+            phase=0;
             if (session!=null) session.LastError="camera: No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.";
             Report("CAMERA_UNAVAILABLE"); return;
         }
         if (session!=null && session.LastError.StartsWith("camera: ")) session.LastError="";
-        if (camera!=lastCamera)
+        if (selection!=pendingCamera)
         {
-            lastCamera=camera;
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1129,6 +1144,7 @@ public class Injector : BaseUnityPlugin
             }
             for (int i=0;i<2;++i)
             {
+                if(!cameras.Valid(selection)) break;
                 var eye=optics[i];
                 var eyeToHead=eye.EyeToHead;
                 bool canted=Math.Abs(eyeToHead.Rotation.W)<0.99999999;
@@ -1220,6 +1236,7 @@ public class Injector : BaseUnityPlugin
                     Logger.LogInfo("EYE_SHADOW eye="+i+" applied="+(shadows==null?"unchanged":shadows.Applied.ToString(CultureInfo.InvariantCulture))+
                         " after="+QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
                 if(eyeView!=null) eyeView.Eye=-1;
+                if(!cameras.Valid(selection)) break;
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after game render");
                 if(separateUi)
                 {
@@ -1277,6 +1294,15 @@ public class Injector : BaseUnityPlugin
         }
         if(currentContext.Conflict) throw new InvalidOperationException("Camera current ownership experiment failed: "+currentContext.Outcome);
         if (overlays!=null && overlays.RestorationConflicts>0) throw new InvalidOperationException("UI state could not be fully restored: "+overlays.RestorationError);
+        // Scene callbacks can run inside Camera.Render. Always unwind the
+        // borrowed state first, then discard both eyes before native handoff.
+        if(!cameras.Valid(selection))
+        {
+            skippedSkewedPairs=0;
+            phase=0;
+            Report("CAMERA_CHANGED_DURING_PAIR");
+            return;
+        }
         // Camera transitions can briefly skew the projected panel. Discard both
         // eyes after restoration and wait for a fresh pose before trying again.
         if(skew!=null)
@@ -1287,8 +1313,7 @@ public class Injector : BaseUnityPlugin
             return;
         }
         skippedSkewedPairs=0;
-        bool observeCamera=gameplayGamepad || waitForRewiredCamera || !String.IsNullOrEmpty(rewiredStartCamera);
-        pendingStartCameraId=observeCamera && camera!=null ? camera.GetInstanceID() : 0;
+        pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         SetEyeTextures(eyes[0].GetNativeTexturePtr(),eyes[1].GetNativeTexturePtr());
@@ -1532,11 +1557,7 @@ public class Injector : BaseUnityPlugin
     Camera SelectCamera()
     {
         Camera camera=Camera.main;
-        if (camera!=null && camera.enabled && camera.targetTexture==null && !camera.orthographic) return camera;
-        camera=null;
-        foreach (Camera candidate in Camera.allCameras)
-            if (candidate.enabled && candidate.targetTexture==null && !candidate.orthographic && (camera==null || candidate.depth>camera.depth)) camera=candidate;
-        return camera;
+        return CameraLifetime.DesktopCandidate(camera) ? camera : CameraLifetime.Fallback(Camera.allCameras);
     }
     static Matrix4x4 Projection(StereoOptics.Eye eye,float near,float far,CameraFieldOfViewScope eyeFov=null,Position sliceNormal=default(Position),double sliceDepth=0)
     {
@@ -1670,6 +1691,7 @@ public class Injector : BaseUnityPlugin
     void OnDisable()
     {
         if(!callbacks.Suspend()) return;
+        if(cameras!=null) cameras.Clear();
         active=false;
         renderActivity.Interrupt();
         poseCommands.CancelShortcut();
@@ -1695,6 +1717,7 @@ public class Injector : BaseUnityPlugin
     {
         if(!callbacks.Stop()) return;
         quitting=true;
+        if(cameras!=null) cameras.Dispose();
         if(cloudGuard!=null)
         {
             try {cloudGuard.Dispose();cloudGuard=null;}

@@ -16,6 +16,13 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--camera-lifetime")
+        {
+            CameraLifetimeChecks.Run(Assert);
+            GamepadBindingChecks.Run(Assert);
+            Console.WriteLine("Camera lifetime checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--engine-callbacks")
         {
             EngineCallbackChecks.Run(Assert);
@@ -48,6 +55,7 @@ class Program
             return;
         }
         EngineCallbackChecks.Run(Assert);
+        CameraLifetimeChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);

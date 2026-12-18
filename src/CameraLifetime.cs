@@ -1,0 +1,123 @@
+using System;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Ugevr
+{
+    // Main-thread only. Unity can recycle instance IDs, and a persistent camera
+    // can survive a scene change. Neither implies continuity of a stereo pair.
+    internal sealed class CameraLifetime : IDisposable
+    {
+        readonly RenderActivity activity;
+        Camera camera;
+        Scene scene;
+        int instanceId;
+        long selection;
+        bool disposed, lost;
+
+        public CameraLifetime(RenderActivity activity)
+        {
+            this.activity=activity;
+            SceneManager.activeSceneChanged+=ActiveChanged;
+            try { SceneManager.sceneUnloaded+=Unloaded; }
+            catch { SceneManager.activeSceneChanged-=ActiveChanged; throw; }
+        }
+
+        void ActiveChanged(Scene previous,Scene next) { Clear(); }
+        void Unloaded(Scene removed)
+        {
+            if(!ReferenceEquals(camera,null) && scene==removed) Clear();
+        }
+
+        static bool TryScene(Camera candidate,out Scene result)
+        {
+            result=default(Scene);
+            if(candidate==null || !candidate.enabled) return false;
+            GameObject owner=candidate.gameObject;
+            if(owner==null || !owner.activeInHierarchy) return false;
+            result=owner.scene;
+            return result.IsValid() && result.isLoaded;
+        }
+
+        public static bool DesktopCandidate(Camera candidate)
+        {
+            Scene ignored;
+            return TryScene(candidate,out ignored) && candidate.targetTexture==null && !candidate.orthographic;
+        }
+
+        public static Camera Fallback(Camera[] candidates)
+        {
+            Camera selected=null;
+            foreach(Camera candidate in candidates)
+                if(DesktopCandidate(candidate) && (selected==null || candidate.depth>selected.depth))
+                    selected=candidate;
+            return selected;
+        }
+
+        void Validate()
+        {
+            if(ReferenceEquals(camera,null)) return;
+            Scene current;
+            if(!TryScene(camera,out current) || current!=scene || camera.GetInstanceID()!=instanceId)
+                Clear();
+        }
+
+        public Camera Current { get { Validate(); return camera; } }
+
+        public long Select(Camera candidate)
+        {
+            if(disposed) return 0;
+            Scene next;
+            if(!TryScene(candidate,out next)) { Clear(); return 0; }
+            int id=candidate.GetInstanceID();
+            if(ReferenceEquals(candidate,camera) && next==scene && id==instanceId) return selection;
+            // Keep an already admitted feed across a normal switch between
+            // two live cameras. New input admission always starts over.
+            if(Current!=null) activity.CameraChanged();
+            camera=candidate;
+            scene=next;
+            instanceId=id;
+            return ++selection;
+        }
+
+        public bool Valid(long token)
+        {
+            return token>0 && token==selection && Current!=null;
+        }
+
+        public bool Submitted(long token,double now)
+        {
+            if(!Valid(token)) return false;
+            activity.Submitted(now,instanceId);
+            return true;
+        }
+
+        public void Clear()
+        {
+            lost |= !ReferenceEquals(camera,null);
+            camera=null;
+            scene=default(Scene);
+            instanceId=0;
+            activity.Interrupt();
+        }
+
+        // Defer input release to the next owner update, outside scene events
+        // and the borrowed camera scopes. A replacement cannot erase the loss.
+        public bool TakeLoss()
+        {
+            Validate();
+            bool result=lost;
+            lost=false;
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if(disposed) return;
+            disposed=true;
+            SceneManager.activeSceneChanged-=ActiveChanged;
+            SceneManager.sceneUnloaded-=Unloaded;
+            Clear();
+        }
+    }
+}
