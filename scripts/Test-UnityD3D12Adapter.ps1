@@ -1,4 +1,6 @@
-param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [string]$PluginPath)
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [string]$PluginPath,
+    [switch]$IncludeScheduler)
+[void]$PSBoundParameters.Remove('IncludeScheduler')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if ($PluginPath) {
@@ -33,11 +35,21 @@ try {
     $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
     & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
-    foreach ($test in 'Adapter','Plugin') {
-        # The plugin contract must resolve the DLL exports, with no implementation linked in.
-        $sources = @()
-        if ($test -eq 'Adapter') { $sources = $adapter }
-        & $tools.Compiler @flags "/Fe$test.exe" d3d12.lib dxgi.lib @sources (Join-Path $repo "tests\native\UnityD3D12${test}Contract.cpp")
+    $tests = 'Adapter','Plugin'
+    if ($IncludeScheduler) { $tests += 'Scheduler' }
+    foreach ($test in $tests) {
+        if ($test -eq 'Scheduler') {
+            & $tools.Compiler @flags /LD /FeSchedulerFixture.dll d3d12.lib dxgi.lib `
+                (Join-Path $repo 'tests\native\UnityD3D12SchedulerFixture.cpp')
+            if ($LASTEXITCODE -ne 0) { throw 'D3D12 scheduler fixture compilation failed.' }
+            & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
+                (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs')
+        } else {
+            # The plugin contract must resolve the DLL exports, with no implementation linked in.
+            $sources = @()
+            if ($test -eq 'Adapter') { $sources = $adapter }
+            & $tools.Compiler @flags "/Fe$test.exe" d3d12.lib dxgi.lib @sources (Join-Path $repo "tests\native\UnityD3D12${test}Contract.cpp")
+        }
         if ($LASTEXITCODE -ne 0) { throw "D3D12 $test compilation failed." }
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName "$test.exe"))
         $start.WorkingDirectory = $output.FullName
