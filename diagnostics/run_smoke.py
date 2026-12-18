@@ -12,10 +12,12 @@ import yaml
 if __package__:
     from .smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from .verify_firewatch_panel import check as check_panel
+    from .verify_firewatch_continue import check_body_filter
     from .verify_simulated_launches import verify_restored_payload
 else:
     from smoke_scenarios import check_input_lifecycle, firewatch, outer_wilds, require, verify_submissions
     from verify_firewatch_panel import check as check_panel
+    from verify_firewatch_continue import check_body_filter
     from verify_simulated_launches import verify_restored_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -276,7 +278,7 @@ class Smoke:
                     self.folder/"input-lifecycle.txt").open("x", encoding="utf8") as target:
                 for line in source:
                     if any(key in line for key in ("INPUT_DIAGNOSTIC profile=", "REWIRED_DIAGNOSTIC profile=",
-                                                   "CAMERA selected=", "TRACKING_WAIT revision=")):
+                                                   "CAMERA selected=", "TRACKING_WAIT revision=", "EYE_BODY_FILTER ")):
                         target.write(line)
             self.details["metrics"].update(check_input_lifecycle(self.folder, self.game, self.pid,
                                                                 tracking_loss=self.test_tracking_loss,
@@ -286,6 +288,9 @@ class Smoke:
             self.details["stage"] = "submission audit"
             self.details["metrics"].update(verify_submissions(self.folder, self.game, self.pause_comparison,
                                                               tracking_loss=self.test_tracking_loss))
+            if self.game == "Firewatch":
+                self.details["metrics"]["bodyFilterRestorations"] = check_body_filter(
+                    self.folder, (self.folder/"input-lifecycle.txt").read_text(encoding="utf8"))
             if self.measure_timing:
                 self.audit_timing()
             if self.pause_comparison:

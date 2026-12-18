@@ -24,6 +24,31 @@ else:
     from verify_simulated_launches import payload_hashes, require, verify_session
 
 
+def check_body_filter(folder, log):
+    """Match every captured Firewatch pair to the renderer restoration log."""
+    images = folder / "UnityVR-evidence"
+    prime = int((folder / "prime.frame").read_text())
+    frames = sorted(int(path.stem[8:]) for path in images.glob("capture-[0-9]*.json"))
+    require(len(frames) > 1 and frames[0] == prime > 0 and len(set(frames)) == len(frames),
+            "Expected the title followed by Firewatch gameplay captures")
+    rows = []
+    for line in log.splitlines():
+        if "EYE_BODY_FILTER " not in line:
+            continue
+        match = re.search(r"EYE_BODY_FILTER frame=(\d+) status=(\w+)\s*$", line)
+        require(match, "Malformed body filter receipt")
+        rows.append((int(match[1]), match[2]))
+    require([frame for frame, _ in rows] == frames, "Body filter receipts do not match captured frames")
+    for frame, status in rows:
+        capture = json.loads((images / f"capture-{frame}.json").read_bytes())
+        details = json.loads((images / f"capture-diagnostics-{frame}.json").read_bytes())
+        require(capture["frame"] == frame and capture["gameFrame"] == details["gameFrame"]
+                and capture["gameCameraRestored"] is True, f"Mismatched or unrestored camera at {frame}")
+        expected = ("Main Camera", "camera_mismatch") if frame == prime else ("ActualCamera", "restored_with_accessory")
+        require((details["selectedCamera"], status) == expected, f"Unexpected body filter at {frame}: {status}")
+    return len(rows) - 1
+
+
 def check_release_readbacks(log):
     """Check the resumed controller after the final Firewatch movement/menu input."""
     actions = ("MoveX", "MoveY", "LookX", "LookY", "ContextUse", "Confirm", "Pause", "UiX", "UiY")
@@ -249,6 +274,8 @@ def check_continue(folder, payload, canted=False, require_recenter=False):
             "Expected a VR restart before movement")
     np.testing.assert_allclose(confirm["basePosition"], resumed["basePosition"], atol=.05)
     result = movement(resumed, turn, walk)
+    if menu:
+        result["bodyFilterRestorations"] = check_body_filter(folder, log)
     if menu or row["game_preset"] == "firewatch-observed-pause-v1":
         result["pause"] = check_pause(folder, row["pid"], walk, log, menu_start=row["start"] if menu else None)
     eyes = audit(folder, canted=canted)

@@ -2,6 +2,14 @@
 
 Session names refer to local captures. Set `UGEVR_EVIDENCE_ROOT` to the external evidence directory for commands that reference archived sessions. The repository excludes captures, runtime settings and development archives.
 
+## Firewatch renderer restoration and pause, 2026-12-17
+
+Firewatch run `smoke-d533ab33c99f4628890c7364026ee587` passed seven stereo checkpoints with `-PauseComparison`. Its live file check matched the same 26 payload files as the Outer Wilds run below. Both workers recorded the same manifest and archive hashes for `UGEVR-disable163.zip`. The Firewatch worker took 106.80 seconds and the full run took 206.93 seconds. Three save hashes matched, input was released, deployment was restored, SteamVR stopped and the staged copy was removed.
+
+The title camera skipped the body filter. All six gameplay pairs, including pause and resume, reported restored body and wedding ring shadow modes and restored game camera state. The same check passed offline on the three Matrix129 Firewatch logs with 20 gameplay pairs and one title pair each. The filter records do not establish that all first-person clipping is resolved.
+
+The 3840 × 2160 desktop comparison measured a maximum dimming coverage difference of 0.75 percentage points across the sampled regions. Both eyes showed the selected menu highlight only during pause. Physical readability remains unverified.
+
 ## Shared distribution and tracking recovery, 2026-12-17
 
 Both runs below used `UGEVR-disable163.zip` from clean revision `da61514`, SHA-256 `9cffa54abed1a72ad4c320e4d4a8c08c0459a14575ade033c85c843fa103d9ac`. The extracted files matched the manifest and ZIP. Each restored deployment receipt identified the same payload directory and matched all 26 archived payload hashes. The [new live file check](simulator-feedback.md#affected-game-integration) also verified all 26 files in the running Outer Wilds fixture. The earlier Firewatch run predates that check and relies on its deployment receipt.

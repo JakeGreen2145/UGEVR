@@ -1,10 +1,13 @@
+import json
 import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 import numpy as np
 
 from diagnostics.verify_root_eyes import check_root
 
-from diagnostics.verify_firewatch_continue import (check_handoff, check_menu_row, check_recenter_log,
+from diagnostics.verify_firewatch_continue import (check_body_filter, check_handoff, check_menu_row, check_recenter_log,
                                                    check_release_readbacks, check_windowed_pause, movement)
 
 
@@ -23,6 +26,32 @@ def diagnostic(count, reason=""):
 
 
 class FirewatchContinueTests(unittest.TestCase):
+    def test_body_filter_receipts_are_unique_and_camera_specific(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            images = folder/"UnityVR-evidence"
+            images.mkdir()
+            (folder/"prime.frame").write_text("10")
+            for frame, camera in ((10, "Main Camera"), (20, "ActualCamera")):
+                (images/f"capture-{frame}.json").write_text(json.dumps(
+                    dict(frame=frame, gameFrame=frame+1, gameCameraRestored=True)))
+                (images/f"capture-diagnostics-{frame}.json").write_text(json.dumps(
+                    dict(gameFrame=frame+1, selectedCamera=camera)))
+            title = "[Info] EYE_BODY_FILTER frame=10 status=camera_mismatch\n"
+            play = "[Info] EYE_BODY_FILTER frame=20 status=restored_with_accessory\n"
+            self.assertEqual(check_body_filter(folder, title+play), 1)
+            for log in (play, title, title+play*2, play+title, title+play.replace("20", "21"),
+                        title+play.replace("_with_accessory", ""), title+play.replace("status=", ""),
+                        title.replace("camera_mismatch", "restored_with_accessory")+play):
+                with self.subTest(log=log), self.assertRaises(ValueError):
+                    check_body_filter(folder, log)
+            for field, value in (("gameFrame", 19), ("selectedCamera", "Main Camera")):
+                details = dict(gameFrame=21, selectedCamera="ActualCamera")
+                details[field] = value
+                (images/"capture-diagnostics-20.json").write_text(json.dumps(details))
+                with self.assertRaises(ValueError):
+                    check_body_filter(folder, title+play)
+
     def test_release_needs_distinct_enabled_neutral_samples_before_cleanup(self):
         def report(count):
             axes = " ".join(f"ownedRawAxis{i}=0" for i in range(9))

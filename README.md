@@ -10,6 +10,8 @@ See [gameplay input](docs/gameplay-input.md) for optional paired controller mapp
 
 For development, start with [offline failure replay and single-game smoke tests](docs/simulator-feedback.md). Reserve the full six-launch regression for release candidates and significant changes to shared runtime behavior.
 
+The [shared-package smoke checks](docs/simulated-openvr-regression.md#firewatch-renderer-restoration-and-pause-2026-12-17) verified all 26 deployed files in both running games against the same archive. Firewatch passed seven stereo checkpoints including pause and resume. Outer Wilds passed five including tracking recovery and campfire interaction. These simulator results leave the [physical gameplay gate](https://github.com/JakeGreen2145/UGEVR/issues/30) open.
+
 The [December 2026 simulated OpenVR regression](docs/simulated-openvr-regression.md#overlay-position-reads-2026-12-17) verified 220 stereo pairs across three fresh launches each of Firewatch and Outer Wilds on the same development archive. The [simulated hands](docs/simulated-openvr-regression.md#simulated-hands) use SteamVR with a local test driver. Outer Wilds used the [full-view fade setting](docs/session-controller.md#experimental-rendering-presets) and an [opt-in workaround](docs/session-controller.md#test-game-presets) for a game exception on return to title. Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts remain open. Neither game sustained 90 Hz. Physical gameplay remains unverified.
 
 The same plugin binary rendered the 3D title scenes of two originally non-VR games:

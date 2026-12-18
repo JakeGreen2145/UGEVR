@@ -136,6 +136,10 @@ The input timeline must reach disabled before the automatic five-second pause. T
 
 ### Canvas borrowing in smoke captures
 
+Firewatch smoke runs retain `EYE_BODY_FILTER` records in `session/input-lifecycle.txt`. The runner matches one record to each capture and checks the game frame, selected camera and camera restoration flag. The title uses `Main Camera` and must skip the filter. Every subsequent capture uses `ActualCamera` and must report `restored_with_accessory` for the player body and wedding ring. The report counts these gameplay pairs in `bodyFilterRestorations`. The full observed-menu route checks the same records in `test.log`. Earlier smoke logs without these lines cannot establish renderer restoration after the staged game is removed.
+
+This check observes the filter's reported shadow mode restoration. It cannot establish visual quality, visibility of other objects held by the player or the absence of clipping between captures.
+
 Each checkpoint must report six inactive canvas validations. The injector checks before borrowing, after each scene and UI render, and after desktop restoration. Each protected canvas must have a unique instance ID, remain present and inactive, and retain its settings. The pinned Outer Wilds route requires at least one such canvas per checkpoint. Firewatch can have none. The injector queries descendants on every pass and clears the renderer list after each query.
 
 The two pinned routes require each selected root's recorded scaler and raycaster properties to match before borrowing and after restoration. During both eye renders the raycaster's event camera must change from null to the overlay camera. The verifier checks the applied and post-render samples against the desktop snapshot, including component order and root names. It permits roots without raycasters but requires at least one handoff over the route. `raycasterHandoffs` counts one per component per checkpoint across both eyes. This checks captured settings, not actual pointer dispatch or physical readability.
