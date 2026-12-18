@@ -1,0 +1,203 @@
+#pragma once
+#include <windows.h>
+#include "../vendor/openxr/openxr.h"
+#include <optional>
+#include <vector>
+#include <algorithm>
+#include <cstring>
+#include <cwchar>
+#include <type_traits>
+
+namespace ugevr::openxr {
+struct InstanceStatus {
+    const char* failedCall = nullptr;
+    std::optional<XrResult> failure, destroyInstance;
+    DWORD loaderError = ERROR_SUCCESS;
+    uint32_t width = 0, height = 0;
+    bool ready = false, stopped = false;
+};
+
+namespace detail {
+// Copy the ABI function pointer representation without calling through a mismatched type.
+template<class T, class U>
+T Function(U raw) {
+    static_assert(sizeof(T) == sizeof(U));
+    T result;
+    std::memcpy(&result, &raw, sizeof(result));
+    return result;
+}
+
+template<class T, class Enumerate, class Matches>
+XrResult Require(T initial, Enumerate enumerate, Matches matches, XrResult unsupported) {
+    uint32_t count = 0;
+    auto result = enumerate(0, &count, nullptr);
+    if (result != XR_SUCCESS) return result;
+    if (!count) return unsupported;
+    if (count > 65536) return XR_ERROR_LIMIT_REACHED;
+    std::vector<T> values(count, initial);
+    const auto capacity = count;
+    result = enumerate(capacity, &count, values.data());
+    if (result != XR_SUCCESS) return result;
+    if (count > capacity) return XR_ERROR_RUNTIME_FAILURE;
+    return std::any_of(values.begin(), values.begin() + count, matches) ? XR_SUCCESS : unsupported;
+}
+
+// Each graphics backend supplies its typed dispatch and extension contract.
+template<class Graphics>
+struct InstanceCore {
+    InstanceStatus status{};
+    HMODULE loader{};
+    XrInstance instance{};
+    XrSystemId system{};
+    PFN_xrDestroyInstance destroy{};
+    typename Graphics::Dispatch api{};
+
+    InstanceCore() = default;
+    InstanceCore(const InstanceCore&) = delete;
+    InstanceCore& operator=(const InstanceCore&) = delete;
+
+    void Stop() noexcept {
+        if (status.stopped) return;
+        status.stopped = true;
+        status.ready = false;
+        if (instance) status.destroyInstance = destroy(instance);
+        instance = XR_NULL_HANDLE;
+        // Preserve the module if the runtime might still own a live instance.
+        if (loader && status.destroyInstance.value_or(XR_SUCCESS) == XR_SUCCESS) FreeLibrary(loader);
+        loader = nullptr;
+    }
+
+    bool Fail(const char* call, XrResult result) noexcept {
+        status.failedCall = call;
+        status.failure = result;
+        Stop();
+        return false;
+    }
+
+    bool Load(const wchar_t* path) {
+        if (status.ready || status.stopped) return false;
+        if (!path || !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
+            path[1] != L':' || path[2] != L'\\' || !std::wcsrchr(path, L'\\') ||
+            _wcsicmp(std::wcsrchr(path, L'\\') + 1, L"openxr_loader.dll") != 0) {
+            status.loaderError = ERROR_INVALID_NAME;
+            return Fail("loader path", XR_ERROR_INITIALIZATION_FAILED);
+        }
+        loader = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!loader) {
+            status.loaderError = GetLastError();
+            return Fail("LoadLibraryExW", XR_ERROR_INITIALIZATION_FAILED);
+        }
+        auto get = GetProcAddress(loader, "xrGetInstanceProcAddr");
+        auto release = GetProcAddress(loader, "xrDestroyInstance");
+        if (!get || !release) {
+            status.loaderError = ERROR_PROC_NOT_FOUND;
+            return Fail("GetProcAddress", XR_ERROR_INITIALIZATION_FAILED);
+        }
+        return Open(Function<PFN_xrGetInstanceProcAddr>(get), Function<PFN_xrDestroyInstance>(release));
+    }
+
+    bool Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance release) {
+        if (status.ready || status.stopped) return false;
+        if (!get || !release) return Fail("entry points", XR_ERROR_VALIDATION_FAILURE);
+        try {
+            return Initialize(get, release);
+        } catch (const std::bad_alloc&) {
+            return Fail("enumeration", XR_ERROR_OUT_OF_MEMORY);
+        }
+    }
+
+    bool Initialize(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance release) {
+        auto bind = [&](auto& target, const char* name) {
+            PFN_xrVoidFunction raw{};
+            auto result = get(instance, name, &raw);
+            if (result != XR_SUCCESS || !raw)
+                return Fail(name, result == XR_SUCCESS ? XR_ERROR_FUNCTION_UNSUPPORTED : result);
+            target = Function<std::remove_reference_t<decltype(target)>>(raw);
+            return true;
+        };
+        PFN_xrEnumerateInstanceExtensionProperties extensions{};
+        PFN_xrCreateInstance create{};
+        if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
+            !bind(create, "xrCreateInstance")) return false;
+        const char* extension = Graphics::extension;
+        auto result = Require(XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES},
+            [&](uint32_t n, uint32_t* count, XrExtensionProperties* out) {
+                return extensions(nullptr, n, count, out);
+            }, [&](const auto& p) {
+                return std::strncmp(p.extensionName, extension, XR_MAX_EXTENSION_NAME_SIZE) == 0;
+            }, XR_ERROR_EXTENSION_NOT_PRESENT);
+        if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
+
+        XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+        info.applicationInfo = {"UGEVR", 1, "", 0, XR_API_VERSION_1_0};
+        info.enabledExtensionCount = 1;
+        info.enabledExtensionNames = &extension;
+        XrInstance handle{};
+        result = create(&info, &handle);
+        if (XR_SUCCEEDED(result)) instance = handle;
+        destroy = release;
+        if (result != XR_SUCCESS || !instance)
+            return Fail("xrCreateInstance", result == XR_SUCCESS ? XR_ERROR_RUNTIME_FAILURE : result);
+
+        PFN_xrGetSystem findSystem{};
+        PFN_xrEnumerateViewConfigurations configurations{};
+        PFN_xrEnumerateViewConfigurationViews views{};
+        PFN_xrEnumerateEnvironmentBlendModes blends{};
+        if (!bind(destroy, "xrDestroyInstance") || !bind(findSystem, "xrGetSystem") ||
+            !bind(configurations, "xrEnumerateViewConfigurations") ||
+            !bind(views, "xrEnumerateViewConfigurationViews") ||
+            !bind(blends, "xrEnumerateEnvironmentBlendModes")) return false;
+        XrSystemGetInfo request{XR_TYPE_SYSTEM_GET_INFO, nullptr, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
+        result = findSystem(instance, &request, &system);
+        if (result != XR_SUCCESS || !system)
+            return Fail("xrGetSystem", result == XR_SUCCESS ? XR_ERROR_SYSTEM_INVALID : result);
+
+        constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        result = Require(XrViewConfigurationType{},
+            [&](uint32_t n, uint32_t* count, XrViewConfigurationType* out) {
+                return configurations(instance, system, n, count, out);
+            }, [stereo](auto type) { return type == stereo; }, XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
+        if (result != XR_SUCCESS) return Fail("xrEnumerateViewConfigurations", result);
+
+        XrViewConfigurationView eyes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        uint32_t count = 0;
+        result = views(instance, system, stereo, 2, &count, eyes);
+        if (result != XR_SUCCESS) return Fail("xrEnumerateViewConfigurationViews", result);
+        if (count != 2) return Fail("stereo view count", XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
+        for (const auto& eye : eyes) {
+            if (!eye.recommendedImageRectWidth || !eye.recommendedImageRectHeight ||
+                eye.recommendedImageRectWidth > eye.maxImageRectWidth ||
+                eye.recommendedImageRectHeight > eye.maxImageRectHeight ||
+                !eye.recommendedSwapchainSampleCount ||
+                eye.recommendedSwapchainSampleCount > eye.maxSwapchainSampleCount)
+                return Fail("stereo view limits", XR_ERROR_RUNTIME_FAILURE);
+        }
+        constexpr uint32_t limit = Graphics::limit;
+        status.width = (std::min)({limit, eyes[0].recommendedImageRectWidth, eyes[1].recommendedImageRectWidth});
+        status.height = (std::min)({limit, eyes[0].recommendedImageRectHeight, eyes[1].recommendedImageRectHeight});
+        result = Require(XrEnvironmentBlendMode{},
+            [&](uint32_t n, uint32_t* total, XrEnvironmentBlendMode* out) {
+                return blends(instance, system, stereo, n, total, out);
+            }, [](auto mode) { return mode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE; },
+            XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED);
+        if (result != XR_SUCCESS) return Fail("xrEnumerateEnvironmentBlendModes", result);
+
+        if constexpr (Graphics::checkFormats) {
+            if (!bind(api.formats, "xrEnumerateSwapchainFormats")) return false;
+        }
+        auto& f = api.frames;
+        status.ready = bind(api.requirements, Graphics::requirements) &&
+            bind(api.create, "xrCreateSession") && bind(api.createSpace, "xrCreateReferenceSpace") &&
+            bind(api.createColor, "xrCreateSwapchain") && bind(api.poll, "xrPollEvent") &&
+            bind(api.begin, "xrBeginSession") && bind(api.end, "xrEndSession") &&
+            bind(api.destroyColor, "xrDestroySwapchain") && bind(api.destroySpace, "xrDestroySpace") &&
+            bind(api.destroy, "xrDestroySession") && bind(f.enumerate, "xrEnumerateSwapchainImages") &&
+            bind(f.wait, "xrWaitFrame") && bind(f.begin, "xrBeginFrame") && bind(f.locate, "xrLocateViews") &&
+            bind(f.acquire, "xrAcquireSwapchainImage") && bind(f.waitImage, "xrWaitSwapchainImage") &&
+            bind(f.release, "xrReleaseSwapchainImage") && bind(f.end, "xrEndFrame");
+        return status.ready;
+    }
+};
+
+}
+}

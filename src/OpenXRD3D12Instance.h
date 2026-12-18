@@ -1,0 +1,34 @@
+#pragma once
+#include "OpenXRD3D12Session.h"
+#include "OpenXRInstance.h"
+
+namespace ugevr::openxr {
+
+// Single-use, serialized on one thread, including deferred cleanup.
+class D3D12Instance final {
+public:
+    explicit D3D12Instance(uint64_t& lastGeneration);
+    ~D3D12Instance();
+    D3D12Instance(const D3D12Instance&) = delete;
+    D3D12Instance& operator=(const D3D12Instance&) = delete;
+
+    // Borrowed dispatch must remain valid through Stop or deferred Collect.
+    [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
+    [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
+    [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT);
+    [[nodiscard]] bool Poll();
+    [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
+    [[nodiscard]] bool Stop() noexcept;
+    // Reap abandoned owners. False while any still have outstanding work.
+    [[nodiscard]] static bool Collect() noexcept;
+    const InstanceStatus& Status() const noexcept;
+    const D3D12SessionStatus* Session() const noexcept;
+
+private:
+    uint64_t& counter;
+    struct State;
+    std::unique_ptr<State> state;
+    static thread_local State* retired;
+};
+
+}

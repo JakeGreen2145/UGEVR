@@ -1,0 +1,83 @@
+#include "OpenXRD3D12Instance.h"
+
+namespace ugevr::openxr {
+namespace {
+struct D3D12Graphics {
+    using Dispatch = D3D12SessionDispatch;
+    static constexpr auto extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
+    static constexpr auto requirements = "xrGetD3D12GraphicsRequirementsKHR";
+    static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    static constexpr bool checkFormats = true;
+};
+}
+
+struct D3D12Instance::State : detail::InstanceCore<D3D12Graphics> {
+    std::optional<D3D12Session> session;
+    State* next = nullptr;
+
+    bool Drain() noexcept {
+        status.ready = false;
+        if (session && !session->Stop()) return false;
+        Stop();
+        return true;
+    }
+};
+
+thread_local D3D12Instance::State* D3D12Instance::retired = nullptr;
+
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration)
+    : counter(lastGeneration), state(std::make_unique<State>()) {}
+
+D3D12Instance::~D3D12Instance() {
+    // Transfer the whole ownership chain without allocating during shutdown.
+    if (!Stop()) {
+        state->next = retired;
+        retired = state.release();
+    }
+}
+
+bool D3D12Instance::Collect() noexcept {
+    auto** link = &retired;
+    while (*link) {
+        auto* item = *link;
+        if (item->Drain()) {
+            *link = item->next;
+            delete item;
+        } else {
+            link = &item->next;
+        }
+    }
+    return !retired;
+}
+
+bool D3D12Instance::Stop() noexcept { return state->Drain(); }
+
+bool D3D12Instance::Load(const wchar_t* path) {
+    return !state->session && state->Load(path);
+}
+
+bool D3D12Instance::Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance release) {
+    return !state->session && state->Open(get, release);
+}
+
+bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) {
+    if (!state->status.ready || state->session) return false;
+    auto& session = state->session.emplace(state->api, counter);
+    return session.Create(state->instance, state->system, device, queue,
+                          state->status.width, state->status.height, format);
+}
+
+bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }
+
+D3D12StereoReport D3D12Instance::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
+    if (state->session) return state->session->Run(generation, number, source);
+    return {{{generation, number, 0}}, {}, {}};
+}
+
+const InstanceStatus& D3D12Instance::Status() const noexcept { return state->status; }
+
+const D3D12SessionStatus* D3D12Instance::Session() const noexcept {
+    return state->session ? &state->session->Status() : nullptr;
+}
+
+}

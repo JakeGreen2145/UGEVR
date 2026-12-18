@@ -16,11 +16,12 @@ struct D3D12SessionDispatch {
     PFN_xrDestroySpace destroySpace;
     PFN_xrDestroySession destroy;
     D3D12Dispatch frames;
+    PFN_xrEnumerateSwapchainFormats formats;
 };
 
 enum class D3D12Restart { None, Session, Device, Instance, Exit };
 enum class D3D12Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame };
+                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats };
 
 struct D3D12SessionStatus {
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;

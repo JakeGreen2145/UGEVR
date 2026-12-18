@@ -15,6 +15,7 @@ try {
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeTransfer.exe d3d12.lib dxgi.lib `
         (Join-Path $repo 'src\D3D12Transfer.cpp') (Join-Path $repo 'src\OpenXRFrame.cpp') `
         (Join-Path $repo 'src\OpenXRD3D12Frame.cpp') `
+        (Join-Path $repo 'src\OpenXRD3D12Instance.cpp') `
         (Join-Path $repo 'src\OpenXRD3D12Session.cpp') (Join-Path $repo 'tests\native\OpenXRD3D12SessionContract.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'OpenXR D3D12 session compilation failed.' }
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName 'Transfer.exe'))
