@@ -127,9 +127,22 @@ class Program
         CameraOverlayOwnershipChecks.Run(Assert);
         OverlayPairPreparationChecks.Run(Assert);
         var cloud=new Transform();
+        var moon=new MoonFixture();
+        var field=typeof(MoonFixture).GetField("Cloud");
+        var one=new UnityEngine.Object[]{moon};
+        Assert(OuterCloudGuard.QuitTarget(one,typeof(MoonFixture),field)==null,"No ordered quit without an assigned cloud");
+        moon.Cloud=cloud;
+        Assert(OuterCloudGuard.QuitTarget(one,typeof(MoonFixture),field)==moon,"Select the single active moon with a live cloud");
+        Assert(OuterCloudGuard.QuitTarget(new UnityEngine.Object[]{moon,moon},typeof(MoonFixture),field)==null,
+            "Ambiguous moons cannot be disabled");
+        Assert(OuterCloudGuard.QuitTarget(one,typeof(Behaviour),field)==null,"Require exact moon type");
+        moon.isActiveAndEnabled=false;
+        Assert(OuterCloudGuard.QuitTarget(one,typeof(MoonFixture),field)==null,"Do not touch an inactive moon");
+        moon.isActiveAndEnabled=true;
         Assert(!OuterCloudGuard.AlreadyDestroyed(null),"A missing serialized reference still reaches the game callback");
         Assert(!OuterCloudGuard.AlreadyDestroyed(cloud),"A live cloud still reaches the game callback");
         UnityEngine.Object.Destroy(cloud);
+        Assert(OuterCloudGuard.QuitTarget(one,typeof(MoonFixture),field)==null,"Never order disable on a destroyed cloud");
         Assert(OuterCloudGuard.AlreadyDestroyed(cloud),"A destroyed cloud wrapper is distinct from an unassigned reference");
         GuardedCameraFailureChecks.Run(Assert);GuardedAlreadyRestoredChecks.Run(Assert); CameraEvidenceFailureStageChecks.Run(Assert);
         CameraRestorationPoseChecks.Run(Assert);
@@ -1258,3 +1271,5 @@ class Program
         }
     }
 }
+
+sealed class MoonFixture : UnityEngine.Behaviour { public UnityEngine.Transform Cloud; }

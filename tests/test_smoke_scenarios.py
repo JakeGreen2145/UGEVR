@@ -21,6 +21,12 @@ class SmokeChecks(unittest.TestCase):
                  "OUTER_CLOUD_GUARD removed", "LOCATOR: References Cleared"]
         clean = player_shutdown(lines, "OuterWilds")
         self.assertTrue(verify_shutdown(clean, "OuterWilds")["removed"])
+        ordered = [lines[0], "OUTER_CLOUD_GUARD ordered quit disable", *lines[1:]]
+        verify_shutdown(player_shutdown(ordered, "OuterWilds"), "OuterWilds", ordered=True)
+        for invalid in (lines, ordered + [ordered[1]], [ordered[0], ordered[1], *ordered[1:]],
+                        ordered + ["NullReferenceException"], [ordered[0], "OUTER_CLOUD_GUARD quit target unavailable", *lines[1:]]):
+            with self.assertRaises(ValueError):
+                verify_shutdown(player_shutdown(invalid, "OuterWilds"), "OuterWilds", ordered=True)
         fault = player_shutdown(lines + ["NullReferenceException\n", "  at QuantumMoon.OnDisable ()"], "OuterWilds")
         with self.assertRaisesRegex(ValueError, "NullReferenceException"):
             verify_shutdown(fault, "OuterWilds")

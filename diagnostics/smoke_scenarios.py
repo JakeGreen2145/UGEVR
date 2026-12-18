@@ -635,7 +635,7 @@ def player_shutdown(lines, game):
     return dict(exception=fault, cloudGuard=markers)
 
 
-def verify_shutdown(record, game):
+def verify_shutdown(record, game, *, ordered=False):
     require(isinstance(record, dict) and "exception" in record and record["exception"] is None,
             "Missing clean shutdown evidence or Unity exception: " +
             str(record.get("exception") if isinstance(record, dict) else "missing")[:96])
@@ -644,6 +644,10 @@ def verify_shutdown(record, game):
         require(isinstance(markers, list) and 2 <= len(markers) <= 128 and
                 all(isinstance(m, str) and len(m) <= 128 and m.splitlines() == [m] for m in markers),
                 "Missing Outer Wilds cloud guard evidence")
+        if ordered:
+            require(markers[-2:] == ["ordered quit disable", "removed"],
+                    "Missing verified Outer Wilds quit callback before guard removal")
+            markers = markers[:-2] + ["removed"]
         guard = outer_cloud_guard("\n".join("OUTER_CLOUD_GUARD " + m for m in markers))
         require(guard is not None, "Missing cloud guard lifecycle")
         return guard
