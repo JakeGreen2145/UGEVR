@@ -10,11 +10,10 @@ struct Fixture {
 Fixture* test;
 }
 
-namespace ugevr::openxr {
-bool OpenScriptedHost(D3D11Handoff& host) {
-    return host.Open(Resolve, Fallback);
+extern "C" __declspec(dllexport) XrResult ScriptedGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    return Resolve(i, name, out);
 }
-}
+extern "C" __declspec(dllexport) XrResult ScriptedDestroy(XrInstance i) { return Fallback(i); }
 
 extern "C" __declspec(dllexport) void Setup(Texture** left, Texture** right) {
     test = new Fixture;

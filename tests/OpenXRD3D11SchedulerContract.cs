@@ -72,7 +72,8 @@ namespace UnityEngine
 
 class SchedulerContract
 {
-    const string Library = "UGEVR.OpenXR.dll";
+    const string Library = "UgevrTestFixture.dll";
+    static readonly string Loader = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll");
     [DllImport(Library)] static extern void Setup(out IntPtr left, out IntPtr right);
     [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
     [DllImport(Library)] static extern void Finish();
@@ -103,7 +104,7 @@ class SchedulerContract
     static void Main()
     {
 #if NoEventData || NoExecute
-        try { new Scheduler("scripted", null, 28); throw new Exception("missing API accepted"); }
+        try { new Scheduler(Loader, null, 28); throw new Exception("missing API accepted"); }
         catch (NotSupportedException e)
         {
 #if NoEventData
@@ -116,7 +117,7 @@ class SchedulerContract
 #else
         Setup(out l, out r);
         var device = new Texture { pointer = l };
-        var s = new Scheduler("scripted", device, 28);
+        var s = new Scheduler(Loader, device, 28);
         Check(s.Pump(Record) == Scheduler.Pass.Tick);
         Verify("", 1, 0);
         Graphics.Run("-1 ");
@@ -146,7 +147,7 @@ class SchedulerContract
         Check(s.TryDrain() && s.TryDrain() && s.Read(out status) &&
             status.State == Host.Phase.Drained && status.DestroySession == 0 && status.Abandoned == 1);
 
-        s = new Scheduler("scripted", device, 28);
+        s = new Scheduler(Loader, device, 28);
         s.Pump(null);
         Graphics.Run("-1 ");
         try { s.Pump(ThrowCamera); throw new Exception("camera error swallowed"); }
@@ -158,7 +159,7 @@ class SchedulerContract
         Check(s.TryDrain());
         Verify("sABSI", 0, 1);
 
-        s = new Scheduler("scripted", device, 28);
+        s = new Scheduler(Loader, device, 28);
         Graphics.fail = true;
         try { s.Pump(null); throw new Exception("execute error swallowed"); }
         catch (ApplicationException e) { Check(e.Message == "execute"); }
