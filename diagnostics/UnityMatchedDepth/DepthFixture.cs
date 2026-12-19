@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Ugevr;
 
 public sealed class DepthFixture : MonoBehaviour
@@ -10,6 +11,15 @@ public sealed class DepthFixture : MonoBehaviour
     {
         try
         {
+            Require(Application.unityVersion == "2019.4.31f1", "unexpected Unity player version");
+            var api = SystemInfo.graphicsDeviceType;
+            var vendor = SystemInfo.graphicsDeviceVendorID;
+            var device = SystemInfo.graphicsDeviceID;
+            var renderer = SystemInfo.graphicsDeviceName;
+            Require(api == GraphicsDeviceType.Direct3D11 && vendor == 0x1414 && device == 0x008c &&
+                    renderer == "Microsoft Basic Render Driver", "D3D11 WARP device required");
+            Debug.Log(String.Format("MATCHED_DEPTH_DEVICE api={0} vendor={1:x4} device={2:x4} renderer={3}",
+                api, vendor, device, renderer));
             var material = new Material(copyShader);
             var capture = new BuiltInMatchedDepth(material);
             Camera left = Eye(-0.15f), right = Eye(0.15f);

@@ -9,6 +9,8 @@ public static class BuildDepthFixture
 {
     public static void Build()
     {
+        if (Application.unityVersion != "2019.4.31f1")
+            throw new Exception("Unsupported Unity editor version: " + Application.unityVersion);
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var fixture = new GameObject("Matched depth fixture").AddComponent<DepthFixture>();
         fixture.copyShader = Shader.Find("Hidden/UGEVR/MatchedDepth");

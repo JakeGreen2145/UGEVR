@@ -19,13 +19,18 @@ submission and production injector wiring are outside this capture route.
 
 Run dotnet run --project tests/MatchedDepth for forward and reversed Z,
 conversion endpoints, scale, malformed inputs and stale identity rejection.
+Run scripts/Test-UnityMatchedDepthEvidence.ps1 for receipt controls covering
+wrong editor version, wrong player revision, and wrong or ambiguous device.
 
 ## Exclusive controlled validation
 
 Use a clean, reviewed worktree, Unity 2019.4.31f1 with Windows Mono build
 support, and the exclusive validation slot. Allow 320 seconds. The script
-builds a disposable fixture, launches D3D11 WARP, verifies the WARP device
-reported by Unity, and retains player and build logs. The fixture has no XR
+builds a disposable fixture and verifies the editor's engine record before
+launching the player. Both engine records must show 2019.4.31f1
+(bd5abf232a62). The player checks its selected D3D11 device via SystemInfo
+before rendering the chart. The receipt retains the observed engine and
+device identities along with player and build logs. The fixture has no XR
 runtime dependency.
 
     powershell -NoProfile -File scripts/Test-UnityMatchedDepth.ps1 -ExpectedCommit <reviewed-full-sha>

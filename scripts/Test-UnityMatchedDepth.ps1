@@ -3,6 +3,7 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\Read-UnityMatchedDepthEvidence.ps1"
 $repo = (Resolve-Path "$PSScriptRoot\..").ProviderPath
 $actual = git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -or $ExpectedCommit -cne $actual) { throw 'Check out the reviewed full commit SHA' }
@@ -36,21 +37,16 @@ function Invoke-FixtureProcess($file, $options, $log, $seconds) {
 
 Invoke-FixtureProcess $Editor @('-batchmode','-nographics','-quit','-projectPath',('"' + $project + '"'),
     '-executeMethod','BuildDepthFixture.Build') "$logs\editor.log" 240
+$editorIdentity = Read-MatchedDepthUnityIdentity "$logs\editor.log"
 $player = "$project\Player\MatchedDepth.exe"
 Invoke-FixtureProcess $player @('-batchmode','-force-d3d11','-force-driver-type-warp') "$logs\player.log" 60
-if (-not (Select-String -LiteralPath "$logs\player.log" -Quiet -Pattern 'Microsoft Basic Render Driver')) {
-    throw "CPU WARP device was not verified. See $logs\player.log"
-}
-$marker = '^MATCHED_DEPTH_PASS pairs=3 resize=1 stale=3 failureRetry=1 effects=7$'
-if (@(Select-String -LiteralPath "$logs\player.log" -Pattern $marker).Count -ne 1 -or
-    (Select-String -LiteralPath "$logs\player.log" -Quiet -Pattern '^MATCHED_DEPTH_FAIL|^Shader error')) {
-    throw "Missing or invalid fixture result. See $logs\player.log"
-}
+$playerEvidence = Read-MatchedDepthPlayerEvidence "$logs\player.log"
 [ordered]@{
     commit = $actual
     playerSha256 = (Get-FileHash -LiteralPath $player).Hash
-    graphics = 'D3D11 WARP'
-    unity = '2019.4.31f1'
+    editor = $editorIdentity
+    player = $playerEvidence.engine
+    graphics = $playerEvidence.device
     result = 'PASS'
 } | ConvertTo-Json | Set-Content -Encoding ascii "$logs\result.json"
 Get-Content -LiteralPath "$logs\result.json"
