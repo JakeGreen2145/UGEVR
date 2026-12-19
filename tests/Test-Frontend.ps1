@@ -15,19 +15,46 @@ $heartbeat = [ordered]@{
     schema_version='1'; run_id=$session.run_id; process_id="$PID"; engine_ready='true'
     runtime='openvr'; runtime_ready='false'; rendering_active='false'; acknowledged_revision='0'; submitted_pairs='0'
 }
-function Write-Receipt($Name, $Fields) {
+function Write-Receipt($Name, $Fields, [scriptblock]$WaitForReader = { Start-Sleep -Milliseconds 20 }) {
     $lines = foreach ($field in $Fields.GetEnumerator()) {
         "$($field.Key): " + (ConvertTo-Json -Compress -InputObject $field.Value)
     }
     Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
-    # Match the producer's bounded retry when a reader briefly holds the destination.
+    # Windows can report access denied when an open reader disallows replacement.
     for ($attempt = 0; ; $attempt++) {
         try { [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true); break }
-        catch [IO.IOException] {
+        catch [IO.IOException], [UnauthorizedAccessException] {
             if ($attempt -ge 9) { throw }
-            Start-Sleep -Milliseconds 20
+            & $WaitForReader
         }
     }
+}
+function Test-ReceiptReplacement {
+    # Hold the same destination across exactly one retry, then across the entire budget.
+    $path = "$folder/session.yaml"
+    Write-Receipt session @{sample='old'}
+    $reader = [IO.File]::OpenRead($path)
+    try {
+        Write-Receipt session @{sample='new'} { $reader.Dispose() }
+        if ($reader.CanRead -or (Get-Content -LiteralPath $path) -cne 'sample: "new"') {
+            throw 'Receipt was not replaced after the reader closed'
+        }
+    } finally { $reader.Dispose() }
+    $reader = [IO.File]::OpenRead($path)
+    $waits = [ref]0
+    try {
+        try {
+            Write-Receipt session @{sample='blocked'} {
+                if (++$waits.Value -gt 9) { throw 'Exceeded receipt retry budget' }
+            }
+            throw 'Overwrote a locked receipt'
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($waits.Value -ne 9) { throw }
+        }
+    } finally { $reader.Dispose() }
+    if ((Get-Content -LiteralPath $path) -cne 'sample: "new"') { throw 'Lost the prior receipt' }
+    Remove-Item -LiteralPath $path,"$folder/fixture.tmp"
+    'PASS transient receipt replacement and bounded persistent refusal'
 }
 function Assert-Contains($Output, $Expected) {
     foreach ($item in $Expected) {
@@ -144,6 +171,7 @@ function Test-Disable($Case, $Revision, $Expected, $ExitCode, $Retry='') {
 $previousHome=$env:UGEVR_FRONTEND_HOME
 try {
     $env:UGEVR_FRONTEND_HOME=Join-Path $folder 'isolated-preferences'
+    if ($IsWindows) { Test-ReceiptReplacement }
     $out = '' | & $frontend inspect $frontend | Out-String
     Assert-Contains $out @('Engine        unconfirmed', 'Provider handoff requires a trusted cooperative launcher',
         'Runtime support and loader compatibility are unverified')
@@ -275,8 +303,7 @@ try {
             $session.state='stopped'
             $session.cleanup_complete='true'
             $session.deployment_restored='true'
-            Write-Receipt completed $session
-            [IO.File]::Move("$folder/completed.yaml","$folder/session.yaml",$true)
+            Write-Receipt session $session
             $text=$child.StandardOutput.ReadToEndAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
             Assert-Contains $text @('Game exited and controller cleanup completed', 'Files restored true', 'Disable       pending')
             if (!$child.WaitForExit(2000) -or $child.ExitCode) { throw 'Stop failed' }
@@ -291,7 +318,7 @@ try {
     'PASS confirmed graceful exit, ownership, cancellation and independent cleanup receipt'
 } finally {
     $env:UGEVR_FRONTEND_HOME=$previousHome
-    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock','stop-request.yaml','completed.yaml','fixture.tmp') {
+    foreach ($name in 'session.yaml','injector-status.yaml','command.txt','command.lock','stop-request.yaml','fixture.tmp') {
         $file = Join-Path $folder $name
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

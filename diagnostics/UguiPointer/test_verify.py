@@ -36,6 +36,20 @@ class TraceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(bad)
 
+    def test_missing_replacement_hit(self):
+        # 0e029af emitted A exit without an event camera, then skipped both R events.
+        failed = [line for line in self.lines if not line.startswith("replace R ")]
+        self.assertEqual(len(failed), 150)
+        with self.assertRaises(ValueError):
+            verify(failed)
+        for trace in (failed, self.lines):
+            i = next(i for i, row in enumerate(trace) if row.startswith("replace A exit "))
+            fields = trace[i].split()
+            fields[8] = "0"
+            trace[i] = " ".join(fields)
+            with self.assertRaises(ValueError):
+                verify(trace)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,10 +20,18 @@ Run in Windows PowerShell from the pinned checkout.
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
 & ./scripts/Test-BootOwnership.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-BootBitmapIsolation.ps1
+if ($LASTEXITCODE) { throw 'Boot housekeeping isolation failed' }
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
 No actual monitor quit, process discovery or installed SteamVR is needed.
+The bitmap isolation test uses an opted-in synthetic store and a fake
+launcher in a disposable directory. It exercises the shared helper during
+startup and simulated teardown. The actual refusal stop has no housekeeping
+call. Require zero lookups, launches and stamp writes in scope, one simulated
+sweep outside scope, and restoration of inherited process values on success
+and all four failure paths. It must pass on the exact checkout before staging.
 
 ## First proof, after separate authorization only
 
@@ -46,6 +54,13 @@ or global settings as part of this check.
   installed SlimeVR provider. Keep the mixed-case fixture as offline evidence.
 
 Both cases require the same single-provider admission and shutdown checks.
+
+The boot runner sets `UGEVR_SKIP_BITMAP_HOUSEKEEPING=1` in its dedicated
+process before startup and restores the previous value on success or
+failure. This requires the matching shared housekeeping guard. The earlier
+`5db5e8d` pin lacks that guard and stays suspended. Do not edit workstation
+preferences or rely on a recent sweep timestamp. Keep any profile acquisition
+separate from this boot-only lease.
 
 In one fresh dedicated shell on the leased desktop, capture stdout, stderr,
 exit status and elapsed time for this single command.
@@ -144,3 +159,27 @@ The observed loaded-driver inventory applies to this private boot.
 The reviewed same-shell cleanup path remains unverified for the observed
 helper churn. This evidence conveys no authorization for another boot
 or any simulator client.
+
+## Controlled boot and cleanup refusal at c25dfda
+
+The automatic stop refused with “Missing runtime client proof” for
+session openvr-178bfeaf25854ef3824d7fec31fb140d. The original attempt
+remains failed. In separately authorized recovery the monitor issued
+one graceful quit, all nine connected clients disconnected, and all
+owned processes exited. Four unconnected vrwebhelper processes were
+direct children of the connected browser beneath the original monitor.
+Their recorded roles were GPU, audio, storage and network. Recovery
+reconciled the controller binding and system UI shutdown aliases with
+their exact assignments in the pre-quit log.
+
+The full retained log has SHA-256
+92857a8e2367b3b3ee15131d6c6db21854f7336d8cd7227c93cb08c3d9df1bde.
+The validator retained recovery-preflight.json and
+recovery-alias-reconciliation.json under X:\isolated-boot-c25dfda-refresh.
+
+The revised offline checks require the exact runtime image, same user
+and session, an observed browser subprocess role and strictly ordered
+creation times through the connected parent to the pinned monitor.
+Every recorded connection still requires a full lifecycle. The two
+observed shutdown aliases require an exact pre-quit assignment to the
+disconnecting browser client. The hold remains in force.

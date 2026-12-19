@@ -1,4 +1,4 @@
-"""Run from a clean, reviewed checkout. Never execute an unfamiliar PR on a desktop."""
+"""Historical V1 replay only. Use the trusted base worker for resource-based routing."""
 import argparse
 import json
 import posixpath
@@ -14,10 +14,31 @@ def unit(*names):
     return [sys.executable, "-m", "unittest", *names]
 
 
+def policy_source(base, head, path):
+    """Untouched policy stays at the current base, including on pre-policy forks."""
+    delta = changes(base, head)
+    if any(p != path and p.casefold() == path.casefold() for p in delta):
+        raise ValueError("ambiguous policy path")
+    return head if path in delta else base
+
+
+def retained_exclusions(base, head):
+    """Validate inert data only. The candidate registry cannot confer authority."""
+    from .single_app import _registry
+
+    path = "tools/pr_readiness/trial_exclusions.json"
+    source = policy_source(base, head, path)
+    new = _registry(git("show", source + ":" + path))
+    if not git("ls-tree", base, "--", path):
+        return True  # Initial introduction of the registry.
+    old = _registry(git("show", base + ":" + path))
+    return all(before <= after for before, after in zip(old, new, strict=True))
+
+
 COMMANDS = {
     "evidence": unit("tests.test_smoke_evidence", "tests.test_release_readiness",
                      "tests.test_compatibility_matrix"),
-    "policy": unit("tools.pr_readiness.test_policy"),
+    "policy": unit("tools.pr_readiness.test_policy", "tools.pr_readiness.test_single_app"),
     "saves": unit("tests.test_smoke_saves"),
     "queue": unit("tools.validation_queue.test_queue", "tools.validation_queue.test_smoke_integration"),
     "controller": ["dotnet", "build", "controller/UGEVR.Controller", "-p:NuGetAudit=false"],
@@ -83,6 +104,8 @@ def main():
             if git("rev-parse", "HEAD").strip() != args.head or git("status", "--porcelain"):
                 raise ValueError
             results = portable(subject.head, plan(paths)[1])
+            if not retained_exclusions(subject.base, subject.head):
+                results["policy"] = False
         # No authenticated channel in shadow CLI. Never load trust from the PR.
         report = evaluate(subject, paths, results, {}, trusted={}, revoked=set())
         print(json.dumps(report, sort_keys=True))

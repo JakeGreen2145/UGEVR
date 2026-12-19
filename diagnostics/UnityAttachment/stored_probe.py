@@ -90,6 +90,14 @@ def validate_snapshot(logs, build):
     probe.require(snapshot == expected, "resolved snapshot mismatch")
 
 
+def verify_player_markers(log):
+    # Unity's player logger may append ASCII spaces to the message line.
+    markers = [line.rstrip(" ") for line in log.splitlines()
+               if line.startswith(("STORED ", "ATTACH end "))]
+    probe.require(markers == ["STORED " + marker for marker in MARKERS] + ["ATTACH end 0"],
+                  "player markers")
+
+
 def replay(logs):
     run = json.loads((logs / "run.json").read_text())
     probe.require(run["schema"] == "stored-attachment-v1" and run["exit"] == 0, "player exit")
@@ -98,9 +106,7 @@ def replay(logs):
     probe.require(context[2:4] == [probe.GAME, run["hashes"]["Assembly-CSharp.dll"]] and
                   context[4:] == [f"{digest} {name}" for name, digest in run["controller"].items()],
                   "controller deployment receipt")
-    lines = (logs / "player.log").read_text(errors="replace").splitlines()
-    probe.require([line for line in lines if line.startswith("STORED ")] ==
-                  ["STORED " + marker for marker in MARKERS] and "ATTACH end 0" in lines, "player markers")
+    verify_player_markers((logs / "player.log").read_text(errors="replace"))
     images = {}
     for name, rectangle in RECTS.items():
         raw = (logs / (name + ".rgb")).read_bytes()

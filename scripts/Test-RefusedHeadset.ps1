@@ -35,6 +35,7 @@ foreach ($name in 'vrmonitor','vrserver','vrcompositor','steam','vrwebhelper','s
         $lines += $prefix+'AppInfoManager.ProcessConnected END'
         $disconnects += $prefix+"AppInfoManager.ProcessDisconnected processid=$id eLaunchingApp=LaunchingApp_None"+[Environment]::NewLine
         if ($id -eq 14) {
+            $lines += $prefix+'SetApplicationPid appkey=system.systemui pid=14, external transition'
             $disconnects += $prefix+'AppInfoManager.ProcessDisconnected: Clearing application system.systemui PID was 14'+[Environment]::NewLine
             $disconnects += $prefix+'AppInfoManager.ProcessDisconnected: Clearing application system.systemui PID because 14 has exited'+[Environment]::NewLine
         }
@@ -140,8 +141,9 @@ $exit = $prefix+'[vrserver] Graceful exit'+[Environment]::NewLine
 function Get-BootSnapshot($Boot) {
     $script:reads++
     $connected = @{}
-    $id = Assert-BootClients $Boot $items $inputLog $connected $observed
-    @{Processes=$items;ServerId=$id;Connected=$connected;Log=@{Text=$inputLog;Hash=if ($drift) {$script:reads} else {'before'}}}
+    $aliases = @{}
+    $id = Assert-BootClients $Boot $items $inputLog $connected $observed $aliases
+    @{Processes=$items;ServerId=$id;Connected=$connected;Aliases=$aliases;Log=@{Text=$inputLog;Hash=if ($drift) {$script:reads} else {'before'}}}
 }
 function Request-BootQuit($Boot,$Snapshot) { $script:requests++ }
 function Read-BootLog($Boot) { @{Text=$inputLog+$tail;Hash='after'} }
@@ -160,6 +162,12 @@ foreach ($late in 1L,10000L,50000000L) {
     catch { if ($_.Exception.Message -ne 'Client connection predates verified process creation.') { throw } }
 }
 $items[4].Ticks=$original
+# A connection without its lifecycle must prevent quit even if the browser
+# executable and process identity otherwise match.
+$webBegin = $lines | Where-Object { $_ -like '*ProcessConnected BEGIN 14 *' }
+$inputLog = $normal.Replace($webBegin,'')
+Assert-Refused { Invoke-BootShutdown $boot }
+if ($script:requests) { throw 'Incomplete browser lifecycle caused a quit request.' }
 foreach ($invalid in 'Fri Feb 30 2026 22:09:47.001','Fri Dec 18 2026 22:09:47.000','Fri Dec 18 2026 22:10:47.001') {
     foreach ($record in $lines[1..3]) {
         $inputLog=$normal.Replace($record,$record.Replace($stamp,$invalid))
@@ -203,4 +211,59 @@ $result=Invoke-BootShutdown $boot
 if (!$result.GracefulExit -or $script:requests -ne $beforeQuit+1) { throw 'Expected exactly one owned quit.' }
 $tail=$quit+$disconnects.Replace('processid=48164 ','processid=31848 ')+$exit
 Assert-Refused { Invoke-BootShutdown $boot }
-'PASS owned partial and mixed boots, vetted helper ancestry, process/client refusals, log drift and graceful-only shutdown'
+$image=$boot.Images.vrwebhelper
+foreach ($argsCase in @(
+    @{Args='--type=gpu-process --lang=en_us';Role='gpu-process'},
+    @{Args="--type=gpu-process$([char]9)--lang=en_us";Role='gpu-process'},
+    @{Args='--type=utility --utility-sub-type=audio.mojom.AudioService --user-data-dir="C:\test folder"';Role='audio.mojom.AudioService'},
+    @{Args='--example="quoted --type=gpu-process value"';Role=$null},
+    @{Args='--type=gpu-process --type=renderer';Role=$null},
+    @{Args='--type=utility --utility-sub-type=other';Role=$null},
+    @{Args='--type=gpu-process "unterminated';Role=$null},
+    @{Args="--lang=en_us$([char]0xa0)--type=gpu-process";Role=$null},
+    @{Args="--lang=en_us$([char]0x0b)--type=gpu-process";Role=$null},
+    @{Args="--type=utility --lang=en_us$([char]0xa0)--utility-sub-type=audio.mojom.AudioService";Role=$null},
+    @{Args="--type=gpu-process$([char]0xa0)";Role=$null}
+)) {
+    if ((Get-BootBrowserRole ('"{0}" {1}' -f $image,$argsCase.Args) $image) -cne $argsCase.Role) {
+        throw "Wrong browser role for $($argsCase.Args)"
+    }
+}
+$browser=$items[4]
+$browser.ParentId=10
+$browser.Ticks=$ticks-10000L
+$child=[pscustomobject]@{Name='vrwebhelper';Id=33;Path=$image;Sid=$boot.Sid;Session=1;ParentId=14
+    Ticks=$ticks+10000L;BrowserRole='gpu-process'}
+$items += $child
+$inputLog=$normal
+$tail=$quit+$disconnects+$exit
+$beforeQuit=$script:requests
+foreach ($change in @(
+    @{Key='ParentId';Value=10},@{Key='ParentId';Value=999},@{Key='Ticks';Value=$browser.Ticks},
+    @{Key='BrowserRole';Value='renderer'},@{Key='BrowserRole';Value=$null},@{Key='Path';Value='different'},
+    @{Key='Session';Value=2},@{Key='Sid';Value='other'}
+)) {
+    $saved=$child.($change.Key)
+    $child.($change.Key)=$change.Value
+    Assert-Refused { Invoke-BootShutdown $boot }
+    $child.($change.Key)=$saved
+}
+$childPrefix=$prefix.Replace('47.001','47.002')
+$inputLog=$normal + $childPrefix+"New Connect message from $image (VRApplication_WebHelper) (Args: ) 33"
+Assert-Refused { Invoke-BootShutdown $boot }
+$inputLog=$normal + $prefix+'SetApplicationPid appkey=system.vrwebhelper.controllerbinding pid=33, external transition'
+Assert-Refused { Invoke-BootShutdown $boot }
+if ($script:requests -ne $beforeQuit) { throw 'Unverified browser child caused a quit request.' }
+$inputLog=$normal.Replace('system.systemui','system.vrwebhelper.controllerbinding')
+$tail=$quit+$disconnects.Replace('system.systemui','system.vrwebhelper.controllerbinding')+$exit
+if (!(Invoke-BootShutdown $boot).GracefulExit) { throw 'Expected assigned browser alias and owned child.' }
+$tail=$tail.Replace('system.vrwebhelper.controllerbinding','SYSTEM.VRWEBHELPER.CONTROLLERBINDING')
+Assert-Refused { Invoke-BootShutdown $boot }
+$tail=$tail.Replace('SYSTEM.VRWEBHELPER.CONTROLLERBINDING','system.vrwebhelper.controllerbinding')
+$inputLog=$normal
+Assert-Refused { Invoke-BootShutdown $boot }
+$tail=$quit+$disconnects.Replace('processid=14 ','processid=33 ')+$exit
+Assert-Refused { Invoke-BootShutdown $boot }
+$tail=$quit+$disconnects.Replace('system.systemui','system.SystemUI')+$exit
+Assert-Refused { Invoke-BootShutdown $boot }
+'PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown'

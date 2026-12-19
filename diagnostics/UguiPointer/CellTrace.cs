@@ -12,7 +12,7 @@ public sealed class CellTrace : MonoBehaviour, IPointerEnterHandler, IPointerExi
     public static TextWriter Output;
     public static string Scenario;
     public bool ReplaceOnUp;
-    public GameObject Replacement;
+    public UnityEngine.UI.Image Replacement;
 
     void Record(string kind, PointerEventData e)
     {
@@ -37,8 +37,7 @@ public sealed class CellTrace : MonoBehaviour, IPointerEnterHandler, IPointerExi
         if (ReplaceOnUp)
         {
             GetComponent<UnityEngine.UI.Image>().raycastTarget = false;
-            Replacement.SetActive(true);
-            Canvas.ForceUpdateCanvases();
+            Replacement.raycastTarget = true;
         }
     }
     public void OnPointerClick(PointerEventData e) { Record("click", e); }

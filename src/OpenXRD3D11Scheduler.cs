@@ -95,6 +95,9 @@ namespace Ugevr
             IntPtr l = IntPtr.Zero, r = IntPtr.Zero;
             try
             {
+#if UGEVR_OPENXR_DEPTH
+                BeginDepth(prediction);
+#endif
                 if (render != null && render(commands, prediction, out left, out right))
                 {
                     l = Pointer(left, prediction);
@@ -117,6 +120,14 @@ namespace Ugevr
             // Unity may back a linear ARGB32 view with RGBA8 typeless storage.
             bool linearRGBA8 = left.format == RenderTextureFormat.ARGB32 && !left.sRGB &&
                                right.format == RenderTextureFormat.ARGB32 && !right.sRGB;
+#if UGEVR_OPENXR_DEPTH
+            if (depthActive)
+            {
+                if (linearRGBA8 && (!linearScene || QualitySettings.activeColorSpace == ColorSpace.Linear) &&
+                    SubmitDepth(issue, prediction.Id, l, r)) return Pass.Submitted;
+            }
+            else
+#endif
             if ((!linearScene || (linearRGBA8 && QualitySettings.activeColorSpace == ColorSpace.Linear)) &&
                 host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
             commands.Clear();
@@ -167,8 +178,17 @@ namespace Ugevr
             try
             {
                 Host.Status status;
+#if UGEVR_OPENXR_DEPTH
+                bool available = host.Read(out status);
+                if (available && status.State == Host.Phase.CleanupFailed) host.RefuseCleanup(status);
+                if (available && status.State == Host.Phase.Drained)
+#else
                 if (host.Read(out status) && status.State == Host.Phase.Drained)
+#endif
                 {
+#if UGEVR_OPENXR_DEPTH
+                    host.VerifyDepthDrain();
+#endif
                     if (!host.Release()) return false;
                     finalStatus = status;
                     released = true;

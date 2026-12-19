@@ -20,7 +20,7 @@ static_assert(sizeof(Frame) == 24 && sizeof(PredictedEye) == 44 && sizeof(Predic
 // managed calls and queued Unity events have drained, including after Stop.
 class D3D11Handoff final {
 public:
-    explicit D3D11Handoff(uint64_t& counter) noexcept : instance(counter) {}
+    explicit D3D11Handoff(uint64_t& counter, bool requestDepth = false) noexcept : instance(counter, requestDepth) {}
     ~D3D11Handoff() { Stop(); }
     // Owner only. Configure and poll between frames.
     bool Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance destroy) {
@@ -56,7 +56,8 @@ private:
     State state = State::Empty;
     Prediction prediction{};
     int serial = 0;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right, depthLeft, depthRight;
+    DepthPair calibration{};
     EyeEncoding encoding = EyeEncoding::Typed;
     StereoReport last{};
 };

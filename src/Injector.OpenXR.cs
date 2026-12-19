@@ -16,6 +16,9 @@ public partial class Injector
 
     bool TryOpenXR()
     {
+#if UGEVR_V5_MONO
+        if (TryV5Mono()) return true;
+#endif
         openXRRequested = true;
         try
         {
@@ -77,6 +80,9 @@ public partial class Injector
 
     void PumpOpenXR()
     {
+#if UGEVR_V5_MONO
+        if (v5Selected) { PumpV5Mono(); return; }
+#endif
         if (stopXR || openXR == null || pumpingXR) return;
         pumpingXR = true;
         try
@@ -121,6 +127,9 @@ public partial class Injector
 
     void StopOpenXR()
     {
+#if UGEVR_V5_MONO
+        if (v5Selected) { StopV5Mono(); return; }
+#endif
         stopXR = true;
         ClosePairedActions(false);
         ClosePoseHost();

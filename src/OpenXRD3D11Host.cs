@@ -8,7 +8,11 @@ namespace Ugevr
     internal sealed partial class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int eventId, IntPtr data);
-        internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained }
+        internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained
+#if UGEVR_OPENXR_DEPTH
+            , CleanupFailed
+#endif
+        }
         internal enum Restart { None, Session, Device, Instance, Exit }
         internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
             AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
@@ -58,6 +62,13 @@ namespace Ugevr
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
             callback = UgevrXr11Event();
+#if UGEVR_OPENXR_DEPTH
+            depthRequested = dxgiFormat == 28 && Array.Exists(Environment.GetCommandLineArgs(),
+                arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase));
+            if (depthRequested)
+                token = UgevrXr11CreateWithDepth(trustedLoader, deviceTexture, linearScene ? 1 : 0);
+            else
+#endif
             token = linearScene && dxgiFormat == 28 ? UgevrXr11CreateLinearScene(trustedLoader, deviceTexture)
                                                    : UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
             if (token == IntPtr.Zero) throw new InvalidOperationException("D3D11 host creation refused");
@@ -82,7 +93,16 @@ namespace Ugevr
         {
             return Schedule(issue, UgevrXr11Queue(token, ref id, IntPtr.Zero, IntPtr.Zero));
         }
-        internal bool Read(out Status status) { return UgevrXr11Read(token, out status) != 0; }
+        internal bool Read(out Status status)
+        {
+#if UGEVR_OPENXR_DEPTH
+            if (UgevrXr11Read(token, out status) == 0) return false;
+            ReportDepthWrite(status);
+            return true;
+#else
+            return UgevrXr11Read(token, out status) != 0;
+#endif
+        }
         internal bool Stop(Issue issue)
         {
             if (UgevrXr11Stop(token) == 0) return false;

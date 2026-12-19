@@ -443,9 +443,29 @@ EXPORT XrResult XRAPI_CALL xrDestroyInstance(XrInstance i) {
     return i == instance && !device ? XR_SUCCESS : Fail(Order);
 }
 
+#ifdef UGEVR_DEPTH_PROBE
+#include "OpenXRDepthProbe.h"
+#endif
+
 EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
     if (!name || !out) return XR_ERROR_VALIDATION_FAILURE;
     *out = nullptr;
+#ifdef UGEVR_DEPTH_PROBE
+#define DEPTH_ENTRY(fn, impl) if (!strcmp(name, #fn)) { PFN_##fn ptr = impl; memcpy(out, &ptr, sizeof(ptr)); return XR_SUCCESS; }
+    DEPTH_ENTRY(xrEnumerateInstanceExtensionProperties, DepthExtensions)
+    DEPTH_ENTRY(xrCreateInstance, DepthInstance)
+    if (i == instance) {
+        DEPTH_ENTRY(xrEnumerateSwapchainFormats, DepthFormats)
+        DEPTH_ENTRY(xrCreateSwapchain, DepthCreate)
+        DEPTH_ENTRY(xrEnumerateSwapchainImages, DepthImages)
+        DEPTH_ENTRY(xrAcquireSwapchainImage, DepthAcquire)
+        DEPTH_ENTRY(xrWaitSwapchainImage, DepthWait)
+        DEPTH_ENTRY(xrReleaseSwapchainImage, DepthRelease)
+        DEPTH_ENTRY(xrEndFrame, DepthEnd)
+        DEPTH_ENTRY(xrDestroySwapchain, DepthDestroy)
+    }
+#undef DEPTH_ENTRY
+#endif
 #define ENTRY(fn) if (!strcmp(name, #fn)) { PFN_##fn ptr = fn; memcpy(out, &ptr, sizeof(ptr)); return XR_SUCCESS; }
     ENTRY(xrEnumerateInstanceExtensionProperties)
     ENTRY(xrCreateInstance)

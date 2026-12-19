@@ -16,6 +16,22 @@ function Assert-Refusal([string]$Expected, [scriptblock]$Read) {
 }
 
 try {
+    $shader = 'OPENXR_PROBE_DEPTH_SHADER stage=editor api=Direct3D11 shader=Unlit/Color passes=1 renderer=Test adapter '
+    $shader | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    $editor = Read-OpenXRDepthShader $log.FullName editor
+    if ($editor.renderer -cne 'Test adapter' -or $editor.passes -ne 1) { throw 'Editor shader evidence lost' }
+    $player = $shader.Replace('editor','player').Replace('Test adapter','Microsoft Basic Render Driver')
+    $player | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    $null = Read-OpenXRDepthShader $log.FullName player
+    foreach ($bad in $shader.Replace('Direct3D11','Null'), $shader.Replace('passes=1','passes=0'),
+        $shader.Replace('Unlit/Color','Hidden/InternalErrorShader'), $player) {
+        $bad | Set-Content -LiteralPath $log.FullName -Encoding ascii
+        Assert-Refusal 'pass record' { Read-OpenXRDepthShader $log.FullName editor }
+    }
+    $player.Replace('Microsoft Basic Render Driver','Test adapter') | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'WARP player' { Read-OpenXRDepthShader $log.FullName player }
+    @($shader,$shader) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'pass record' { Read-OpenXRDepthShader $log.FullName editor }
     @($engine, $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
     $result = Read-MatchedDepthPlayerEvidence $log.FullName
     if ($result.engine.version -cne '2019.4.31f1' -or $result.engine.revision -cne 'bd5abf232a62' -or

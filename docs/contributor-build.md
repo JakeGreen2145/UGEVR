@@ -74,6 +74,21 @@ reviewer. Keep private build directories, symbols and input paths local.
 See [PR readiness and validation](agents/pr-validation.md) for evidence
 bindings, the shadow rollout and the desktop queue handoff.
 
+For repo-only work, run the applicable repository checks yourself and report
+actual commands and outcomes for independent review. Keep build and runtime
+claims tied to their own evidence. Route only GPU or genuine singleton or
+shared-resource tests to exclusive validation when trusted policy requires
+them. A mixed PR keeps the repository checks with its implementation worker
+and submits only the ready exclusive portion.
+
+Before rebuilding, compare the committed source, toolchain and dependency
+inputs, and the check scope against retained provenance. Reuse trusted exact-source
+artifacts for matching inputs under current gates. Automate repeatable checks
+and rerun the checks affected by changed inputs or required by the current gate.
+Share a short summary of new results and references to retained evidence.
+For agent assignments and evidence reuse, see the
+[workflow guidance](agents/pr-validation.md#agent-assignments-and-check-reuse).
+
 ## Include the offline Lua SDK example
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)

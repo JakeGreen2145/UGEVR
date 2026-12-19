@@ -1,4 +1,6 @@
-param([Parameter(Mandatory)][string]$OutputDirectory, [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$ActionClient)
+param([Parameter(Mandatory)][string]$OutputDirectory, [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
+    [switch]$MatchedDepth, [switch]$ActionClient)
+if ($MatchedDepth -and $ActionClient) { throw 'Choose one scripted probe mode.' }
 $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a fresh probe loader directory.' }
 $tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
@@ -11,9 +13,10 @@ try {
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
-    $extra = @()
-    if ($ActionClient) { $extra += '/DUGEVR_ACTION_PROBE' }
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /Feopenxr_loader.dll @extra $source /link /Brepro /NOIMPLIB
+    $defines = @()
+    if ($MatchedDepth) { $defines += '/DUGEVR_DEPTH_PROBE' }
+    if ($ActionClient) { $defines += '/DUGEVR_ACTION_PROBE' }
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /Feopenxr_loader.dll @defines $source /link /Brepro /NOIMPLIB
     if ($LASTEXITCODE) { throw 'Probe loader compilation failed.' }
     Remove-Item -LiteralPath .\OpenXRProbeLoader.obj, .\openxr_loader.exp
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'

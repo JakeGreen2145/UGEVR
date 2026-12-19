@@ -62,6 +62,8 @@ struct InstanceCore {
     XrSystemId system{};
     PFN_xrDestroyInstance destroy{};
     typename Graphics::Dispatch api{};
+    bool requestDepth = false;
+    bool depthEnabled = false;
 
     InstanceCore() = default;
     InstanceCore(const InstanceCore&) = delete;
@@ -130,19 +132,26 @@ struct InstanceCore {
         PFN_xrCreateInstance create{};
         if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
             !bind(create, "xrCreateInstance")) return false;
-        const char* extension = Graphics::extension;
+        const char* names[] = {Graphics::extension, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME};
+        bool graphicsFound = false;
         auto result = Require(XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES},
             [&](uint32_t n, uint32_t* count, XrExtensionProperties* out) {
                 return extensions(nullptr, n, count, out);
             }, [&](const auto& p) {
-                return std::strncmp(p.extensionName, extension, XR_MAX_EXTENSION_NAME_SIZE) == 0;
+                if (std::strncmp(p.extensionName, names[0], XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                    graphicsFound = true;
+                if (requestDepth && std::strncmp(p.extensionName, names[1], XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                    depthEnabled = true;
+                return graphicsFound && (!requestDepth || depthEnabled);
             }, XR_ERROR_EXTENSION_NOT_PRESENT);
+        // Depth is optional. A runtime with only the graphics extension stays color-only.
+        if (result == XR_ERROR_EXTENSION_NOT_PRESENT && graphicsFound) result = XR_SUCCESS;
         if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
 
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         info.applicationInfo = {"UGEVR", 1, "", 0, XR_API_VERSION_1_0};
-        info.enabledExtensionCount = 1;
-        info.enabledExtensionNames = &extension;
+        info.enabledExtensionCount = depthEnabled ? 2 : 1;
+        info.enabledExtensionNames = names;
         XrInstance handle{};
         result = create(&info, &handle);
         if (XR_SUCCEEDED(result)) instance = handle;

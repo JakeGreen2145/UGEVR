@@ -10,9 +10,24 @@
     },
     {
       "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/preparation"
+    },
+    {
+      "$ref": "#/$defs/submission"
     }
   ],
   "$defs": {
+    "submission": {
+      "type": "object",
+      "properties": {
+        "request": {"$ref": "#/$defs/request"},
+        "preparation": {"$ref": "#/$defs/preparation"}
+      },
+      "required": ["request", "preparation"],
+      "additionalProperties": false
+    },
     "request": {
       "type": "object",
       "properties": {
@@ -340,6 +355,79 @@
         "driver",
         "server_log",
         "server_log_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "preparation": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "staging_gates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "commit",
+        "owner",
+        "commands",
+        "inputs",
+        "staging_gates",
+        "expires_at"
       ],
       "additionalProperties": false
     }
