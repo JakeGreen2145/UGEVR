@@ -72,7 +72,9 @@ class StackInventory(unittest.TestCase):
         self.assertNotIn("revalidation", history)
         report = inventory(inputs, self.candidate)
         self.assertEqual(report.pop("revalidation"), dict(candidate=self.candidate, state="controlled-replay",
-                         comparisons=[dict(run=self.run.name, state="controlled-replay", changedFields=[])]))
+                         simulatorOnlyQualified=False,
+                         comparisons=[dict(run=self.run.name, state="controlled-replay", changedFields=[],
+                                           simulatorOnlyQualified=False)]))
         self.assertEqual(report, history)
 
     def test_revalidation_triggers(self):
@@ -94,7 +96,7 @@ class StackInventory(unittest.TestCase):
                 result = report["revalidation"]
                 self.assertEqual(result["state"], "invalidated")
                 self.assertEqual(result["comparisons"], [dict(run=self.run.name, state="invalidated",
-                                                              changedFields=[key])])
+                                                              changedFields=[key], simulatorOnlyQualified=False)])
                 observed, = [cell for cell in report["cells"] if cell["runs"]]
                 self.assertEqual(observed["evidence"], "controlled-replay")
                 self.assertEqual(observed["runs"][0]["package"], self.identity)
