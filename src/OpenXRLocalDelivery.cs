@@ -108,6 +108,23 @@ namespace Ugevr
             internal int? LastUnityFrame;
             internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
+            internal bool SamplingOpenXR;
+            internal double MoveDeadzone { get; private set; }
+            internal double LookDeadzone { get; private set; }
+            bool selectedDeadzones;
+
+            internal void MapStickDeadzones(IOpenXRLocalPlayer player, float move, float look)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || DeviceId != 0 || SamplingOpenXR || Admitted || selectedDeadzones)
+                    throw new InvalidOperationException("Select stick radii once before the first paired sample");
+                if (!(move >= .1f && move <= .8f)) throw new ArgumentOutOfRangeException("move");
+                if (!(look >= .1f && look <= .8f)) throw new ArgumentOutOfRangeException("look");
+                MoveDeadzone = move;
+                LookDeadzone = look;
+                selectedDeadzones = true;
+            }
+
             internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
             enum TriggerState { Ready, Pressed, Releasing }
             TriggerState trigger;
@@ -293,6 +310,7 @@ namespace Ugevr
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
             {
                 Owner = owner; Player = player; Eligible = eligible;
+                MoveDeadzone = LookDeadzone = .2;
             }
 
             public void Dispose()
@@ -337,6 +355,9 @@ namespace Ugevr
 
         static bool Axis(double value) { return value >= -1 && value <= 1; }
 
+        internal double MoveDeadzone { get { return current.MoveDeadzone; } }
+        internal double LookDeadzone { get { return current.LookDeadzone; } }
+
         // Called once after stereo submission. A failed gamepad read never falls
         // through to the OpenXR mapper. Switching back also skips the selection frame.
         internal bool UseOpenXR(ActionPair pair, ulong epoch, int unityFrame)
@@ -345,7 +366,10 @@ namespace Ugevr
             var binding = current;
             if (binding.LastUnityFrame.HasValue && unityFrame <= binding.LastUnityFrame.Value) return false;
             binding.LastUnityFrame = unityFrame;
-            if (binding.DeviceId == 0) return true;
+            if (binding.DeviceId == 0) {
+                binding.SamplingOpenXR = true;
+                return true;
+            }
             LocalGamepadSample sample;
             bool available;
             dispatching = true;

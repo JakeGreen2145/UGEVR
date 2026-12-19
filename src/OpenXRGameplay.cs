@@ -63,7 +63,7 @@ namespace Ugevr
             };
         }
 
-        internal void Consume(ActionPair pair)
+        internal void Consume(ActionPair pair, double moveDeadzone = .2, double lookDeadzone = .2)
         {
             if (Refusal != null) return;
             if (pair.Generation == 0 || pair.Generation < generation || pair.Number == 0 ||
@@ -89,8 +89,8 @@ namespace Ugevr
                 pair.Right = temporary;
             }
             if (mapper == null)
-                mapper = new OpenVrDualGamepadDiagnostic(() => pad = factory(), 0, .2, "refuse",
-                    triggerConfirm:true, sessionInput:true, triggerCancel:true, analog:true) { SingleRelease = true };
+                mapper = new OpenVrDualGamepadDiagnostic(() => pad = factory(), 0, moveDeadzone, lookDeadzone, "refuse",
+                    triggerConfirm:true, sessionInput:true, triggerCancel:true, analog:true, rightConfirm:false) { SingleRelease = true };
             var sample = new LegacyPairSample {
                 Available = mapper.Started || (pair.Left.Trigger <= .02f && pair.Left.Squeeze <= .02f &&
                     pair.Right.Squeeze <= .02f),

@@ -94,6 +94,29 @@ This maps input for a cooperative recipient. The game decides how to handle
 the commands. The `-ConfirmOnly` tests use synthetic Touch and Index pairs,
 without a running game.
 
+## Choose independent OpenXR stick deadzones
+
+Immediately after binding the selected player, before the first paired
+sample, choose one radius for Move and one for Look.
+
+~~~csharp
+input.MapStickDeadzones(this, move: 0.125f, look: 0.5f);
+~~~
+
+Both radii must be finite and between 0.1 and 0.8 inclusive. Each applies
+to the length of its logical stick after hand selection. At or inside the
+radius the stick is neutral. Outside, the remaining range scales linearly
+to unit length while preserving direction. The same radii govern all
+three neutral admission samples. A held stick above either radius interrupts
+admission. Configure before sampling so a new radius cannot reclassify
+earlier drift.
+
+Each new binding defaults to 0.2 on both sticks. A peer, a second selection
+or a cached gamepad binding cannot change the radii. Cached gamepad values
+are already normalized by their owner. The recording route keeps its
+existing defaults. Synthetic checks cover each boundary and new ownership.
+Live game response remains unverified.
+
 ## Map a digital Confirm action
 
 After binding and selecting the input source, the selected component can
@@ -159,8 +182,8 @@ stick and modifier are suppressed, including in the existing observed
 controls. Other controls keep their values. The SDK has no new direction
 field. South cannot serve as both Confirm and the modifier.
 
-The gate uses the already mapped axes. The paired mapper applies its 0.2
-radial deadzone once. Cached gamepad values are already normalized. A
+The gate uses the already mapped axes. The paired mapper applies the
+selected radius once. Cached gamepad values are already normalized. A
 cardinal requires at least 0.8 on one axis and at most 0.25 on the other.
 Diagonals produce no direction. Holding requires at least 0.6 in the same
 direction with the same cross-axis limit. After a release or reversal,
