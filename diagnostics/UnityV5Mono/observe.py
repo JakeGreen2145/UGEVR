@@ -245,7 +245,7 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
             pose = (n - 1) % 4
             suffix = f" 128x64 serial={n} optics={pose} poses=2 frusta=2 owner=1"
             if upright:
-                suffix += " chart=upper-right"
+                suffix += " chart=upper-right gpuY=positive winding=restored"
             row += f" optics={pose} {markers[pose]}"
         if msaa or recovery:
             mixed = 1024 if large else 256

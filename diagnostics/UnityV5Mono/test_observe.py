@@ -56,7 +56,7 @@ def optics_evidence(upright=False):
         time, pose = 123456789 + (n-1)*11111111, (n-1) % 4
         lines.append(f"UGEVR_MONO pair 1 {n} {time} 1 9 128x64 serial={n} optics={pose} poses=2 frusta=2 owner=1")
         if upright:
-            lines[-1] += " chart=upper-right"
+            lines[-1] += " chart=upper-right gpuY=positive winding=restored"
         native.append(f"pair {n} {time} 8192 8192 optics={pose} {markers[pose]}")
     return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1 released=1"]),
             "\n".join(native + ["close CCLSI"]))
@@ -265,6 +265,9 @@ class Checks(unittest.TestCase):
         # Positive Y at x=.1875 maps to row 2 column 78, row 1 column 71.
         first = proof.splitlines()[0].split()
         self.assertEqual((first[10], first[15], first[16]), ("334:16", "199:16", "reverseDiff=64,64"))
+        for token in ("gpuY=positive", "winding=restored"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                o.verify(log.replace(token, "", 1), proof, upright=True)
         for before, after in (("334:16", "7502:16"), ("199:16", "7623:16"),
                               ("64,64", "64,0"), ("64,64", "0,64"), ("64,64", "63,64")):
             with self.subTest(after=after), self.assertRaises(ValueError):
@@ -777,7 +780,7 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), rows)
 
     def check_optics(self, tests):
-        for mode in ("markers", "upright", "flip-right"):
+        for mode in ("markers", "upright", "flip-right", "flip-both", "winding-loss", "winding-throw"):
             folder = tests / mode
             folder.mkdir()
             loader = folder / "openxr_loader.dll"
@@ -788,7 +791,12 @@ class Package(unittest.TestCase):
                                    cwd=tests, capture_output=True, text=True, timeout=60)
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
             expected = optics_evidence(upright)[1].splitlines()
-            if mode == "flip-right":
+            if mode in ("winding-loss", "winding-throw"):
+                expected = ["cancel 123456789", "close CCLSI"]
+            elif mode == "flip-both":
+                self.assertIn("PASS WARP both inverted eyes refused on pair 1 and drained", check.stdout.splitlines())
+                expected = ["refused upright pair=1 matched=8128,8128 reverseDiff=0,0", "close CCLSI"]
+            elif mode == "flip-right":
                 self.assertIn("PASS WARP inverted right eye refused on pair 3 and drained", check.stdout.splitlines())
                 left, right = map(int, expected[2].split("reverseDiff=")[1].split(","))
                 # Only the right view should agree with the reversed reference.

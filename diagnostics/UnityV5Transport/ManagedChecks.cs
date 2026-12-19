@@ -12,6 +12,7 @@ namespace UnityEngine.Experimental.Rendering
 }
 namespace UnityEngine
 {
+    public static class GL { public static bool invertCulling; }
     public partial class RenderTexture
     {
         public bool bindTextureMS;
@@ -73,7 +74,8 @@ class ManagedChecks
             {
                 double t = (u + .5 - left) / (right - left);
                 double inv = (1 - t) / depth(a) + t / depth(b);
-                Func<double, int> row = y => (int)Math.Round(64 * (m.t - (y - p.y) * m.n * inv) / (m.t - m.b));
+                // Model Unity's RenderTexture Y reversal before scanning raw rows.
+                Func<double, int> row = y => (int)Math.Round(64 * ((y - p.y) * m.n * inv - m.b) / (m.t - m.b));
                 int top = row(marker.y + size), bottom = row(marker.y - size);
                 Check(top >= 0 && top < bottom && bottom <= 64);
                 int n = rects.Count;
@@ -100,8 +102,8 @@ class ManagedChecks
         double shift = index == 0 ? -.0625 : .0625;
         Check((w == 2 * h || (w == 97 && h == 49) || (w == 101 && h == 53)) &&
               m.n > 0 && Math.Abs(m.l / m.n + 1 - shift) < .00001 &&
-              Math.Abs(m.r / m.n - 1 - shift) < .00001 && Math.Abs(m.t / m.n - .5) < .00001 &&
-              Math.Abs(m.b / m.n + .5) < .00001);
+              Math.Abs(m.r / m.n - 1 - shift) < .00001 && Math.Abs(m.t / m.n + .5) < .00001 &&
+              Math.Abs(m.b / m.n - .5) < .00001 && GL.invertCulling);
         // Project world-space strips through the actual eye frustum. The
         // loader independently computes the expected pattern per pixel.
         // Round projected edges to D3D's 8-bit subpixel grid before the
@@ -110,7 +112,7 @@ class ManagedChecks
             (int)Math.Ceiling(Math.Round(p * 256) / 256 - .5);
         Func<double, int> x = world => Math.Max(0, Math.Min(w, edge(
             ((world - eye.transform.position.x) * m.n - m.l) * w / (m.r - m.l))));
-        Func<double, int> y = world => edge((m.t - world * m.n) * h / (m.t - m.b));
+        Func<double, int> y = world => edge((world * m.n - m.b) * h / (m.t - m.b));
         var rects = new System.Collections.Generic.List<int>();
         for (int i = -5; i <= 5; ++i)
         {
@@ -163,7 +165,7 @@ class ManagedChecks
             ++draws;
         };
         Action restored = delegate {
-            Check(desktop.enabled && !desktop.targetTexture && Camera.onPreRender == null &&
+            Check(!GL.invertCulling && desktop.enabled && !desktop.targetTexture && Camera.onPreRender == null &&
                 RenderTexture.active == active && desktop.transform.position.Equals(new Vector3()));
         };
         Action finish = delegate {
@@ -683,6 +685,8 @@ class ManagedChecks
             left.bindTextureMS = right.bindTextureMS = true;
         }
         bool d3d12 = true;
+        bool throwDuringRender = mode == "winding-throw";
+        GL.invertCulling = throwDuringRender; // Exercise restoration from either initial value.
         ownership = delegate {
             V5MonoOptions.RequireRuntime(true, d3d12, true);
             return true;
@@ -695,9 +699,11 @@ class ManagedChecks
             Check(eye.targetTexture == (index == 0 ? left : right));
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
 #if UGEVR_V5_MONO
-            if (mode == "markers" || mode == "upright" || mode == "flip-right")
+            Check(GL.invertCulling != throwDuringRender && eye.projectionMatrix.t < eye.projectionMatrix.b);
+            if (throwDuringRender) throw new InvalidOperationException("Injected render exception");
+            if (mode == "markers" || mode == "upright" || mode == "flip-right" || mode == "flip-both")
                 MarkerGrid(eye, index, draws / 2 + 1, mode != "markers",
-                           mode == "flip-right" && draws / 2 == 2 && index == 1);
+                           mode == "flip-both" || (mode == "flip-right" && draws / 2 == 2 && index == 1));
 #else
             if (optics) DrawOptics(eye, draws / 2 + 1, index, swap && draws / 2 == 3, flat && draws / 2 == 1);
 #endif
@@ -707,23 +713,27 @@ class ManagedChecks
             if (args[1] == "xr-loss" && draws == 1) UnityEngine.XR.XRSettings.isDeviceActive = true;
             if (args[1] == "graphics-loss" && draws == 2) d3d12 = false;
             if (args[1] == "format-loss" && draws == 1) right.graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
+            if (mode == "winding-loss" && draws == 1) GL.invertCulling = false;
             if (mode == "msaa-unbound" && draws == 1) right.bindTextureMS = false;
             if (mode == "msaa-deferred" && draws == 1) eye.actualRenderingPath = RenderingPath.DeferredShading;
 #endif
         };
         Check(!owner.Tick() && draws == 0 && transport.AwaitingFrame);
 #if UGEVR_V5_MONO
-        if (mode == "xr-loss" || mode == "graphics-loss" || mode == "format-loss" ||
-            mode == "msaa-unbound" || mode == "msaa-deferred")
+        if (mode == "xr-loss" || mode == "graphics-loss" || mode == "format-loss" || mode == "winding-loss" ||
+            throwDuringRender || mode == "msaa-unbound" || mode == "msaa-deferred")
         {
             bool xr = args[1] == "xr-loss";
             bool format = args[1] == "format-loss" || mode == "msaa-unbound";
             try { owner.Tick(); Check(false); }
             catch (InvalidOperationException error) {
-                Check(error.Message.Contains(mode == "msaa-deferred" ? "V5 camera MSAA disabled" : format ? "Eye resource changed" :
+                Check(error.Message.Contains(throwDuringRender ? "Injected render exception" :
+                    mode == "winding-loss" ? "Eye winding changed" :
+                    mode == "msaa-deferred" ? "V5 camera MSAA disabled" : format ? "Eye resource changed" :
                     xr ? "XRSettings.isDeviceActive" : "Built-in linear D3D12"));
             }
-            Check(draws == (mode == "graphics-loss" ? 2u : 1u) && queued == IntPtr.Zero && serial == 0);
+            Check(GL.invertCulling == throwDuringRender && queued == IntPtr.Zero && serial == 0);
+            Check(draws == (throwDuringRender ? 0u : mode == "graphics-loss" ? 2u : 1u));
             Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
             Check(!owner.Stop() && serial == 0 && GetModuleHandle("openxr_loader.dll") != IntPtr.Zero);
             deliver();
@@ -743,7 +753,8 @@ class ManagedChecks
             Check(!owner.Tick());
             WarpComplete();
 #if UGEVR_V5_MONO
-            if (mode == "flip-right" && n == 3)
+            Check(!GL.invertCulling);
+            if ((mode == "flip-right" && n == 3) || (mode == "flip-both" && n == 1))
             {
                 try
                 {
@@ -755,12 +766,13 @@ class ManagedChecks
                 {
                     Check(error.Message == "Invalid v5 camera transport state");
                 }
-                Check(draws == 6 && source.enabled && !source.targetTexture && Camera.onPreRender == null);
+                Check(draws == 2 * n && source.enabled && !source.targetTexture && Camera.onPreRender == null);
                 Check(!owner.Stop() && serial == 0 && queued != IntPtr.Zero);
                 deliver();
                 Check(owner.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
                 WarpEnd();
-                Console.WriteLine("PASS WARP inverted right eye refused on pair 3 and drained");
+                Console.WriteLine(mode == "flip-both" ? "PASS WARP both inverted eyes refused on pair 1 and drained" :
+                    "PASS WARP inverted right eye refused on pair 3 and drained");
                 return;
             }
 #endif
