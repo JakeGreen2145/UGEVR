@@ -58,11 +58,11 @@ New-Item -ItemType Directory -Path "$assets\Editor","$project\Packages","$projec
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
 Copy-Item -LiteralPath $files -Destination $assets
 Copy-Item -LiteralPath $builder -Destination "$assets\Editor"
-Invoke-OwnedProcess $Editor @('-batchmode','-nographics','-quit','-projectPath',('"' + $project + '"'),
+Invoke-OwnedProcess $Editor @('-batchmode','-force-d3d11','-quit','-projectPath',('"' + $project + '"'),
     '-executeMethod','BuildAlternatingEyes.Build') "$logs\editor.log" 240
 $exe = "$project\Player\AlternatingEyesProbe.exe"
 $assembly = "$project\Player\AlternatingEyesProbe_Data\Managed\Assembly-CSharp.dll"
-Get-FileHash -LiteralPath (@((Get-ChildItem $assets -Recurse -Filter '*.cs').FullName) + @($exe,$assembly)) |
+Get-FileHash -LiteralPath (@((Get-ChildItem $assets -Recurse -Filter '*.cs').FullName) + @("$assets\Probe.unity","$assets\AlternatingMarker.mat",$exe,$assembly)) |
     Select-Object Path,Hash | ConvertTo-Json | Set-Content -Encoding UTF8 "$logs\hashes.json"
 $head | Set-Content -Encoding ASCII "$logs\head.txt"
 $display = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
