@@ -11,6 +11,8 @@ if (args.FirstOrDefault() == "child")
     var mode = args.ElementAtOrDefault(1) ?? "good";
     if (mode == "callbacks") return CallbackFixture.Produce(directory, run);
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
+    if (mode == "snapshot")
+        File.WriteAllText(Path.Combine(directory, "snapshot-request.txt"), Environment.GetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA") ?? "");
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -121,6 +123,28 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
 }
+async Task CheckSnapshot()
+{
+    var inherited = Environment.GetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA");
+    try
+    {
+        Environment.SetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA", "untrusted");
+        Directory.CreateDirectory(Path.Combine(root, "snapshot-store"));
+        var missing = await Launch("snapshot", "--snapshot-camera", "true");
+        Require(missing.Code == 2 && !Directory.Exists(missing.Directory), "refuse unidentified snapshot before launch");
+        foreach (bool enabled in new[] { false, true })
+        {
+            var child = await Launch("snapshot", "--storage-root", Path.Combine(root, "snapshot-store"),
+                "--game-id", "steam:303", "--snapshot-camera", enabled ? "true" : "false");
+            var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(ProviderChecks.AppHost)));
+            Require(child.Code == 0 && File.ReadAllText(Path.Combine(child.Directory, "snapshot-request.txt")) ==
+                (enabled ? "steam:303|" + hash : ""), "snapshot launch identity and isolation " + enabled);
+            Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop snapshot fixture");
+        }
+    }
+    finally { Environment.SetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA", inherited); }
+}
+
 async Task CheckSpectator()
 {
     string[] profile = ["--storage-root", Path.Combine(root, "spectator"), "--game-id", "steam:302"];
@@ -224,6 +248,11 @@ async Task CheckPoseWait()
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--snapshot-only")
+    {
+        await CheckSnapshot();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--spectator-only")
     {
         await CheckSpectator();
@@ -388,6 +417,7 @@ try
         Console.WriteLine($"Completed {checks} public recovery checks.");
         return 0;
     }
+    await CheckSnapshot();
     await CheckSpectator();
     await CheckMotion();
     await CheckPoseWait();

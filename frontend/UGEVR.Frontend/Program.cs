@@ -24,6 +24,7 @@ internal static partial class Program
         catch (OperationCanceledException)
         {
             if (!child.HasExited) child.Kill();
+            if (arguments is ["selector", "save", ..]) throw new IOException("Save timed out. Load the selector before retrying.");
             if (arguments is ["profile", "import", ..]) throw new IOException("Import timed out. Inspect shared settings before retrying.");
             throw new IOException(arguments[0] is "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
@@ -414,6 +415,8 @@ internal static partial class Program
             if (options.Has(key)) preferences.Field(key, Absolute(key));
         foreach (var path in options.All("replace-path"))
             preferences.Field("Replace", Display(path));
+        if (options.Boolean("snapshot-camera", false))
+            Console.WriteLine("Records the first selected camera subtree, including private object names, in the session directory.");
         Console.WriteLine($"Starting a new process with {options.All("game-arg").Count()} supplied game arguments. Review the command before continuing.");
         string confirmation = target == null ? "LAUNCH " + Path.GetFileName(exe) : "RETRY " + target.Run;
         Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
@@ -463,13 +466,14 @@ internal static partial class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
-        bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile" or "import-profile";
+        bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile" or "import-profile" or "select-object";
         bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
         if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
+            Console.WriteLine("UGEVR.Frontend select-object --snapshot PATH --storage-root PATH --game-id ID --build-sha256 HASH --expected-revision N [--filter TEXT]");
             Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip");
             Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
@@ -485,6 +489,7 @@ internal static partial class Program
         {
             try
             {
+                if (args[0] == "select-object") return await SelectObject(args[1..]);
                 if (args[0] == "import-profile") return await ImportProfile(args[1..]);
                 if (profile) return args[0] == "edit-profile" ? EditProfile(args[1..]) : await ReviewProfile(args[1..]);
                 if (launch) return await Launch(args[1..], args[0] == "retry-launch");

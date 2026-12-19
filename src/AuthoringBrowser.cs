@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Globalization;
+using System.Text;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
@@ -44,6 +46,52 @@ namespace Ugevr
             if (unityMainThread == null) throw new ArgumentNullException("unityMainThread");
             mainThread = unityMainThread;
             enabled = explicitlyEnabled;
+        }
+
+        // Flow-style YAML using only JSON arrays and strings. Caller owns local publication.
+        public AuthoringStatus Snapshot(GameObject[] approvedRoots, string gameId, string buildSha256,
+            out string yaml)
+        {
+            yaml = null;
+            if (string.IsNullOrEmpty(gameId) || gameId.Length > 64 ||
+                string.IsNullOrEmpty(buildSha256) || buildSha256.Length != 64)
+                return AuthoringStatus.InvalidScope;
+            AuthoringSelector[] rows;
+            var status = Browse(approvedRoots, out rows);
+            if (status != AuthoringStatus.Complete) return status;
+            var result = new StringBuilder("[[\"ugevr-objects-v1\",");
+            Quote(result, gameId);
+            result.Append(',');
+            Quote(result, buildSha256);
+            result.Append(']');
+            foreach (var row in rows)
+            {
+                result.Append(",\n[");
+                Quote(result, row.SceneName);
+                result.Append(',');
+                Quote(result, row.ComponentType ?? "");
+                foreach (var segment in row.Path)
+                {
+                    result.Append(',');
+                    Quote(result, segment);
+                }
+                result.Append(']');
+                if (result.Length >= 2097152) return AuthoringStatus.LimitExceeded;
+            }
+            yaml = result.Append(']').ToString();
+            return AuthoringStatus.Complete;
+        }
+
+        static void Quote(StringBuilder builder, string value)
+        {
+            builder.Append('"');
+            foreach (char c in value)
+            {
+                if (c < 32 || c > 126 || c == '"' || c == '\\')
+                    builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                else builder.Append(c);
+            }
+            builder.Append('"');
         }
 
         public AuthoringStatus Browse(GameObject[] approvedRoots, out AuthoringSelector[] entries)
