@@ -23,6 +23,7 @@ static class Program
     static void Main(string[] args)
     {
         Check(typeof(LuaPose).Assembly != typeof(OpenVrPoseHost).Assembly, "consumer isolation");
+        SettingsChecks.Run(args[1]);
         var owner = new FrameOwner();
         var host = owner.Host;
         var height = File.ReadAllBytes(args[0]);
