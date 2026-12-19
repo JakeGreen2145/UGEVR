@@ -29,11 +29,14 @@ public:
     Transfer& operator=(const Transfer&) = delete;
 
     Result Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept;
+    // Completed, exclusively owned COPY_SOURCE textures on this device.
+    Result CopyStaged(uint64_t generation, const Stereo& pair) noexcept;
     Result Poll() noexcept;
     // Reap abandoned pairs after owner teardown. Returns count still retained.
     static unsigned Collect() noexcept;
 
 private:
+    Result Record(ID3D12CommandQueue*, uint64_t generation, const Stereo&, bool staged) noexcept;
     struct Flight;
     Flight* flight = nullptr;
     static Flight* retired;

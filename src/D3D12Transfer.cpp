@@ -10,7 +10,7 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
     return SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == expected;
 }
 
-static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count) noexcept {
+static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged) noexcept {
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
         auto* resource = textures[i].resource;
@@ -20,12 +20,14 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         if (!OnDevice(resource, device)) return Result::WrongDevice;
 
         const auto desc = resource->GetDesc();
+        const bool input = staged && i < 2;
+        if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
         if (i == 0) first = desc;
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
             desc.DepthOrArraySize != (i == 2 && count == 3 ? 2 : 1) ||
             desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN ||
-            desc.Flags != D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET ||
+            desc.Flags != (input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
             desc.Width != first.Width || desc.Height != first.Height || desc.Format != first.Format ||
             (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
              desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
@@ -103,15 +105,23 @@ Result Transfer::Poll() noexcept {
 }
 
 Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
+    return Record(producer, generation, pair, false);
+}
+
+Result Transfer::CopyStaged(uint64_t generation, const Stereo& pair) noexcept {
+    return Record(nullptr, generation, pair, true);
+}
+
+Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged) noexcept {
     if (!flight) return Result::InvalidBinding;
-    auto& f = *flight;
     if (generation != generationId) return Result::StaleGeneration;
-    if (producer != f.queue.Get()) return Result::WrongQueue;
+    auto& f = *flight;
+    if (!staged && producer != f.queue.Get()) return Result::WrongQueue;
     const auto status = Poll();
     if (status != Result::Ready && status != Result::Complete) return status;
     const Texture textures[] = {pair.left, pair.right, pair.target, pair.secondTarget};
     const unsigned count = pair.secondTarget.resource ? 4 : 3;
-    const auto valid = Validate(f.device.Get(), textures, count);
+    const auto valid = Validate(f.device.Get(), textures, count, staged);
     if (valid != Result::Ready) return valid;
 
     // Poll has proved that the previous commands no longer use this allocator.

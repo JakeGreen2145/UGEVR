@@ -112,8 +112,11 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     }
     // XR_KHR_D3D12_enable orders release on the binding queue. Copy enqueues
     // both restores before returning. Its fence guards reuse and destruction.
-    transfer = copy.Copy(eyes.producer, frame.generation,
-        {eyes.left, eyes.right, {target, D3D12_RESOURCE_STATE_RENDER_TARGET}});
+    const d3d12::Stereo pair{eyes.left, eyes.right, {target, D3D12_RESOURCE_STATE_RENDER_TARGET}};
+    if (dynamic_cast<D3D12StagedSource*>(source))
+        transfer = copy.CopyStaged(frame.generation, pair);
+    else
+        transfer = copy.Copy(eyes.producer, frame.generation, pair);
     if (transfer != d3d12::Result::Queued) return false;
     const auto desc = target->GetDesc();
     extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
