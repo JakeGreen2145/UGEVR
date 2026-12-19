@@ -71,3 +71,65 @@ try {
     Remove-Item -LiteralPath $target,$journal -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture
 }
+
+$policyFixture = Join-Path ([IO.Path]::GetTempPath()) ('panel-policy-'+[Guid]::NewGuid().ToString('N'))
+$fakeRuntime = Join-Path $policyFixture 'runtime'
+$fakeDriverFolder = Join-Path $fakeRuntime 'drivers/slimevr'
+$fakeManifest = Join-Path $fakeDriverFolder 'driver.vrdrivermanifest'
+New-Item -ItemType Directory -Path $fakeDriverFolder | Out-Null
+try {
+    '{"name":"SlimeVR"}' | Set-Content -LiteralPath $fakeManifest -Encoding ASCII
+    $disabled = @(Get-IsolatedSteamVRDisabledDrivers $fakeRuntime)
+    if (($disabled -join ',') -ne 'null,slimevr') { throw 'Expected runtime driver inventory' }
+    $bootstrapJson = @"
+{"steamvr":{"forcedDriver":"unityvrtest","activateMultipleDrivers":false,"requireHmd":true},"driver_unityvrtest":{"enable":true,"cantedEyes":true},"driver_null":{"enable":false},"driver_slimevr":{"enable":false}}
+"@
+    $persistedJson = @"
+{
+  "DesktopUI": { "example": 1 },
+  "GpuSpeed": { "example": 2 },
+  "LastKnown": { "HMDSerialNumber": "unityvr-diagnostic-simulated-hmd-001" },
+  "driver_slimevr": { "enable": false },
+  "driver_null": { "enable": false },
+  "driver_unityvrtest": { "cantedEyes": true, "enable": true },
+  "steamvr": {
+    "requireHmd": true, "activateMultipleDrivers": false, "forcedDriver": "unityvrtest",
+    "guidedTourPopup_steam-library": true, "guidedTourPopup_steam-playspace": true,
+    "guidedTourPopup_steamframe-quick-access-menu": true,
+    "installID": "example", "lastVersionNotice": "example", "lastVersionNoticeDate": "example"
+  }
+}
+"@
+    $bootstrap = $bootstrapJson | ConvertFrom-Json
+    $persisted = $persistedJson | ConvertFrom-Json
+    Assert-IsolatedSteamVRDriverSettings $persisted $disabled
+    $before = @{StableSettings=(Get-PanelStableSettings $bootstrap);BootstrapHash='bootstrap';PathsHash='registry';DriverHash='driver';ConfigHash='before'}
+    $after = $before.Clone()
+    $after.ConfigHash = 'after'
+    $after.StableSettings = Get-PanelStableSettings $persisted
+    Assert-PanelConfigContinuity $before $after
+    $changedPolicies = @(
+        $persistedJson.Replace('"activateMultipleDrivers": false','"activateMultipleDrivers": true'),
+        $persistedJson.Replace('"forcedDriver": "unityvrtest"','"forcedDriver": "null"'),
+        $persistedJson.Replace('"cantedEyes": true','"cantedEyes": false'),
+        $persistedJson.Replace('"requireHmd": true','"requireHmd": true, "unknownSetting": false')
+    )
+    foreach ($json in $changedPolicies) {
+        $after.StableSettings = Get-PanelStableSettings ($json | ConvertFrom-Json)
+        Assert-PanelRefusal 'policy or driver identity changed' { Assert-PanelConfigContinuity $before $after }
+    }
+    $persisted.driver_slimevr.enable = $true
+    Assert-PanelRefusal 'must disable driver_slimevr' { Assert-IsolatedSteamVRDriverSettings $persisted $disabled }
+    $persisted.driver_slimevr.enable = $false
+    $persisted | Add-Member -NotePropertyName driver_unknown -NotePropertyValue ([pscustomobject]@{enable=$true})
+    Assert-PanelRefusal 'Unexpected isolated driver settings inventory' { Assert-IsolatedSteamVRDriverSettings $persisted $disabled }
+    $after.StableSettings = $before.StableSettings
+    $after.PathsHash = 'changed registry'
+    Assert-PanelRefusal 'policy or driver identity changed' { Assert-PanelConfigContinuity $before $after }
+    Remove-Item -LiteralPath $fakeManifest
+    Assert-PanelRefusal 'Missing runtime driver manifest' { Get-IsolatedSteamVRDisabledDrivers $fakeRuntime }
+    Write-Output 'PASS cosmetic persistence, private driver disables and policy change refusals'
+} finally {
+    if (Test-Path -LiteralPath $fakeManifest) { Remove-Item -LiteralPath $fakeManifest }
+    Remove-Item -LiteralPath $fakeDriverFolder,(Join-Path $fakeRuntime 'drivers'),$fakeRuntime,$policyFixture
+}

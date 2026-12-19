@@ -104,7 +104,7 @@ def stage(project, archive, expected_sha, attempt, scenario):
     allow = "false" if scenario == "off" else "true"
     put(files, CONFIG, f"[Extensions]\nEnableControlledRecenterPanel = {allow}\n[Diagnostics]\nCaptureImages = true\n".encode())
     put(files, "distribution.yaml", manifest)
-    for reserved in ("hashes.json", "simulator-probe.json", "simulator-isolation.json",
+    for reserved in ("hashes.json", "simulator-probe.json", "simulator-isolation.json", "simulator-final-driver-audit.json",
                      "simulator-motion.json", "simulator-motion-restored.txt",
                      "player.log", "exit.json", "UnityVR-evidence", "BepInEx/LogOutput.log"):
         put(files, reserved, None)
