@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringReferenceRecord.cs" Link="AuthoringReferenceRecord.cs" />
+    <Compile Include="../../src/AuthoringVisibilityRecord.cs" Link="AuthoringVisibilityRecord.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
     <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
