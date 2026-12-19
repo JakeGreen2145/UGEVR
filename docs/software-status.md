@@ -58,6 +58,8 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 ## Current work
 
+The [binocular grid test](../tests/ManagedBoundary/BinocularGridChecks.cs) modeled a screen effect that ignores off-center terms. Cropping a symmetric source preserved 1,840 shared cells. Moving the crop one pixel broke all 220 boundary comparisons per eye. The model runs on the CPU and adds no runtime crop setting.
+
 A [moving rectangle test](simulator-feedback.md#measure-history-isolation-offline) distinguishes trails from the same eye from pixels copied across eyes. Of 128 newly exposed pixels, 80 retained same-eye history and 48 were clear after resets. Deliberately feeding the left history into the right eye contaminated 24 pixels, eight of them newly exposed. This used a synthetic filter and stand-in textures. A [separate timing test](retained-timeline.md#moving-target-and-replacement-images) detected stale images even when the replacement reused timestamps and frame numbers.
 
 An [embedded Windows PowerShell example](../sdk/examples/powershell/README.md) subscribed to an existing synthetic pose session. The script observed three frames across two generations and stopped receiving frames after detachment. A separate client received the next frame. A managed client still received updates after the script runspace closed.
@@ -138,7 +140,9 @@ The [offline optics test](../diagnostics/UnityV5Transport/Validation.md#r09-offl
 
 The [Unity optics fixture](../diagnostics/UnityV5Mono/Validation.md#r09-center-and-edge-optics-profile) rendered 48 stereo pairs in 96 draws with the private Mono D3D12 player. It cycled through 54 and 72 mm eye spacing with and without outward cant. Each eye used an asymmetric frustum. The loader checked every pixel against rays from the raw views. Independent replay matched the position and area of all five markers per eye and confirmed desktop restoration, target release and shutdown. The identical top and bottom markers could not distinguish vertical inversion.
 
-**Upright check failed.** The [follow-up chart at `2032260`](https://github.com/JakeGreen2145/UGEVR/blob/2032260d0a07874a0ff6b0d110e1218c44eb2389/diagnostics/UnityV5Mono/BuildV5Player.cs) moved only the upper marker to the right. On the first pair, each eye matched 8,128 of 8,192 expected pixels. Reflecting the rows matched all 8,192 in both eyes. The private D3D12 loader refused the pair. The player and observer exited with code 1, with no accepted pairs or replay. This establishes a vertical inversion on that scripted path. A correction must match the original positive-Y expectation directly and reject the reflected image.
+**First upright check.** The [follow-up chart at `2032260`](https://github.com/JakeGreen2145/UGEVR/blob/2032260d0a07874a0ff6b0d110e1218c44eb2389/diagnostics/UnityV5Mono/BuildV5Player.cs) moved only the upper marker to the right. On the first pair, each eye matched 8,128 of 8,192 expected pixels. Reflecting the rows matched all 8,192 in both eyes. The private D3D12 loader refused the pair. The player and observer exited with code 1, with no accepted pairs or replay. This established a vertical inversion on that scripted path.
+
+**Corrected upright check.** [The Mono camera correction](https://github.com/JakeGreen2145/UGEVR/pull/507) reverses the hidden camera's vertical frustum bounds and changes winding only during each render. With the same upper-right marker, the private single-sample D3D12 player matched the direct positive-Y image in both eyes across all four poses (48 pairs, 96 draws). All 8,192 pixels matched per eye on the first pair. The reflected image differed at 64 pixels in each eye. Independent replay confirmed winding restoration, target release and shutdown. All four processes exited with code zero and cleanup found no remaining owned processes. The observer never flips the result to make it pass. CPU WARP tests separately rejected one-eye and two-eye inversions and exercised odd-sized viewports. This run did not test multisampling or an external compositor.
 
 Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
 
@@ -193,6 +197,8 @@ The [Lua action example](../sdk/lua/Actions.md) checks script approval at load a
 
 An approved Lua action script can receive a [read-only snapshot of profile settings](../sdk/lua/Actions.md#opt-into-a-read-only-settings-snapshot). The offline example changed the displayed travel from 25 mm to -40 mm after reload. Revocation cleared the display without another Lua callback. The [host settings panel](../sdk/lua/Actions.md#host-settings-panel) rechecks approval before showing values and again before saving. A typed edit survives reopening a disposable profile. Only the host writes the settings.
 
+A [synthetic stereo host](../sdk/lua/Offline.md#synthetic-stereo-fault-isolation) attributed callback and explicit garbage collection time to separate Lua states. When one subscription failed on the second frame, its peer still delivered all five pairs. The soft time limit is checked after the call returns, so this test cannot establish a frame deadline.
+
 To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), the host must stop the old subscription before preparing a new binding. An unconfirmed stop blocks replacement. If the new script fails its approval check after the stop, the old script stays stopped.
 
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
@@ -200,6 +206,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 ### Input and feedback
 
 The [two-stick trace](openxr-local-player.md#two-stick-receiver-trace) exercised both handedness settings for synthetic Touch and Index inputs. The cooperative receiver saw signed extrema and simultaneous diagonals. Each stick clipped independently and could return to neutral while the other stayed held. The test used the default 0.2 deadzone.
+
+A cooperative host can [choose separate Move and Look deadzones](openxr-local-player.md#choose-independent-openxr-stick-deadzones) before the first sample. Offline tests exercised custom radii and neutral admission. The private Mono D3D11 player used the defaults. Replay confirmed eight stereo pairs, 14 action markers, neutral cancellation and shutdown at tick 10. The first archive check failed an invalid near-clip acknowledgment assertion. An isolated diagnostic and the full unmodified verifier passed on the same archive. The original cause remains unknown.
 
 A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
 
