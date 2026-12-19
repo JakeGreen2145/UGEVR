@@ -200,7 +200,7 @@ class QueueTests(unittest.TestCase):
         self.cli("verify-gate", "save-isolation", "--commit", self.head, "--evidence", self.evidence)
         token = self.claim("gameplay")["token"]
         complete = ("complete", "gameplay", "--token", token, "--result", self.payload)
-        attest = ("attest-gameplay", request_file, "--result", self.payload, "--matrix", matrix)
+        attest = ("attest-gameplay", request_file, "--result", self.payload, "--matrix", matrix, "--attempt", 1)
         self.save(payload)
         self.cli(*complete, code=1)
         profiles = payload["profiles"]
@@ -239,13 +239,50 @@ class QueueTests(unittest.TestCase):
         different_spec["commit"] = "a" * 40
         different_spec["id"] = "other-sha"
         other_request.write_text(json.dumps(different_spec), encoding="utf-8")
-        self.cli("attest-gameplay", other_request, "--result", self.payload, "--matrix", matrix, code=1)
+        self.cli("attest-gameplay", other_request, "--result", self.payload, "--matrix", matrix,
+                 "--historical", code=1)
+
+    def test_retry_requires_new_gameplay_runs_and_current_attempt(self):
+        _, request_file, matrix, payload = self.gameplay_fixture("retry-gameplay")
+        self.cli("enqueue", request_file)
+        self.cli("verify-gate", "save-isolation", "--commit", self.head, "--evidence", self.evidence)
+        attest = ("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix)
+        self.cli(*attest, "--attempt", 1, code=1)
+        self.claim("retry-gameplay")
+        self.cli(*attest, "--attempt", 1)
+        self.cli("recover", "retry-gameplay", "--attempt", 1, "--reason", "worker stopped",
+                 "--cleanup-confirmed")
+        self.cli("retry", "retry-gameplay", "--reason", "fresh matrix authorized")
+        token = self.claim("retry-gameplay")["token"]
+        complete = ("complete", "retry-gameplay", "--token", token, "--result", self.payload)
+        self.cli(*complete, code=1)
+        self.cli(*attest, "--attempt", 1, code=1)
+        self.cli(*attest, "--attempt", 2, code=1)
+        self.assertEqual(self.cli("list")["lease"]["attempt"], 2)
+        _, _, fresh_matrix, fresh_payload = self.gameplay_fixture("fresh")
+        self.cli("attest-gameplay", request_file, "--result", self.save(fresh_payload),
+                 "--matrix", fresh_matrix, "--attempt", 2)
+        item = self.cli(*complete)["item"]
+        self.assertEqual(item["result"]["gameplay_proof"]["scope"], {"source": "claim", "attempt": 2})
+        self.assertEqual([attempt["status"] for attempt in item["attempts"]], ["interrupted", "passed"])
+
+    def test_historical_attestation_cannot_authorize_live_claim(self):
+        _, request_file, matrix, payload = self.gameplay_fixture("preapproved")
+        attest = ("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix)
+        self.cli(*attest, "--historical")
+        self.cli("enqueue", request_file)
+        self.cli("verify-gate", "save-isolation", "--commit", self.head, "--evidence", self.evidence)
+        token = self.claim("preapproved")["token"]
+        self.cli("complete", "preapproved", "--token", token, "--result", self.payload, code=1)
+        self.cli(*attest, "--attempt", 1, code=1)
+        self.assertEqual(self.cli("list")["lease"]["id"], "preapproved")
 
     def test_historical_gameplay_requires_same_proof(self):
         spec, request_file, matrix, payload = self.gameplay_fixture("archived-gameplay")
         history = {"request": spec, "outcome": "passed", "result": payload}
         self.cli("import-history", self.save(history), code=1)
-        self.cli("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix)
+        self.cli("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix,
+                 "--historical")
         other_commit = "a" * 40
         wrong_spec = {**spec, "commit": other_commit,
                       "prerequisites": [{**gate, "commit": other_commit} for gate in spec["prerequisites"]]}

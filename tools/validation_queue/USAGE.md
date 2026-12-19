@@ -107,11 +107,17 @@ settings, route and headset manifest. Each receipt must demonstrate save
 restoration for its own run. Retain the output from the existing
 `diagnostics.replay_smoke` matrix replay as a local JSON file. The
 coordinator records the attestation using the original request payload,
-worker result payload and absolute matrix path.
+worker result payload and absolute matrix path. For a live claim, take
+the running attempt number from the lease in `list`.
 
 ```powershell
-python $q attest-gameplay REQUEST.json --result RESULT.json --matrix ABSOLUTE_MATRIX.json
+python $q attest-gameplay REQUEST.json --result RESULT.json --matrix ABSOLUTE_MATRIX.json --attempt NUMBER
 ```
+
+For a historical pass, use `--historical` in place of `--attempt NUMBER`
+before importing the archive. Historical attestations apply only to that
+archive. A retry needs five fresh runs, new receipts and an attestation
+for the current attempt. A rejected completion retains the active lease.
 
 The CLI matches the matrix's profile/run mapping and verifies that the
 matrix reports successful replay and isolation for every profile. It binds

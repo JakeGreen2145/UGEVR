@@ -142,14 +142,28 @@ def profile_artifacts(payload):
     return profiles
 
 
-def attest_gameplay(state, spec, payload, matrix_path, now):
+def proof_scope(attempt):
+    if attempt is None:
+        return {"source": "historical_import"}
+    return {"source": "claim", "attempt": attempt}
+
+
+def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
     request(spec)
     require(spec["kind"] == "gameplay", "attest-gameplay requires a gameplay request")
-    result(payload, spec["kind"], passed=True, historical=True)
+    scope = proof_scope(attempt)
+    result(payload, spec["kind"], passed=True, historical=attempt is None)
     registry = state.setdefault("gameplay_proofs", {})
     proofs = registry.setdefault(spec["id"], [])
     existing = state["requests"].get(spec["id"])
     require(not existing or existing["request"] == spec, "attestation request differs from queued request")
+    if attempt is None:
+        require(not existing or existing.get("historical"), "historical proof requires an archive request")
+    else:
+        lease = state["lease"]
+        require(existing and existing["status"] == "running" and lease and
+                lease["id"] == spec["id"] and lease["attempt"] == attempt,
+                "attestation requires the current running attempt")
     matrix, receipt = artifact(matrix_path, matrix=True)
     profiles = profile_artifacts(payload)
     require(isinstance(receipt, dict) and receipt.get("scope") == "simulated_gameplay_matrix" and
@@ -160,7 +174,7 @@ def attest_gameplay(state, spec, payload, matrix_path, now):
             all(value is True for value in receipt["saveIsolationVerified"].values()),
             "matrix receipt must match all five runs and verify save restoration")
     for proof in proofs:
-        if (proof["request"] == spec and proof["matrix"] == matrix and
+        if (proof.get("scope") == scope and proof["request"] == spec and proof["matrix"] == matrix and
                 proof["profiles"] == profiles):
             return {"created": False, "proof": proof}
     run_ids = {profile["run_id"] for profile in profiles.values()}
@@ -171,15 +185,16 @@ def attest_gameplay(state, spec, payload, matrix_path, now):
             require(proof["matrix"]["sha256"] not in digests and all(
                 profile["run_id"] not in run_ids and profile["sha256"] not in digests
                 for profile in proof["profiles"].values()), "reused gameplay proof evidence")
-    proof = {"request": spec, "profiles": profiles, "matrix": matrix, "verified_at": now}
+    proof = {"scope": scope, "request": spec, "profiles": profiles, "matrix": matrix, "verified_at": now}
     proofs.append(proof)
     return {"created": True, "proof": proof}
 
 
-def gameplay_proof(state, spec, payload):
+def gameplay_proof(state, spec, payload, *, attempt):
     profiles = profile_artifacts(payload)
     for proof in state.get("gameplay_proofs", {}).get(spec["id"], []):
-        if proof["request"] == spec and proof["profiles"] == profiles:
+        if (proof.get("scope") == proof_scope(attempt) and proof["request"] == spec and
+                proof["profiles"] == profiles):
             require(artifact(proof["matrix"]["path"]) == proof["matrix"],
                     "attested matrix receipt changed")
             return proof
@@ -300,10 +315,9 @@ def add(state, spec, now, historical=None):
         status = historical["outcome"]
         payload = historical["result"]
         result(payload, spec["kind"], passed=status == "passed", historical=True)
-        proof = gameplay_proof(state, spec, payload) if status == "passed" and spec["kind"] == "gameplay" else None
         report = {**payload, "status": status, "source": "historical_import", "recorded_at": now}
-        if proof is not None:
-            report["gameplay_proof"] = proof
+        if status == "passed" and spec["kind"] == "gameplay":
+            report["gameplay_proof"] = gameplay_proof(state, spec, payload, attempt=None)
         row.update(status=status, historical=historical, result=report)
     state["requests"][spec["id"]] = row
     return {"created": True, "item": view(state, row)}
@@ -328,7 +342,7 @@ def execute(state, args):
         require(historical["outcome"] in ("passed", "failed"), "invalid historical outcome")
         return add(state, spec, now, historical)
     if command == "attest-gameplay":
-        return attest_gameplay(state, read(args.request), read(args.result), args.matrix, now)
+        return attest_gameplay(state, read(args.request), read(args.result), args.matrix, now, args.attempt)
     if command in ("verify-gate", "revoke-gate"):
         sha(args.commit)
         require(nonempty(args.gate), "gate id is required")
@@ -414,7 +428,7 @@ def execute(state, args):
             payload = read(args.result)
             result(payload, row["request"]["kind"], passed=status == "passed")
             if status == "passed" and row["request"]["kind"] == "gameplay":
-                proof = gameplay_proof(state, row["request"], payload)
+                proof = gameplay_proof(state, row["request"], payload, attempt=lease["attempt"])
         report = {**payload, "status": status, "source": "claim", "recorded_at": now}
         if proof is not None:
             report["gameplay_proof"] = proof
@@ -435,6 +449,9 @@ def parser():
     attest.add_argument("request", type=Path)
     attest.add_argument("--result", type=Path, required=True)
     attest.add_argument("--matrix", type=Path, required=True)
+    scope = attest.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--attempt", type=int)
+    scope.add_argument("--historical", action="store_true")
     for name in ("list", "next"):
         commands.add_parser(name).add_argument("--repo", type=Path)
     claim = commands.add_parser("claim")
