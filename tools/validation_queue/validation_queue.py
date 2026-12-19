@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -105,7 +106,8 @@ def result(value, kind, *, passed, historical=False):
                 "gameplay pass requires all five profile results")
         run_ids, receipts = [], []
         for profile in profiles.values():
-            fields(profile, ("run_id", "status", "save_isolation_verified", "replay_receipt"))
+            fields(profile, ("run_id", "status", "save_isolation_verified", "replay_receipt",
+                             "driver_isolation"))
             require(nonempty(profile["run_id"]) and profile["status"] == "passed" and
                     profile["save_isolation_verified"] is True, "each profile must pass with verified save isolation")
             evidence([profile["replay_receipt"]])
@@ -134,11 +136,76 @@ def artifact(path, *, matrix=False):
     return (record, json.loads(first)) if matrix else record
 
 
+def driver_isolation(binding, name, run_id):
+    fields(binding, ("run_id", "profile", "session", "server_pid", "config", "runtime", "driver",
+                     "server_log", "server_log_sha256"))
+    require(binding["run_id"] == run_id and binding["profile"] == name,
+            "driver isolation must match the gameplay run and profile")
+    require(isinstance(binding["session"], str) and re.fullmatch(r"openvr-[0-9a-f]{32}", binding["session"]),
+            "invalid private simulator session")
+    require(type(binding["server_pid"]) is int and 0 < binding["server_pid"] <= 2147483647,
+            "invalid simulator server PID")
+    for key in ("config", "runtime", "driver", "server_log"):
+        require(nonempty(binding[key]) and Path(binding[key]).is_absolute(),
+                f"expected absolute simulator {key} path")
+    log = Path(binding["server_log"])
+    require(log.name == "vrserver.txt" and log.parent.name == "logs" and
+            log.parent.parent.name == binding["session"] and
+            Path(binding["config"]) == log.parent.parent / "config",
+            "driver evidence must match the private simulator session")
+    retained = artifact(binding["server_log"])
+    require(retained["sha256"] == binding["server_log_sha256"], "simulator server log digest changed")
+    return {**binding, "server_log": retained["path"]}
+
+
+def verify_smoke_binding(root, binding):
+    # Import only for gameplay attestation. Ordinary queue use stays standard-library-only.
+    repo = Path(__file__).resolve().parents[2]
+    require((repo / "diagnostics" / "smoke_inventory.py").is_file(), "Smoke inventory verifier is missing")
+    sys.path.insert(0, str(repo))
+    try:
+        from diagnostics import smoke_inventory
+    except ImportError as error:
+        raise ValueError("Smoke inventory verifier or its dependencies are unavailable") from error
+    finally:
+        sys.path.pop(0)
+    require(Path(smoke_inventory.__file__).resolve() == repo / "diagnostics" / "smoke_inventory.py",
+            "Unexpected smoke inventory verifier module")
+    run = binding["run_id"]
+    profile = binding["profile"]
+    require(re.fullmatch(r"smoke-[0-9a-f]{32}", run), "invalid smoke run identity")
+    require(smoke_inventory.driver_isolation(root, run, profile) == binding,
+            f"independent smoke inventory does not match run {run} and profile {profile}")
+
+
+def smoke_artifacts(root, binding):
+    run = binding["run_id"]
+    require(re.fullmatch(r"smoke-[0-9a-f]{32}", run), "invalid smoke run identity")
+    run_dir = root / run
+    private = Path(binding["config"]).parent
+    paths = [run_dir / name for name in (
+        "report.json", "session/receipt.yaml", "session/injector-status.yaml", "session/stop.txt",
+        "start.log", "shutdown.json", "driver-admission.json", "driver-check.json", "steamvr-inventory.json",
+    )]
+    paths.extend(private / name for name in ("openvrpaths.vrpath", "bootstrap-settings.json"))
+    return [artifact(path) for path in paths]
+
+
 def profile_artifacts(payload):
-    profiles = {name: {"run_id": profile["run_id"], **artifact(profile["replay_receipt"])}
-                for name, profile in payload["profiles"].items()}
+    profiles = {}
+    for name, profile in payload["profiles"].items():
+        run_id = profile["run_id"]
+        binding = profile["driver_isolation"]
+        retained, replay = artifact(profile["replay_receipt"], matrix=True)
+        require(isinstance(replay, dict) and replay.get("replayPassed") is True and
+                replay.get("saveIsolationVerified") is True and replay.get("driverIsolation") == binding,
+                "retained replay must verify save restoration and bind the exact driver evidence")
+        profiles[name] = {"run_id": run_id, **retained,
+                          "driver_isolation": driver_isolation(binding, name, run_id)}
     require(len({profile["sha256"] for profile in profiles.values()}) == len(PROFILES),
             "reused replay receipt content")
+    require(all(len({profile["driver_isolation"][key] for profile in profiles.values()}) == len(PROFILES)
+                for key in ("session", "server_log_sha256")), "reused simulator session or server log")
     return profiles
 
 
@@ -148,7 +215,7 @@ def proof_scope(attempt):
     return {"source": "claim", "attempt": attempt}
 
 
-def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
+def attest_gameplay(state, spec, payload, matrix_path, smoke_root, now, attempt):
     request(spec)
     require(spec["kind"] == "gameplay", "attest-gameplay requires a gameplay request")
     scope = proof_scope(attempt)
@@ -176,8 +243,10 @@ def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
     for proof in proofs:
         if (proof.get("scope") == scope and proof["request"] == spec and proof["matrix"] == matrix and
                 proof["profiles"] == profiles):
-            return {"created": False, "proof": proof}
+            return {"created": False, "proof": gameplay_proof(state, spec, payload, attempt=attempt)}
     run_ids = {profile["run_id"] for profile in profiles.values()}
+    sessions = {profile["driver_isolation"]["session"] for profile in profiles.values()}
+    server_logs = {profile["driver_isolation"]["server_log_sha256"] for profile in profiles.values()}
     digests = {matrix["sha256"], *(profile["sha256"] for profile in profiles.values())}
     require(len(digests) == len(PROFILES) + 1, "reused matrix or replay receipt content")
     for records in registry.values():
@@ -185,7 +254,19 @@ def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
             require(proof["matrix"]["sha256"] not in digests and all(
                 profile["run_id"] not in run_ids and profile["sha256"] not in digests
                 for profile in proof["profiles"].values()), "reused gameplay proof evidence")
-    proof = {"scope": scope, "request": spec, "profiles": profiles, "matrix": matrix, "verified_at": now}
+            require(all(profile.get("driver_isolation", {}).get("session") not in sessions and
+                        profile.get("driver_isolation", {}).get("server_log_sha256") not in server_logs
+                        for profile in proof["profiles"].values()), "reused simulator session or server log")
+    require(smoke_root.is_absolute() and smoke_root.is_dir(), "expected absolute smoke evidence directory")
+    smoke_evidence = {}
+    for name, profile in profiles.items():
+        binding = profile["driver_isolation"]
+        before = smoke_artifacts(smoke_root, binding)
+        verify_smoke_binding(smoke_root, binding)
+        require(before == smoke_artifacts(smoke_root, binding), "smoke session receipts changed during review")
+        smoke_evidence[name] = before
+    proof = {"scope": scope, "request": spec, "profiles": profiles, "matrix": matrix,
+             "smoke_evidence": smoke_evidence, "verified_at": now}
     proofs.append(proof)
     return {"created": True, "proof": proof}
 
@@ -195,10 +276,25 @@ def gameplay_proof(state, spec, payload, *, attempt):
     for proof in state.get("gameplay_proofs", {}).get(spec["id"], []):
         if (proof.get("scope") == proof_scope(attempt) and proof["request"] == spec and
                 proof["profiles"] == profiles):
+            receipts = proof.get("smoke_evidence", {})
+            require(receipts.keys() == PROFILES and all(receipts.values()),
+                    "independent smoke session receipts required")
+            require(all(artifact(record["path"]) == record for records in receipts.values() for record in records),
+                    "attested smoke session receipt changed")
             require(artifact(proof["matrix"]["path"]) == proof["matrix"],
                     "attested matrix receipt changed")
             return proof
     raise ValueError("matching coordinator gameplay attestation required")
+
+
+def admitted_gameplay(state, row):
+    """Older passes remain visible but cannot unlock dependencies without current evidence."""
+    try:
+        report = row["result"]
+        attempt = row["attempts"][-1]["number"] if row["attempts"] else None
+        return gameplay_proof(state, row["request"], report, attempt=attempt) == report["gameplay_proof"]
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
 
 
 def default_queue():
@@ -272,7 +368,7 @@ def blockers(state, row, *, repository=None):
             if (not dependency or dependency["status"] != "passed" or
                     dependency["request"]["commit"] != item["commit"] or
                     (dependency["request"]["kind"] == "gameplay" and
-                     not (dependency["result"] or {}).get("gameplay_proof"))):
+                     not admitted_gameplay(state, dependency))):
                 reasons.append({"code": "dependency_not_passed", "prerequisite": item})
     return reasons
 
@@ -305,7 +401,7 @@ def add(state, spec, now, historical=None):
         require(existing["request"] == spec and prior == historical,
                 "request id already exists with different content")
         if historical and historical["outcome"] == "passed" and spec["kind"] == "gameplay":
-            require((existing["result"] or {}).get("gameplay_proof"),
+            require(admitted_gameplay(state, existing),
                     "legacy gameplay import has no coordinator attestation; use a new request id")
         return {"created": False, "item": view(state, existing)}
     row = {"request": spec, "created_at": now, "updated_at": now,
@@ -342,7 +438,8 @@ def execute(state, args):
         require(historical["outcome"] in ("passed", "failed"), "invalid historical outcome")
         return add(state, spec, now, historical)
     if command == "attest-gameplay":
-        return attest_gameplay(state, read(args.request), read(args.result), args.matrix, now, args.attempt)
+        return attest_gameplay(state, read(args.request), read(args.result), args.matrix,
+                               args.smoke_evidence_root, now, args.attempt)
     if command in ("verify-gate", "revoke-gate"):
         sha(args.commit)
         require(nonempty(args.gate), "gate id is required")
@@ -449,6 +546,7 @@ def parser():
     attest.add_argument("request", type=Path)
     attest.add_argument("--result", type=Path, required=True)
     attest.add_argument("--matrix", type=Path, required=True)
+    attest.add_argument("--smoke-evidence-root", type=Path, required=True)
     scope = attest.add_mutually_exclusive_group(required=True)
     scope.add_argument("--attempt", type=int)
     scope.add_argument("--historical", action="store_true")
