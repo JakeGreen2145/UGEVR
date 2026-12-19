@@ -8,9 +8,9 @@ The repository's `unityvrtest` driver built with the local x64 tools.
 
 | Input | Observed identity |
 | --- | --- |
-| Loader SHA256 | `6e3d17b5ae139b964612accfDC1a188fc8823539f8ba0de2bc6693206dfa8ae3c` |
+| Loader SHA256 | `6e3d17b5ae139b964612acfdc1a188fc8823539f8ba0de2bc6693206dfa8ae3c` |
 | Loader signer thumbprint | `ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF` |
-| Manifest SHA256 | `10469bd078bff1b81e106de79d7fad3b4803a7a540997c59e576daece70a1f984` |
+| Manifest SHA256 | `10469bd078bff1b81e106de79d7fad3b4803a7a540997c59e576daec70a1f984` |
 | Runtime client SHA256 | `d38e5417712412336e63205569811fd36af87a57b07e8a2882019c4beb738b67` |
 | Comparison archive SHA256 | `8c7acf58a04b9b42239e25304cb3b82de5698d7654ff95190474001d77379ce9` |
 
