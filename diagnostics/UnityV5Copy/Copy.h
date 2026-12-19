@@ -1,0 +1,25 @@
+#pragma once
+#include <d3d12.h>
+#include <IUnityGraphics.h>
+
+namespace v5copy {
+struct Ticket {
+    UnityRenderingEventAndData callback;
+    int eventId;
+    void* token;
+};
+struct Eyes {
+    ID3D12Resource* left;
+    ID3D12Resource* right;
+};
+enum class Result { Unknown, Scheduled, Pending, Ready, Canceled, Failed, Uncertain };
+}
+
+// Native MSVC x64 ABI. Ready transfers one reference per eye to the caller.
+extern "C" {
+UNITY_INTERFACE_EXPORT UINT64 V5Generation();
+UNITY_INTERFACE_EXPORT v5copy::Ticket V5Stage(UINT64 generation, v5copy::Eyes inputs, DXGI_FORMAT format);
+UNITY_INTERFACE_EXPORT v5copy::Result V5Take(void* token, v5copy::Eyes* output);
+UNITY_INTERFACE_EXPORT bool V5Cancel(void* token, bool provenDiscard);
+UNITY_INTERFACE_EXPORT bool V5Drain(bool shutdown);
+}
