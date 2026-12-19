@@ -13,8 +13,28 @@ internal sealed partial class StereoRun
         if (!condition) throw new Exception("Unexpected stereo completion state");
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Length != 0)
+        {
+            if (args is not ["--verify-payloads", _, _])
+                throw new ArgumentException("Expected --verify-payloads ORDINARY RECEIVER");
+            foreach (bool receiver in new[] { false, true })
+            {
+                string kind = receiver ? "receiver" : "ordinary";
+                try
+                {
+                    UGEVR.Controller.ChartFiles.VerifyPayload(args[receiver ? 2 : 1], receiver);
+                    Console.WriteLine(kind + " payload matches the controller.");
+                }
+                catch (IOException error)
+                {
+                    Console.Error.WriteLine(kind + " payload refused. " + error.Message);
+                    Environment.ExitCode = 1;
+                }
+            }
+            return;
+        }
         var log = new List<string>();
         var run = new StereoRun(log.Add);
         var status = new Host.Status { State = Host.Phase.Running, Tick = 9, Finished = 9,

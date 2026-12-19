@@ -17,6 +17,9 @@ sys.path.pop(0)
 SOURCES = """OpenXRStartup OpenXRBuiltInEyes OpenXRD3D11Scheduler OpenXRD3D11Host
 OpenXRD3D11Handoff OpenXRStereo CameraOffset TrackingMath EyeProjection EngineCallbacks
 CameraLifetime RenderActivity""".split()
+ADAPTER = ROOT / "adapters/Il2CppHostedStereo"
+COMMON = [ADAPTER / name for name in ("Plugin.cs", "RunTick.cs", "Completion.cs")]
+RECEIVER = [ROOT / "controller/UGEVR.Controller/ChartWire.cs", ADAPTER / "Receiver.cs", ADAPTER / "Desktop.cs"]
 
 
 def project(name, text):
@@ -69,16 +72,14 @@ def compile_plugin(out, cache, interop=None, accepted_native=None, receiver=Fals
              (interop or out / "lib/net6.0") / "Il2Cppmscorlib.dll"]
     for ref in refs[-2:]:
         print(ref, hashlib.sha256(ref.read_bytes()).hexdigest(), flush=True)
-    sources = [ROOT / "adapters/Il2CppHostedStereo" / name for name in ("Plugin.cs", "RunTick.cs", "Completion.cs")]
+    sources = COMMON.copy()
     for name in SOURCES:
         source = ROOT / "src" / (name + ".cs")
         local = out / source.name
         local.write_text(project(name, source.read_text(encoding="utf-8-sig")), encoding="utf-8")
         sources.append(local)
     if receiver:
-        sources.extend([ROOT / "controller/UGEVR.Controller/ChartWire.cs",
-                        ROOT / "adapters/Il2CppHostedStereo/Receiver.cs",
-                        ROOT / "adapters/Il2CppHostedStereo/Desktop.cs"])
+        sources.extend(RECEIVER)
         refs[0:0] = [runtime / name for name in ("System.IO.Pipes.dll", "System.Diagnostics.Process.dll",
                                                "System.Threading.dll", "System.ComponentModel.Primitives.dll")]
     sdk = subprocess.check_output(["dotnet", "--version"], text=True).strip()
