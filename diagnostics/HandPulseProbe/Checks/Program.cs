@@ -96,7 +96,8 @@ try
                                      "profile", "driver", "unavailable", "pose", "headPose", "property", "late", "changed", "config", "throw" };
     foreach (bool actions in new[] { false, true })
     foreach (string fault in actions ? inventoryFaults.Concat(new[] {
-        "inspectEmpty", "inspectDelayed", "inspectMissing", "inspectWrong", "inspectAlias", "inspectChange", "inspectTimeout",
+        "inspectControlOk", "inspectControlMissingOutput", "inspectControlMissingButton",
+        "inspectControlAlias", "inspectControlWrong", "inspectEmpty", "inspectDelayed", "inspectMissing", "inspectWrong", "inspectAlias", "inspectChange", "inspectTimeout",
         "inspectLegacy", "inspectBindingError", "inspectSwap", "inspectLate", "inspectMulti",
         "nonfinite", "leftDisconnected", "axisError", "axisKind", "invalidIndex", "headIndex", "latePose", "swapDuringPose",
         "legacyInput", "legacyAtOutput", "legacyLater", "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"

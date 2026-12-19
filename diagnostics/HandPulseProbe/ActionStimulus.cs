@@ -7,6 +7,8 @@ using Output = Ugevr.OpenVrActionFeedback;
 
 internal static class ActionStimulus
 {
+    internal enum Mode { Inspect, Controls, Send }
+    const string LeftButton = Set + "/in/left", RightButton = Set + "/in/right";
     const string Set = "/actions/ugevr_probe";
     const string Left = Set + "/out/left", Right = Set + "/out/right";
     const string LeftSource = "/user/hand/left", RightSource = "/user/hand/right";
@@ -19,25 +21,38 @@ internal static class ActionStimulus
         JsonSerializer.Serialize(file, data);
     }
 
-    static string WriteManifest(Isolation session)
+    static string WriteManifest(Isolation session, bool controls)
     {
         string root = Path.Combine(Path.GetDirectoryName(session.Registry), "probe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         const string binding = "unityvrtest.json";
+        var actions = new List<object> { new { name = Left, type = "vibration" }, new { name = Right, type = "vibration" } };
+        var routes = new Dictionary<string, object> {
+            ["haptics"] = new[] {
+                new { output = Left, path = LeftSource + "/output/haptic" },
+                new { output = Right, path = RightSource + "/output/haptic" }
+            }
+        };
+        if (controls)
+        {
+            var sources = new List<object>();
+            foreach (var (name, source) in new[] { (LeftButton, LeftSource), (RightButton, RightSource) })
+            {
+                actions.Add(new { name, type = "boolean" });
+                sources.Add(new { path = source + "/input/a", mode = "button",
+                    inputs = new { click = new { output = name } } });
+            }
+            routes["sources"] = sources;
+        }
         WriteNew(Path.Combine(root, binding), new {
             name = "UGEVR isolated hand outputs", controller_type = "unityvrtest",
             options = new { mirror_actions = false },
-            bindings = new Dictionary<string, object> {
-                [Set] = new { haptics = new[] {
-                    new { output = Left, path = LeftSource + "/output/haptic" },
-                    new { output = Right, path = RightSource + "/output/haptic" }
-                } }
-            }
+            bindings = new Dictionary<string, object> { [Set] = routes }
         });
         string path = Path.Combine(root, "actions.json");
         WriteNew(path, new {
             action_sets = new[] { new { name = Set, usage = "leftright" } },
-            actions = new[] { new { name = Left, type = "vibration" }, new { name = Right, type = "vibration" } },
+            actions,
             default_bindings = new[] { new { controller_type = "unityvrtest", binding_url = binding } }
         });
         return path;
@@ -50,7 +65,7 @@ internal static class ActionStimulus
     }
 
     public static bool Run(CVRSystem system, CVRInput input, Isolation session, Func<bool> isolated, TextWriter log,
-                           bool observe = false, Func<long> elapsed = null, Action<int> sleep = null)
+                           Mode mode, Func<long> elapsed = null, Action<int> sleep = null)
     {
         // Pin role indices without requesting legacy controller input in this client.
         uint left = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
@@ -74,8 +89,9 @@ internal static class ActionStimulus
         {
             if (input == null) throw new InvalidOperationException("input_unavailable");
             if (!Valid()) throw new InvalidOperationException(reason);
-            string manifest = WriteManifest(session);
-            log.WriteLine(observe ? $"mode=inspect policy=ReadOnly manifest={manifest}" :
+            bool observe = mode != Mode.Send;
+            string manifest = WriteManifest(session, mode == Mode.Controls);
+            log.WriteLine(observe ? $"mode={mode} policy=ReadOnly manifest={manifest}" :
                 $"mode=actions policy=FiniteWithoutCancellation manifest={manifest}");
             if (!Valid()) throw new InvalidOperationException(reason);
             Require(input.SetActionManifestPath(manifest), "SetActionManifestPath");
@@ -99,7 +115,11 @@ internal static class ActionStimulus
             if (observe)
             {
                 step = "inspect";
-                return BindingObservation.Run(input, selection, () => {
+                Output.Route[] buttons = mode == Mode.Controls ? [
+                    Route(LeftButton, LeftSource, left, Stimulus.LeftSerial),
+                    Route(RightButton, RightSource, right, Stimulus.RightSerial)
+                ] : [];
+                return BindingObservation.Run(input, selection, buttons, () => {
                     if (!Valid()) throw new InvalidOperationException(reason);
                 }, log, elapsed ?? (() => registration.ElapsedMilliseconds), sleep ?? Thread.Sleep);
             }
