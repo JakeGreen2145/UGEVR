@@ -531,6 +531,8 @@ def execute(state, args):
         gates[args.gate] = record
         return {"gate": gates[args.gate]}
     if command in ("next", "claim", "list"):
+        if command == "claim":
+            require(not args.jit_confirmed or args.id, "--jit-confirmed requires --id")
         repository = git(args.repo) if getattr(args, "repo", None) else None
         items = [view(state, row, repository) for row in ordered(state)]
         if command != "list":

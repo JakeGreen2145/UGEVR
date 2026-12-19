@@ -125,7 +125,8 @@ reports offline readiness and slot availability separately. A ready entry
 still requires the validator to verify the exact checkout, current pins,
 conflicts and applicable authorization immediately before claim.
 
-For an enrolled request, add `--jit-confirmed` to `claim` after these checks.
+For an enrolled request, use `claim --id <checked-request-id> --jit-confirmed` after these checks.
+The confirmation applies only to that request. A refusal leaves any other ready requests unclaimed.
 The queue records that timestamp on the attempt. An expired, changed or
 unavailable preparation blocks claim. Expiry affects admission and does
 not release an active lease. Keep this private view local because it

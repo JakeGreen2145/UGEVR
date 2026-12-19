@@ -121,6 +121,27 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(view["counts"], {"blocked": 0, "preparing": 0, "ready": 1, "running": 1, "runnable": 0})
         self.assertNotIn(claim["token"], json.dumps(view))
 
+    def test_jit_confirmation_cannot_fall_through_to_another_request(self):
+        self.enqueue("first", priority=100)
+        self.enqueue("second", priority=50)
+        first_input = self.evidence.with_name("first-input.txt")
+        first_input.write_bytes(b"first fixture")
+        self.cli("record-preparation", "first", self.save(self.preparation(inputs=[{
+            "path": str(first_input), "sha256": hashlib.sha256(first_input.read_bytes()).hexdigest(),
+        }])))
+        self.cli("record-preparation", "second", self.save(self.preparation()))
+        self.assertEqual(self.cli("next")["item"]["request"]["id"], "first")
+        first_input.write_bytes(b"changed")
+        claim = ("claim", "--repo", self.repo, "--worker", "validator", "--jit-confirmed")
+        self.cli(*claim, code=1)
+        refused = self.cli(*claim, "--id", "first")
+        self.assertEqual(refused["block_reasons"], [{"code": "preparation_input_changed"}])
+        listing = self.cli("list")
+        self.assertIsNone(listing["lease"])
+        second = next(item for item in listing["items"] if item["request"]["id"] == "second")
+        self.assertTrue(second["ready"])
+        self.assertEqual(second["attempts"], [])
+
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")
         wrong = self.preparation(commit="0" * 40)
