@@ -177,9 +177,17 @@ def verify_manifest(
 
     manifest_sha = sha256_bytes(canonical_json_bytes(manifest))
     created_temp = work_dir is None
-    active_work = Path(tempfile.mkdtemp(prefix="ugevr-repro-")) if work_dir is None else work_dir.resolve()
-    if work_dir is not None:
-        active_work.mkdir(parents=True, exist_ok=True)
+    if work_dir is None:
+        active_work = Path(tempfile.mkdtemp(prefix="ugevr-repro-"))
+    else:
+        active_work = work_dir.resolve()
+        if active_work.exists():
+            if not active_work.is_dir():
+                raise ValueError(f"work_dir is not a directory: {active_work}")
+            if any(active_work.iterdir()):
+                raise ValueError(f"work_dir must be empty to prevent stale artifact reuse: {active_work}")
+        else:
+            active_work.mkdir(parents=True, exist_ok=True)
 
     errors: list[str] = []
     copied_records: dict[str, str] = {}

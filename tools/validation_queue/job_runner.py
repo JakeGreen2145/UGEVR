@@ -317,6 +317,7 @@ def run_job(
     command_record: dict[str, Any] | None = None
     replay_record: dict[str, Any] | None = None
     cleanup_record: dict[str, Any] | None = None
+    cleanup_verified = spec.get("cleanup_check_command") is None
     errors: list[str] = []
     queue_finalized = False
     queue_action = "none"
@@ -345,6 +346,7 @@ def run_job(
                 spec["cleanup_check_command"], default_cwd=repo, name="cleanup_check"
             )
             cleanup_ok = bool(cleanup_record["ok"])
+            cleanup_verified = cleanup_ok
             if not cleanup_ok:
                 errors.append(
                     f"cleanup verification failed (exit={cleanup_record['exit_code']}, timed_out={cleanup_record['timed_out']})"
@@ -437,7 +439,7 @@ def run_job(
             "errors": errors,
         }
     except Exception as exc:
-        # Fail-closed emergency release if an unexpected error occurs mid-run
+        # Preserve lease if cleanup remains unverified and default hold policy is active
         err_msg = f"runner exception: {exc}"
         errors.append(err_msg)
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -446,9 +448,24 @@ def run_job(
             "request_id": request_id,
             "status": "failed",
             "ok": False,
+            "cleanup_ok": cleanup_verified,
             "errors": errors,
         }
         receipt_path.write_text(canonical_json_bytes(fallback_receipt).decode("utf-8") + "\n", encoding="utf-8")
+        if hold_lease_on_cleanup_failure and not cleanup_verified:
+            return {
+                "version": 1,
+                "request_id": request_id,
+                "attempt": attempt_num,
+                "claimed": True,
+                "status": "failed",
+                "ok": False,
+                "cleanup_ok": False,
+                "queue_action": "held_for_recovery",
+                "queue_finalized": False,
+                "lease_held": True,
+                "errors": errors,
+            }
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", encoding="utf-8", delete=False
         ) as tmp_result:
@@ -466,10 +483,14 @@ def run_job(
         return {
             "version": 1,
             "request_id": request_id,
+            "attempt": attempt_num,
             "claimed": True,
             "status": "failed",
             "ok": False,
+            "cleanup_ok": cleanup_verified,
             "queue_action": "fail",
+            "queue_finalized": True,
+            "lease_held": False,
             "errors": errors,
         }
 

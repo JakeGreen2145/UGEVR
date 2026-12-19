@@ -140,6 +140,22 @@ class VerifyReproTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_repro.verify_manifest(manifest, manifest_dir=root)
 
+    def test_populated_work_dir_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, expected = self._make_sample_project(root)
+            dirty_work = root / "work"
+            (dirty_work / "out").mkdir(parents=True)
+            (dirty_work / "out" / "artifact.bin").write_bytes(b"deterministic-payload-v1")
+            manifest = {
+                "source_dir": str(src),
+                "copy_files": ["build.py"],
+                "build_commands": [{"name": "noop", "argv": [sys.executable, "-c", "pass"]}],
+                "expected_hashes": {"out/artifact.bin": expected},
+            }
+            with self.assertRaises(ValueError):
+                verify_repro.verify_manifest(manifest, manifest_dir=root, work_dir=dirty_work)
+
     def test_cli_writes_report_and_returns_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

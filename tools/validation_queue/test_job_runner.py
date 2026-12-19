@@ -178,5 +178,32 @@ class JobRunnerTests(unittest.TestCase):
         self.assertIsNotNone(state["lease"])
 
 
+    def test_exception_before_cleanup_holds_lease_by_default(self) -> None:
+        self._enqueue("job-cleanup-exc")
+        receipt_path = self.root / "out" / "receipt-exc.json"
+        spec = {
+            "request_id": "job-cleanup-exc",
+            "repo": str(self.repo),
+            "worker": "validator-test",
+            "pin_files": {str(self.pin_file): self.pin_sha},
+            "command": {"argv": [sys.executable, "-c", "print('ok')"]},
+            "cleanup_check_command": {"argv": []},
+            "receipt_path": str(receipt_path),
+        }
+        outcome = job_runner.run_job(
+            spec,
+            spec_dir=self.root,
+            queue_cli=QUEUE_CLI,
+            queue_path=self.queue,
+        )
+        self.assertFalse(outcome["ok"])
+        self.assertFalse(outcome["cleanup_ok"])
+        self.assertTrue(outcome["lease_held"])
+        self.assertEqual(outcome["queue_action"], "held_for_recovery")
+        state = self._queue_cmd("list")
+        self.assertEqual(state["items"][0]["status"], "running")
+        self.assertIsNotNone(state["lease"])
+
+
 if __name__ == "__main__":
     unittest.main()
