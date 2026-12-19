@@ -156,7 +156,8 @@ namespace Ugevr
             catch
             {
                 // Our private command buffer has never been handed to Unity for execution.
-                if (UgevrD3D12Cancel(token)) token = IntPtr.Zero;
+                // The OpenVR owner still needs this identity to attest callback quiescence.
+                UgevrD3D12Cancel(token);
                 throw;
             }
             try { execute(commands); }
@@ -237,7 +238,7 @@ namespace Ugevr
             try
             {
                 if (discarded == IntPtr.Zero || discarded != token || !UgevrD3D12Cancel(discarded)) return false;
-                token = IntPtr.Zero;
+                // Release clears the identity after owner and GPU retirement.
                 return true;
             }
             finally { busy = false; }

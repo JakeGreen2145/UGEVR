@@ -100,6 +100,18 @@ static class Contract
         Check(!Scheduler.SubmitOpenVR(frame, PrepareFrame(gen, 0), refused, l, r, a, b));
         Check(refused.Released && Graphics.Pending == null);
         var host = PrepareFrame(gen, 1);
+        var canceled = new Lease();
+        CommandBuffer.Fail = true;
+        Throws<ApplicationException>(() => Scheduler.SubmitOpenVR(frame, host, canceled, l, r, a, b));
+        CommandBuffer.Fail = false;
+        var token = Scheduler.LastToken;
+        Check(token != IntPtr.Zero && Graphics.Pending == null && !Scheduler.Read().Outstanding);
+        Check(!Scheduler.TryDrain(false) && !canceled.Released && Scheduler.LastToken == token);
+        CheckFrame(0, token, 0, 0);
+        Check(Scheduler.TryDrain(false) && canceled.Released && Scheduler.LastToken == IntPtr.Zero);
+        ResetDevice();
+        frame.Generation = gen = Scheduler.Read().Generation;
+        host = PrepareFrame(gen, 1);
         var invalid = new Lease();
         Check(Scheduler.SubmitOpenVR(frame, host, invalid, l, r, a,
             new Texture(pointers[4], Scheduler.State.RenderTarget)));
