@@ -5,14 +5,16 @@ Use `UGEVR.Frontend command-console <absolute session directory>` to inspect an 
 | Command | Result |
 | --- | --- |
 | `help` | List the session provider's allowlisted commands. |
-| `status` | Show controller status, reported errors and tilt query/change availability. |
+| `status` | Show controller status, reported errors and setting availability. |
 | `get retain-game-tilt` | Read the Boolean setting that retains the game's pitch and roll in stereo. |
 | `set retain-game-tilt true\|false` | Preview and confirm a temporary tilt change. |
+| `get panel-placement` | Read the applied default for new controlled panels. |
+| `set panel-placement fixed\|head-follow` | Preview and confirm a session default for future panels. |
 | `quit` | Exit. End of input also exits. |
 
-The read requires a fresh matching profile-session heartbeat and no outstanding command. Changes additionally require an owned, active session with rendering ready. Enter the displayed confirmation, which includes the run ID, current revision and desired value. The controller checks the expected revision under its command lock. A successful change requires an acknowledgement with the new value at that revision. To undo it, issue the same command with the previous value shown in the preview. Both operations affect only the running session.
+Reads require a fresh matching heartbeat and no outstanding command. Tilt additionally requires a profile session. Placement requires a reported applied default and does not require a game profile. Changes require an owned, active session with rendering ready. Enter the displayed confirmation, which includes the run ID, current revision and desired value. The controller checks the expected revision under its command lock. A successful change requires an acknowledgement with the new value at that revision. To undo it, issue the same command with the previous value shown in the preview. Changes affect only the running session. Placement applies to subsequent panels opened with the default. An explicit wrist open still requires a fresh host-owned wrist pose.
 
-If a command is pending or unconfirmed, inspect session status before retrying. No command is resent automatically. The console exposes this one UGEVR provider setting. Shell commands, raw engine calls, reflection and executable scripts are outside the command vocabulary.
+If a command is pending or unconfirmed, inspect session status before retrying. No command is resent automatically. Shell commands, raw engine calls, reflection and executable scripts are outside the command vocabulary.
 
 ## Opt in to startup commands
 
@@ -34,7 +36,7 @@ The first error stops the script and identifies the phase and line when applicab
 
 ## Export command metadata
 
-Run `UGEVR.Frontend command-console <absolute session directory> --metadata` and redirect stdout to a YAML file if desired. The fixed-size schema reports the provider, command syntax, setting type and help, application phase, current value and separate read and change availability. Unavailable observations are explicit. The export excludes process identity, paths, logs and game object data.
+Run `UGEVR.Frontend command-console <absolute session directory> --metadata` for tilt or add `panel-placement` after `--metadata` for placement. Redirect stdout to a YAML file if desired. The fixed-size schema reports the provider, command syntax, setting type and help, application phase, current value and separate read and change availability. Unavailable observations are explicit. The export excludes process identity, paths, logs and game object data.
 
 ## Offline verification
 

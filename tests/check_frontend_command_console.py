@@ -20,6 +20,60 @@ class CommandConsole(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
+    def test_panel_placement_without_profile(self):
+        with tempfile.TemporaryDirectory(prefix="UGEVR placement ") as directory:
+            session = Path(directory) / "session"
+            script = Path(directory) / "startup.yaml"
+            command = session / "command.txt"
+            ui = (UI, "command-console", session)
+            status = (CLI, "status", "--session-dir", session)
+            try:
+                self.call(CLI, "launch", "--exe", CHILD, "--game-arg", "child", "--game-arg",
+                          "frontend-profile", "--prepared", "true", "--session-dir", session,
+                          "--timeout-seconds", "10")
+                baseline = yaml.safe_load(self.call(*status).stdout)
+                self.assertNotIn("profile_game_id", baseline)
+                self.assertEqual(baseline["panel_placement"], "fixed")
+                run = baseline["run_id"]
+                metadata = self.call(*ui, "--metadata", "panel-placement").stdout
+                fields = yaml.safe_load(metadata)
+                self.assertEqual((fields["type"], fields["current_value"], fields["set_available"]),
+                                 ("enum", "fixed", "true"))
+                self.assertNotIn(run, metadata)
+                self.assertIn("panel-placement = fixed", self.call(*ui, reply="get panel-placement\nquit\n").stdout)
+                self.assertIn("fixed or head-follow", self.call(*ui, reply="set panel-placement wrist\n", code=2).stderr)
+                self.assertIn("Change cancelled", self.call(
+                    *ui, reply="set panel-placement head-follow\n\n", code=2).stderr)
+                script.write_text("session-selected:\n  - set panel-placement head-follow\n", encoding="utf-8")
+                self.assertIn("unavailable in this startup phase", self.call(*ui, "--startup", script, code=2).stderr)
+                self.assertFalse(command.exists())
+
+                applied = self.call(*ui, reply=f"set panel-placement head-follow\nSET {run} 0 head-follow\nquit\n")
+                self.assertIn("Panel placement change acknowledged at revision 1", applied.stdout)
+                self.assertEqual(dict(line.split("=", 1) for line in command.read_text().splitlines()),
+                                 {"run_id": run, "revision": "1", "enabled": "true", "panel_placement": "head-follow"})
+                self.assertEqual(yaml.safe_load(self.call(*status).stdout)["panel_placement"], "head-follow")
+                configure = (CLI, "configure", "--session-dir", session, "--enabled", "true",
+                             "--panel-placement", "fixed", "--expected-run-id", run)
+                self.assertIn("Command changed", self.call(
+                    *configure, "--expected-command-revision", "0", code=2).stdout)
+                self.call(*configure, "--expected-command-revision", "1", "--retain-game-tilt", "true", code=2)
+                self.assertIn("already has", self.call(*ui, reply="set panel-placement head-follow\nquit\n").stdout)
+                self.assertIn("revision=1", command.read_text())
+
+                script.write_text("rendering-ready:\n  - set panel-placement fixed\n  - get panel-placement\n", encoding="utf-8")
+                restored = self.call(*ui, "--startup", script).stdout
+                self.assertIn("Panel placement change acknowledged at revision 2", restored)
+                self.assertEqual(yaml.safe_load(self.call(*status).stdout)["panel_placement"], "fixed")
+                self.call(CLI, "disable", "--session-dir", session, "--expected-run-id", run)
+                self.assertIn("rendering ready", self.call(
+                    *ui, reply="set panel-placement head-follow\n", code=2).stderr)
+                self.assertIn("enabled=false", command.read_text())
+            finally:
+                if session.is_dir():
+                    (session / "fixture-exit").touch()
+                    self.call(CLI, "stop", "--session-dir", session, "--timeout-seconds", "10")
+
     def test_public_console(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR console ") as directory:
             root = Path(directory)

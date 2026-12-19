@@ -8,7 +8,8 @@ internal static partial class Program
 {
     const string Tilt = "Tracking_RetainGamePitchAndRoll";
     const string TiltHelp = "Retain the game's pitch and roll in stereo. Set the previous value to undo.";
-    enum ConsoleAction { Status, GetTilt, SetTilt, Help, Quit }
+    const string PlacementHelp = "Choose fixed or head-follow for the next controlled panel opened with the session default.";
+    enum ConsoleAction { Status, GetTilt, SetTilt, GetPlacement, SetPlacement, Help, Quit }
     enum StartupPhase { Selected, RenderingReady }
     readonly record struct ConsoleCommand(ConsoleAction Action, string? Value = null);
     readonly record struct StartupCommand(StartupPhase Phase, int Line, ConsoleCommand Command);
@@ -19,6 +20,10 @@ internal static partial class Program
         ["get", "retain-game-tilt"] => new(ConsoleAction.GetTilt),
         ["set", "retain-game-tilt", var value] when value is "true" or "false" => new(ConsoleAction.SetTilt, value),
         ["set", "retain-game-tilt", ..] => throw new FormatException("Expected set retain-game-tilt true|false."),
+        ["get", "panel-placement"] => new(ConsoleAction.GetPlacement),
+        ["set", "panel-placement", var value] => new(ConsoleAction.SetPlacement,
+            Ugevr.PanelPlacementSettings.FormatDefault(Ugevr.PanelPlacementSettings.ParseDefault(value))),
+        ["set", "panel-placement", ..] => throw new FormatException("Expected set panel-placement fixed|head-follow."),
         ["help"] => new(ConsoleAction.Help),
         ["quit"] => new(ConsoleAction.Quit),
         _ => throw new FormatException("Unsupported command. Type help for available commands.")
@@ -29,9 +34,11 @@ internal static partial class Program
         Console.WriteLine("status   Show session, command state and availability.");
         Console.WriteLine("get retain-game-tilt   Read the selected session's Boolean setting.");
         Console.WriteLine("set retain-game-tilt true|false   " + TiltHelp);
+        Console.WriteLine("get panel-placement   Read the selected session's applied default.");
+        Console.WriteLine("set panel-placement fixed|head-follow   " + PlacementHelp);
         Console.WriteLine("help   List commands.");
         Console.WriteLine("quit   Exit.");
-        Console.WriteLine("Run command-console with --metadata to export YAML.");
+        Console.WriteLine("Run command-console with --metadata [panel-placement] to export YAML.");
     }
 
     static StartupCommand[] ReadConsoleStartup(string path)
@@ -58,7 +65,7 @@ internal static partial class Program
                 {
                     var command = ParseConsoleCommand(line[4..]);
                     if (command.Action is ConsoleAction.Help or ConsoleAction.Quit ||
-                        (command.Action == ConsoleAction.SetTilt && phase != StartupPhase.RenderingReady))
+                        ((command.Action is ConsoleAction.SetTilt or ConsoleAction.SetPlacement) && phase != StartupPhase.RenderingReady))
                         throw new FormatException("Command is unavailable in this startup phase.");
                     if (entries.Count == 16) throw new FormatException("Startup file exceeds 16 commands.");
                     entries.Add(new(phase.Value, number, command));
@@ -81,9 +88,20 @@ internal static partial class Program
         return value is "true" or "false" ? value : null;
     }
 
-    static bool TiltWritable(Dictionary<string, string> view, string? current) =>
+    static bool SettingWritable(Dictionary<string, string> view, string? current) =>
         current != null && view["owned_process"] == "true" && view["state"] == "active" &&
         view["engine_ready"] == "true" && view["runtime_ready"] == "true" && view["rendering_active"] == "true";
+
+    static string? CurrentPlacement(Dictionary<string, string> view)
+    {
+        if (!HasProviderOwnership(view) || view["injector_status"] != "fresh" ||
+            MatchProcess(Identify(view), view["process_alive"]) != "matched" ||
+            view["acknowledged_revision"] != view["last_command_revision"])
+            return null;
+        return view.GetValueOrDefault("panel_placement") is string value
+            ? Ugevr.PanelPlacementSettings.FormatDefault(Ugevr.PanelPlacementSettings.ParseDefault(value))
+            : null;
+    }
 
     static bool ConsoleRenderingReady(Dictionary<string, string> view) =>
         view["state"] == "active" && view["engine_ready"] == "true" &&
@@ -94,8 +112,11 @@ internal static partial class Program
         bool confirm, StartupPhase? phase = null)
     {
         var view = await ReadStatus(directory, selected);
-        var current = CurrentTilt(view);
-        bool writable = TiltWritable(view, current);
+        bool placement = command.Action is ConsoleAction.GetPlacement or ConsoleAction.SetPlacement;
+        var setting = placement ? "panel-placement" : "retain-game-tilt";
+        var settingLabel = placement ? "Panel placement" : "Tilt";
+        var current = placement ? CurrentPlacement(view) : CurrentTilt(view);
+        bool writable = SettingWritable(view, current);
         if (phase == StartupPhase.RenderingReady)
         {
             RequireActive(view, "Startup rendering-ready phase");
@@ -106,33 +127,37 @@ internal static partial class Program
         {
             ShowStatus(view);
             Console.WriteLine($"retain-game-tilt   read {(current == null ? "unavailable" : "available")}, set {(writable ? "available" : "unavailable")}");
+            var panelDefault = CurrentPlacement(view);
+            Console.WriteLine($"panel-placement   read {(panelDefault == null ? "unavailable" : "available")}, set {(SettingWritable(view, panelDefault) ? "available" : "unavailable")}");
             return 0;
         }
-        if (current == null) throw new IOException("Tilt value unavailable. A fresh matching profile session with no pending command is required.");
-        Console.WriteLine($"retain-game-tilt = {current}");
-        if (command.Action == ConsoleAction.GetTilt) return 0;
-        if (!writable) throw new IOException("Tilt changes require an active owned session with rendering ready.");
+        if (current == null) throw new IOException(placement
+            ? "Panel placement unavailable. A fresh matching session with placement support and no pending command is required."
+            : "Tilt value unavailable. A fresh matching profile session with no pending command is required.");
+        Console.WriteLine($"{setting} = {current}");
+        if (command.Action is ConsoleAction.GetTilt or ConsoleAction.GetPlacement) return 0;
+        if (!writable) throw new IOException($"{settingLabel} changes require an active owned session with rendering ready.");
         if (current == command.Value)
         {
             Console.WriteLine("Setting already has the requested value.");
             return 0;
         }
-        long prior = RequireActive(view, "Tilt change");
+        long prior = RequireActive(view, settingLabel + " change");
         var revision = prior.ToString(CultureInfo.InvariantCulture);
-        Console.WriteLine($"Run {selected.Run}, revision {revision}: set retain-game-tilt {command.Value}. Undo with set retain-game-tilt {current}.");
+        Console.WriteLine($"Run {selected.Run}, revision {revision}: set {setting} {command.Value}. Undo with set {setting} {current}.");
         if (confirm)
         {
             var phrase = $"SET {selected.Run} {revision} {command.Value}";
             Console.WriteLine($"Type {phrase} to apply. Enter cancels.");
             if (Console.ReadLine() != phrase) throw new IOException("Change cancelled.");
             var latest = await ReadStatus(directory, selected);
-            var latestValue = CurrentTilt(latest);
-            if (!TiltWritable(latest, latestValue) || latestValue != current ||
+            var latestValue = placement ? CurrentPlacement(latest) : CurrentTilt(latest);
+            if (!SettingWritable(latest, latestValue) || latestValue != current ||
                 latest["acknowledged_revision"] != revision)
                 throw new IOException("Setting or availability changed during confirmation. Review current status.");
         }
         var (exit, output) = await Query("configure", "--session-dir", directory, "--enabled", "true",
-            "--retain-game-tilt", command.Value!, "--expected-run-id", selected.Run,
+            "--" + setting, command.Value!, "--expected-run-id", selected.Run,
             "--expected-command-revision", revision, "--timeout-seconds", "5");
         var response = FlatYaml.Parse(output);
         if (response.TryGetValue("error", out var error)) throw new IOException(error);
@@ -142,13 +167,14 @@ internal static partial class Program
         if (exit == 0 && response.GetValueOrDefault("operation_result") == "acknowledged" &&
             response.GetValueOrDefault("injector_status") == "fresh" &&
             response.GetValueOrDefault("acknowledged_revision") == requested &&
-            response.GetValueOrDefault("tracking_revision") == requested &&
-            response.GetValueOrDefault("live_" + Tilt) == command.Value)
+            (placement ? response.GetValueOrDefault("panel_placement") == command.Value :
+                response.GetValueOrDefault("tracking_revision") == requested &&
+                response.GetValueOrDefault("live_" + Tilt) == command.Value))
         {
-            Console.WriteLine($"Tilt change acknowledged at revision {requested}.");
+            Console.WriteLine($"{settingLabel} change acknowledged at revision {requested}.");
             return 0;
         }
-        Console.WriteLine($"Tilt revision {requested}: {Display(response.GetValueOrDefault("operation_result", "unconfirmed"))}. Inspect session status before retrying.");
+        Console.WriteLine($"{settingLabel} revision {requested}: {Display(response.GetValueOrDefault("operation_result", "unconfirmed"))}. Inspect session status before retrying.");
         return exit == 4 ? 4 : 2;
     }
 
@@ -159,25 +185,28 @@ internal static partial class Program
     {
         try
         {
-            if (args is not ([_] or [_, "--metadata"] or [_, "--startup", _]) ||
-                !Path.IsPathFullyQualified(args[0]) || (args.Length == 3 && !Path.IsPathFullyQualified(args[2])))
-                throw new ArgumentException("Usage: command-console <absolute session directory> [--metadata | --startup <absolute YAML file>]");
-            var startup = args.Length == 3 ? ReadConsoleStartup(args[2]) : [];
+            if (args is not ([_] or [_, "--metadata"] or [_, "--metadata", "panel-placement"] or [_, "--startup", _]) ||
+                !Path.IsPathFullyQualified(args[0]) ||
+                (args is [_, "--startup", var path] && !Path.IsPathFullyQualified(path)))
+                throw new ArgumentException("Usage: command-console <absolute session directory> [--metadata [panel-placement] | --startup <absolute YAML file>]");
+            var startup = args is [_, "--startup", var script] ? ReadConsoleStartup(script) : [];
             var directory = args[0];
             var initial = await ReadStatus(directory, null);
             var selected = Identify(initial);
-            if (args.Length == 2)
+            if (args.Length >= 2 && args[1] == "--metadata")
             {
-                var current = CurrentTilt(initial);
+                bool placement = args.Length == 3;
+                var setting = placement ? "panel-placement" : "retain-game-tilt";
+                var current = placement ? CurrentPlacement(initial) : CurrentTilt(initial);
                 FlatYaml.Print(new Dictionary<string, string>
                 {
                     ["schema_version"] = "1", ["provider"] = "ugevr-session",
-                    ["setting"] = "retain-game-tilt", ["type"] = "boolean", ["help"] = TiltHelp,
-                    ["status_command"] = "status", ["query_command"] = "get retain-game-tilt",
-                    ["set_command"] = "set retain-game-tilt true|false", ["set_phase"] = "rendering-ready",
+                    ["setting"] = setting, ["type"] = placement ? "enum" : "boolean", ["help"] = placement ? PlacementHelp : TiltHelp,
+                    ["status_command"] = "status", ["query_command"] = "get " + setting,
+                    ["set_command"] = "set " + setting + (placement ? " fixed|head-follow" : " true|false"), ["set_phase"] = "rendering-ready",
                     ["current_value"] = current ?? "unavailable",
                     ["read_available"] = current != null ? "true" : "false",
-                    ["set_available"] = TiltWritable(initial, current) ? "true" : "false"
+                    ["set_available"] = SettingWritable(initial, current) ? "true" : "false"
                 });
                 return 0;
             }

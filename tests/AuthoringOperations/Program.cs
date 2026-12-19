@@ -174,6 +174,7 @@ class Program
         CameraViewChecks.Run();
         CameraInspectionChecks.Run();
         ComponentMetadataChecks.Run();
+        ButtonTraceChecks.Run();
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
         ReferenceChecks.Run();
         RendererScopeChecks.Run();

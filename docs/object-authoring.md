@@ -83,6 +83,36 @@ unavailable metadata returns no partial rows. This path targets Mono with
 available CLR metadata. It does not provide automatic event hooks or
 IL2CPP/AOT coverage.
 
+## Trace clicks on one selected uGUI button
+
+For a Mono host with uGUI, compile
+[`AuthoringButtonTrace.cs`](../adapters/UguiPointer/AuthoringButtonTrace.cs)
+in the same assembly as the authoring browser and reference the host's
+`UnityEngine.UI`. This optional source has no automatic installation.
+Resolve a unique `Button` component, obtain explicit approval for that
+button and trace duration, then call
+`browser.StartButtonTrace(approvedRoots, handle, capacity, explicitlyEnabled: true, out var trace)`
+on the actual Unity thread. The capacity is 1 to 128.
+
+The trace listens to the button's existing public `onClick` instance.
+Pointer, submit and direct invocation can all reach this event. A sample
+does not identify which path caused it. The listener never invokes the
+event, inspects its other listeners or polls component properties for event
+data. `Read` copies the first accepted elapsed monotonic ticks and the
+saturating dropped-event count. `AuthoringButtonTrace.TicksPerSecond`
+provides the conversion to seconds. Later clicks cannot overwrite earlier
+samples. Each callback and read rechecks the exact button and its owner
+using the bounded browser, so this is for short diagnostic sessions.
+
+The trace uses the approved roots supplied at start. Stop it before changing
+scope, replacing the button event instance, unloading the host, or revoking
+approval. Read any samples you want to keep before calling `Stop` on the
+Unity thread. Stale, destroyed or ambiguous ownership ends capture and
+removes only the trace listener. It never follows a replacement. If removal
+fails, capture stays stopped and `NeedsCleanup` indicates that the host
+must retain the token and finish removal. A failed start can return that
+cleanup token if a partial subscription could not be removed.
+
 ## Saving and rediscovering a selection
 
 The offline controller stores one explicitly selected row per game and build under `games/<game-id digest>/personal/selectors/<build-sha256>.yaml` in the specified profile store. It does not change profile settings, launch a player or grant permission to edit objects. The author supplies the approved row and build identity. The controller cannot verify the live scope, uniqueness or installed build.
