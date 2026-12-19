@@ -29,6 +29,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR depth-controls [--route standalone-openxr-d3d11|openvr|openxr-v5|hosted-il2cpp] [--near-meters N --far-meters F --direction forward|reversed] (read-only startup preview)");
                 Console.WriteLine("UGEVR eye-hdr-controls [--route openvr|standalone-openxr-d3d11|openxr-v5|hosted-il2cpp [--pipeline builtin|urp|hdrp|unknown]] [--disable-eye-hdr true|false] (read-only startup preview, requires openvr and builtin)");
                 Console.WriteLine("UGEVR eye-shadow-controls [--route openvr --pipeline builtin] [--game-preset NAME] [--cap-meters 0|1..10000 --units-per-meter SCALE --current-distance-units N] (read-only scene shadow preview)");
+                Console.WriteLine("UGEVR eye-culling-controls [--route openvr --pipeline builtin] [--game-preset NAME | --render-preset NAME] [--outer-wilds-taa true|false] [--use-eye-culling-matrix true|false] [--disable-occlusion-culling true|false] (read-only startup preview)");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
@@ -42,6 +43,7 @@ internal static partial class Program
             if (args[0] == "depth-controls") return DepthControls.Describe(new Options(args[1..]));
             if (args[0] == "eye-hdr-controls") return EyeHdrControls.Describe(new Options(args[1..]));
             if (args[0] == "eye-shadow-controls") return EyeShadowControls.Describe(new Options(args[1..]));
+            if (args[0] == "eye-culling-controls") return EyeCullingControls.Describe(new Options(args[1..]));
             var o = new Options(args.Skip(1).ToArray());
             if (o.Has("cancel-after-seconds")) Cancellation.CancelAfter(TimeSpan.FromSeconds(o.Integer("cancel-after-seconds", 30, 1, 300)));
             return args[0] switch

@@ -376,8 +376,69 @@ async Task CheckShadowControls()
             "--current-distance-units", before])).Code == 2, $"reject shadow values {cap} {scale} {before}");
 }
 
+async Task CheckCullingControls()
+{
+    const string command = "eye-culling-controls";
+    const string matrix = "--use-eye-culling-matrix", occlusion = "--disable-occlusion-culling";
+    string[] route = ["--route", "openvr", "--pipeline", "builtin"];
+    Require((await Cli("help")).Output.Contains(command), "discover culling controls");
+    var info = await Cli(command);
+    Require(info.Code == 0 && Field(info.Output, "operation", "describe")
+        && Field(info.Output, "matrix_setting", "UseEyeCullingMatrix")
+        && Field(info.Output, "occlusion_setting", "DisableOcclusionCulling")
+        && Field(info.Output, "use_eye_culling_matrix_default", "false")
+        && Field(info.Output, "disable_occlusion_culling_default", "false")
+        && Field(info.Output, "culling_apply", "startup") && Field(info.Output, "setting_type", "Boolean")
+        && info.Output.Contains("rejects the pair") && info.Output.Contains("More objects may draw")
+        && !info.Output.Contains("use_eye_culling_matrix:") && !info.Output.Contains("disable_occlusion_culling:"),
+        "describe default preservation and culling tradeoffs without selecting either setting");
+    foreach (var value in new[] {"true","false"})
+    {
+        var one = await Cli([command, ..route, matrix, value]);
+        Require(one.Code == 0 && Field(one.Output, "use_eye_culling_matrix", value)
+            && !one.Output.Contains("disable_occlusion_culling:"), "frustum alone " + value);
+        var other = await Cli([command, ..route, occlusion, value]);
+        Require(other.Code == 0 && Field(other.Output, "disable_occlusion_culling", value)
+            && !other.Output.Contains("use_eye_culling_matrix:"), "occlusion alone " + value);
+        var both = await Cli([command, ..route, matrix, value, occlusion, "true"]);
+        Require(both.Code == 0 && Field(both.Output, "operation", "preview")
+            && Field(both.Output, "use_eye_culling_matrix", value)
+            && Field(both.Output, "disable_occlusion_culling", "true")
+            && Field(both.Output, "runtime_verified", "false")
+            && Field(both.Output, "restore", "restore_desktop_camera_on_pair_disposal"),
+            "preview independent culling values " + value);
+    }
+    string[] taa = [..route, "--outer-wilds-taa", "true"];
+    var compatible = await Cli([command, ..taa, matrix, "false", occlusion, "true"]);
+    Require(compatible.Code == 0 && Field(compatible.Output, "matrix_enable_available", "false")
+        && Field(compatible.Output, "disable_occlusion_culling", "true"), "TAA only blocks enabling frustum replacement");
+    foreach (string[] unavailable in new string[][]
+    {
+        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
+        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"],
+        [..route,"--render-preset","slice-copy-tilt-v1"]
+    })
+    {
+        var details = await Cli([command, ..unavailable]);
+        var denied = await Cli([command, ..unavailable, matrix, "true", occlusion, "true"]);
+        Require(details.Code == 0 && Field(details.Output, "culling_apply", "unavailable")
+            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("section:"),
+            "refuse unavailable culling " + string.Join(' ', unavailable));
+    }
+    foreach (string[] bad in new string[][]
+    {
+        [matrix,"true"], [..taa,matrix,"true",occlusion,"true"], [..route,matrix,"1"],
+        [..route,occlusion,"on"], [..route,matrix,"true",matrix,"false"], [..route,"--outer-wilds-taa","yes"],
+        [..route,"--game-preset","firewatch-v1","--render-preset","slice-flush-tilt-v1"],
+        [..route,"--game-preset","custom"], [..route,"--render-preset","custom"], [..route,"--session-dir",root]
+    })
+        Require((await Cli([command, ..bad])).Code == 2, "refuse culling input " + string.Join(' ', bad));
+}
+
 async Task CheckEyeControls()
 {
+    await CheckCullingControls();
     await CheckShadowControls();
     await CheckEyeHdrControls();
     await CheckDepthControls();

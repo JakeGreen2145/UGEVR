@@ -57,6 +57,31 @@ internal static class EyeCullingChecks
         assert(untouched.CullingReads == 0 && untouched.CullingResets == 0 && untouched.CullingWrites == 1,
                "Ordinary camera borrowing never inspects or resets custom culling without opt-in");
 
+        foreach (bool matrix in new[] { false, true })
+        foreach (bool disable in new[] { false, true })
+        {
+            var borrowedCamera = Desktop();
+            borrowedCamera.useOcclusionCulling = true;
+            borrowedCamera.cullingMask = 37;
+            borrowedCamera.cullingMatrix = Projection(2);
+            using (var state = matrix ? Borrow(borrowedCamera) : new CameraState(borrowedCamera))
+            {
+                foreach (int side in new[] { -1, 1 })
+                {
+                    Eye(borrowedCamera, side);
+                    if (disable) borrowedCamera.useOcclusionCulling = false;
+                    if (matrix) state.PrepareEyeCulling();
+                    Camera.onPreRender?.Invoke(borrowedCamera);
+                    assert(borrowedCamera.useOcclusionCulling == !disable && borrowedCamera.AutomaticCulling == matrix &&
+                           borrowedCamera.cullingMask == 37, "Independent scene visibility controls on each eye");
+                    if (matrix) state.VerifyEyeCulling();
+                }
+            }
+            assert(borrowedCamera.useOcclusionCulling && borrowedCamera.cullingMask == 37 &&
+                   !borrowedCamera.AutomaticCulling && Same(borrowedCamera.cullingMatrix, Projection(2)),
+                   "Restore both camera settings after the pair");
+        }
+
         foreach (bool matchesDesktop in new[] { false, true })
         {
             var camera = Desktop();
