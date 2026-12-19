@@ -6,10 +6,23 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    public sealed class CameraMountRestorationException : Exception
+    {
+        public readonly Exception Operation, Restoration;
+
+        internal CameraMountRestorationException(Exception operation, Exception restoration)
+            : base("Mounted camera pose restoration failed.", operation ?? restoration)
+        {
+            Operation = operation;
+            Restoration = restoration;
+        }
+    }
+
     // The owner decodes the explicit saved mount and the controller's selector
     // load output into string mappings. Only built-in Transform reads are used.
     public sealed class CameraMount
     {
+        static readonly HashSet<Camera> borrowedCameras = new HashSet<Camera>();
         readonly Thread thread;
         readonly AuthoringBrowser browser;
         readonly string game, build;
@@ -19,7 +32,7 @@ namespace Ugevr
         readonly Func<IDictionary<string, string>> loadSelector, loadMount;
         AuthoringHandle attached;
         long lastFrame = -1;
-        bool retired, composing;
+        bool retired, composing, rendering;
 
         public CameraMount(Thread mainThread, string gameId, string buildSha256,
             IDictionary<string, string> reviewedSelector, long expectedSelectorRevision,
@@ -48,14 +61,14 @@ namespace Ugevr
         {
             candidate = null;
             if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
-            if (retired || composing) return AuthoringStatus.Disabled;
+            if (retired || composing || rendering) return AuthoringStatus.Disabled;
             return browser.Resolve(approvedRoots, selector, out candidate);
         }
 
         // The caller separately approves the exact handle. Replacement is never automatic.
         public bool TryAttach(GameObject[] approvedRoots, AuthoringHandle approvedTarget)
         {
-            if (Thread.CurrentThread != thread || retired || composing ||
+            if (Thread.CurrentThread != thread || retired || composing || rendering ||
                 approvedTarget == null || !selector.Matches(approvedTarget.Selector)) return false;
             composing = true;
             try
@@ -82,7 +95,7 @@ namespace Ugevr
             double unitsPerMeter, bool retainGameTilt, out RigidPose left, out RigidPose right)
         {
             left = right = default(RigidPose);
-            if (Thread.CurrentThread != thread || retired || composing || attached == null ||
+            if (Thread.CurrentThread != thread || retired || composing || rendering || attached == null ||
                 !trusted || frame <= lastFrame || trackingFrame != frame || origin == null ||
                 origin.Offset == null) return false;
 
@@ -121,6 +134,140 @@ namespace Ugevr
                 catch (MissingReferenceException) { Detach(); return false; }
             }
             finally { composing = false; }
+        }
+
+        // False means no draw ran. The host owns both eye targets and the synchronous draw.
+        public bool TryRenderStereo(GameObject[] approvedAnchorRoots, AuthoringBrowser cameraBrowser,
+            GameObject[] approvedCameraRoots, AuthoringHandle approvedCamera, long frame, long trackingFrame,
+            bool trusted, RigidPose head, RigidPose leftEyeToHead, RigidPose rightEyeToHead, TrackingOrigin origin,
+            double unitsPerMeter, bool retainGameTilt, Action<Camera, int> draw)
+        {
+            if (draw == null) throw new ArgumentNullException("draw");
+            if (Thread.CurrentThread != thread || retired || composing || rendering || attached == null)
+                return false;
+            var camera = ApprovedCamera(cameraBrowser, approvedCameraRoots, approvedCamera);
+            if (camera == null) return false;
+            lock (borrowedCameras)
+                if (!borrowedCameras.Add(camera)) return false;
+            try
+            {
+                RigidPose left, right;
+                if (!TryComposeStereo(approvedAnchorRoots, frame, trackingFrame, trusted, head,
+                    leftEyeToHead, rightEyeToHead, origin, unitsPerMeter, retainGameTilt, out left, out right))
+                    return false;
+
+                var anchor = attached;
+                if (!PairIsCurrent(approvedAnchorRoots, anchor, cameraBrowser, approvedCameraRoots, approvedCamera, camera))
+                    return false;
+                rendering = true;
+                RenderEye(camera, left, 0, draw);
+                RequireCurrentPair(approvedAnchorRoots, anchor, cameraBrowser, approvedCameraRoots, approvedCamera, camera);
+                RenderEye(camera, right, 1, draw);
+                RequireCurrentPair(approvedAnchorRoots, anchor, cameraBrowser, approvedCameraRoots, approvedCamera, camera);
+                return true;
+            }
+            catch
+            {
+                if (rendering) Detach();
+                throw;
+            }
+            finally
+            {
+                rendering = false;
+                lock (borrowedCameras) borrowedCameras.Remove(camera);
+            }
+        }
+
+        Camera ApprovedCamera(AuthoringBrowser cameraBrowser, GameObject[] roots, AuthoringHandle handle)
+        {
+            if (cameraBrowser == null || cameraBrowser.Validate(roots, handle) != AuthoringStatus.Unique)
+                return null;
+            var camera = handle.Target as Camera;
+            if (camera == null || camera.enabled || camera.transform.childCount != 0) return null;
+            AuthoringHandle cameraObject;
+            var objectPath = new AuthoringSelector(handle.Selector.SceneName, handle.Selector.Path);
+            if (cameraBrowser.Resolve(roots, objectPath, out cameraObject) != AuthoringStatus.Unique ||
+                !ReferenceEquals(cameraObject.Target, camera.gameObject)) return null;
+            // The approved camera is dedicated to drawing. It cannot be the mount anchor.
+            var anchorObject = attached.Target as GameObject;
+            var anchor = anchorObject != null ? anchorObject.transform : attached.Target as Transform;
+            if (ReferenceEquals(camera.transform, anchor)) return null;
+            foreach (var component in camera.gameObject.GetComponents<Component>())
+                if (component == null || (!ReferenceEquals(component, camera) &&
+                    !ReferenceEquals(component, camera.transform))) return null;
+            return camera;
+        }
+
+        bool PairIsCurrent(GameObject[] anchorRoots, AuthoringHandle anchor, AuthoringBrowser cameraBrowser,
+            GameObject[] cameraRoots, AuthoringHandle cameraHandle, Camera camera)
+        {
+            if (anchor == null || !ReferenceEquals(attached, anchor)) return false;
+            if (browser.Validate(anchorRoots, anchor) != AuthoringStatus.Unique)
+            {
+                Detach();
+                return false;
+            }
+            return ReferenceEquals(ApprovedCamera(cameraBrowser, cameraRoots, cameraHandle), camera);
+        }
+
+        void RequireCurrentPair(GameObject[] anchorRoots, AuthoringHandle anchor, AuthoringBrowser cameraBrowser,
+            GameObject[] cameraRoots, AuthoringHandle cameraHandle, Camera camera)
+        {
+            if (!PairIsCurrent(anchorRoots, anchor, cameraBrowser, cameraRoots, cameraHandle, camera))
+                throw new InvalidOperationException("Mounted stereo target changed during the draw. Discard the pair.");
+        }
+
+        static void RenderEye(Camera camera, RigidPose eye, int index, Action<Camera, int> draw)
+        {
+            var target = camera.transform;
+            bool savedChanged = target.hasChanged;
+            var restore = new CameraLocalRestoration(camera, target.position, target.rotation, true);
+            if (restore.AdmissionRefusal != null)
+                throw new InvalidOperationException("Mounted camera pose admission refused: " + restore.AdmissionRefusal);
+
+            bool? ownedChanged = null;
+            Exception operation = null;
+            try
+            {
+                try
+                {
+                    var p = eye.Position;
+                    var q = eye.Rotation;
+                    var position = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                    var rotation = new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
+                    target.SetPositionAndRotation(position, rotation);
+                    ownedChanged = target.hasChanged;
+                    if (target.position != position || !(Math.Abs(Quaternion.Dot(target.rotation, rotation)) > .999999))
+                        throw new InvalidOperationException("Mounted camera rejected the eye pose.");
+                }
+                finally { restore.RecordOwnedEyePose(); }
+                draw(camera, index);
+            }
+            catch (Exception error)
+            {
+                operation = error;
+                throw;
+            }
+            finally
+            {
+                try
+                {
+                    if (!restore.ChooseLocal())
+                        throw new InvalidOperationException("Mounted camera pose changed: " + restore.Refusal);
+                    bool currentChanged = target.hasChanged;
+                    bool finalChanged = !ownedChanged.HasValue || currentChanged == ownedChanged.Value
+                        ? savedChanged : currentChanged;
+                    if (!restore.AlreadyRestoredNoWrite) restore.RestoreLocal();
+                    restore.ObserveAfterRestoration();
+                    string refusal = restore.GuardedResultRefusal();
+                    if (refusal != null) throw new InvalidOperationException("Mounted camera pose changed: " + refusal);
+                    if (target.hasChanged != finalChanged) target.hasChanged = finalChanged;
+                }
+                catch (Exception error)
+                {
+                    throw new CameraMountRestorationException(operation, error);
+                }
+            }
         }
 
         bool Current()

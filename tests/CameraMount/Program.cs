@@ -6,6 +6,8 @@ using System.Text.Json;
 using Ugevr;
 using UGEVR.Controller;
 using UnityEngine;
+using Vector3 = System.Numerics.Vector3;
+using Quaternion = System.Numerics.Quaternion;
 
 static void Check(bool condition, string reason)
 {
@@ -127,6 +129,10 @@ Near(WorldPosition(r), new(9.55f, 22.4f, 36.4f), "Z parent, right");
 Near(Forward(l), Vector3.UnitY, "Z parent, left axes");
 Near(Forward(r), -Vector3.UnitZ, "Z parent, right axes");
 Check(bone.transform.PositionReads == 1 && bone.transform.RotationReads == 1 && Refused(1), "one sample for both eyes");
+var boneRender = Enable();
+Check(boneRender.ResolveTarget(roots, out var boneApproval) == AuthoringStatus.Unique &&
+      boneRender.TryAttach(roots, boneApproval), "confirm bone for scoped render");
+MountedStereoChecks.CheckBone(boneRender, roots, head, leftEye, rightEye, origin);
 
 root.transform.LocalPosition = new(20, 30, 40);
 root.transform.LocalRotation = QuarterTurn(Vector3.UnitY);
@@ -182,4 +188,9 @@ mount = new CameraMount(thread, game, build, Select("load"), 2, ReadSavedMount()
     () => Select("load"), ReadSavedMount);
 Check(mount.ResolveTarget(roots, out var objectHandle) == AuthoringStatus.Unique &&
       mount.TryAttach(roots, objectHandle) && Compose(6, 6, true, out _, out _), "real GameObject selection");
+replacement.transform.LocalPosition = new(1, 2, 3);
+replacement.transform.LocalRotation = QuarterTurn(Vector3.UnitX);
+var savedMount = File.ReadAllBytes(mountFile);
+MountedStereoChecks.CheckObject(mount, roots, head, leftEye, rightEye, origin);
+Check(File.ReadAllBytes(mountFile).SequenceEqual(savedMount), "scoped render and faults preserve the saved mount");
 Console.WriteLine("Camera mount checks passed using browser snapshots, the selector controller and independent stereo expectations.");
