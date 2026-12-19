@@ -46,6 +46,7 @@ namespace Ugevr
         readonly CameraOffset startupCamera = CameraOffset.Default;
         public CameraOffset AppliedCamera = CameraOffset.Default;
         string trackingStatus = "";
+        public int[] BaseMotion { get; private set; }
         string liveTrackingStatus = "";
         public void ApplyTracking(SessionCommand command, ref double units, ref bool tilt)
         {
@@ -66,10 +67,13 @@ namespace Ugevr
             if (!Single.TryParse(units, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
                 || Single.IsInfinity(scale) || !(scale > 0) || (tilt != "true" && tilt != "false"))
                 throw new ArgumentException("Invalid or incomplete startup tracking profile.");
+            string motion = Environment.GetEnvironmentVariable(CameraMotionSettings.EnvironmentKey);
+            if (motion != null) BaseMotion = CameraMotionSettings.Parse(motion);
             unitsPerMeter = scale;
             retainTilt = tilt == "true";
             trackingStatus = "Tracking_UnitsPerMeter: " + Scalar(scale.ToString("R", CultureInfo.InvariantCulture)) +
                 "\nTracking_RetainGamePitchAndRoll: " + tilt + "\n";
+            if (motion != null) trackingStatus += "base_motion_ms: " + Scalar(motion) + "\n";
             return true;
         }
         public string LastError = "";

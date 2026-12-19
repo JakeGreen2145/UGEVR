@@ -24,6 +24,7 @@ if (args.FirstOrDefault() == "child")
     if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
+    if (mode == "wrong-motion") Environment.SetEnvironmentVariable(Ugevr.CameraMotionSettings.EnvironmentKey, "0,0,0,0");
     if (mode == "wrong-tracking") Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "7");
     if (mode != "legacy-tracking" && producer.ApplyStartupTracking(ref units, ref tilt))
         File.WriteAllText(Path.Combine(directory, "first-tracking.txt"), FormattableString.Invariant($"{units}/{tilt}"));
@@ -118,6 +119,28 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
 }
+async Task CheckMotion()
+{
+    string[] profile = ["--storage-root", Path.Combine(root, "motion"), "--game-id", "steam:301"];
+    Require((await Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", "Tracking.BaseXHalfLifeMs",
+        "--value", "50", "--expected-revision", "0"])).Code == 0, "save personal motion");
+    var layer = Path.Combine(root, "motion.txt");
+    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n");
+    string[] selection = [..profile, "--session-config", layer];
+    var child = await Launch("profile", [..selection, "--render-scale", "auto"]);
+    Require(child.Code == 0 && Field(child.Output, "base_motion_ms", "50,-1,0,10000")
+        && Field(child.Output, "Tracking_BaseYHalfLifeMs_source", "session"), "startup camera motion acknowledgment");
+    File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
+    var preview = await Cli(["profile", "preview", ..selection, "--session-dir", child.Directory]);
+    Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_Tracking_BaseYHalfLifeMs", "-1")
+        && Field(preview.Output, "desired_Tracking_BaseZHalfLifeMs", "10"), "camera edits require restart" + (preview.Code == 0 ? "" : preview.Output));
+    Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop motion child");
+    var wrong = await Launch("wrong-motion", selection);
+    Require(wrong.Code != 0 && Field(wrong.Output, "requested_Tracking_BaseZHalfLifeMs", "10"),
+        "refuse unacknowledged motion");
+    Require((await Cli("stop", "--session-dir", wrong.Directory, "--force", "true")).Code == 0, "stop wrong motion child");
+}
 async Task CheckPoseWait()
 {
     const string key = "Rendering.PoseCompletionWaitMs";
@@ -173,8 +196,9 @@ try
 {
     if (args.ElementAtOrDefault(1) == "--pose-wait-only")
     {
+        await CheckMotion();
         await CheckPoseWait();
-        Console.WriteLine($"Completed {checks} public pose wait checks.");
+        Console.WriteLine($"Completed {checks} public camera motion and pose wait checks.");
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--callbacks-only")
@@ -329,6 +353,7 @@ try
         Console.WriteLine($"Completed {checks} public recovery checks.");
         return 0;
     }
+    await CheckMotion();
     await CheckPoseWait();
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.

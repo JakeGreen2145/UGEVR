@@ -37,6 +37,7 @@ class Profiles(unittest.TestCase):
         resolved = self.cli("resolve")
         for name, kind in (("Rendering_RenderScale", "RenderScale"),
                            ("Rendering_PoseCompletionWaitMs", "Milliseconds"),
+                           *((f"Tracking_Base{axis}HalfLifeMs", "Milliseconds") for axis in ("X", "Y", "Z", "Yaw")),
                            ("Tracking_CameraSlot", "CameraSlot"),
                            ("Tracking_UnitsPerMeter", "Single"),
                            ("Tracking_RetainGamePitchAndRoll", "Boolean"),
@@ -54,6 +55,13 @@ class Profiles(unittest.TestCase):
         data.update(changes)
         (self.shared / "profile.yaml").write_text("".join(key + ": " + json.dumps(value) + "\n" for key, value in data.items()))
         (self.shared / "config.txt").write_text("[Tracking]\nUnitsPerMeter=3\nRetainGamePitchAndRoll=true\n")
+
+    def test_motion_limits(self):
+        key = "Tracking.BaseYawHalfLifeMs"
+        for bad in ("-2", "10001", "01", "+1", "-0"):
+            self.save("personal", 0, key, bad, success=False)
+        self.save("personal", 0, key, "-1")
+        self.assertEqual(self.cli("resolve")["Tracking_BaseYawHalfLifeMs"], "-1")
 
     def test_render_scale_round_trip_and_lower_layers(self):
         key = "Rendering.RenderScale"

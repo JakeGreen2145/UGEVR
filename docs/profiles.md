@@ -157,3 +157,9 @@ python tests/test_profiles_cli.py
 ```
 
 The checks invoke the actual CLI in temporary stores. They cover all five layers, per-value provenance, same-named game identities, round-trip, reset, concurrent snapshots, stale edits, 64-bit revisions, schema/identity/build mismatches, invalid and unknown settings, duplicate/oversize data and prohibited write scopes. A Windows file handle deliberately denies replacement to verify preservation of the old profile and staging cleanup. Another fixture denies file creation only in its temporary settings directory to exercise staging failure, then restores that directory's exact original ACL. No VR SDK or proprietary game assembly is used.
+
+## Base camera motion
+
+The OpenVR injector accepts four optional restart-only settings under `[Tracking]`. Set `BaseXHalfLifeMs`, `BaseYHalfLifeMs`, `BaseZHalfLifeMs` and `BaseYawHalfLifeMs` independently. Use 0 for immediate following (default), -1 for freeze or 1 through 10000 for smoothing in milliseconds. See [camera behavior](manual-prototype.md#base-camera-motion) for reset rules and limitations.
+
+For example, save `--setting Tracking.BaseYHalfLifeMs --value 100` to smooth vertical motion. Use the current revision for the selected scope. Preview reports a restart when the resolved value changes. The controller clears inherited motion overrides and passes the resolved X, Y, Z and yaw values as a single startup setting. A nonzero request requires an exact `base_motion_ms` acknowledgment from the injector. Older sessions without these fields use the zero baseline.
