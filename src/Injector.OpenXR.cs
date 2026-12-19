@@ -2,11 +2,12 @@ using System;
 using System.IO;
 using Ugevr;
 using UnityEngine;
+using Host = Ugevr.OpenXRD3D11Host;
 
 public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
-    bool openXRRequested, pumpingXR, stopXR, drainingXR;
+    bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     static OpenXRBuiltInOwner retainedXR;
 
     bool TryOpenXR()
@@ -44,6 +45,28 @@ public partial class Injector
         return openXRRequested && !stopXR && isActiveAndEnabled && system == null && !runtimeReady;
     }
 
+    static bool SessionLost(Host.Status status)
+    {
+        // Restart.Session also covers protocol errors and lost events. Require
+        // XR_SESSION_STATE_LOSS_PENDING or an explicit frame loss result.
+        const int stateStage = 9, frameStage = 14; // OpenXRD3D11Session.h
+        const int lossPending = 7, sessionLossPending = 3, sessionLost = -17;
+        return status.RequiredRestart == Host.Restart.Session && status.LoaderError == 0 &&
+            status.Generation == 0 &&
+            ((status.Stage == stateStage && status.SessionState == lossPending && status.Failure == int.MinValue) ||
+             (status.Stage == frameStage && (status.Failure == sessionLost || status.Failure == sessionLossPending)));
+    }
+
+    void VerifyReplacement(Host.Status loss, Host.Status status)
+    {
+        LogCleanup(status);
+        if (!SessionLost(status) ||
+            status.Stage != loss.Stage || status.Failure != loss.Failure ||
+            status.SessionState != loss.SessionState || status.Tick != loss.Tick)
+            throw new InvalidOperationException("OpenXR replacement refused. Restart the player.");
+        ExistingXr.RequireInactive();
+    }
+
     void PumpOpenXR()
     {
         if (stopXR || openXR == null || pumpingXR) return;
@@ -51,6 +74,17 @@ public partial class Injector
         try
         {
             ExistingXr.RequireInactive();
+            Host.Status status;
+            if (!openXR.Read(out status)) return; // The render callback still owns the host.
+            if (status.State == Host.Phase.Failed)
+            {
+                if (restartedXR || !SessionLost(status))
+                    throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
+                restartedXR = true;
+                Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
+                openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+                return;
+            }
             openXR.Pump(SelectCamera());
         }
         catch (Exception error)
@@ -83,11 +117,16 @@ public partial class Injector
             OpenXRD3D11Host.Status status;
             if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
             retainedXR = null;
-            Logger.LogInfo("OpenXR cleanup " + status + " color=" + status.DestroyColor +
-                " space=" + status.DestroySpace + " session=" + status.DestroySession + " instance=" + status.DestroyInstance);
+            LogCleanup(status);
         }
         catch (Exception error) { Logger.LogError("OpenXR cleanup failed. " + error); }
         finally { drainingXR = false; }
+    }
+
+    void LogCleanup(Host.Status status)
+    {
+        Logger.LogInfo("OpenXR cleanup " + status + " color=" + status.DestroyColor +
+            " space=" + status.DestroySpace + " session=" + status.DestroySession + " instance=" + status.DestroyInstance);
     }
 
     // A synchronous one-pixel readback orders the stop event before retirement.

@@ -37,7 +37,7 @@ namespace UnityEngine
     static class SystemInfo { public static int maxTextureSize = 8192; public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
     static class Graphics
     {
-        public static bool interrupt;
+        public static bool interrupt = false;
         public static string trace = "";
         public static void ExecuteCommandBuffer(CommandBuffer buffer) { trace += buffer.events;
             if (interrupt) throw new ApplicationException("execute interrupted"); }
@@ -59,7 +59,7 @@ namespace UnityEngine
         public IntPtr pointer;
         public IntPtr GetNativeTexturePtr() { return pointer; }
     }
-    public class RenderTexture : Texture
+    public partial class RenderTexture : Texture
     {
         public static readonly System.Collections.Generic.List<RenderTexture> allocated =
             new System.Collections.Generic.List<RenderTexture>();
@@ -154,7 +154,22 @@ namespace Ugevr
     {
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained }
-        internal struct Status { internal Phase State; internal int Tick, DestroyInstance; }
+        internal enum Restart { None, Session, Device, Instance, Exit }
+        internal struct Status
+        {
+            internal Phase State;
+            internal Restart RequiredRestart;
+            internal ulong Generation;
+            internal uint LoaderError;
+            internal int Tick, SessionState, Stage, Failure, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
+        }
+        internal static Status snapshot = new Status {
+            RequiredRestart = Restart.None, Generation = 0, LoaderError = 0, SessionState = 0,
+            Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0
+        };
+        internal static Action creating = delegate {};
+        internal static int live, created;
+        readonly int offset;
         internal static int destroyInstance;
         int tick;
         internal static Xr.Prediction sample;
@@ -164,21 +179,34 @@ namespace Ugevr
         internal OpenXRD3D11Host(string loader, IntPtr device, int format)
         {
             loaderPath = loader;
-            if (loader != "test" && (device.ToInt32() != 99 || format != 28)) throw new Exception("bootstrap");
+            if (loader != "test")
+            {
+                offset = RenderTexture.allocated.Count - 1;
+                if (device.ToInt32() != (offset == 0 ? 99 : offset) || format != 28) throw new Exception("bootstrap");
+                creating();
+                ++live;
+                ++created;
+            }
         }
         internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
         internal bool Tick(Issue issue) { ++tick; issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
         internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8)
         {
-            if (!linearRGBA8 || id.Number != 7 || id.Generation != sample.Id.Generation || id.DisplayTime != 32 || l.ToInt32()!=1 || r.ToInt32()!=2)
+            if (!linearRGBA8 || id.Number != 7 || id.Generation != sample.Id.Generation || id.DisplayTime != 32 || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
             return true;
         }
         internal bool Read(out Status status)
-        { status = new Status { Tick = tick, DestroyInstance = destroyInstance, State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
+        {
+            status = snapshot;
+            status.Tick = tick;
+            status.DestroyInstance = destroyInstance;
+            status.State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running;
+            return true;
+        }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
-        internal bool Release() { return drained && !refuseRelease; }
+        internal bool Release() { if (!drained || refuseRelease) return false; --live; return true; }
     }
 }
