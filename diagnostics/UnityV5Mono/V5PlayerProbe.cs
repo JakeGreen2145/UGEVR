@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
 
 // No injector or transport reference. Only the installed BepInEx plugin
 // can create the actual route. Recovery also replays a retired serial and
@@ -17,7 +18,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
     string failure;
     float deadline;
     bool done;
-    bool resize, targetLoss, sessionReset, requested, posted, rejected;
+    bool resize, targetLoss, sessionReset, requested, posted, rejected, msaa;
     int boundary;
     RenderTexture[] originals;
     object stale;
@@ -39,13 +40,17 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
             foreach (string arg in Environment.GetCommandLineArgs())
             {
-                if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" && arg != "-v5FixtureSessionReset") continue;
-                Check(boundary == 0, "mixed recovery profiles");
+                if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
+                    arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x") continue;
+                Check(boundary == 0 && !msaa, "mixed fixture profiles");
+                if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
                 resize = arg == "-v5FixtureResize";
                 targetLoss = arg == "-v5FixtureTargetLoss";
                 sessionReset = arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
+            Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
+                  (msaa ? "Hidden/UGEVR/Resolve4x" : "Unlit/Color"), "shader profile");
             Application.runInBackground = true;
             desktop = new GameObject("Desktop").AddComponent<Camera>();
             desktop.tag = "MainCamera";
@@ -56,6 +61,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             desktop.clearFlags = CameraClearFlags.SolidColor;
             desktop.backgroundColor = Color.black;
             desktop.allowHDR = desktop.allowMSAA = false;
+            if (msaa) desktop.renderingPath = RenderingPath.Forward;
             desktop.nearClipPlane = .1f;
             desktop.farClipPlane = 10;
             desktop.aspect = 2;
@@ -84,11 +90,13 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Mathf.Abs(matrix.m00 - 1) > .0001f || Mathf.Abs(matrix.m11 - 2) > .0001f ||
             Mathf.Abs(matrix.m02 - (eye == 0 ? -.0625f : .0625f)) > .0001f ||
             Mathf.Abs(matrix.m12) > .0001f) { failure = "camera oracle"; return; }
-        if (boundary != 0)
+        if (!ValidView(target) || (msaa && (!camera.allowMSAA || camera.actualRenderingPath != RenderingPath.Forward)))
+        { failure = "eye view"; return; }
+        if (boundary != 0 || msaa)
         {
             if (pairs == 0 || pairs == boundary)
             {
-                if (pairs == boundary)
+                if (boundary != 0 && pairs == boundary)
                 {
                     foreach (var old in originals)
                         if (ReferenceEquals(old, target) || (old && old.IsCreated()))
@@ -98,7 +106,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             }
             if (!ReferenceEquals(targets[eye], target) || (eye == 1 && targets[0] == target))
             { failure = "eye alias or drift"; return; }
-            if (pairs == boundary && eye == 1)
+            if (boundary != 0 && pairs == boundary && eye == 1)
             {
                 // GL receives this before the new Stage call. WARP separately
                 // forces delivery while the replacement ticket is armed.
@@ -107,6 +115,31 @@ public sealed class V5PlayerProbe : MonoBehaviour
             }
         }
         ++draws;
+    }
+
+    bool ValidView(RenderTexture target)
+    {
+        return target && target.IsCreated() && target.dimension == TextureDimension.Tex2D &&
+            !target.sRGB && !target.useMipMap && target.format == RenderTextureFormat.ARGB32 &&
+            target.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm &&
+            target.antiAliasing == (msaa ? 4 : 1) && target.bindTextureMS == msaa;
+    }
+
+    void CheckRetiredEyes(object transport)
+    {
+        var binding = Field(lease, "eyes");
+        var owner = Field(binding, "eyes");
+        var camera = (Camera)Field(owner, "eye");
+        var pointers = (IntPtr[])Field(owner, "pointers");
+        Check((bool)Field(transport, "Resolve4x") && ReferenceEquals(Field(owner, "transport"), transport) &&
+              ReferenceEquals(Field(owner, "source"), desktop) && !(bool)Field(owner, "pending") &&
+              !(bool)Field(owner, "busy") && !(bool)Field(binding, "busy") &&
+              camera && !camera.enabled && !camera.targetTexture && camera.allowMSAA &&
+              (int)Property(transport, "LastSerial") == pairs && pointers[0] != pointers[1], "resolve owner");
+        for (int i = 0; i < 2; ++i)
+            Check(ReferenceEquals(Field(binding, i == 0 ? "left" : "right"), targets[i]) &&
+                  ValidView(targets[i]) && RenderTexture.active != targets[i] && pointers[i] != IntPtr.Zero &&
+                  targets[i].GetNativeTexturePtr() == pointers[i], "resolve target");
     }
 
     // Update sees Pairs advance only after V5Retired completed both fences.
@@ -135,7 +168,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         Check(desktop && desktop.enabled && !desktop.targetTexture && desktop.transform.position == Vector3.zero &&
               desktop.transform.rotation == Quaternion.identity && desktop.worldToCameraMatrix.Equals(desktopView) &&
               desktop.projectionMatrix.Equals(desktopProjection) && desktop.cullingMatrix.Equals(desktopCulling) &&
-              Camera.main == desktop, "restoration");
+              !desktop.allowMSAA && Camera.main == desktop, "restoration");
     }
 
     bool RequestReset(object identity)
@@ -170,6 +203,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Restored();
             ulong completed = (ulong)Field(lease, "Pairs");
             object transport = Field(lease, "Transport");
+            Check((bool)Field(transport, "Resolve4x") == msaa, "transport profile");
             if (sessionReset && !requested && draws == 6)
             {
                 // The third Stage ran last LateUpdate. Neither managed retirement
@@ -196,6 +230,11 @@ public sealed class V5PlayerProbe : MonoBehaviour
             object id = Field(transport, "current");
             object frame = Field(id, "Frame");
             string receipt = "";
+            if (msaa)
+            {
+                CheckRetiredEyes(transport);
+                receipt = " 128x64 serial=" + pairs + " view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1";
+            }
             if (boundary != 0)
             {
                 int serial = (int)Property(transport, "LastSerial");
@@ -225,7 +264,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 injector.GetType().GetField("retainedV5", BindingFlags.Static | BindingFlags.NonPublic)
                     .GetValue(null) == null, "shutdown");
             Restored();
-            if (boundary != 0)
+            if (boundary != 0 || msaa)
                 foreach (var target in targets) Check(!target || !target.IsCreated(), "target retained");
             End(null);
         }
@@ -238,7 +277,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         Camera.onPreRender -= Observe;
         if (why == null) Debug.Log("UGEVR_MONO pass draws=" + draws + " restored=1 closed=1" +
             (boundary != 0 ? " stalePosted=" + oldSerial + " staleRejected=1 released=1" : "") +
-            (sessionReset ? " oldReset=refused" : ""));
+            (sessionReset ? " oldReset=refused" : "") + (msaa ? " released=1" : ""));
         else Debug.LogError("UGEVR_MONO refused=" + why);
         Application.Quit(why == null ? 0 : 1);
     }

@@ -15,7 +15,7 @@ else:
     import observe as o
 
 
-def evidence(resize=False):
+def evidence(resize=False, msaa=False):
     lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
     native = []
     for n in range(1, 64 if resize else 49):
@@ -23,14 +23,19 @@ def evidence(resize=False):
         if resize:
             generation, size = (1, "128x64") if n < 61 else (2, "256x128")
             lines.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 9 {size} serial={n}")
+        elif msaa:
+            lines.append(f"UGEVR_MONO pair 1 {n} {time} 1 9 128x64 serial={n} "
+                         "view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1")
         else:
             lines.append(f"UGEVR_MONO pair 1 {n} {time} 42 1")
         pixels = "8192 8192" if n < 61 else "32768 32768"
+        if msaa:
+            pixels += " resolved=256,256 rgba=63,0,189,255"
         native.append(f"pair {n} {time} {pixels}")
     if resize:
         return ("\n".join(lines + ["UGEVR_MONO pass draws=126 restored=1 closed=1 stalePosted=60 staleRejected=1 released=1"]),
                 "\n".join(native + ["close CCLSCLSI"]))
-    return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1"]),
+    return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1" + (" released=1" if msaa else "")]),
             "\n".join(native + ["close CCLSI"]))
 
 
@@ -86,11 +91,12 @@ class Checks(unittest.TestCase):
                 (cwd / "Player/UGEVRV5TRANSPORT.dll").write_bytes(b"wrong")
             log.write_text("build")
             return subprocess.CompletedProcess(args, 0)
-        self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5", str(self.root / o.LOADER)])
+        msaa = "-v5FixtureMSAA4x" in args
+        self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5MSAA4x" if msaa else "-ugevrOpenXRV5", str(self.root / o.LOADER)])
         if "-v5FixtureSessionReset" in args:
             managed, proof = loss_evidence(session=True)
         else:
-            managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args)
+            managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args, msaa)
         if self.code:
             log.write_text("UGEVR_MONO refused=boot")
         else:
@@ -110,6 +116,52 @@ class Checks(unittest.TestCase):
         (self.root / o.PROOF).write_text("close CCLSI")
         with self.assertRaises(ValueError):
             o.replay(self.root, self.sha)
+
+    def test_sample_command_and_replay(self):
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        def write_manifest():
+            manifest.write_text(json.dumps(info))
+            return o.digest(manifest)
+
+        info["profile"] = "v5-mono-msaa4x"
+        with self.assertRaisesRegex(ValueError, "shader profile"):
+            o.preflight(self.root, write_manifest(), self.editor)
+        shader = self.root / o.SHADER
+        shader.write_bytes(b"flat")
+        info["files"][o.SHADER] = o.digest(shader)
+        with self.assertRaisesRegex(ValueError, "Shader drift"):
+            o.preflight(self.root, write_manifest(), self.editor)
+        shader.write_bytes((o.HERE / "Resolve4x.shader").read_bytes())
+        info["files"][o.SHADER] = o.digest(shader)
+        self.sha = write_manifest()
+        args = o.commands(self.root, info)
+        for stage in ("editor", "player"):
+            self.assertEqual(args[stage].count("-v5FixtureMSAA4x"), 1)
+            self.assertNotIn("-ugevrOpenXRV5", args[stage])
+        result = self.capture()
+        self.assertEqual((result["pairs"], result["draws"], result["resolvedPerEye"], result["samples"]),
+                         (48, 96, 256, 4))
+        info["profile"] = "v5-mono"
+        with self.assertRaisesRegex(ValueError, "shader profile"):
+            o.inputs(self.root, write_manifest())
+
+    def test_sample_oracle(self):
+        log, proof = evidence(msaa=True)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof)
+        with self.assertRaises(ValueError):
+            o.verify(*evidence(), msaa=True)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof, msaa=True, session=True)
+        for part in ("serial=48", "R8G8B8A8_UNorm", "samples=4", "bindMS=1", "owner=1", "released=1"):
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                o.verify(log.replace(part, "wrong", 1), proof, msaa=True)
+        for color in ("252,0,0,255", "0,0,252,255", "255,255,255,255", "63,0,189,254"):
+            with self.subTest(color=color), self.assertRaises(ValueError):
+                o.verify(log, proof.replace("63,0,189,255", color, 1), msaa=True)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof.replace("256,256", "256,255", 1), msaa=True)
 
     def test_resize_command_and_replay(self):
         result = self.bound_recovery("v5-mono-resize", "-v5FixtureResize")
@@ -321,21 +373,22 @@ class Package(unittest.TestCase):
             root = Path(temp).resolve() / "stage"
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-SessionReset"],
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-MSAA4x"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "format-loss", "pass",
                      "reset", "texture", "timeout", "resize", "private", "limit", "invalid",
                      "target-loss", "target-producer", "format-producer", "target-private", "format-private",
-                     "session-reset", "session-timeout")
+                     "session-reset", "session-timeout", "default-4x", "msaa-single", "msaa-mixed",
+                     "msaa-srgb", "msaa-unbound", "msaa-deferred", "msaa-pass", "msaa-reset")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
             info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
-            self.assertEqual(info["profile"], "v5-mono-session-reset")
-            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureSessionReset"), 1)
+            self.assertEqual(info["profile"], "v5-mono-msaa4x")
+            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureMSAA4x"), 1)
             self.assertEqual(o.subset(info, "Project").keys(), {
-                "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs",
+                "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs", "Assets/Resolve4x.shader",
                 "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
             self.assertEqual(json.loads((root / "Project/Packages/manifest.json").read_bytes()),
                              {"dependencies": {}})
@@ -371,9 +424,10 @@ class Package(unittest.TestCase):
                 proof = folder / "loader.receipt"
                 if mode in ("no-v5", "missing"):
                     self.assertFalse(proof.exists())
-                elif mode == "bad-luid":
+                elif mode in ("bad-luid", "default-4x", "msaa-single", "msaa-mixed", "msaa-srgb"):
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
-                elif mode in ("xr-loss", "graphics-loss", "format-loss", "timeout", "invalid", "session-timeout"):
+                elif mode in ("xr-loss", "graphics-loss", "format-loss", "timeout", "invalid", "session-timeout",
+                              "msaa-unbound", "msaa-deferred"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
                 elif mode in ("reset", "texture", "target-producer", "format-producer"):
                     self.assertEqual(proof.read_text().splitlines(), [
@@ -381,8 +435,8 @@ class Package(unittest.TestCase):
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
                     self.assertEqual(proof.read_text().splitlines(), evidence(True)[1].splitlines())
-                elif mode in ("target-loss", "session-reset"):
-                    session = mode == "session-reset"
+                elif mode in ("target-loss", "session-reset", "msaa-reset"):
+                    session = mode != "target-loss"
                     managed, expected = loss_evidence(session)
                     self.assertEqual(proof.read_text().splitlines(), expected.splitlines())
                     self.assertTrue(o.verify(managed, proof.read_text(), loss=not session, session=session)["staleRejected"])
@@ -391,7 +445,7 @@ class Package(unittest.TestCase):
                 elif mode == "limit":
                     self.assertEqual(proof.read_text().splitlines(), ["close C" + "CLS" * 4 + "I"])
                 else:
-                    rows = evidence()[1].splitlines()
+                    rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
 

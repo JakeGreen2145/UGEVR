@@ -12,6 +12,8 @@ LUID adapter{};
 PFN_xrEnumerateViewConfigurationViews enumerateViews{};
 State retiring{};
 UINT64 lostEpoch;
+// Chosen once per loader instance, including across session replacement.
+bool resolve4x;
 
 bool Extent(UINT& w, UINT& h) {
     XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
@@ -32,7 +34,7 @@ bool Extent(UINT& w, UINT& h) {
 }
 }
 
-extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT* h) {
+static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample) {
     Call call;
     if (!call.entered || !w || !h || !Valid() || state != State::Empty ||
         runtime.status.ready || runtime.status.stopped || GetModuleHandleW(L"openxr_loader.dll") ||
@@ -45,9 +47,22 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT*
         return 0;
     }
     enumerateViews = detail::Function<PFN_xrEnumerateViewConfigurationViews>(raw);
+    resolve4x = multisample;
     *w = runtime.status.width;
     *h = runtime.status.height;
     return 1;
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT* h) {
+    return OpenMono(path, w, h, false);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5Open4x(const wchar_t* path, UINT* w, UINT* h) {
+    return OpenMono(path, w, h, true);
+}
+
+static bool AcceptsMono(ID3D12Resource* a, ID3D12Resource* b, DXGI_FORMAT format) {
+    return resolve4x ? v5copy::AcceptsUnity4x(epoch, {a, b}, format) : probe::Accepts(epoch, {a, b}, format);
 }
 
 // Issuer only. 1 = keep, 0 = drain/wait, 2 = detached, allocate a new pair.
@@ -129,7 +144,7 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Connect(ID3D12Resource* a, ID3D12Resourc
     if (GetCurrentThreadId() != issuer || busy || !Valid() || state != State::Empty ||
         !runtime.status.ready || !a || !b || !revision || revision <= current.revision) return 0;
     constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (!probe::Accepts(epoch, {a, b}, format)) return 0;
+    if (!AcceptsMono(a, b, format)) return 0;
     const auto desc = a->GetDesc();
     ComPtr<ID3D12Device> device;
     if (desc.Width != runtime.status.width || desc.Height != runtime.status.height ||

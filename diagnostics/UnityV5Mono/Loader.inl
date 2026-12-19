@@ -15,13 +15,19 @@ namespace {
 const UINT& width = imageWidth;
 const UINT& height = imageHeight;
 UINT64 privateDone;
-UINT pixels[2];
+UINT pixels[2], resolved[2];
+bool sampleProof;
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
     const auto scale = width / 128;
     const auto center = centers[tag.number % 3][eye] * scale;
     const BYTE color = x >= center - 8 * scale && x < center + 8 * scale &&
                        y >= 24 * scale && y < 40 * scale ? 255 : 0;
+    if (sampleProof && color) {
+        if (pixel[0] != 63 || pixel[1] || pixel[2] != 189 || pixel[3] != 255) return false;
+        ++resolved[eye];
+        return true;
+    }
     return pixel[0] == color && pixel[1] == color && pixel[2] == color && pixel[3] == 255;
 }
 #include "../UnityV5Player/Readback.inl"
@@ -53,6 +59,7 @@ bool Requested(const wchar_t* flag) {
 unsigned created;
 XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
     const auto result = Create(i, info, out);
+    if (result == XR_SUCCESS) sampleProof = Requested(L"-v5FixtureMSAA4x");
     if (result == XR_SUCCESS && proof && Requested(L"-v5FixtureSessionReset")) {
         fprintf(proof, "session created=%u retired=%llu\n", ++created, tag.number);
         fflush(proof);
@@ -79,7 +86,11 @@ bool deferred;
 XrResult RecordPair() {
     if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != width * height || pixels[1] != width * height)
         return XR_ERROR_VALIDATION_FAILURE;
-    fprintf(proof, "pair %llu %lld %u %u\n", ++tag.number, display, pixels[0], pixels[1]);
+    if (sampleProof && (width != 128 || height != 64 || resolved[0] != 256 || resolved[1] != 256))
+        return XR_ERROR_VALIDATION_FAILURE;
+    fprintf(proof, "pair %llu %lld %u %u", ++tag.number, display, pixels[0], pixels[1]);
+    if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
+    fputc('\n', proof);
     fflush(proof);
     phase = 0;
     display += 11111111;
@@ -126,6 +137,7 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
 bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     if (flight.started || !flight.Start({resource, resource}, binding)) return false;
     pixels[0] = pixels[1] = 0;
+    resolved[0] = resolved[1] = 0;
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
     if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0) &&

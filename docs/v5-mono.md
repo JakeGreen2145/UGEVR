@@ -38,6 +38,16 @@ a trusted x64 OpenXR loader. The path selects executable code. Verify it
 before use. The player must already be running D3D12. There is no automatic
 loader search, runtime switching or scripted fallback.
 
+The default route uses single-sample eyes. An experimental alternative for
+a separately authorized host is `-ugevrOpenXRV5MSAA4x "C:\Trusted\openxr_loader.dll"`.
+Choose exactly one startup option. The 4× choice belongs to the loader
+instance and survives session replacement. It requires a forward camera
+and two linear RGBA8 eyes with four samples, quality zero and direct
+multisample binding. Only the hidden camera enables MSAA. The desktop
+camera and global quality settings are left alone. Unsupported descriptors,
+sample downgrades and missing resolve support refuse the binding. There
+is no single-sample fallback.
+
 Any other UGEVR option, a controller session, another Unity domain owner,
 active Unity XR, an already loaded OpenVR or OpenXR loader, or an unsupported
 graphics configuration refuses startup. Unity must register the native
@@ -91,6 +101,8 @@ and restart the player. Do not induce physical device loss.
 ## Evidence boundary
 
 Offline testing uses the packaged native DLL with a separate scripted loader
-and CPU WARP. The controlled player runbook is in
+and CPU WARP. The 4× option has only offline coverage. Unity's actual
+multisample texture exposure and GL state tracking remain unverified.
+The controlled player runbook is in
 `diagnostics/UnityV5Mono/Validation.md`. Scripted evidence cannot establish
 acceptance, tracking or presentation by any external compositor.

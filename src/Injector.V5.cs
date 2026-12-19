@@ -1,7 +1,6 @@
 #if UGEVR_V5_MONO
 using System;
 using System.IO;
-using System.Runtime.InteropServices;
 using Ugevr;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -16,9 +15,7 @@ public partial class Injector
 
     sealed class V5Lease
     {
-        [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
-        static extern int V5Open(string path, out int width, out int height);
-        internal readonly V5RenderTransport Transport = new V5RenderTransport(GL.IssuePluginEvent);
+        internal readonly V5RenderTransport Transport;
         readonly EngineCallbacks.OpenXRReservation reservation = new EngineCallbacks.OpenXRReservation();
         readonly string loader;
         CameraLifetime selection;
@@ -29,7 +26,11 @@ public partial class Injector
         internal ulong Revision { get { return eyes == null ? 0 : eyes.Revision; } }
         internal bool Started, Closed;
 
-        internal V5Lease(string path) { loader = path; }
+        internal V5Lease(string path, bool resolve4x)
+        {
+            loader = path;
+            Transport = new V5RenderTransport(GL.IssuePluginEvent, resolve4x);
+        }
 
         internal void Start()
         {
@@ -39,7 +40,7 @@ public partial class Injector
             Transport.Start();
         }
 
-        static RenderTexture Allocate(int w, int h)
+        RenderTexture Allocate(int w, int h)
         {
             if (w <= 0 || h <= 0 || w > SystemInfo.maxTextureSize || h > SystemInfo.maxTextureSize)
                 throw new InvalidOperationException("Unsupported runtime eye extent.");
@@ -48,9 +49,17 @@ public partial class Injector
             {
                 target.hideFlags = HideFlags.HideAndDontSave;
                 target.useMipMap = false;
-                target.antiAliasing = 1;
+                target.antiAliasing = Transport.Resolve4x ? 4 : 1;
+                if (Transport.Resolve4x)
+                {
+                    // Unity 2019 has no per-descriptor sample count query.
+                    // Check the created eyes and native resolve support below.
+                    if (SystemInfo.supportsMultisampledTextures <= 0)
+                        throw new NotSupportedException("V5 requires multisampled textures.");
+                    target.bindTextureMS = true;
+                }
                 if (!target.Create() || target.width != w || target.height != h ||
-                    !V5StereoCamera.LinearRgba8(target) || target.GetNativeTexturePtr() == IntPtr.Zero)
+                    !V5StereoCamera.MatchesEye(target, Transport.Resolve4x) || target.GetNativeTexturePtr() == IntPtr.Zero)
                     throw new InvalidOperationException("Invalid linear RGBA8 eye texture.");
                 return target;
             }
@@ -67,7 +76,7 @@ public partial class Injector
                     throw new NotSupportedException("V5 requires a color-clearing desktop camera.");
                 token = selection.Select(camera);
                 int width, height;
-                if (V5Open(loader, out width, out height) != 1)
+                if (!Transport.Open(loader, out width, out height))
                     throw new InvalidOperationException("D3D12 OpenXR loader or stereo negotiation refused.");
                 eyes = new V5CameraBinding(Transport, camera,
                     delegate { return stillOwned() && selection.Valid(token); }, Allocate,
@@ -105,7 +114,8 @@ public partial class Injector
         openXRRequested = v5Selected = true;
         try
         {
-            var path = V5MonoOptions.Loader(Environment.GetCommandLineArgs());
+            bool resolve4x;
+            var path = V5MonoOptions.Loader(Environment.GetCommandLineArgs(), out resolve4x);
             if (path == null) { stopXR = true; return true; }
             var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
             if (retainedV5 != null || retainedXR != null || !OwnsOpenXR() || !String.IsNullOrEmpty(
@@ -117,9 +127,9 @@ public partial class Injector
                 throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
             RequireV5Ownership();
-            v5 = retainedV5 = new V5Lease(path);
+            v5 = retainedV5 = new V5Lease(path, resolve4x);
             v5.Start();
-            Logger.LogInfo("UGEVR_V5_MONO starting");
+            Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
         }
         catch (Exception error)
         {

@@ -1,6 +1,59 @@
+#ifdef UGEVR_V5_MONO
+#include <d3dcompiler.h>
+ComPtr<ID3D12RootSignature> signature;
+ComPtr<ID3D12PipelineState> state;
+static void SamplePipeline() {
+    constexpr char code[] = R"(
+        float4 vs(uint id : SV_VertexID) : SV_Position {
+            return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
+        })";
+    ComPtr<ID3DBlob> vs, ps, blob;
+    OK(D3DCompile(code, sizeof(code)-1, nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vs, nullptr));
+    OK(D3DCompileFromFile(L"Sample.hlsl", nullptr, nullptr, "frag", "ps_5_0", 0, 0, &ps, nullptr));
+    D3D12_ROOT_SIGNATURE_DESC root{};
+    OK(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    OK(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&signature)));
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = signature.Get();
+    pipeline.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pipeline.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pipeline.RasterizerState.DepthClipEnable = TRUE;
+    pipeline.RasterizerState.MultisampleEnable = TRUE;
+    pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pipeline.SampleMask = UINT_MAX;
+    pipeline.SampleDesc.Count = 4;
+    pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pipeline.NumRenderTargets = 1;
+    pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    OK(device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&state)));
+}
+
+static void DrawChart(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE handle, D3D12_RECT rect) {
+    if (!state) SamplePipeline();
+    list->SetPipelineState(state.Get());
+    list->SetGraphicsRootSignature(signature.Get());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VIEWPORT viewport{0, 0, 128, 64, 0, 1};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &rect);
+    list->OMSetRenderTargets(1, &handle, FALSE, nullptr);
+    list->DrawInstanced(3, 1, 0, 0);
+}
+#endif
+
 using namespace ugevr::v5;
 // Use two persistent WARP textures and an independent rect-clear rasterizer.
 Resource targets[2];
+#ifdef UGEVR_V5_MONO
+enum class Shape : int { Single, Typed4x, Unity4x, Mixed, Srgb };
+static Shape shape;
+extern "C" __declspec(dllexport) void WarpShape(Shape requested) {
+    CHECK(!targets[0] && !targets[1]);
+    shape = requested;
+}
+#endif
 struct EyesLifetime : WarpLifetime {
     ~EyesLifetime() { for (auto& target : targets) target.Reset(); }
 };
@@ -13,6 +66,12 @@ static void CreateEyes(UINT eyeWidth = 128, UINT eyeHeight = 64) {
         desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.SampleDesc.Count = 1;
+#ifdef UGEVR_V5_MONO
+        if (shape != Shape::Single && !(shape == Shape::Mixed && &target == &targets[1]))
+            desc.SampleDesc.Count = 4;
+        if (shape == Shape::Unity4x) desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        if (shape == Shape::Srgb) desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+#endif
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -27,16 +86,27 @@ static void Draw(unsigned n, unsigned i, int center) {
     D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
     OK(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)));
     const auto handle = heap->GetCPUDescriptorHandleForHeapStart();
-    device->CreateRenderTargetView(targets[i].Get(), nullptr, handle);
+    const bool msaa = targets[i]->GetDesc().SampleDesc.Count == 4;
+    D3D12_RENDER_TARGET_VIEW_DESC view{};
+    view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+    view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    device->CreateRenderTargetView(targets[i].Get(), msaa ? &view : nullptr, handle);
+    const auto read = msaa ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE;
     D3D12_RESOURCE_BARRIER transition{};
-    transition.Transition = {targets[i].Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, rt};
+    transition.Transition = {targets[i].Get(), 0, read, rt};
     if (n > 1) draw.list->ResourceBarrier(1, &transition);
     const float black[] = {0,0,0,1}, white[] = {1,1,1,1};
     const LONG scale = static_cast<LONG>(targets[i]->GetDesc().Width / 128);
     D3D12_RECT rect{(center-8)*scale,24*scale,(center+8)*scale,40*scale};
     draw.list->ClearRenderTargetView(handle, black, 0, nullptr);
-    draw.list->ClearRenderTargetView(handle, white, 1, &rect);
-    transition.Transition = {targets[i].Get(), 0, rt, D3D12_RESOURCE_STATE_COPY_SOURCE};
+#ifdef UGEVR_V5_MONO
+    if (GetEnvironmentVariableW(L"UGEVR_TEST_MSAA_CHART", nullptr, 0)) {
+        CHECK(msaa);
+        DrawChart(draw.list.Get(), handle, rect);
+    } else
+#endif
+        draw.list->ClearRenderTargetView(handle, white, 1, &rect);
+    transition.Transition = {targets[i].Get(), 0, rt, read};
     draw.list->ResourceBarrier(1, &transition);
     draw.Run(engine.Get());
 }
@@ -56,6 +126,19 @@ RenderThread* renderer;
 HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
     LoadWarp();
 #ifdef UGEVR_V5_MONO
+    // Keep the single-sample registry strict. Resolve submissions must name
+    // these exact two leased resources, in order, with no implicit transition.
+    if (shape != Shape::Single) {
+        api.ExecuteCommandList = [](ID3D12GraphicsCommandList* list, int n, UnityGraphicsD3D12ResourceState* states) {
+            CHECK(GetCurrentThreadId() == registeredOn && !work && list && states && n == 2);
+            for (int i = 0; i < n; ++i) {
+                CHECK(states[i].resource == targets[i].Get() && targets[i]->GetDesc().SampleDesc.Count == 4);
+                CHECK(states[i].expected == D3D12_RESOURCE_STATE_RESOLVE_SOURCE && states[i].current == states[i].expected);
+            }
+            work = list;
+            return submission;
+        };
+    }
     if (GetEnvironmentVariableW(L"UGEVR_TEST_NO_V5", nullptr, 0)) api.ExecuteCommandList = nullptr;
 #endif
     CreateEyes();
@@ -150,6 +233,8 @@ HOST void WarpEnd() {
     UnityPluginUnload();
     delete renderer;
 #ifdef UGEVR_V5_MONO
+    signature.Reset();
+    state.Reset();
     delete former;
 #endif
     EyesLifetime release;
