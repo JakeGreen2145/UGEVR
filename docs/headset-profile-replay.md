@@ -34,6 +34,61 @@ cannot be verified, keep the lease and escalate. Do not kill a timed-out
 runtime or retry automatically. Budget 900 seconds for the five acquisitions,
 including graceful shutdowns, and 60 seconds for independent offline replay.
 
+## One named readback under Option A
+
+The boot decision in [#522](https://github.com/JakeGreen2145/UGEVR/issues/522)
+requires separate admission for this diagnostic. The example uses Quest 3
+and requires a separately staged digest. Use a dedicated shell.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1 -Profile quest3 -OneShot -ExpectedInputSha256 $inputSha
+```
+
+One-shot mode starts one background VRProbe with no arguments. The wait
+observes that original process for at most 12 seconds. Timeout is terminal
+even if the process exits later. On timeout or unproven client ownership,
+preserve the private session and evidence for the authorized operator. The
+runner does not kill, retry, start a second client, or switch shutdown routes.
+
+To request graceful shutdown through the original monitor, the runner must
+prove that the probe exited, reported the simulator serial with zero scene
+focus and renderer, and completed its exact background connection and
+disconnect in the same private server log. The monitor shutdown still needs
+the independent before-stop inventory, strict process ownership and final log
+checks, and zero residual runtime or diagnostic processes. Capture
+housekeeping stays suppressed during startup and teardown without modifying
+the workstation opt-in. No persistent settings or registered drivers may
+change. The single acquisition does not satisfy the five-profile replay below.
+
+Before admission, independently verify and retain each of these inputs.
+
+- The exact reviewed clean commit and named profile. With build-server reuse
+  disabled, keep the resulting driver and VRProbe outputs immutable. Verify
+  the generated pose path resolves to the pinned checkout.
+- The canonical 13-file manifest and lowercase SHA-256 from
+  `Get-HeadsetProfileInputPins.ps1`. It covers the driver DLL and manifest,
+  settings and input definitions, pose, profiles, private chaperone source,
+  and the VRProbe executable, managed assembly, dependency manifest, runtime
+  configuration and OpenVR DLL.
+- The installed SteamVR 2.19.7 image and manifest hashes, complete installed,
+  registered and effective driver inventories, exact private disabled sections
+  and sole simulator provider. Retain process ownership and original
+  PID/start-time records, isolated settings and registry pins, and independent
+  pre/post evidence that shared settings, driver registration and captures
+  were unchanged under the no-sweep controls in #284 and #303.
+- The reviewed no-sweep boot scope and separate authority for the one simulated
+  diagnostic and its original-monitor cleanup. Use the same private evidence
+  directory throughout and retain startup, admission, inventory checkpoints,
+  snapshot and client record, ownership or refusal record, shutdown receipt
+  if available, and final server log.
+
+Offline fixtures cover the candidate VRProbe lifecycle, including the
+`system.generated.vrprobe.exe` app key. The retained repo replay evidence
+asserts the background connection but does not establish the exact app-key
+and disconnect sequence required here. Until that routing evidence is
+independently established, this remains an offline candidate. A renderer app
+assignment cleared by a different PID remains a strict refusal.
+
 ## Independent replay
 
 Use the original private evidence directories from five separately completed

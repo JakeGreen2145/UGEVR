@@ -1,10 +1,14 @@
 # Invoke in a dedicated shell so isolated SteamVR paths never escape.
 param(
     [ValidateSet('quest3','quest2','quest3s','index','frame')][string[]]$Profile=@('quest3','quest2','quest3s','index','frame'),
-    [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInputSha256
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInputSha256,
+    [switch]$OneShot
 )
 $ErrorActionPreference='Stop'
 if (!$ExpectedInputSha256) { throw 'An independently staged profile input digest is required' }
+if ($OneShot -and (!$PSBoundParameters.ContainsKey('Profile') -or $Profile.Count -ne 1)) {
+    throw 'One-shot readback requires one explicitly named profile'
+}
 $repo=Split-Path $PSScriptRoot -Parent
 $probe="$repo/diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
 $pinReader="$PSScriptRoot/Get-HeadsetProfileInputPins.ps1"
@@ -30,6 +34,7 @@ try {
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $boot=@{}
         $folder=$admission=$client=$stop=$null
+        $readback=$null
         $attempted=$checking=$false
         $target=$id.ToLowerInvariant()
         try {
@@ -40,7 +45,18 @@ try {
             $startup | Set-Content -LiteralPath "$folder/start.log" -Encoding utf8
             $admission=& $inventory -Phase Admit -RunDirectory $folder -Headset $target -RefusalBoot $boot
             if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
-            do {
+            if ($OneShot) {
+                $checking=$true
+                Assert-ProfileInputs $folder
+                & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
+                $checking=$false
+                $attempted=$true
+                $readback=& "$PSScriptRoot/Invoke-OneShotProfileReadback.ps1" -Probe $probe -Snapshot $snapshot -Boot $boot `
+                    -ExpectedImageSha256 $pins.files['diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe']
+                $client=[ordered]@{pid=$readback.Id;startedUtc=$readback.StartedUtc;exitedUtc=$readback.ExitedUtc
+                    build=$build;inputSha256=$pins.inputSha256;chaperoneSha256=$pins.chaperoneSha256
+                    snapshotSha256=(Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()}
+            } else { do {
                 Start-Sleep -Seconds 2
                 $checking=$true
                 Assert-ProfileInputs $folder
@@ -64,7 +80,7 @@ try {
                         }
                     }
                 } finally { $child.Dispose() }
-            } while($clock.Elapsed.TotalSeconds -lt 45)
+            } while($clock.Elapsed.TotalSeconds -lt 45) }
             $checking=$true
             Assert-ProfileInputs $folder
             & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
@@ -74,9 +90,11 @@ try {
             if($LASTEXITCODE){throw "Readback failed for $id"}
             $client | ConvertTo-Json -Compress | Set-Content -LiteralPath "$folder/probe-client.json" -Encoding utf8
         } finally {
-            if ($boot.Key -and !($attempted -and $checking)) {
+            if ($boot.Key -and !($attempted -and $checking) -and (!$OneShot -or !$attempted -or $readback)) {
                 if ($attempted) { Assert-ProfileInputs $folder }
-                $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" -Boot $boot -ClientAttempted $attempted -RunDirectory $folder -Headset $target -Admission $admission
+                $stopOptions=@{Boot=$boot;ClientAttempted=$attempted;RunDirectory=$folder;Headset=$target;Admission=$admission}
+                if ($readback) { $stopOptions.ProfileReadback=$readback }
+                $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" @stopOptions
                 if (!$folder) { $folder=Split-Path $stop.ServerLog -Parent | Split-Path -Parent }
                 $stop | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$folder/shutdown.json" -Encoding utf8
             }

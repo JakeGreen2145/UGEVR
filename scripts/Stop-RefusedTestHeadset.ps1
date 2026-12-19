@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 if ($Boot.Key -cnotmatch '^UGEVR\.Refusal\.[a-f0-9]{32}$') { throw 'Missing boot token.' }
 $owned = [AppDomain]::CurrentDomain.GetData($Boot.Key)
 [AppDomain]::CurrentDomain.SetData($Boot.Key,$null)
-if (!$owned) { throw 'Unknown or spent boot token.' }
+if (!$owned -or $owned.ReadbackAttempted) { throw 'Unknown or spent pre-client boot token.' }
 . "$PSScriptRoot/RefusedHeadset.ps1"
 try {
     Write-BootOwnership $owned

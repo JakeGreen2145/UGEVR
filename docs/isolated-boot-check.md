@@ -98,6 +98,11 @@ path after successful inventory because it never starts a client. Once
 a probe or player can have run, this path is forbidden. Keep ordinary
 admitted shutdown and its idle checks unchanged.
 
+The separately authorized [one-shot profile route](headset-profile-replay.md#one-named-readback-under-option-a)
+uses a same-shell proof of exactly one completed background probe and the
+same original-monitor shutdown checks. A timeout or unproven client leaves
+the private session for the authorized operator without a shutdown fallback.
+
 The one-use token expires after two minutes. Recovery requires the original
 monitor and initial server/compositor pair, exact process times, paths, user
 and Windows session, stable bootstrap and registry, and matching private

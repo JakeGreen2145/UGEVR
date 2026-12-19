@@ -333,4 +333,38 @@ foreach ($form in 'was 53420','because 53420 has exited') {
     }
     Assert-BootExit $boot $connected ($shutdown+$cleanup.Replace('53420','68620')+$exit) $aliases
 }
+$probeImage='C:\fixture\diagnostics\VRProbe.exe'
+$oneShot=@(
+    $prefix+"New Connect message from $probeImage (VRApplication_Background) (Args: ) 904 "
+    $prefix+"AppInfoManager.ProcessConnected BEGIN 904 $probeImage 3 system.generated.vrprobe.exe"
+    $prefix+'AppInfoManager.ProcessConnected END'
+    $prefix+'AppInfoManager.ProcessDisconnected processid=904 eLaunchingApp=LaunchingApp_None'
+    $prefix+'AppInfoManager.ProcessDisconnected: Clearing application system.generated.vrprobe.exe PID was 904'
+) -join "`n"
+$oneShot+="`n"
+Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot) -ObservedTicks $observed }
+$boot.ProfileReadback=@{Id=904;Path=$probeImage;Ticks=$ticks-10000;SampleTicks=$ticks;ExitTicks=$ticks+30000
+    BeforeLog=@{Text=$normal}}
+$connectedProbe=@{}
+$aliasesProbe=@{}
+if ((Assert-BootClients $boot $items ($normal+$oneShot) -Connected $connectedProbe -ObservedTicks $observed -Aliases $aliasesProbe) -ne 11 -or
+    $connectedProbe.ContainsKey(904)) { throw 'Expected one exited probe outside the live disconnect set.' }
+Assert-BootExit $boot $connectedProbe ($quit+$disconnects+$exit) $aliasesProbe
+foreach ($changed in @(
+    $oneShot.Replace('(Args: )','(Args: --other)'),
+    $oneShot.Replace('Background','Overlay'),
+    $oneShot.Replace('system.generated.vrprobe.exe','system.generated.other.exe'),
+    $oneShot.Replace('processid=904','processid=905'),
+    $oneShot.Replace('PID was 904','PID was 905'),
+    $oneShot.Replace($probeImage,'C:\other\VRProbe.exe'),
+    ($oneShot+$oneShot)
+)) { Assert-Refused { Assert-BootClients $boot $items ($normal+$changed) -ObservedTicks $observed } }
+$unexpected=$prefix+'AppInfoManager.ProcessDisconnected processid=14 eLaunchingApp=LaunchingApp_None'+"`n"
+Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot+$unexpected) -ObservedTicks $observed }
+$boot.ProfileReadback.BeforeLog.Text=$normal+$oneShot
+Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot) -ObservedTicks $observed }
+$boot.ProfileReadback.BeforeLog.Text=$normal
+$boot.ProfileReadback.Ticks=$ticks+1
+Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot) -ObservedTicks $observed }
+$null=$boot.Remove('ProfileReadback')
 'PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown'

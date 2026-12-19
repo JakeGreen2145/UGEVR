@@ -41,11 +41,15 @@ function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOut
         [IO.File]::WriteAllText("$root/Firewatch.exe",'fake')
     } elseif ($FilePath -like '*VRProbe.exe') {
         $events.Add('probe')
-        [IO.File]::WriteAllText($RedirectStandardOutput,'{"valid":true,"hands":[true,true]}')
+        $renderer=[int]($case -eq 'oneshot-renderer')
+        [IO.File]::WriteAllText($RedirectStandardOutput,(@{valid=$true;hands=@($true,$true)
+            serial='unityvr-diagnostic-simulated-hmd-001';focusProcess=0;lastRenderer=$renderer
+            timestamp='2026-12-19T03:09:48.500Z'} | ConvertTo-Json -Compress))
         if ($case -eq 'afterpose') { [IO.File]::WriteAllText("$sandbox/diagnostics/test-hmd-driver/pose.txt",'changed after probe') }
     } else { throw 'Unexpected fixture command' }
     $fake=[pscustomobject]@{ExitCode=0;Id=101;StartTime=[datetime]'2026-12-19T03:09:48Z';ExitTime=[datetime]'2026-12-19T03:09:49Z'}
-    $fake | Add-Member ScriptMethod WaitForExit { if ($args.Count) { return $true } }
+    $fake | Add-Member ScriptMethod WaitForExit { if ($args.Count) { return $case -ne 'oneshot-timeout' } }
+    $fake | Add-Member ScriptMethod Kill { throw 'Unexpected termination request' }
     $fake | Add-Member ScriptMethod Refresh {}
     $fake | Add-Member ScriptMethod Dispose {}
     $fake
@@ -66,6 +70,12 @@ function Assert-Route($Runner,$Case,$Expected) {
         if ($Runner -eq 'profiles') {
             $expectedPins=if ($Case -eq 'badpin') { '0'*64 } else { (& "$scripts/Get-HeadsetProfileInputPins.ps1").inputSha256 }
             if ($Case -eq 'nopin') { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 }
+            elseif ($Case -eq 'oneshot-matrix') {
+                $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3,index -ExpectedInputSha256 $expectedPins -OneShot
+            }
+            elseif ($Case -like 'oneshot-*') {
+                $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins -OneShot
+            }
             else { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins }
         } else {
             $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox
@@ -74,7 +84,7 @@ function Assert-Route($Runner,$Case,$Expected) {
         }
     } catch { $failed=$true; $reason=$_.Exception.Message }
     if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne $savedSkip) { throw 'Housekeeping suppression leaked out of the profile runner' }
-    if (($events -join ',') -cne $Expected -or $failed -ne ($Case -ne 'success')) {
+    if (($events -join ',') -cne $Expected -or $failed -ne ($Case -notin 'success','oneshot-success')) {
         throw "$Runner $Case got $events expected $Expected failed=$failed $reason $out"
     }
     if ($Runner -eq 'profiles' -and $Case -in 'nopin','badpin') {
@@ -121,7 +131,7 @@ try {
         Write-Fixture $file 'fixture'
     }
     foreach ($name in 'Invoke-SimulatedSmoke.ps1','Test-HeadsetProfiles.ps1','Stop-SmokeHeadset.ps1',
-        'Get-HeadsetProfileInputPins.ps1','Invoke-BitmapHousekeeping.ps1') {
+        'Get-HeadsetProfileInputPins.ps1','Invoke-BitmapHousekeeping.ps1','Invoke-OneShotProfileReadback.ps1','Stop-OneShotProfileHeadset.ps1') {
         $source=Get-Content -LiteralPath "$PSScriptRoot/$name" -Raw
         Write-Fixture "scripts/$name" ($source.Replace('Local\UGEVR-Smoke',('Local\'+(Split-Path $sandbox -Leaf))))
     }
@@ -144,9 +154,33 @@ if ($Runner -eq 'profiles') {
 }
 if ($RefusalBoot.Count -or $case -eq 'early') { throw 'No startup token' }
 $env:VR_PATHREG_OVERRIDE="$session/openvrpaths.vrpath"
-$RefusalBoot.Key='fixture'
+$RefusalBoot.Key='UGEVR.Refusal.'+('a'*32)
+[AppDomain]::CurrentDomain.SetData($RefusalBoot.Key,@{MonitorTicks=1;Hashes=@{}})
 if ($case -eq 'partial') { throw 'Failed after token' }
 'startup'
+'@
+    Write-Fixture 'scripts/RefusedHeadset.ps1' @'
+function Get-BootSnapshot($Boot) {
+    if ($Boot.ProfileReadback) {
+        $events.Add('lifecycle')
+        if ($case -eq 'oneshot-life') { throw 'Missing proven one-shot disconnect' }
+    } else { $events.Add('snapshot') }
+    @{Log=@{Text="test`n"}}
+}
+function Write-BootOwnership($Boot,$Reason) {
+    if ($Reason) { $events.Add('cleanup-refused') }
+}
+function Invoke-BootShutdown($Boot) {
+    if (!$Boot.ProfileReadback -or [AppDomain]::CurrentDomain.GetData('UGEVR.Refusal.'+('a'*32))) {
+        throw 'Missing proof or unspent capability'
+    }
+    $events.Add('one-shot-stop')
+    if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne '1') { throw 'One-shot shutdown housekeeping not suppressed' }
+    & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
+    Assert-NoHousekeepingWrites 'teardown'
+    if ($case -eq 'oneshot-cleanup') { throw 'Unmatched application cleanup' }
+    [pscustomobject]@{GracefulExit=$true}
+}
 '@
     Write-Fixture 'scripts/SmokeSaveIsolation.ps1' @'
 function Invoke-SmokeSaveIsolation($Action,$Game,$Run) {
@@ -159,7 +193,7 @@ function Invoke-SmokeSaveIsolation($Action,$Game,$Run) {
 param($Phase,$RunDirectory,$Headset,$ExpectedHash,$RefusalBoot)
 $events.Add($Phase)
 if ($Phase -eq 'Admit') {
-    if ($RefusalBoot.Key -ne 'fixture' -or $case -in 'mixed','unowned') { throw 'Admission refusal' }
+    if ($RefusalBoot.Key -ne ('UGEVR.Refusal.'+('a'*32)) -or $case -in 'mixed','unowned') { throw 'Admission refusal' }
     return ('a'*64)
 }
 if ($ExpectedHash -ne ('a'*64)) { throw 'Unbound check' }
@@ -171,7 +205,7 @@ if ($Phase -eq 'Complete') { @{driverIsolation=@{}; inventorySha256='fixture'} }
 '@
     Write-Fixture 'scripts/Stop-RefusedTestHeadset.ps1' @'
 param($Boot)
-if ($Boot.Key -ne 'fixture') { throw 'Wrong boot' }
+if ($Boot.Key -ne ('UGEVR.Refusal.'+('a'*32))) { throw 'Wrong boot' }
 $events.Add('refuse')
 if ($case -eq 'unowned') { throw 'Unknown owner' }
 @{GracefulExit=$true;ServerLog="$session/logs/vrserver.txt"}
@@ -202,6 +236,11 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles nopin ''
     Assert-Route profiles pose 'start,Admit,refuse'
     Assert-Route profiles afterpose 'start,Admit,Check,probe'
+    Assert-Route profiles oneshot-matrix ''
+    Assert-Route profiles oneshot-timeout 'start,Admit,Check,snapshot,probe'
+    Assert-Route profiles oneshot-renderer 'start,Admit,Check,snapshot,probe'
+    Assert-Route profiles oneshot-life 'start,Admit,Check,snapshot,probe,lifecycle'
+    Assert-Route profiles oneshot-cleanup 'start,Admit,Check,snapshot,probe,lifecycle,Check,BeforeStop,one-shot-stop,cleanup-refused'
     Assert-Route game save 'start,Admit,prepare,restore,refuse'
     $configured=Join-Path $sandbox 'UGEVR/raw-bmp-root.txt'
     $stamp=Join-Path $sandbox 'UGEVR/raw-bmp-prune.json'
@@ -213,6 +252,9 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles success 'start,Admit,Check,probe,Check,BeforeStop,ordinary,Complete'
     if (($noWritePhases -join ',') -cne 'startup,teardown' -or
         [IO.File]::ReadAllText($configured) -cne 'X:\UGEVR\RawStereo') { throw 'Missing opted-in no-write controls' }
+    $noWritePhases.Clear()
+    Assert-Route profiles oneshot-success 'start,Admit,Check,snapshot,probe,lifecycle,Check,BeforeStop,one-shot-stop,Complete'
+    if (($noWritePhases -join ',') -cne 'startup,teardown') { throw 'Missing one-shot no-write controls' }
     'PASS opted-in startup and teardown: zero sweeps, no stamp, unchanged capture and settings'
     $events=[Collections.Generic.List[string]]::new()
     $savedSkip=$env:UGEVR_SKIP_BITMAP_HOUSEKEEPING

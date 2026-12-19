@@ -1,4 +1,4 @@
-# Private, pre-client boots only. This helper never initializes an OpenVR client.
+# Private boot ownership. The one-shot route can also prove one exited probe.
 . "$PSScriptRoot/../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
 
 function Get-BootPolicy {
@@ -190,12 +190,29 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
     $roles = @{VRMonitor=5;Background=3;WebHelper=8}
     $apps = @{vrmonitor='openvr.component.vrmonitor';vrcompositor='openvr.component.vrcompositor'
         vrwebhelper='openvr.component.vrwebhelper';steam='steam.client';steamwebhelper='system.generated.steamwebhelper.exe'}
+    $readback=$Boot.ProfileReadback
+    $probeDisconnected=$false
+    $lineNumber=0
+    if ($readback) {
+        if ($byId.ContainsKey($readback.Id) -or $readback.Id -le 0 -or
+            $readback.Ticks -lt $Boot.MonitorTicks -or $readback.SampleTicks -lt $readback.Ticks -or
+            $readback.ExitTicks -lt $readback.SampleTicks -or $readback.ExitTicks -gt $ObservedTicks -or
+            !$readback.BeforeLog.Text.EndsWith([char]10) -or
+            !$Content.StartsWith($readback.BeforeLog.Text,[StringComparison]::Ordinal)) {
+            throw 'Unmatched one-shot history.'
+        }
+        $probeBoundary=($readback.BeforeLog.Text -split '\r?\n').Count-1
+        $byId[$readback.Id]=@{Name='VRProbe';Path=$readback.Path;Ticks=$readback.Ticks}
+        $types.VRProbe='Background'
+        $apps.VRProbe='system.generated.vrprobe.exe'
+    }
     $prefix = '^(?<stamp>[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3}) \[Info\] - '
     $started = $false
     $recordTicks = 0L
     $seen = @{}
     $pending = $null
     foreach ($line in $Content -split '\r?\n') {
+        ++$lineNumber
         if ($line -match 'quit all|watchdog timeout|graceful exit|VRApplication_(Scene|Overlay|Transition|Bootstrapper)|scene application|scene process') {
             throw 'Scene or shutdown activity.'
         }
@@ -226,12 +243,28 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
                 if ($pending -or !$seen[$id] -or $Connected.ContainsKey($id) -or
                     $client.Path -ne $Matches[2] -or $Matches[3] -cne [string]$roles[$types[$client.Name]] -or
                     $Matches[4] -cne $apps[$client.Name]) { throw 'Unmatched client lifecycle.' }
+                if ($readback -and $id -eq $readback.Id -and $lineNumber -le $probeBoundary) {
+                    throw 'Probe lifecycle predates one-shot boundary.'
+                }
                 $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
                 $pending = $id
             } elseif ($pending -and $line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected END$')) {
                 $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+                if ($readback -and $pending -eq $readback.Id -and $recordTicks -gt $readback.SampleTicks) {
+                    throw 'Probe connect completion was after its sample.'
+                }
                 $Connected[$pending] = $apps[$byId[$pending].Name]
                 $pending = $null
+            } elseif ($readback -and $line -cmatch ($prefix + "AppInfoManager\.ProcessDisconnected processid=$($readback.Id) eLaunchingApp=LaunchingApp_None$")) {
+                if ($pending -or $probeDisconnected -or $Connected[$readback.Id] -cne $apps.VRProbe) {
+                    throw 'Unmatched one-shot disconnect.'
+                }
+                $recordTicks=Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+                if ($recordTicks -lt $readback.SampleTicks) { throw 'Probe disconnected before its sample.' }
+                $probeDisconnected=$true
+            } elseif ($readback -and $probeDisconnected -and
+                $line -cmatch ($prefix + "AppInfoManager\.ProcessDisconnected: Clearing application system\.generated\.vrprobe\.exe PID (?:was $($readback.Id)|because $($readback.Id) has exited)$")) {
+                $recordTicks=Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
             } else { throw 'Malformed or interrupted client lifecycle.' }
         } elseif ($line -match 'new\s+connect|connect\s+message') {
             if (!$started -or $line -notmatch ($prefix + 'New Connect message from (.+?\.exe) \(VRApplication_(\w+)\) \(Args: .*\) ([1-9]\d*)\s*$')) {
@@ -243,6 +276,11 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
                 throw 'Unrelated or repeated connection.'
             }
             $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+            if ($readback -and $id -eq $readback.Id -and
+                ($lineNumber -le $probeBoundary -or $recordTicks -gt $readback.SampleTicks -or
+                 $line -cnotmatch '\(Args: \) [1-9]\d*\s*$')) {
+                throw 'Unmatched one-shot probe connection.'
+            }
             # The log has only millisecond precision. Require this process to
             # exist at the beginning of that millisecond, even for an unpinned
             # runtime helper whose PID and image match an earlier process.
@@ -261,6 +299,10 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
         }
     }
     if ($pending -or $Connected.Count -ne $seen.Count) { throw 'Incomplete client lifecycle.' }
+    if ($readback) {
+        if (!$probeDisconnected) { throw 'Missing proven one-shot disconnect.' }
+        $null=$Connected.Remove($readback.Id)
+    }
     foreach ($p in $Processes) {
         if ($p.Name -notin 'vrmonitor','vrcompositor','vrwebhelper' -or $seen[$p.Id]) { continue }
         # The observed CEF subprocesses are direct children of the connected
@@ -298,6 +340,9 @@ function Write-BootOwnership($Boot,[string]$Reason) {
         observed=$Boot.Observed; logSha256=$Boot.ObservedLogHash
         cleanupSnapshots=$Boot.CleanupSnapshots; preQuitLog=$Boot.PreQuitLog
         quitRequested=[bool]$Boot.QuitRequested; refusal=$Reason
+    }
+    if ($Boot.ProfileReadback) {
+        $receipt.profileReadback=$Boot.ProfileReadback | Select-Object Id,Path,Ticks,SampleTicks,ExitTicks,ImageSha256
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Depth 6))
     $file = [IO.File]::Open((Join-Path $folder $name),'CreateNew','Write','None')
@@ -403,6 +448,11 @@ function Request-BootQuit($Boot,$Snapshot) {
         while (Get-Process | Where-Object ProcessName -In 'vrserver','vrmonitor','vrcompositor','vrwebhelper') {
             if ($timer.Elapsed.TotalSeconds -ge 5) { throw 'Runtime processes remain.' }
             Start-Sleep -Milliseconds 100
+        }
+        if ($Boot.ProfileReadback -and (Get-Process | Where-Object {
+            $_.ProcessName -in 'VRProbe','Unity','Firewatch','OuterWilds','PanelValidation','vrdashboard','vrstartup','vrscene'
+        })) {
+            throw 'Unexpected client remains after one-shot shutdown.'
         }
     } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 }
