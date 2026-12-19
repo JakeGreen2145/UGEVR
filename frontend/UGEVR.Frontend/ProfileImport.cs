@@ -15,7 +15,7 @@ internal static partial class Program
         var (code, text) = await Query(["profile", "inspect-package", .. arguments]);
         var plan = FlatYaml.Parse(text);
         if (code != 0) throw new IOException(plan.GetValueOrDefault("error", "Inspection failed."));
-        if (plan["schema_version"] != "1" || plan["executable_components"] != "none" ||
+        if (plan["schema_version"] != "1" || plan["package_schema_version"] is not ("1" or "2") ||
             plan["change"] is not ("replace" or "install" or "unchanged"))
             throw new FormatException("Unsupported package plan.");
         preferences.Field("Destination", Display(options.Required("storage-root")));
@@ -23,6 +23,13 @@ internal static partial class Program
         preferences.Field("Build", plan["build_sha256"]);
         preferences.Field("Shared profile", Display(plan["shared_profile"]));
         preferences.Field("Operation", plan["change"]);
+        if (plan["package_schema_version"] == "2")
+        {
+            preferences.Field("Package SHA-256", plan["package_sha256"]);
+            foreach (var kind in plan["executable_components"].Split(','))
+                preferences.Field("Executable " + Display(kind), Display($"{plan[kind + "_path"]} ({plan[kind + "_bytes"]} bytes, SHA-256 {plan[kind + "_sha256"]})"));
+            Console.WriteLine("Publisher trust is unverified. Import saves only settings. Executable selection is separate.");
+        }
         bool keeping = plan.TryGetValue("keep_shared", out var kept);
         if (!keeping && plan["change"] == "unchanged") return 0;
         if (keeping) preferences.Field("Keep installed values", Display(kept!));

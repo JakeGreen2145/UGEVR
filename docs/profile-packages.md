@@ -1,4 +1,4 @@
-# Shared settings ZIPs
+# Shared profile ZIPs
 
 The desktop controller can transfer an authored [shared profile](profiles.md#file-formats-and-identity) between stores. The source needs both `shared/profile.yaml` with a declared build hash and `shared/config.txt`. Personal saves alone do not create a shareable profile.
 
@@ -57,3 +57,29 @@ Rollback takes the same writer lease and validates the backup as shared settings
 If import stops before the final rename, the old settings remain active. Run `profile resolve` and retry the import. A retry can reuse an intact backup. An interrupted command can leave ignored temporary files or a backup without a receipt. If the rename completed before receipt delivery, the replacement is already installed. The backup filename supplies the ID. Verify the intended backup before using it. These checks assume a trusted local store and provide no power-loss or hostile filesystem race guarantees.
 
 Run `python tests/test_profile_packages.py` after building. The tests use temporary stores and the public CLI. On Windows they also block publication, kill a staged import, resolve the previous settings, retry and roll back.
+
+## Version 2 executable disclosure
+
+The default export remains a v1 settings ZIP. To deliberately include executable components, add one or more of `--native-component PATH.dll`, `--managed-component PATH.dll`, and `--lua-component PATH.lua` to `profile export`. The ZIP adds only the explicitly supplied files. The author declares each component kind, and the controller treats the contents as opaque bytes. Paths or extension types do not verify publisher identity or code compatibility.
+
+V2 keeps the v1 identity and canonical settings format. Its manifest sets `package_schema_version` to `2` and adds a lowercase SHA-256 for each declared kind using `native_sha256`, `managed_sha256` or `lua_sha256`. The corresponding stored entries appear after `manifest.yaml` and `config.txt` in native, managed, Lua order when present. Their exact paths are `components/native.dll`, `components/managed.dll` and `components/script.lua`. Each is nonempty and at most 1 MiB. The archive is limited to 4 MiB. Missing, duplicate, unlisted and altered entries, unexpected paths and ZIP metadata outside the canonical encoding cause refusal. The controller never extracts paths or opens nested archives.
+
+`profile inspect-package` shows component paths, declared kinds, byte counts and exact SHA-256 digests alongside the settings changes. V2 import requires the resulting `--expected-plan`, which also binds the exact ZIP bytes. The console import review displays the same inventory. Import writes only the settings and existing rollback data. Executable bytes remain in the supplied ZIP, and import leaves local selection records and personal settings untouched.
+
+### Select or revoke exact component versions
+
+Use the same game, build, store and absolute ZIP path for review and selection.
+
+```powershell
+$package = @('--game-id', 'steam:383870', '--storage-root', 'C:\VR\player', '--archive', 'C:\VR\components.zip')
+scripts/UGEVR.ps1 profile inspect-components @package --build-sha256 $build
+$luaPlan = Read-Host 'Paste lua_plan_sha256 after reviewing the exact package and component'
+scripts/UGEVR.ps1 profile select-component @package --build-sha256 $build --component lua --expected-plan $luaPlan
+scripts/UGEVR.ps1 profile revoke-component @package --component lua
+```
+
+Selection records are private to the store and scoped to the game, normalized archive path and component kind. Each selection binds the exact ZIP bytes, exact component bytes, profile ID, build and revocation generation. BOM and line endings are part of the digest. Review reports `unselected`, `selected`, or `stale` for each present component. Changing any bytes in the ZIP requires a new selection for that version. Choosing a different path or kind requires its own review. Restoring the exact selected bytes can match the same selection if it was neither superseded nor revoked.
+
+Revocation works even when the archive is missing. It invalidates earlier review tokens for the same path and kind and requires a fresh review to select again. These commands record an offline user choice. They report `execution_authorized: "false"` and establish no publisher trust. No runtime loader consumes this record, and none of these commands runs or deploys code.
+
+Run `python tests/test_profile_components.py` after building the release console frontend to verify disclosure, exact-byte binding, revocation and settings-only import.

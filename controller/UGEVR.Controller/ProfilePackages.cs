@@ -4,16 +4,19 @@ using System.Text;
 
 namespace UGEVR.Controller;
 
-internal static class ProfilePackages
+internal static partial class ProfilePackages
 {
-    const int ArchiveLimit = 128 * 1024;
+    const int SettingsArchiveLimit = 128 * 1024;
+    const int ComponentArchiveLimit = 4 * 1024 * 1024;
     const string Manifest = "manifest.yaml";
     const string Config = "config.txt";
     static readonly UTF8Encoding Utf8 = new(false, true);
 
-    static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+    static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    static string Hash(string text) => Hash(Utf8.GetBytes(text));
 
-    sealed record Package(Dictionary<string, string> Metadata, string Settings)
+    sealed record Package(Dictionary<string, string> Metadata, string Settings, Component[]? Components = null,
+        string? ArchiveDigest = null)
     {
         public string Digest => Hash(Settings);
 
@@ -21,27 +24,33 @@ internal static class ProfilePackages
         {
             var manifest = new Dictionary<string, string>(Metadata)
             {
-                ["package_schema_version"] = "1",
+                ["package_schema_version"] = Components == null ? "1" : "2",
                 ["component"] = Config,
                 ["config_sha256"] = Digest,
                 ["dependencies"] = "none"
             };
+            if (Components != null)
+                foreach (var component in Components)
+                    manifest[component.Kind + "_sha256"] = component.Digest;
             using var buffer = new MemoryStream();
             using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             {
-                Write(zip, Manifest, FlatYaml.Encode(manifest));
-                Write(zip, Config, Settings);
+                Write(zip, Manifest, Utf8.GetBytes(FlatYaml.Encode(manifest)));
+                Write(zip, Config, Utf8.GetBytes(Settings));
+                if (Components != null)
+                    foreach (var component in Components)
+                        Write(zip, ComponentPaths[component.Kind], component.Bytes);
             }
             return buffer.ToArray();
         }
 
-        static void Write(ZipArchive zip, string name, string text)
+        static void Write(ZipArchive zip, string name, byte[] bytes)
         {
             var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);
             entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
             entry.ExternalAttributes = 0;
             using var stream = entry.Open();
-            stream.Write(Utf8.GetBytes(text));
+            stream.Write(bytes);
         }
     }
 
@@ -50,7 +59,7 @@ internal static class ProfilePackages
         ["schema_version"] = "1", ["profile_id"] = id, ["game_id"] = store.GameId, ["build_sha256"] = build
     };
 
-    static string ReadEntry(ZipArchiveEntry entry, string expected, int limit)
+    static byte[] ReadEntry(ZipArchiveEntry entry, string expected, int limit)
     {
         if (entry.FullName != expected || entry.Length > limit || entry.CompressedLength != entry.Length)
             throw new FormatException("Expected bounded, stored profile entry " + expected + ".");
@@ -58,33 +67,43 @@ internal static class ProfilePackages
         using var stream = entry.Open();
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new FormatException("Profile entry exceeds declared length.");
-        return Utf8.GetString(bytes);
+        return bytes;
     }
 
     static Package Load(ProfileStore store, string path, string build)
     {
+        try { return ReadPackage(store, path, build); }
+        catch (InvalidDataException error) { throw new FormatException("Invalid settings ZIP.", error); }
+    }
+
+    static Package ReadPackage(ProfileStore store, string path, string build)
+    {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (file.Length > ArchiveLimit) throw new FormatException("Profile archive exceeds 128 KiB.");
+        if (file.Length > ComponentArchiveLimit) throw new FormatException("Profile archive exceeds 4 MiB.");
         var bytes = new byte[(int)file.Length];
         file.ReadExactly(bytes);
         using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
-        if (zip.Entries.Count != 2) throw new FormatException("Expected only manifest.yaml and config.txt.");
-        var data = FlatYaml.Parse(ReadEntry(zip.Entries[0], Manifest, 4096));
-        if (!data.Remove("package_schema_version", out var version) || version != "1")
+        if (zip.Entries.Count is < 2 or > 5) throw new FormatException("Unexpected profile ZIP entry count.");
+        var data = FlatYaml.Parse(Utf8.GetString(ReadEntry(zip.Entries[0], Manifest, 4096)));
+        if (!data.Remove("package_schema_version", out var version) || version is not ("1" or "2"))
             throw new FormatException("Unsupported package schema version.");
+        if (version == "1" && (zip.Entries.Count != 2 || bytes.Length > SettingsArchiveLimit))
+            throw new FormatException("V1 requires only manifest.yaml and config.txt within 128 KiB.");
         if (!data.Remove("component", out var component) || component != Config ||
             !data.Remove("dependencies", out var dependencies) || dependencies != "none" ||
             !data.Remove("config_sha256", out var digest))
-            throw new FormatException("Expected a settings-only package with no dependencies.");
+            throw new FormatException("Expected profile settings with no dependencies.");
+        var components = version == "2" ? ReadComponents(zip, data) : null;
         var identity = store.ValidateMetadata(data, build);
         RequireBuild(identity);
-        var settings = ProfileModel.Parse(ReadEntry(zip.Entries[1], Config, 65536));
-        var package = new Package(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(settings));
+        var settings = ProfileModel.Parse(Utf8.GetString(ReadEntry(zip.Entries[1], Config, 65536)));
+        var package = new Package(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(settings),
+            components, components == null ? null : Hash(bytes));
         if (package.Digest != digest) throw new FormatException("Profile settings hash mismatch.");
-        // V1 is a canonical stored ZIP. Check local headers too, including bytes
+        // Check local headers too, including bytes
         // ignored by ZIP readers (extra fields, prefixes, comments and trailers).
         if (!bytes.AsSpan().SequenceEqual(package.Encode()))
-            throw new FormatException("Expected an unmodified controller v1 settings ZIP.");
+            throw new FormatException($"Expected an unmodified controller v{version} profile ZIP.");
         return package;
     }
 
@@ -94,16 +113,18 @@ internal static class ProfilePackages
             throw new FormatException("Profile packages require a matching declared build fingerprint.");
     }
 
-    static void PublishArchive(string path, Package package)
+    static string? PublishArchive(string path, Package package)
     {
+        var bytes = package.Encode();
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                file.Write(package.Encode());
+                file.Write(bytes);
             File.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        return package.Components == null ? null : Hash(bytes);
     }
 
     static FileStream LockShared(ProfileStore store)
@@ -155,9 +176,12 @@ internal static class ProfilePackages
         return previous;
     }
 
-    static string Plan(string directory, Package package, string? previous) =>
-        Hash(System.Text.Json.JsonSerializer.Serialize(new[] { "shared-import-v1", directory,
+    static string Plan(string directory, Package package, string? previous)
+    {
+        var settingsPlan = Hash(System.Text.Json.JsonSerializer.Serialize(new[] { "shared-import-v1", directory,
             FlatYaml.Encode(package.Metadata), package.Digest, previous == null ? "absent" : Hash(previous) }));
+        return package.ArchiveDigest == null ? settingsPlan : Hash(settingsPlan + package.ArchiveDigest);
+    }
 
     static (Package Result, string Plan) PrepareImport(string directory, Package package, string? previous, string[] keep)
     {
@@ -262,10 +286,10 @@ internal static class ProfilePackages
         return result;
     }
 
-    static string ArchivePath(string archive)
+    static string ArchivePath(string archive, bool checkFilesystem = true)
     {
         var path = Path.GetFullPath(archive);
-        ProfileStore.CheckPath(path);
+        if (checkFilesystem) ProfileStore.CheckPath(path);
         if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
             path[Path.GetPathRoot(path)!.Length..].Contains(':'))
             throw new ArgumentException("Use a regular .zip archive path.");
@@ -359,7 +383,7 @@ internal static class ProfilePackages
     }
 
     public static void Run(ProfileStore store, string action, string archive, string build,
-        Dictionary<string, string> output, string? expected, string? keepShared)
+        Dictionary<string, string> output, string? expected, string? keepShared, Options options)
     {
         var keep = keepShared == null ? [] : keepShared.Split(',').Order(StringComparer.Ordinal).ToArray();
         if (keep.Any(key => !ProfileModel.Settings.ContainsKey(key)) ||
@@ -376,14 +400,17 @@ internal static class ProfilePackages
             RequireBuild(identity);
             var file = Path.Combine(directory, Config);
             if (!File.Exists(file)) throw new FileNotFoundException("Shared config.txt required for export.");
-            package = new(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(ProfileStore.Read(file)));
-            PublishArchive(path, package);
-            output["omitted"] = "global,personal,session,local calibration,comments,paths,secrets,evidence,activation,code,caches,all other files";
+            var components = ExportComponents(options);
+            package = new(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(ProfileStore.Read(file)), components);
+            package = package with { ArchiveDigest = PublishArchive(path, package) };
+            output["omitted"] = "global,personal,session,local calibration,comments,paths,secrets,evidence,activation," +
+                (components == null ? "code" : "unselected code") + ",caches,all other files";
         }
         else
         {
-            try { package = Load(store, path, build); }
-            catch (InvalidDataException error) { throw new FormatException("Invalid settings ZIP.", error); }
+            package = Load(store, path, build);
+            if (action == "import" && package.Components != null && expected == null)
+                throw new ArgumentException("V2 settings import requires --expected-plan from inspect-package.");
             if (keep.Length != 0)
             {
                 output["keep_shared"] = string.Join(",", keep);
@@ -399,8 +426,9 @@ internal static class ProfilePackages
     {
         output["shared_profile"] = package.Metadata["profile_id"];
         output["build_sha256"] = build;
-        output["package_schema_version"] = "1";
+        output["package_schema_version"] = package.Components == null ? "1" : "2";
         output["config_sha256"] = package.Digest;
         output["executable_components"] = "none";
+        if (package.Components != null) DescribeComponents(package, output);
     }
 }
