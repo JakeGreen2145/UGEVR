@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../tests/LuaBridge/Host/Host.csproj" />
+    <ProjectReference Include="../../sdk/managed/UGEVR.Pose.csproj" />
+    <Compile Include="../../sdk/lua/LuaPose.cs;../../sdk/lua/LuaSettings.cs" />
+  </ItemGroup>
+</Project>
