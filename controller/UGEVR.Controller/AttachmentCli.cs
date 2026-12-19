@@ -1,0 +1,129 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace UGEVR.Controller;
+
+internal static class AttachmentCli
+{
+    public static int Run(string[] args)
+    {
+        if (args.Length == 0 || args[0] is not ("save" or "load" or "remove" or "save-calibration" or "load-calibration"))
+            throw new ArgumentException("Use attachment save|load|remove|save-calibration|load-calibration.");
+        var action = args[0];
+        bool calibration = action is "save-calibration" or "load-calibration";
+        bool write = action is "save" or "remove" or "save-calibration";
+        var options = new Options(args[1..]);
+        List<string> allowed = ["storage-root", "game-id", "build-sha256", "selector-revision"];
+        if (write) allowed.Add("expected-revision");
+        if (calibration || action == "save") allowed.Add("source");
+        if (action == "save-calibration") allowed.AddRange(["offset-world", "rotation-xyzw"]);
+        options.Allow(allowed.ToArray());
+
+        var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
+        var build = options.Required("build-sha256");
+        if (!ProfileStore.ValidHash(build)) throw new ArgumentException("Invalid --build-sha256.");
+        var revision = options.Required("selector-revision");
+        var expected = write ? Revision(options.Required("expected-revision"), allowZero: true) : 0;
+        var source = calibration || action == "save" ? Source(options.Required("source")) : null;
+
+        // Serialize selection changes and both kinds of edits under the selector writer's lease.
+        var selector = AuthoringCli.SelectorFile(store, build);
+        using var lease = AuthoringCli.LockSelector(selector);
+        var fields = AuthoringCli.Read(selector, store.GameId, build, stored: true).Fields;
+        if (fields["revision"] != revision) throw new InvalidOperationException("Stale selector revision.");
+        if (fields["component_type"] != "") throw new InvalidOperationException("Visual attachment requires a GameObject selector.");
+
+        var canonical = FlatYaml.Encode(fields.OrderBy(p => p.Key, StringComparer.Ordinal).ToDictionary());
+        var identity = new Dictionary<string, string>
+        {
+            ["schema_version"] = "1", ["game_id"] = store.GameId, ["build_sha256"] = build,
+            ["selector_revision"] = revision,
+            ["selector_sha256"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))),
+            ["kind"] = calibration ? "personal_calibration" : "visual_attachment"
+        };
+        if (calibration) identity["source"] = source!;
+        var directory = Path.Combine(store.GameDirectory, "personal", "attachments", build, revision);
+        var file = Path.Combine(directory, calibration ? source + ".yaml" : "rule.yaml");
+        ProfileStore.CheckPath(file);
+        var current = Path.Exists(file) ? Read(file, identity, calibration) : null;
+        if (!write)
+        {
+            FlatYaml.Print(current ?? throw new InvalidOperationException("No saved record for this selection."));
+            return 0;
+        }
+
+        if (expected != (current == null ? 0 : Revision(current["revision"], allowZero: false)))
+            throw new InvalidOperationException("Stale attachment or calibration revision.");
+        var next = new Dictionary<string, string>(identity)
+        {
+            ["revision"] = checked(expected + 1).ToString(CultureInfo.InvariantCulture)
+        };
+        if (calibration)
+        {
+            next["offset_world"] = Vector(options.Required("offset-world"), 3);
+            next["rotation_xyzw"] = Vector(options.Required("rotation-xyzw"), 4);
+        }
+        else if (action == "remove")
+        {
+            if (current == null || !current.ContainsKey("source"))
+                throw new InvalidOperationException("No visual attachment rule to remove.");
+            // Keep the revision so an old create or update cannot resurrect the rule.
+            next["removed"] = "true";
+        }
+        else next["source"] = source!;
+
+        Directory.CreateDirectory(directory);
+        ProfileStore.CheckPath(file);
+        FlatYaml.Write(file, next);
+        FlatYaml.Print(next);
+        return 0;
+    }
+
+    static Dictionary<string, string> Read(string file, Dictionary<string, string> identity, bool calibration)
+    {
+        var row = AuthoringCli.ReadStrings(file);
+        foreach (var pair in identity)
+            if (row.GetValueOrDefault(pair.Key) != pair.Value)
+                throw new FormatException("Attachment identity mismatch: " + pair.Key);
+        Revision(row.GetValueOrDefault("revision"), allowZero: false);
+        if (row.Count != identity.Count + (calibration ? 3 : 2))
+            throw new FormatException("Unexpected attachment fields.");
+        if (calibration)
+        {
+            Vector(row.GetValueOrDefault("offset_world"), 3);
+            Vector(row.GetValueOrDefault("rotation_xyzw"), 4);
+        }
+        else if (row.GetValueOrDefault("removed") != "true") Source(row.GetValueOrDefault("source"));
+        return row;
+    }
+
+    static string Source(string? value) => value is "Hmd" or "LeftAim" or "LeftGrip" or "RightAim" or "RightGrip"
+        ? value : throw new FormatException("Invalid visual source.");
+
+    static long Revision(string? text, bool allowZero)
+    {
+        if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            || text != value.ToString(CultureInfo.InvariantCulture) || (!allowZero && value == 0))
+            throw new FormatException("Invalid record revision.");
+        return value;
+    }
+
+    static string Vector(string? text, int count)
+    {
+        var parts = text?.Split(',');
+        if (parts == null || parts.Length != count) throw new FormatException($"Expected {count} components.");
+        double sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (parts[i].Contains('\0') || !double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var n)
+                || !double.IsFinite(n) || Math.Abs(n) > float.MaxValue)
+                throw new FormatException("Invalid calibration component.");
+            sum += n * n;
+            parts[i] = n.ToString("R", CultureInfo.InvariantCulture);
+        }
+        if (count == 4 && Math.Abs(sum - 1) > 1e-6)
+            throw new FormatException("Expected a unit quaternion in XYZW order.");
+        return string.Join(',', parts);
+    }
+}
