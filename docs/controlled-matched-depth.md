@@ -42,3 +42,25 @@ two independent geometry targets, near and far clipping, clear depth, scale,
 extent changes, stale frame and generation rejection, and restoration after a
 render callback invalidates the second eye. Retain the editor and player logs,
 result JSON, exact commit and player hash. Record behavior for this fixture.
+
+## Controlled evidence refusal at 68127f7
+
+The single controlled attempt reached the offline evidence reader after
+both Unity processes exited. The player log records the expected D3D11
+WARP device `1414:008c` and the three-pair pass marker. Both marker lines
+carry one trailing ASCII space. The exact device-record expression
+refused the first line, so the runner produced no accepted result JSON.
+The queue recorded failure and released the lease after cleanup. No
+runtime process remained and the checkout was clean.
+
+The unmodified logs are in
+`evidence/matched-depth-e0ec893e5cd74ccf880d30e817284cfe`. The log
+creation-to-final-write interval was approximately 25.86 s.
+The refusal and cleanup record is
+`X:\matched-depth-68127f7\postflight.json`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| editor.log | `59ecd226e2bae0b8fbdb8e53d2f31a39181f94a9772b5ad08c051ea562607152` |
+| player.log | `2a10344f9c5ef6119e6cb7f24504f57098d0f18d92a810a24830d6feb2e25707` |
+| MatchedDepth.exe | `be9c632b21bc8e0b9d069323f32982623740f0b96481dd4d111aa1963c573762` |
