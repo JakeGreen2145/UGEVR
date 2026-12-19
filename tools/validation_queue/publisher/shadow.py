@@ -2,6 +2,7 @@
 import hashlib
 import re
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 
 from tools.validation_queue.validation_queue import request
 from . import IDENTITY, INVALID, PROFILES, _matches, digest, positive, valid_binding, valid_hash
@@ -23,6 +24,20 @@ def require(condition):
         raise ValueError("unverified snapshot")
 
 
+def smoke_paths(root, driver):
+    """Mirror queue smoke_artifacts ordering without touching the filesystem."""
+    run = root / driver["run_id"]
+    config = PureWindowsPath(driver["config"])
+    private = config.parent
+    require(config.is_absolute() and ".." not in config.parts and config.name == "config")
+    require(private.name == driver["session"])
+    require(PureWindowsPath(driver["server_log"]) == private / "logs" / "vrserver.txt")
+    return [run / slot for slot in (
+        "report.json", "session/receipt.yaml", "session/injector-status.yaml", "session/stop.txt",
+        "start.log", "shutdown.json", "driver-admission.json", "driver-check.json", "steamvr-inventory.json",
+    )] + [private / "openvrpaths.vrpath", private / "bootstrap-settings.json"]
+
+
 def gameplay(spec, result, attempt, artifacts, owners, owner):
     proof = result["gameplay_proof"]
     require(digest(proof["request"]) == digest(spec))
@@ -36,6 +51,8 @@ def gameplay(spec, result, attempt, artifacts, owners, owner):
 
     unique = {retained(proof["matrix"])}
     sessions, runs = set(), set()
+    smoke_root = None
+    seen_paths = set()
     for name in PROFILES:
         row = result["profiles"][name]
         profile = proof["profiles"][name]
@@ -54,7 +71,12 @@ def gameplay(spec, result, attempt, artifacts, owners, owner):
         unique.add(driver["server_log_sha256"])
         smoke = proof["smoke_evidence"][name]
         require(type(smoke) is list and len(smoke) == 11)
-        require(len({entry["path"] for entry in smoke}) == 11)
+        paths = [PureWindowsPath(entry["path"]) for entry in smoke]
+        if smoke_root is None:
+            smoke_root = paths[0].parent.parent
+            require(smoke_root.is_absolute() and ".." not in smoke_root.parts)
+        require(paths == smoke_paths(smoke_root, driver) and seen_paths.isdisjoint(paths))
+        seen_paths.update(paths)
         for entry in smoke:
             retained(entry)
     require(len(unique) == 11 and len(runs) == len(sessions) == 5)

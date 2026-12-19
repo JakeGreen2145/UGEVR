@@ -60,12 +60,20 @@ class Fixture:
         self.report.update(profiles={}, gameplay_proof=proof)
         for i, name in enumerate(PROFILES):
             run = f"smoke-{i:032x}"
-            log = self.add(name + "-server")
+            private = f"C:/private/openvr-{i:032x}"
+            log = self.add(private + "/logs/vrserver.txt")
             driver = dict(profile=name, run_id=run, session=f"openvr-{i:032x}",
+                          config=private + "/config",
                           server_log=log["path"], server_log_sha256=log["sha256"])
             replay = self.add(name + "-replay")
             proof["profiles"][name] = dict(replay, driver_isolation=driver, run_id=run)
-            proof["smoke_evidence"][name] = [self.add(f"{name}-{j}") for j in range(11)]
+            smoke = [self.add(f"C:/runs/{run}/{slot}") for slot in (
+                "report.json", "session/receipt.yaml", "session/injector-status.yaml",
+                "session/stop.txt", "start.log", "shutdown.json", "driver-admission.json",
+                "driver-check.json", "steamvr-inventory.json")]
+            smoke.extend(self.add(f"{private}/{slot}") for slot in (
+                "openvrpaths.vrpath", "bootstrap-settings.json"))
+            proof["smoke_evidence"][name] = smoke
             self.report["profiles"][name] = dict(run_id=run, status="passed", driver_isolation=driver,
                                                  save_isolation_verified=True, replay_receipt=replay["path"])
 
@@ -177,6 +185,25 @@ class TestPublisher(unittest.TestCase):
             change(f)
             f.binding["request_sha256"] = digest(f.spec)
             self.assertIsNone(f.project())
+
+    def test_repinned_smoke_bundles_bind_each_run_and_session(self):
+        for slots in (slice(None), slice(0, 9), slice(9, 11)):
+            f = Fixture("gameplay")
+            smoke = f.report["gameplay_proof"]["smoke_evidence"]
+            frame, index = smoke["frame"], smoke["index"]
+            original = index[slots]
+            index[slots] = frame[slots]
+            self.assertIsNone(f.project())
+            frame[slots] = original
+            self.assertIsNone(f.project())
+
+        # Identical contents at distinct, correctly bound paths are legitimate.
+        f = Fixture("gameplay")
+        smoke = f.report["gameplay_proof"]["smoke_evidence"]
+        stop = smoke["index"][3]
+        del f.blobs[stop["sha256"]]
+        stop["sha256"] = f.artifacts[stop["path"]] = smoke["frame"][3]["sha256"]
+        self.assertIsNotNone(f.project())
 
     def test_consumer_requires_current_external_authority(self):
         f = Fixture()

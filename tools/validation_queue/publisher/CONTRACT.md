@@ -60,7 +60,11 @@ unverifiable provenance. No filesystem fallback is supported.
   prerequisites. Historical imports have no claim. Gameplay additionally
   requires save-isolation at the head, five separate passed profiles with
   restoration verified, and retained matrix, replay, driver log and all eleven
-  smoke artifacts per profile. Admission semantics belong to the queue.
+  smoke artifacts per profile. In queue order, nine paths must match that run
+  under one common Windows smoke root and two must match its private driver
+  session beside config. Paths cannot repeat across profiles. Equal bytes
+  at distinct smoke slots are allowed. These are lexical checks only.
+  Admission semantics belong to the queue.
   This adapter checks the pinned projection and bytes without re-running it.
   Controlled, simulated and simulated gameplay are separate scopes. Physical
   remains deferred.
