@@ -49,3 +49,18 @@ Select-String -LiteralPath $playerLog -Pattern 'LOCAL_INPUT'
 ```
 
 Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 16 local receipts and one peer receipt. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
+
+## Headless editor build refusal
+
+The single queued attempt at `d26b72e09bea0fc5bc5dfc1cd628c9461d650002` exited 1 after 32.375 seconds. Unity reported CS1069 in `InputSettingsProvider.cs:39` for `VisualElement`, forwarded to `UnityEngine.UIElementsModule`, followed by CS0115 for the override. The standalone offline compile passed but excludes package editor integrations. The player never launched and its synthetic input behavior remains unverified.
+
+Postflight confirmed the exact clean source revision and zero remaining owned processes. The disposable project and logs were retained and the queue lease was released with a failed result.
+
+Evidence retained at `X:\local-input-d26b72e`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build.log | `1d3f5bce9f1e1c8a81f65511142c142c8c2126ac5b6fa5e2d21bc4caca013955` |
+| build-exit.json | `9a0d6ea1b1918901f4b9c742e16a935ca910cdfac61c7420a09d388e4cf40559` |
+| cleanup.json | `d38372e846fbccd89aa64dcc833c9b890bb06196bbacd489e23d7450490723a5` |
+| queue-receipt.json | `ea0d9041e3b74d6a28a4a32239f723ada90cd61718c5da81bf75c331f9557392` |
