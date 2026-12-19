@@ -1,6 +1,12 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
+
+namespace UnityEngine.Rendering
+{
+    public enum ShadowCastingMode { Off, On, TwoSided, ShadowsOnly }
+}
 
 namespace UnityEngine.SceneManagement
 {
@@ -46,7 +52,29 @@ namespace UnityEngine
         }
     }
 
-    public sealed class MeshRenderer : Component
+    public class Renderer : Component
+    {
+        public bool enabled = true;
+        public bool Hidden;
+        public ShadowCastingMode Shadow = ShadowCastingMode.On;
+        public int VisibilityWrites, ShadowWrites;
+        public Action<bool> VisibilitySetter;
+        public Action<ShadowCastingMode> ShadowSetter;
+        public bool forceRenderingOff
+        {
+            get { return Hidden; }
+            set { ++VisibilityWrites; Hidden = value; VisibilitySetter?.Invoke(value); }
+        }
+        public ShadowCastingMode shadowCastingMode
+        {
+            get { return Shadow; }
+            set { ++ShadowWrites; Shadow = value; ShadowSetter?.Invoke(value); }
+        }
+    }
+
+    public sealed class SkinnedMeshRenderer : Renderer { }
+
+    public sealed class MeshRenderer : Renderer
     {
         public Transform Anchor;
         public int AnchorReads, Writes;
