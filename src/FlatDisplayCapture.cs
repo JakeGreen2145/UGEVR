@@ -1,0 +1,107 @@
+using System;
+using UnityEngine;
+
+namespace Ugevr
+{
+    // Transitions own presentation preferences only. They never acquire
+    // ownership of the tracking origin or change a serialized game setting.
+    internal sealed class DisplayTransitions
+    {
+        public bool HudHidden { get; private set; }
+        public bool Flat { get; private set; }
+
+        public bool CapturesHud(bool configured) => configured && !HudHidden;
+
+        public void ToggleHud() { HudHidden = !HudHidden; }
+
+        public bool ToggleFlat(bool supported)
+        {
+            if (!Flat && !supported) return false;
+            Flat = !Flat;
+            return true;
+        }
+
+        public void LeaveFlat() { Flat = false; }
+
+        public void Reset()
+        {
+            HudHidden = false;
+            Flat = false;
+        }
+    }
+
+    internal static class FlatDisplayCapture
+    {
+        // Preserve the desktop aspect when constrained to the eye allocation.
+        internal static void Fit(double aspect, int maxWidth, int maxHeight, out int width, out int height)
+        {
+            if (!(aspect > 0 && aspect < Double.MaxValue) || maxWidth <= 0 || maxHeight <= 0)
+                throw new ArgumentOutOfRangeException("aspect");
+            width = (int)Math.Max(1, Math.Min(maxWidth, Math.Round(maxHeight * aspect)));
+            height = (int)Math.Max(1, Math.Min(maxHeight, Math.Round(maxWidth / aspect)));
+        }
+
+        internal static void Render(Camera camera, RenderTexture destination, OverlayCanvasScope hud,
+            RigidPose desktopPose, CameraCurrentScope current)
+        {
+            var active = RenderTexture.active;
+            var target = camera.targetTexture;
+            var rect = camera.rect;
+            var position = camera.transform.position;
+            var rotation = camera.transform.rotation;
+            var projection = camera.projectionMatrix;
+            var view = camera.worldToCameraMatrix;
+            var background = camera.backgroundColor;
+            var clear = camera.clearFlags;
+            bool occlusion = camera.useOcclusionCulling;
+            int mask = camera.cullingMask;
+            try
+            {
+                if (hud != null && !hud.CanBorrowWithoutMovingCamera())
+                    throw new InvalidOperationException("The flat game camera is below a borrowed HUD root.");
+                using (CameraState.ForViewmodel(camera))
+                using (hud)
+                {
+                    if (hud != null)
+                    {
+                        hud.SetCommonHead(desktopPose);
+                        hud.ApplyEye();
+                    }
+                    camera.targetTexture = destination;
+                    camera.rect = new Rect(0, 0, 1, 1);
+                    camera.projectionMatrix = projection;
+                    current.MarkRender(camera);
+                    camera.Render();
+                    if (hud != null) hud.ValidateInactiveCanvases("after flat game render");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (hud != null)
+                    {
+                        hud.Dispose();
+                        hud.RebuildRestoredGeometry();
+                    }
+                }
+                finally { RenderTexture.active = active; }
+            }
+            if (hud != null && hud.RestorationConflicts != 0)
+                throw new InvalidOperationException("Flat HUD restoration conflict: " + hud.RestorationError);
+            if (camera == null || camera.targetTexture != target || !camera.rect.Equals(rect) ||
+                !camera.transform.position.Equals(position) || !camera.transform.rotation.Equals(rotation) ||
+                !SameMatrix(camera.projectionMatrix,projection) || !SameMatrix(camera.worldToCameraMatrix,view) ||
+                camera.cullingMask != mask || camera.clearFlags != clear ||
+                !camera.backgroundColor.Equals(background) || camera.useOcclusionCulling != occlusion)
+                throw new InvalidOperationException("Flat display did not retain the original camera state.");
+        }
+
+        static bool SameMatrix(Matrix4x4 current, Matrix4x4 expected)
+        {
+            for (int i = 0; i < 16; i++)
+                if (current[i] != expected[i]) return false;
+            return true;
+        }
+    }
+}

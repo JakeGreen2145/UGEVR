@@ -100,6 +100,12 @@ class Program
             Console.WriteLine("Overlay pair checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--display-transitions")
+        {
+            FlatDisplayChecks.Run(Assert);
+            Console.WriteLine("Display transition checks passed: " + checks);
+            return;
+        }
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],Convert.FromBase64String(args[2])); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
         if (args.Length == 1 && args[0] == "--replay-eyes")
@@ -115,6 +121,7 @@ class Program
             return;
         }
         var suite = Stopwatch.StartNew();
+        FlatDisplayChecks.Run(Assert);
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
