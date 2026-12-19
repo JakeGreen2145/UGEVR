@@ -469,6 +469,7 @@ internal static partial class Program
         };
         // Only a fresh producer can supply live callback observations.
         foreach (var field in CallbackFields) view.Remove(field);
+        foreach (var field in CalibrationFields) view.Remove(field);
         if (identity is "creation_time_mismatch" or "executable_mismatch" or "unavailable")
         {
             view["injector_status"] = identity == "unavailable" ? "identity_unavailable" : "identity_mismatch";
@@ -524,6 +525,7 @@ internal static partial class Program
                     throw new FormatException("Injector startup camera does not match launch request.");
             }
             CheckEngineCallbacks(producer, view);
+            CheckCalibration(producer, view, ack);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
@@ -694,11 +696,14 @@ internal static partial class Program
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
-        if (o.Has("expected-command-revision") && (!o.Has("expected-run-id") || enabled))
-            throw new ArgumentException("A disable revision guard requires --expected-run-id and disabled rendering.");
+        bool guarded = o.Has("expected-command-revision");
+        if (guarded && (!o.Has("expected-run-id") || (enabled &&
+            (!o.Has("retain-game-tilt") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
+             o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
+            throw new ArgumentException("A revision guard requires --expected-run-id and either disable or a tilt-only configuration.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
-        if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
+        if (recenter is not (null or "false") && !IsRecenter(recenter)) throw new ArgumentException("Unsupported recenter operation.");
         if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
         var directory = DirectoryPath(o); var session = ReadSession(directory);
         if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
@@ -727,8 +732,15 @@ internal static partial class Program
                 locked["executable"] != session["executable"])
                 throw new InvalidOperationException("Session process changed before command.");
             var prior = LastCommand(path);
-            if (o.Has("expected-command-revision") && o.Required("expected-command-revision") != Number(prior.Revision))
+            if (guarded && o.Required("expected-command-revision") != Number(prior.Revision))
                 throw new InvalidOperationException("Command changed. Review current status before retrying.");
+            if (guarded && enabled)
+            {
+                var view = View(directory, locked);
+                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Tilt changes require an owned session with active rendering and no pending command.");
+            }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
@@ -796,6 +808,10 @@ internal static partial class Program
                     }
                     if (camera != null && view.GetValueOrDefault("camera_offset") != camera.ToString())
                         throw new InvalidOperationException("Acknowledged camera offset does not match command.");
+                    if (IsRecenter(recenter) && view.ContainsKey("calibration_state") &&
+                        (view.GetValueOrDefault("calibration_revision") != Number(revision) ||
+                         view.GetValueOrDefault("calibration_operation") != recenter))
+                        throw new InvalidOperationException("Acknowledged calibration does not match command.");
                     if ((units != null || tilt != null) &&
                         (view.GetValueOrDefault("tracking_revision") != Number(revision) ||
                          (units != null && view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != units) ||

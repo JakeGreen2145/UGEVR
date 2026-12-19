@@ -33,6 +33,7 @@ public:
                                       std::array<XrView, 2>& views);
     [[nodiscard]] v5copy::Ticket Stage(xr::Frame, uint64_t revision, v5copy::Eyes inputs);
     [[nodiscard]] Progress Finish(uint64_t currentRevision);
+    [[nodiscard]] ugevr::d3d12::Result Fence() { return session.Fence(); }
     [[nodiscard]] bool Stop(bool provenDiscard = false);
     const xr::D3D12SessionStatus& Status() const { return session.Status(); }
 private:

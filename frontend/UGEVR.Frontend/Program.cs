@@ -29,7 +29,7 @@ internal static partial class Program
             if (arguments is ["profile", "convert-uevr", ..]) throw new IOException("Conversion timed out. Check the ZIP destination before retrying.");
             if (arguments is ["profile", "select-component" or "revoke-component", ..])
                 throw new IOException("Component change timed out. Review the archive path before retrying.");
-            throw new IOException(arguments[0] is "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
+            throw new IOException(arguments[0] is "configure" or "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
         return (child.ExitCode, await output);
@@ -201,6 +201,17 @@ internal static partial class Program
             preferences.Field("Keep tilt", Tracking("Tracking_RetainGamePitchAndRoll"), "Retain game pitch and roll");
             preferences.Field("Camera (mm)", Field("camera_offset"), "Camera offset in millimeters");
             preferences.Field("Command ack", Field("acknowledged_revision"), "Acknowledged command revision");
+        }
+        if (trusted && view.GetValueOrDefault("calibration_state") == "calibrated")
+        {
+            preferences.Field("Origin X/Z (m)", Field("calibration_horizontal_m"), "Horizontal tracking origin in meters");
+            preferences.Field("Height (m)", Field("calibration_height_m"), "Tracking origin height in meters");
+            preferences.Field("Yaw (degrees)", Field("calibration_yaw_deg"), "Tracking origin yaw in degrees");
+            preferences.Field("Horizon XYZW", Field("calibration_horizon_xyzw"), "Tracking horizon quaternion");
+            preferences.Field("Calibration source", Field("calibration_source"));
+            if (view.GetValueOrDefault("calibration_revision") != "0")
+                preferences.Field("Calibration command", $"{Field("calibration_operation")} (revision {Field("calibration_revision")})");
+            preferences.Field("Camera selection", Field("calibration_camera_selection"));
         }
         preferences.Field("Stream", Display(view["stream_status"]), "Headset stream status");
         preferences.Field("Headset image", "unverified");
@@ -473,9 +484,11 @@ internal static partial class Program
             or "review-components" or "revoke-component" or "select-object";
         bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
+        if (args.FirstOrDefault() == "command-console") return await RunCommandConsole(args[1..]);
         if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
+            Console.WriteLine("UGEVR.Frontend command-console <absolute session directory> [--metadata | --startup <absolute YAML file>]");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend select-object --snapshot PATH --storage-root PATH --game-id ID --build-sha256 HASH --expected-revision N [--filter TEXT]");
             Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--keep-shared KEY[,KEY]]");

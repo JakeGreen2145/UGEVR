@@ -7,7 +7,7 @@ internal static class RecenterPanelChecks
     {
         var panel=new RecenterPanel();
         var commands=new PoseCommands();
-        var origin=new TrackingOrigin();
+        var origin=commands.Origin;
         var head=new RigidPose(new Position(2,3,4),Orientation.Yaw(Math.PI/2));
         // A +90 degree yaw maps panel right to world -Z.
         var dismiss=new RigidPose(new Position(2,3,3.8),head.Rotation);
@@ -24,7 +24,7 @@ internal static class RecenterPanelChecks
         }
         Begin();
         check(Sample(4,head,false)==PanelAction.Recenter && !panel.Visible,"Confirmed press closes panel");
-        check(commands.ApplyShortcut(10.15,true,origin,dismiss,out bool keyboard) && !keyboard &&
+        check(commands.ApplyShortcut(10.15,true,dismiss,out bool keyboard) && !keyboard &&
             origin.Center.Z==3.8 && !commands.HasShortcut,"Recenter uses the latest head exactly once");
         Begin();
         Sample(4,dismiss,true);
@@ -43,7 +43,7 @@ internal static class RecenterPanelChecks
         }
         Begin();
         commands.RequestShortcut(9.9,true,true);
-        check(Sample(4,head,false)==PanelAction.None && commands.ApplyShortcut(10,true,origin,head,out keyboard)
+        check(Sample(4,head,false)==PanelAction.None && commands.ApplyShortcut(10,true,head,out keyboard)
             && keyboard,"Desktop shortcut wins");
         check(RecenterPanel.AtPixel(399,20)==PanelAction.Recenter && RecenterPanel.AtPixel(400,20)==PanelAction.None &&
             RecenterPanel.AtPixel(420,179)==PanelAction.Close && RecenterPanel.AtPixel(420,180)==PanelAction.None,

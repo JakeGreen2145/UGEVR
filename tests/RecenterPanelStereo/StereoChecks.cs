@@ -9,7 +9,7 @@ public partial class Injector
 {
     readonly CVRSystem system = new(), compositor = new();
     readonly PoseCommands poseCommands = new();
-    readonly TrackingOrigin origin = new();
+    TrackingOrigin origin => poseCommands.Origin;
     readonly CameraLifetime cameras = new(new RenderActivity());
     long pendingCamera;
     readonly RenderTexture[] eyes = { new(), new() };

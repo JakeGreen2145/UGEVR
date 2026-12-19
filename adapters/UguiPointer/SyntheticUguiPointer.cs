@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+namespace Ugevr
+{
+    // One explicitly selected, restored screen-space camera canvas. No module,
+    // player-loop hook, input polling, cursor write or global raycast.
+    public sealed class SyntheticUguiPointer : IDisposable
+    {
+        readonly EventSystem system;
+        readonly GraphicRaycaster caster;
+        readonly Canvas canvas;
+        readonly Camera camera;
+        readonly Rect viewport;
+        readonly PointerEventData data;
+        readonly List<RaycastResult> hits = new List<RaycastResult>();
+        readonly List<GameObject> path = new List<GameObject>();
+        GameObject capturedLeaf, capturedPress, capturedDrag;
+        bool armed, held, positioned, disposed, dispatching, cancelled;
+        const int PointerId = -49001;
+
+        public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected)
+        {
+            if (!events || !selected) throw new ArgumentNullException();
+            system = events;
+            caster = selected;
+            canvas = selected.GetComponent<Canvas>();
+            camera = selected.eventCamera;
+            if (!camera || !Supported()) throw new ArgumentException("Expected the original active screen camera and root canvas.");
+            viewport = camera.pixelRect;
+            data = new PointerEventData(system) { pointerId = PointerId, button = PointerEventData.InputButton.Left };
+        }
+
+        bool Supported()
+        {
+            return system && system.isActiveAndEnabled && EventSystem.current == system &&
+                caster && caster.isActiveAndEnabled && canvas && canvas.isActiveAndEnabled && canvas.isRootCanvas &&
+                canvas.renderMode == RenderMode.ScreenSpaceCamera && camera && camera.isActiveAndEnabled &&
+                camera.targetTexture == null && camera.targetDisplay == 0 &&
+                canvas.worldCamera == camera && caster.eventCamera == camera;
+        }
+
+        bool Current()
+        {
+            return !disposed && !cancelled && Supported() && system.isFocused && camera.pixelRect.Equals(viewport) &&
+                Owned(capturedLeaf) && Owned(capturedPress) && Owned(capturedDrag) &&
+                data.rawPointerPress == capturedLeaf && data.pointerPress == capturedPress && data.pointerDrag == capturedDrag;
+        }
+
+        bool Owned(GameObject target)
+        {
+            // A missing optional handler is fine. A destroyed Unity object is not.
+            return ReferenceEquals(target, null) ||
+                (target && target.activeInHierarchy && target.GetComponentInParent<Canvas>() == canvas);
+        }
+
+        GameObject Handler<T>(GameObject leaf) where T : IEventSystemHandler
+        {
+            if (!leaf || !Owned(leaf)) return null;
+            for (Transform t = leaf ? leaf.transform : null; t; t = t.parent)
+            {
+                if (ExecuteEvents.CanHandleEvent<T>(t.gameObject)) return t.gameObject;
+                if (t == canvas.transform) break;
+            }
+            return null;
+        }
+
+        RaycastResult Pick()
+        {
+            hits.Clear();
+            caster.Raycast(data, hits);
+            if (hits.Count == 0) return new RaycastResult();
+            var first = hits[0];
+            if (first.module != caster || !first.gameObject || !Owned(first.gameObject))
+                throw new InvalidOperationException("Unexpected raycast owner.");
+            return first;
+        }
+
+        void Hover(GameObject leaf)
+        {
+            path.Clear();
+            for (Transform t = leaf ? leaf.transform : null; t; t = t.parent)
+            {
+                path.Add(t.gameObject);
+                if (t == canvas.transform) break;
+            }
+            var old = data.hovered;
+            int remove = old.Count, add = path.Count;
+            while (remove > 0 && add > 0 && old[remove-1] == path[add-1]) { --remove; --add; }
+            while (remove-- > 0)
+            {
+                var target = old[0];
+                old.RemoveAt(0);
+                if (target) ExecuteEvents.Execute(target, data, ExecuteEvents.pointerExitHandler);
+            }
+            data.pointerEnter = leaf;
+            for (int i = 0; i < add && Current(); i++)
+            {
+                if (!Owned(path[i])) { cancelled = true; return; }
+                old.Insert(i, path[i]);
+                ExecuteEvents.Execute(path[i], data, ExecuteEvents.pointerEnterHandler);
+            }
+        }
+
+        void Press(GameObject leaf)
+        {
+            data.pressPosition = data.position;
+            data.pointerPressRaycast = data.pointerCurrentRaycast;
+            data.eligibleForClick = true;
+            data.useDragThreshold = true;
+            data.clickCount = 1;
+            data.clickTime = Time.unscaledTime;
+            data.rawPointerPress = capturedLeaf = leaf;
+            var down = Handler<IPointerDownHandler>(leaf);
+            data.pointerPress = capturedPress = down ? down : Handler<IPointerClickHandler>(leaf);
+            data.pointerDrag = capturedDrag = Handler<IDragHandler>(leaf);
+            if (down) ExecuteEvents.Execute(down, data, ExecuteEvents.pointerDownHandler);
+            if (Current() && data.pointerDrag)
+                ExecuteEvents.Execute(data.pointerDrag, data, ExecuteEvents.initializePotentialDrag);
+        }
+
+        void Move()
+        {
+            var drag = capturedDrag;
+            if (!Current() || !drag || data.delta.sqrMagnitude == 0) return;
+            float threshold = system.pixelDragThreshold;
+            if (!data.dragging && (!data.useDragThreshold ||
+                (data.position - data.pressPosition).sqrMagnitude >= threshold * threshold))
+            {
+                data.eligibleForClick = false;
+                data.dragging = true;
+                ExecuteEvents.Execute(drag, data, ExecuteEvents.beginDragHandler);
+            }
+            if (Current() && data.dragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.dragHandler);
+        }
+
+        void Release(bool allowClick)
+        {
+            var press = capturedPress;
+            var drag = capturedDrag;
+            if (!allowClick) data.eligibleForClick = false;
+            if (press) ExecuteEvents.Execute(press, data, ExecuteEvents.pointerUpHandler);
+            if (allowClick && Current() && press && !data.dragging && data.eligibleForClick &&
+                data.rawPointerPress && data.rawPointerPress == data.pointerCurrentRaycast.gameObject &&
+                Pick().gameObject == data.rawPointerPress && Current() && Handler<IPointerClickHandler>(data.rawPointerPress) == press)
+                ExecuteEvents.Execute(press, data, ExecuteEvents.pointerClickHandler);
+            if (data.dragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.endDragHandler);
+            if (!Current()) cancelled = true;
+            capturedLeaf = capturedPress = capturedDrag = null;
+            data.dragging = data.eligibleForClick = false;
+            data.pointerPress = data.rawPointerPress = data.pointerDrag = null;
+            data.pointerPressRaycast = new RaycastResult();
+        }
+
+        void Reset()
+        {
+            armed = held = positioned = false;
+            data.delta = data.scrollDelta = Vector2.zero;
+            Release(false);
+            Hover(null);
+            data.pointerCurrentRaycast = new RaycastResult();
+        }
+
+        // Supply one absolute button level per sample. After interruption the
+        // host must supply a neutral sample before another press can start.
+        public void Sample(GraphicRaycaster selected, PanelHitMap map, Vector2 eyePixel,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
+            if (disposed) throw new ObjectDisposedException("SyntheticUguiPointer");
+            if (dispatching) throw new InvalidOperationException("Recursive pointer sample.");
+            dispatching = true;
+            cancelled = false;
+            try
+            {
+                float x, y;
+                if (!tracked || !focused || selected != caster || !Current() || map == null ||
+                    !(Math.Abs(scroll.x) <= float.MaxValue && Math.Abs(scroll.y) <= float.MaxValue) ||
+                    !map.TryMap(eyePixel.x, eyePixel.y, viewport.x, viewport.y, viewport.width, viewport.height, out x, out y))
+                { cancelled = true; return; }
+                var point = new Vector2(x, y);
+                data.delta = positioned ? point - data.position : Vector2.zero;
+                positioned = true;
+                data.position = point;
+                data.scrollDelta = scroll;
+                data.pointerCurrentRaycast = Pick();
+                var leaf = data.pointerCurrentRaycast.gameObject;
+                Hover(leaf);
+                if (!Current()) return;
+                if (pressed && !held && armed)
+                {
+                    if (Pick().gameObject != leaf || !Current()) { cancelled = true; return; }
+                    Press(leaf);
+                }
+                else if (held && armed && pressed) Move();
+                else if (!pressed && held && armed) Release(true);
+                held = pressed;
+                if (!pressed) armed = true;
+                if (Current() && scroll.sqrMagnitude > 0)
+                {
+                    var target = Handler<IScrollHandler>(leaf);
+                    if (target) ExecuteEvents.Execute(target, data, ExecuteEvents.scrollHandler);
+                }
+            }
+            catch { cancelled = true; throw; }
+            finally
+            {
+                try { if (!Current()) Reset(); }
+                finally { dispatching = false; }
+            }
+        }
+
+        public void Cancel()
+        {
+            cancelled = true;
+            if (dispatching) return;
+            dispatching = true;
+            try { Reset(); }
+            finally { dispatching = false; }
+        }
+
+        public void Dispose() { disposed = true; Cancel(); }
+    }
+}

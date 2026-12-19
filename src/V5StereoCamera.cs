@@ -16,6 +16,9 @@ namespace Ugevr
         bool Stop();
     }
 
+    // Optional pacing for session startup and balanced no-render frames.
+    internal interface IV5StereoPacing { bool AwaitingFrame { get; } }
+
     internal sealed class V5StereoCamera
     {
         readonly Thread issuer = Thread.CurrentThread;
@@ -85,6 +88,8 @@ namespace Ugevr
                 }
                 CheckLease();
                 var next = transport.Predict(pointers[0], pointers[1], revision);
+                var pacing = transport as IV5StereoPacing;
+                if (pacing != null && pacing.AwaitingFrame) return false;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
                     throw new InvalidOperationException("Stale stereo prediction");

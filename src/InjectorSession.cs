@@ -54,6 +54,24 @@ namespace Ugevr
         string trackingStatus = "";
         public int[] BaseMotion { get; private set; }
         string liveTrackingStatus = "";
+        string calibrationStatus;
+        long calibrationRevision;
+        string calibrationOperation = "none";
+        internal void EnableCalibrationReporting() { calibrationStatus="calibration_state: uncalibrated\n"; }
+        internal void RecordCalibration(string source, string horizontal, string height, string yaw, string horizon,
+            SessionCommand command)
+        {
+            if (command!=null)
+            {
+                calibrationRevision=command.Revision;
+                calibrationOperation=command.Recenter;
+            }
+            calibrationStatus="calibration_state: calibrated\ncalibration_source: "+Scalar(source)+
+                "\ncalibration_revision: "+calibrationRevision.ToString(CultureInfo.InvariantCulture)+
+                "\ncalibration_operation: "+Scalar(calibrationOperation)+
+                "\ncalibration_horizontal_m: "+Scalar(horizontal)+"\ncalibration_height_m: "+Scalar(height)+
+                "\ncalibration_yaw_deg: "+Scalar(yaw)+"\ncalibration_horizon_xyzw: "+Scalar(horizon)+"\n";
+        }
         public void ApplyTracking(SessionCommand command, ref double units, ref bool tilt)
         {
             if (!command.ChangesTracking) return;
@@ -242,7 +260,8 @@ namespace Ugevr
             else if(message!=null && message.StartsWith("MissingReferenceException",StringComparison.Ordinal)) category="MissingReferenceException";
             timeline.Record("exception",category,generation,frame,pairs,AcknowledgedRevision);
         }
-        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force, ulong generation=0, ulong frame=0)
+        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive,
+            ulong submittedPairs, bool force, ulong generation=0, ulong frame=0, long calibrationCameraSelection=0)
         {
             if (!Available) return;
             if (Callbacks!=null)
@@ -277,6 +296,9 @@ namespace Ugevr
             if (PoseCompletionWaitMs.HasValue)
                 body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
             body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
+            if (calibrationStatus!=null)
+                body+=calibrationStatus+"calibration_camera_selection: "+
+                    calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)+"\n";
             if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
             if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
             if (EyeTarget!=null)

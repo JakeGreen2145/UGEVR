@@ -1,0 +1,226 @@
+using namespace ugevr::v5;
+// Use two persistent WARP textures and an independent rect-clear rasterizer.
+Resource targets[2];
+struct EyesLifetime : WarpLifetime {
+    ~EyesLifetime() { for (auto& target : targets) target.Reset(); }
+};
+static void CreateEyes() {
+    for (auto& target : targets) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = 128;
+        desc.Height = 64;
+        desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        OK(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, rt, nullptr, IID_PPV_ARGS(&target)));
+    }
+}
+
+static void Draw(unsigned n, unsigned i, int center) {
+    Commands draw(device);
+    ComPtr<ID3D12DescriptorHeap> heap;
+    D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
+    OK(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)));
+    const auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateRenderTargetView(targets[i].Get(), nullptr, handle);
+    D3D12_RESOURCE_BARRIER transition{};
+    transition.Transition = {targets[i].Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, rt};
+    if (n > 1) draw.list->ResourceBarrier(1, &transition);
+    const float black[] = {0,0,0,1}, white[] = {1,1,1,1};
+    D3D12_RECT rect{center-8,24,center+8,40};
+    draw.list->ClearRenderTargetView(handle, black, 0, nullptr);
+    draw.list->ClearRenderTargetView(handle, white, 1, &rect);
+    transition.Transition = {targets[i].Get(), 0, rt, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    draw.list->ResourceBarrier(1, &transition);
+    draw.Run(engine.Get());
+}
+
+static void Execute() {
+    CHECK(work);
+    ID3D12CommandList* commands[] = {work};
+    engine->ExecuteCommandLists(1, commands);
+    work = nullptr;
+    Commands(device).Run(engine.Get());
+}
+
+#ifdef WARP_HOST
+// The CLR test drives the same plugin and holds back individual GL events.
+RenderThread* renderer;
+#define HOST extern "C" __declspec(dllexport)
+HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
+    LoadWarp();
+    CreateEyes();
+    renderer = new RenderThread;
+    *a = targets[0].Get();
+    *b = targets[1].Get();
+}
+HOST void WarpIssue(UnityRenderingEvent callback, int id) { renderer->Issue(callback, id); }
+HOST void WarpDraw(unsigned n, unsigned i, int center) {
+    submission = n + 7;
+    Draw(n, i, center);
+}
+HOST void WarpComplete() {
+    Execute();
+    OK(engine->Signal(completion, submission));
+    Commands(device).Run(engine.Get());
+}
+HOST void WarpEnd() {
+    CHECK(!notify && unregistered == 1 && References(targets[0].Get()) == 1);
+    UnityPluginUnload();
+    delete renderer;
+    EyesLifetime release;
+}
+#else
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    const std::string mode = argv[1];
+    EyesLifetime lifetime;
+    LoadWarp();
+    CreateEyes();
+    RenderThread thread;
+    auto boot = V5Boot();
+    CHECK(boot && !V5Initialized());
+    UnityRenderingEvent marker{};
+    if (mode == "late") {
+        CHECK(V5Close(&marker) == 1 && !marker);
+        thread.Issue(boot);
+        CHECK(!lookups && !notify && V5Close(&marker) == 1);
+        UnityPluginUnload();
+        return 0;
+    }
+    if (mode == "boot") {
+        delayBoot = true;
+        std::thread worker([&] { thread.Issue(boot); });
+        entered.get_future().wait();
+        CHECK(!V5Close(&marker) && !marker && !unregistered);
+        resume.set_value();
+        worker.join();
+        CHECK(!V5Close(&marker) && marker);
+        thread.Issue(marker);
+        CHECK(V5Close(&marker) == 1 && unregistered == 1);
+        UnityPluginUnload();
+        return 0;
+    }
+    thread.Issue(boot);
+    CHECK(V5Initialized() == 1 && !V5Boot());
+    auto* a = targets[0].Get();
+    auto* b = targets[1].Get();
+    Identity id{};
+    Prediction prediction{};
+    auto predict = [&] { return V5Predict(a, b, 42, &id, &prediction); };
+    CHECK(!V5Bind(nullptr, 0, nullptr, a, b, 42, DXGI_FORMAT_R8G8B8A8_UNORM));
+    CHECK(predict() < 0);
+    if (mode != "unbound") {
+        CHECK(FixtureBind(a, b, 42));
+        CHECK(!predict()); // session not READY yet
+    }
+    const bool terminal = mode == "local" || mode == "loss" || mode == "stopping" || mode == "batchLoss";
+    if (terminal || mode == "batch") {
+        const bool batch = mode == "batch" || mode == "batchLoss";
+        FixtureQueue(batch ? 15 : 1, mode == "local" ? XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING :
+            mode == "stopping" ? XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED :
+            terminal ? XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING : XR_TYPE_UNKNOWN);
+        if (batch) CHECK(!predict() && FixtureEventsBeforeWait() == 16 && !work);
+        if (terminal) {
+            CHECK(predict() == (mode == "stopping" ? 0 : -1));
+            CHECK(FixtureEventsBeforeWait() == (batch ? 17u : 3u));
+            int eventId;
+            CHECK(!V5Schedule(a, b, &id, &eventId) && !work && !id.frame.number);
+        }
+    }
+    if (mode == "skip") {
+        CHECK(FixtureSkip() && !predict() && FixtureSkip());
+        CHECK(predict() == 1 && id.frame.number == 2 && id.frame.displayTime == 134567900);
+    }
+    unsigned count = terminal || mode == "unbound" || mode == "skip" ? 0 : mode == "pass" ? 128 : 5;
+    for (unsigned n = 1; n <= count; ++n) {
+        submission = n + 7;
+        CHECK(predict() == 1 && id.frame.number == n && id.frame.displayTime == 123456789 + (n-1)*11111111 &&
+            prediction.frame.displayTime == id.frame.displayTime && id.epoch == 1 && id.revision == 42);
+        if (n == 5 && mode == "revision") {
+            ++id.revision;
+            int eventId;
+            CHECK(!V5Schedule(a, b, &id, &eventId));
+            break;
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            const float shift = n % 3 == 1 ? 0.f : n % 3 == 2 ? .125f : -.125f;
+            const float x = prediction.eyes[i].pose.position.x;
+            CHECK(x == shift + (i ? .03125f : -.03125f));
+            int center = 64 - int(x * 64) + (i ? -4 : 4);
+            if (n == 5 && mode == "swapped") center += i ? 12 : -12;
+            Draw(n, i, center);
+        }
+        int eventId;
+        auto callback = V5Schedule(a, b, &id, &eventId);
+        CHECK(callback && eventId == int(n) && !work && V5Retired(&id) == 0);
+        if (n == 5 && mode == "stop") {
+            CHECK(!V5Close(&marker) && !marker && References(a) > 1);
+            thread.Issue(callback, eventId);
+            CHECK(!work);
+            break;
+        }
+        if (n == 5 && mode == "wrong") {
+            callback(eventId);
+            CHECK(!work && V5Retired(&id) < 0);
+            break;
+        }
+        if (n == 5 && mode == "max") submission = UINT64_MAX;
+        if (n > 1) {
+            thread.Issue(callback, 1);
+            CHECK(!work && V5Retired(&id) == 0);
+        }
+        thread.Issue(callback, eventId);
+        thread.Issue(callback, eventId);
+        Execute();
+        if (n == 5 && mode == "max") {
+            CHECK(V5Retired(&id) < 0 && !V5Close(&marker) && !marker && References(a) > 1);
+            UnityPluginUnload();
+            return 0;
+        }
+        CHECK(!V5Retired(&id));
+        if (n == 5 && mode == "reset") {
+            notify(kUnityGfxDeviceEventBeforeReset);
+            notify(kUnityGfxDeviceEventAfterReset);
+            CHECK(V5Retired(&id) < 0);
+        }
+        bool cancel = n == 5 && (mode == "pending" || mode == "reset");
+        if (cancel) CHECK(!V5Close(&marker) && !marker && References(a) > 1);
+        OK(engine->Signal(completion, submission));
+        Commands(device).Run(engine.Get());
+        if (cancel) break;
+        if (n == 5 && mode == "private") {
+            ComPtr<ID3D12Fence> gate;
+            OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+            CHECK(FixtureDelay(gate.Get()) && V5Retired(&id) == 0);
+            CHECK(!V5Close(&marker) && !marker && References(a) > 1);
+            OK(gate->Signal(1));
+            while (!marker) { CHECK(!V5Close(&marker)); Sleep(1); }
+            break;
+        }
+        int status;
+        while ((status = V5Retired(&id)) == 0) Sleep(1);
+        CHECK(status == 1);
+        while ((status = FixtureRead(&id)) == 0) Sleep(1);
+        if (mode == "swapped" && n == 5) { CHECK(status == -3); break; }
+        CHECK(status == 1 && References(a) == 2 && References(b) == 2);
+    }
+    if (!marker) CHECK(!V5Close(&marker) && marker);
+    if (mode == "marker") {
+        marker(0);
+        CHECK(notify && !unregistered && !V5Close(&marker) && !marker && References(a) > 1);
+        UnityPluginUnload();
+        return 0;
+    }
+    thread.Issue(marker);
+    CHECK(V5Close(&marker) == 1 && !marker && !notify && unregistered == 1 && References(a) == 1);
+    while (!FixtureDrain()) Sleep(1);
+    std::puts(FixtureReport());
+    UnityPluginUnload();
+}
+#endif

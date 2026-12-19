@@ -1,0 +1,115 @@
+// Only the adapter's call surface. A test chooses the returned raycast leaf.
+// No simulation of Unity hit testing or selection. Those require the player.
+using System;
+using System.Collections.Generic;
+using UnityEngine.EventSystems;
+
+namespace UnityEngine
+{
+    public class Object { public static implicit operator bool(Object o) => o != null; }
+    public sealed class GameObject : Object
+    {
+        public Transform transform;
+        public bool activeInHierarchy=true;
+        public Canvas Owner;
+        public T GetComponentInParent<T>() where T : class
+        {
+            for (var t=transform; t; t=t.parent)
+                if (t.gameObject.Owner is T value) return value;
+            return null;
+        }
+        public bool Handles;
+        public string Name;
+        public GameObject(string name, GameObject parent = null)
+        {
+            Name = name; transform = new Transform { gameObject=this, parent=parent?.transform };
+        }
+    }
+    public sealed class Transform : Object
+    {
+        public Transform parent;
+        public GameObject gameObject;
+        public bool IsChildOf(Transform other) => this == other || (parent && parent.IsChildOf(other));
+    }
+    public record struct Rect(float x,float y,float width,float height);
+    public record struct Vector2(float x,float y)
+    {
+        public static Vector2 zero => default;
+        public float sqrMagnitude => x*x+y*y;
+        public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.x-b.x,a.y-b.y);
+    }
+    public static class Time { public static float unscaledTime => 1; }
+    public enum RenderMode { ScreenSpaceCamera }
+    public sealed class Canvas : Object
+    {
+        public bool isRootCanvas=true, isActiveAndEnabled=true;
+        public RenderMode renderMode=RenderMode.ScreenSpaceCamera;
+        public Camera worldCamera=new();
+        public Transform transform=new GameObject("root").transform;
+        public Canvas() { transform.gameObject.Owner=this; }
+    }
+    public sealed class Camera : Object
+    {
+        public bool isActiveAndEnabled=true;
+        public Rect pixelRect=new(80,60,640,480);
+        public int targetDisplay=0;
+        public Object targetTexture=null;
+    }
+}
+
+namespace UnityEngine.UI
+{
+    public sealed class GraphicRaycaster : Object
+    {
+        public Canvas Root=new();
+        public GameObject Leaf;
+        public Camera eventCamera => Root.worldCamera;
+        public bool isActiveAndEnabled=true;
+        public T GetComponent<T>() where T : class => Root as T;
+        public void Raycast(PointerEventData e, List<RaycastResult> results)
+        {
+            if (Leaf) results.Add(new RaycastResult { gameObject=Leaf,module=this });
+        }
+    }
+}
+
+namespace UnityEngine.EventSystems
+{
+    public sealed class EventSystem : Object
+    {
+        public static EventSystem current;
+        public bool isFocused=true, isActiveAndEnabled=true;
+        public int pixelDragThreshold=5;
+    }
+    public struct RaycastResult { public GameObject gameObject; public UI.GraphicRaycaster module; }
+    public sealed class PointerEventData
+    {
+        public enum InputButton { Left }
+        public PointerEventData(EventSystem system) {}
+        public int pointerId, clickCount;
+        public float clickTime;
+        public InputButton button;
+        public bool eligibleForClick, dragging, useDragThreshold;
+        public Vector2 position, delta, scrollDelta, pressPosition;
+        public RaycastResult pointerCurrentRaycast, pointerPressRaycast;
+        public GameObject pointerPress, pointerDrag, pointerEnter, rawPointerPress;
+        public List<GameObject> hovered=new();
+    }
+    public interface IEventSystemHandler {}
+    public interface IDragHandler : IEventSystemHandler {}
+    public interface IScrollHandler : IEventSystemHandler {}
+    public interface IPointerClickHandler : IEventSystemHandler {}
+    public interface IPointerDownHandler : IEventSystemHandler {}
+    public static class ExecuteEvents
+    {
+        public const string pointerEnterHandler="enter", pointerExitHandler="exit", pointerDownHandler="down",
+            initializePotentialDrag="init", beginDragHandler="begin", dragHandler="drag", pointerUpHandler="up",
+            pointerClickHandler="click", endDragHandler="end", scrollHandler="scroll";
+        public static Action<GameObject,PointerEventData,string> Record;
+        public static bool CanHandleEvent<T>(GameObject o) => o.Handles;
+        public static void Execute(GameObject o,PointerEventData data,string kind)
+        {
+            if (o.Handles) Record(o,data,kind);
+        }
+    }
+}

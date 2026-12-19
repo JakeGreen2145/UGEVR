@@ -14,6 +14,8 @@ namespace Ugevr.Roomscale
         readonly int controllerId;
         readonly HorizontalRoomscale motion = new HorizontalRoomscale();
         bool stepping, disposed;
+        internal CharacterController LocalController => disposed ? null : controller;
+        internal HeadContact Contact { get; set; }
 
         public CharacterControllerRoomscale(CharacterController localController)
         {
@@ -68,6 +70,7 @@ namespace Ugevr.Roomscale
             if (disposed) return;
             disposed = true;
             BoundControllers.Remove(controllerId);
+            Contact?.Dispose();
         }
     }
 }

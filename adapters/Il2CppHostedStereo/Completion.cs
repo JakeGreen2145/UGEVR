@@ -9,6 +9,12 @@ internal sealed partial class StereoRun
     readonly Action<string> report;
     bool stopping, failed;
 
+#if CHART_RECEIVER
+    internal bool AtBarrier, Detach;
+    bool cancelled;
+    internal bool Clean => !failed && !blocked;
+    internal bool Blocked => blocked;
+#endif
     readonly string stopName;
     EventWaitHandle stop;
     int PairCount => stopName == null ? 8 : 1;
@@ -43,6 +49,14 @@ internal sealed partial class StereoRun
         if (s.Tick != FinalTick || s.Finished != completed) return;
         if (stopName != null)
         {
+#if CHART_RECEIVER
+            if (!AtBarrier)
+            {
+                AtBarrier = true;
+                report("waiting=stop pair=1 tick=3");
+            }
+            if (!Detach) return;
+#else
             if (stop == null)
             {
                 stop = new EventWaitHandle(false, EventResetMode.ManualReset, stopName, out bool created);
@@ -54,6 +68,7 @@ internal sealed partial class StereoRun
             if (!stop.WaitOne(80)) return;
             stop.Dispose();
             stop = null;
+#endif
             report("stop=received");
         }
         stopping = true;
@@ -65,6 +80,18 @@ internal sealed partial class StereoRun
         if (s.State != Host.Phase.Drained) throw new InvalidOperationException("drain not acknowledged");
         releaseBootstrap();
 
+#if CHART_RECEIVER
+        if (cancelled)
+        {
+            // A stop can overtake tick 1. Only then did the host never open XR.
+            int expected = s.Tick == 0 ? int.MinValue : 0;
+            if (s.Tick < 0 || s.Tick > FinalTick || s.DestroyColor != expected || s.DestroySpace != expected ||
+                s.DestroySession != expected || s.DestroyInstance != expected || s.Failure != int.MinValue ||
+                s.FailedCall != IntPtr.Zero || s.LoaderError != 0 || s.RequiredRestart != Host.Restart.None)
+                throw new InvalidOperationException("cancelled teardown");
+            return;
+        }
+#endif
         // INT_MIN means no destroy result was recorded, possible when startup
         // failed before acquiring the corresponding resource.
         bool Clean(int result) => result == 0 || (failed && result == int.MinValue);

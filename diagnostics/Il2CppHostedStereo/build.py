@@ -50,7 +50,7 @@ def project(name, text):
     return text
 
 
-def compile_plugin(out, cache, interop=None, accepted_native=None):
+def compile_plugin(out, cache, interop=None, accepted_native=None, receiver=False):
     prepare.dependencies(cache, False)
     out.mkdir(parents=True)
     with ZipFile(cache / "loader.zip") as archive:
@@ -69,12 +69,18 @@ def compile_plugin(out, cache, interop=None, accepted_native=None):
              (interop or out / "lib/net6.0") / "Il2Cppmscorlib.dll"]
     for ref in refs[-2:]:
         print(ref, hashlib.sha256(ref.read_bytes()).hexdigest(), flush=True)
-    sources = [ROOT / "adapters/Il2CppHostedStereo" / name for name in ("Plugin.cs", "Completion.cs")]
+    sources = [ROOT / "adapters/Il2CppHostedStereo" / name for name in ("Plugin.cs", "RunTick.cs", "Completion.cs")]
     for name in SOURCES:
         source = ROOT / "src" / (name + ".cs")
         local = out / source.name
         local.write_text(project(name, source.read_text(encoding="utf-8-sig")), encoding="utf-8")
         sources.append(local)
+    if receiver:
+        sources.extend([ROOT / "controller/UGEVR.Controller/ChartWire.cs",
+                        ROOT / "adapters/Il2CppHostedStereo/Receiver.cs",
+                        ROOT / "adapters/Il2CppHostedStereo/Desktop.cs"])
+        refs[0:0] = [runtime / name for name in ("System.IO.Pipes.dll", "System.Diagnostics.Process.dll",
+                                               "System.Threading.dll", "System.ComponentModel.Primitives.dll")]
     sdk = subprocess.check_output(["dotnet", "--version"], text=True).strip()
     sdks = subprocess.check_output(["dotnet", "--list-sdks"], text=True).splitlines()
     base = next(line.split("[", 1)[1][:-1] for line in sdks if line.startswith(sdk + " ["))
@@ -108,6 +114,7 @@ internal static class Pins
 """, encoding="ascii")
     sources.append(pins)
     subprocess.run(["dotnet", compiler, "/nologo", "/nostdlib", "/target:library", "/platform:x64",
+                    *(["/define:CHART_RECEIVER"] if receiver else []),
                     "/deterministic+", f"/pathmap:{out}=generated,{ROOT}=repo",
                     "/warnaserror", "/out:" + str(plugin / "Ugevr.HostedStereo.dll"),
                     *("/r:" + str(p) for p in refs), *sources], check=True)
@@ -131,6 +138,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, default=ROOT / "build/hosted-cache")
     parser.add_argument("--interop", type=Path)
     parser.add_argument("--accepted-native", type=Path)
+    parser.add_argument("--receiver", action="store_true")
     args = parser.parse_args()
     out = args.output.resolve()
-    compile_plugin(out, args.cache.resolve(), args.interop, args.accepted_native)
+    compile_plugin(out, args.cache.resolve(), args.interop, args.accepted_native, args.receiver)

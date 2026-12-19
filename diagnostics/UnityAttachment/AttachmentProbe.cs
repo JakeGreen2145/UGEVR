@@ -4,7 +4,7 @@ using System.Threading;
 using UnityEngine;
 using Ugevr;
 
-public sealed class AttachmentProbe : MonoBehaviour
+public sealed partial class AttachmentProbe : MonoBehaviour
 {
     public Shader shader;
     Camera view;
@@ -48,13 +48,8 @@ public sealed class AttachmentProbe : MonoBehaviour
         Require(t.localPosition == saved && t.localRotation == rotation && t.hasChanged == changed, "local restore");
     }
 
-    void Run()
+    void PrepareCamera()
     {
-        directory = Path.GetDirectoryName(Application.consoleLogPath);
-        var fields = File.ReadAllLines(Path.Combine(directory, "loaded.txt"));
-        Require(fields.Length == 4 && fields[3] == "1", "selector revision");
-        var selector = new AuthoringSelector(fields[0], new[] { fields[1], fields[2] });
-        Debug.Log("ATTACH " + Application.unityVersion + " " + SystemInfo.graphicsDeviceType + " " + string.Join(" ", fields));
         view = gameObject.AddComponent<Camera>();
         view.enabled = false;
         view.orthographic = true;
@@ -74,6 +69,18 @@ public sealed class AttachmentProbe : MonoBehaviour
                                 new Vector3(.5f,.25f,0), new Vector3(.5f,-.25f,0) };
         mesh.triangles = new[] { 0,1,2,0,2,3 };
         mesh.RecalculateBounds();
+    }
+
+    partial void RunStored(ref bool handled);
+
+    void Run()
+    {
+        directory = Path.GetDirectoryName(Application.consoleLogPath);
+        var fields = File.ReadAllLines(Path.Combine(directory, "loaded.txt"));
+        Require(fields.Length == 4 && fields[3] == "1", "selector revision");
+        var selector = new AuthoringSelector(fields[0], new[] { fields[1], fields[2] });
+        Debug.Log("ATTACH " + Application.unityVersion + " " + SystemInfo.graphicsDeviceType + " " + string.Join(" ", fields));
+        PrepareCamera();
         var root = new GameObject("Approved");
         root.transform.position = new Vector3(.5f, 0, 0);
         var roots = new[] { root };
@@ -139,7 +146,12 @@ public sealed class AttachmentProbe : MonoBehaviour
     void Start()
     {
         int code = 0;
-        try { Run(); }
+        try
+        {
+            bool handled = false;
+            RunStored(ref handled);
+            if (!handled) Run();
+        }
         catch (Exception e) { Debug.LogException(e); code = 1; }
         finally
         {

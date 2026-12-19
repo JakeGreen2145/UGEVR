@@ -1,0 +1,127 @@
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using Ugevr;
+using State = Ugevr.ChartWire.State;
+using Verb = Ugevr.ChartWire.Verb;
+
+namespace UGEVR.Controller;
+
+internal static partial class Program
+{
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    internal static void CheckServer(NamedPipeClientStream pipe, int expected)
+    {
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var actual) || actual != expected)
+            throw new IOException("The receiver is in a different or unverifiable process.");
+    }
+
+    private static async Task<int> ChartConnection(string operation, Options options, string root,
+        Dictionary<string,string> session, Func<Dictionary<string,string>> read)
+    {
+        bool status = operation == "status";
+        if (status) options.Allow("session-dir");
+        else
+        {
+            options.Allow("session-dir", "expected-run-id", "process-id", "process-start-utc-ticks");
+            if (!Guid.TryParse(options.Required("expected-run-id"), out var expected) ||
+                expected.ToString("N") != session["run_id"] ||
+                options.Required("process-id") != session["process_id"] ||
+                options.Required("process-start-utc-ticks") != session["process_start_utc_ticks"])
+                throw new InvalidOperationException("Stale invitation. Select the exact run, PID and creation time from status.");
+        }
+        if (session["state"] != "running" || session.GetValueOrDefault("mode") != "desktop" ||
+            session.GetValueOrDefault("owned_process") != "false" ||
+            session.GetValueOrDefault("receiver_sha256") != ChartFiles.Receiver ||
+            Guid.Parse(session["run_id"]) == Guid.Empty)
+            throw new InvalidOperationException("A live, opted-in desktop receiver is required.");
+
+        void Verify()
+        {
+            var now = read();
+            foreach (string key in new[] { "run_id", "process_id", "process_start_utc_ticks", "mode", "state",
+                                           "receiver_sha256", "owned_process", "executable" })
+                if (session[key] != now.GetValueOrDefault(key)) throw new IOException("Desktop session replaced.");
+            string identity = ProcessIdentity(session);
+            if (identity != "matched") throw new IOException("Desktop process identity: " + identity);
+        }
+        Verify();
+        int pid = int.Parse(session["process_id"]);
+        string name = ChartWire.Name(Guid.Parse(session["run_id"]), pid, long.Parse(session["process_start_utc_ticks"]));
+        ChartFiles.VerifyReceiver(root);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(status ? 4 : operation == "attach" ? 35 : 10));
+        var token = deadline.Token;
+        NamedPipeClientStream? lease = null;
+
+        async Task<State> Send(Verb verb)
+        {
+            Verify();
+            var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, System.Security.Principal.TokenImpersonationLevel.Identification);
+            try
+            {
+                await pipe.ConnectAsync(2500, token);
+                CheckServer(pipe, pid);
+                State result = await ChartWire.Request(pipe, verb, Verify, token);
+                Verify();
+                if (result == State.Refused || !Enum.IsDefined(result))
+                    throw new IOException("Receiver refused the command. Check live status and the one-use invitation.");
+                if (verb == Verb.Attach && result == State.Starting) lease = pipe;
+                return result;
+            }
+            finally { if (lease != pipe) pipe.Dispose(); }
+        }
+
+        void Print(State state)
+        {
+            var receipt = new Dictionary<string,string>(session)
+            {
+                ["state"] = state switch
+                {
+                    State.ClientLost => "client_lost", State.LeaseExpired => "lease_expired",
+                    _ => state.ToString().ToLowerInvariant()
+                },
+                ["process_identity"] = "matched", ["receiver_confirmed"] = "true",
+                ["cleanup_complete"] = state is State.Detached or State.ClientLost or State.LeaseExpired ? "true" : "false"
+            };
+            FlatYaml.Print(receipt);
+        }
+        try
+        {
+            if (status)
+            {
+                var observed = await Send(Verb.Status);
+                Print(observed);
+                return observed is State.Unavailable or State.Expired or State.ClientLost or State.LeaseExpired ? 3 : 0;
+            }
+            bool attach = operation == "attach";
+            var initial = await Send(attach ? Verb.Attach : Verb.Detach);
+            if (initial != (attach ? State.Starting : State.Draining))
+                throw new IOException("Unexpected command acknowledgement.");
+            bool submitted = false;
+            while (true)
+            {
+                await Task.Delay(180, token);
+                var observed = await Send(Verb.Status);
+                if (observed == State.Attached && attach && !submitted)
+                {
+                    submitted = true;
+                    Console.Error.WriteLine("Attached after pair 1 and tick 3. Keep this client connected until detach.");
+                }
+                if (observed == State.Draining || (attach && observed is State.Starting or State.Attached)) continue;
+                Print(observed);
+                // A fast detach can finish between status samples. The receiver
+                // accepts it only from Attached and confirms it only after drain.
+                return observed == State.Detached ? 0 : 3;
+            }
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        {
+            throw new IOException("Receiver timeout or cancellation. No process control taken. Recheck live status and drain.", error);
+        }
+        finally { lease?.Dispose(); }
+    }
+}

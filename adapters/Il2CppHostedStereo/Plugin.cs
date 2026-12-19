@@ -22,6 +22,7 @@ internal sealed class HostedCommands : IDisposable
     public void Dispose() => Buffer.Dispose();
 }
 
+#if !CHART_RECEIVER
 [BepInPlugin("org.ugevr.hostedstereo", "Hosted Stereo", "1.0.0")]
 [BepInProcess("HostedCamera.exe")]
 public sealed class StereoPlugin : BasePlugin
@@ -77,6 +78,8 @@ public sealed class Observer : MonoBehaviour
     public void OnDisable() => StereoPlugin.Run?.Interrupted();
     public void OnApplicationQuit() => StereoPlugin.Run?.Interrupted();
 }
+
+#endif
 
 internal sealed partial class StereoRun
 {
@@ -219,40 +222,5 @@ internal sealed partial class StereoRun
     {
         Fail("interrupted before drain");
         if (!busy && !blocked && Environment.CurrentManagedThreadId == thread) Tick();
-    }
-
-    internal bool Tick()
-    {
-        if (busy || blocked || Environment.CurrentManagedThreadId != thread) return false;
-        busy = true;
-        try
-        {
-            if (!stopping)
-            {
-                try { Advance(); }
-                catch (Exception error) { Fail(error.ToString()); }
-                return false;
-            }
-            if (owner != null)
-            {
-                if (!owner.TryDrain())
-                {
-                    Check(++drains < 120, "drain timeout");
-                    return false;
-                }
-                Check(owner.Read(out var s), "missing final status");
-                Finish(s, ReleaseBootstrap, VerifyPairResult);
-            }
-            else ReleaseBootstrap();
-            if (!failed) report($"restored=yes drained=yes openvr=absent passes={passes}");
-            return true;
-        }
-        catch (Exception error)
-        {
-            blocked = true;
-            report("cleanup_failed=" + error);
-            return false;
-        }
-        finally { busy = false; }
     }
 }

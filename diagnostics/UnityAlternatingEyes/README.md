@@ -86,20 +86,37 @@ terminates processes it starts. Replay a completed receipt without Unity.
 python -B diagnostics/UnityAlternatingEyes/verify.py <evidence-directory>
 ```
 
-## Failed baseline on 70c6a97
+## Controlled baseline refusal at 70c6a97
 
-The original editor command used '-nographics'. Its retained editor log
-shows NullGfxDevice. The D3D11 player reported that all passes were removed
-for both Unlit/Color and Hidden/BlitCopy. Two sequential camera renders
-completed before the first geometry check failed. The saved desktop
-contained 1,168 magenta pixels and zero red marker pixels. The saved mirror
-contained 307,200 magenta pixels and zero red marker pixels. The player
-exited 1 and the opt-in player never launched. The queue recorded lease
-closure, zero remaining owned processes and refusal of incomplete replay.
+The reviewed offline capture history and verifier controls passed. The
+disposable player built successfully. During the sequential baseline,
+Unity reported that all passes of Unlit/Color were removed. The log
+records two eye draw callbacks, followed by a geometry or projection
+oracle mismatch in the first checked step and player exit 1. The
+alternating case never launched. Offline replay rejected the unsuccessful
+baseline. No owned process remained, and the queue recorded failure.
 
-The retained run was unity-alternating-12fdb9d1fb4144b4a56976bdcf5482f4
-under the validator's evidence directory. The D3D11 editor pin and scene
-material reference address the same failure seen in the controlled IL2CPP
-stereo fixture. Shader support now has explicit editor and player receipts
-before visual acceptance. The revised fixture has offline checks only and
-requires separate runtime authorization.
+The project and original RGB24 captures are retained in the matched
+build and evidence roots named unity-alternating-12fdb9d1fb4144b4a56976bdcf5482f4.
+Cleanup and the replay refusal are in X:\alternating-eyes-70c6a97.
+The observed shader warning precedes the mismatch. Alternating-eye
+cadence and pixels remain unverified.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| baseline/player.log | df3695a890b1c87e97e673a6b7a873d1cef4dd0b4c966fb85029d280238f9628 |
+| hashes.json | be59719dd5154c5e0c93d46296b8cab554fdc8aef486392b93d310c16a42cab7 |
+| baseline/0-desktop.rgb | 67ef169731042f29786c6dd2e8a742d3f457cfa07bd49c6df1ebb818d121db2f |
+| baseline/0-mirror.rgb | 37d09df8568990472ed9f1db01cf24505811ad82b887ad31494716a77596d25f |
+
+### Shader follow-up
+
+The original editor command used '-nographics' and its log recorded
+NullGfxDevice. The D3D11 player reported removed passes for Hidden/BlitCopy
+as well as Unlit/Color. The desktop capture contained 1,168 magenta pixels
+and zero red marker pixels. The mirror contained 307,200 magenta pixels
+and zero red marker pixels. The revised procedure pins D3D11 for the editor
+build, serializes the marker material on the scene mesh, and requires
+explicit editor and player shader receipts. It has passed offline checks
+and awaits separate runtime authorization. Record subsequent validation
+in a dedicated result file alongside this runbook.
