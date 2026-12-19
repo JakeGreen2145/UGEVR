@@ -117,6 +117,6 @@ as well as Unlit/Color. The desktop capture contained 1,168 magenta pixels
 and zero red marker pixels. The mirror contained 307,200 magenta pixels
 and zero red marker pixels. The revised procedure pins D3D11 for the editor
 build, serializes the marker material on the scene mesh, and requires
-explicit editor and player shader receipts. It has passed offline checks
-and awaits separate runtime authorization. Record subsequent validation
-in a dedicated result file alongside this runbook.
+explicit editor and player shader receipts. The [controlled D3D11 follow-up](Result-e8f5f08.md)
+passed both the sequential baseline and the opt-in alternating mode. The
+original shader failure remains recorded above.
