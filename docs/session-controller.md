@@ -183,6 +183,40 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Preview scene visibility settings
+
+Use `UGEVR eye-culling-controls` to discover two independent Built-in OpenVR
+remedies. Each defaults to false. Preview one at a time to isolate a problem.
+
+```text
+UGEVR eye-culling-controls --route openvr --pipeline builtin --use-eye-culling-matrix true
+UGEVR eye-culling-controls --route openvr --pipeline builtin --disable-occlusion-culling true
+```
+
+| Symptom to investigate | Setting under `[Rendering]` | What true changes |
+| --- | --- | --- |
+| Objects disappear near the edge of one eye with a fixed desktop frustum | `UseEyeCullingMatrix` | Unity computes a frustum from each eye's view and projection. |
+| Objects disappear behind an occluder when the viewpoint moves | `DisableOcclusionCulling` | The scene camera skips occlusion culling. More objects may draw. |
+
+The flat YAML preview echoes only requested edits. Omit a switch to leave that
+setting unspecified, or pass false to preview removing the override. Neither
+setting changes the layer mask. The controller does not inspect or edit the
+player configuration. Set the selected values in the injector configuration
+and restart the player. The injector restores the borrowed desktop camera
+after the pair.
+
+Declare a game or render preset with `--game-preset NAME` or
+`--render-preset NAME`. Both bypass these settings. The preview also refuses
+OpenXR, hosted IL2CPP and any explicit route without a confirmed Built-in
+pipeline. If using `OuterWildsSeparateTaaHistory`, pass
+`--outer-wilds-taa true`. That adapter prevents enabling the matrix remedy.
+An incompatible request exits with code 2 and prints no partial preview.
+
+The matrix remedy requires one scene pre-render callback per eye. A missing
+or duplicate callback or an observed matrix mismatch rejects the pair. The
+[camera checks](injector-session-protocol.md) cannot prove which objects Unity
+actually drew. Offline tests cover the controller and camera stand-ins only.
+
 ## Preview a scene shadow distance cap
 
 Use `UGEVR eye-shadow-controls` to discover the experimental Built-in OpenVR
