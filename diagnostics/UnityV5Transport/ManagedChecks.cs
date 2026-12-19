@@ -49,6 +49,43 @@ class ManagedChecks
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5OpenScaled(string path, int scaleMilli, int msaa, out int w, out int h);
 
+    static void MarkerGrid(Camera eye, uint index, uint draw)
+    {
+        // Simulate the player's five world quads by projecting their corners
+        // with the measured camera and interpolating the two horizontal edges.
+        var p = eye.transform.position;
+        var q = eye.transform.rotation;
+        var m = eye.projectionMatrix;
+        double sin = 2 * q.y * q.w, cos = 1 - 2 * q.y * q.y;
+        var rects = new System.Collections.Generic.List<int>();
+        foreach (var marker in new[] { new Vector3(0, 0, .5f), new Vector3(-.8125f, 0, 1),
+                 new Vector3(.8125f, 0, 1), new Vector3(0, -.4375f, 1), new Vector3(0, .4375f, 1) })
+        {
+            double z = marker.z - p.z, size = marker.z / 32;
+            double a = marker.x - p.x - size, b = marker.x - p.x + size;
+            Func<double, double> depth = x => x * sin + z * cos;
+            Func<double, double> column = x =>
+                128 * ((x * cos - z * sin) * m.n / depth(x) - m.l) / (m.r - m.l);
+            double left = column(a), right = column(b);
+            Check(depth(a) > m.n && depth(b) > m.n && left >= 0 && right <= 128 && left < right);
+            int start = rects.Count;
+            for (int u = (int)Math.Round(left); u < (int)Math.Round(right); ++u)
+            {
+                double t = (u + .5 - left) / (right - left);
+                double inv = (1 - t) / depth(a) + t / depth(b);
+                Func<double, int> row = y => (int)Math.Round(64 * (m.t - (y - p.y) * m.n * inv) / (m.t - m.b));
+                int top = row(marker.y + size), bottom = row(marker.y - size);
+                Check(top >= 0 && top < bottom && bottom <= 64);
+                int n = rects.Count;
+                if (n != start && rects[n-3] == top && rects[n-1] == bottom) rects[n-2] = u + 1;
+                else rects.AddRange(new[] { u, top, u + 1, bottom });
+            }
+            Check(rects.Count > start);
+        }
+        Check(rects.Count <= 64);
+        WarpGrid(draw, index, rects.ToArray(), rects.Count / 4);
+    }
+
     static void Grid(Camera eye, uint index, uint draw, int w, int h)
     {
         var m = eye.projectionMatrix;
@@ -639,11 +676,12 @@ class ManagedChecks
             uint index = draws % 2;
             Check(eye.targetTexture == (index == 0 ? left : right));
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
-#if !UGEVR_V5_MONO
+#if UGEVR_V5_MONO
+            if (mode == "markers") MarkerGrid(eye, index, draws / 2 + 1);
+#else
             if (optics) DrawOptics(eye, draws / 2 + 1, index, swap && draws / 2 == 3, flat && draws / 2 == 1);
-            else
 #endif
-                WarpDraw(draws / 2 + 1, index, center);
+            else WarpDraw(draws / 2 + 1, index, center);
             ++draws;
 #if UGEVR_V5_MONO
             if (args[1] == "xr-loss" && draws == 1) UnityEngine.XR.XRSettings.isDeviceActive = true;

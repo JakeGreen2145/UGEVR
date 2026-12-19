@@ -41,6 +41,18 @@ def evidence(resize=False, msaa=False):
             "\n".join(native + ["close CCLSI"]))
 
 
+def optics_evidence():
+    lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
+    native = []
+    markers = [o.marker_receipt(i) for i in range(4)]
+    for n in range(1, 49):
+        time, pose = 123456789 + (n-1)*11111111, (n-1) % 4
+        lines.append(f"UGEVR_MONO pair 1 {n} {time} 1 9 128x64 serial={n} optics={pose} poses=2 frusta=2 owner=1")
+        native.append(f"pair {n} {time} 8192 8192 optics={pose} {markers[pose]}")
+    return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1 released=1"]),
+            "\n".join(native + ["close CCLSI"]))
+
+
 def grid_evidence(milli):
     stages = {750: [("96x48", 4608, 2448), ("192x96", 18432, 9792)],
               1250: [("160x80", 12800, 6800), ("320x160", 51200, 27200)]}[milli]
@@ -148,6 +160,8 @@ class Checks(unittest.TestCase):
             small = "-v5FixtureGrid75" in args
             self.assertEqual(args[-5], "-ugevrV5EyeScale=" + ("0.75" if small else "1.25"))
             managed, proof = grid_evidence(750 if small else 1250)
+        elif "-v5FixtureOptics" in args:
+            managed, proof = optics_evidence()
         elif recovery:
             managed, proof = recovery_evidence()
         elif "-v5FixtureSessionReset" in args:
@@ -173,6 +187,39 @@ class Checks(unittest.TestCase):
         (self.root / o.PROOF).write_text("close CCLSI")
         with self.assertRaises(ValueError):
             o.replay(self.root, self.sha)
+
+    def test_optics_commands_and_replay(self):
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        info["profile"] = "v5-mono-optics"
+        manifest.unlink()
+        self.sha = o.save(manifest, info)
+        args = o.commands(self.root, info)
+        for command in args.values():
+            self.assertEqual([s for s in command if s.startswith("-v5Fixture")], ["-v5FixtureOptics"])
+        self.assertEqual(args["player"][-2], "-ugevrOpenXRV5")
+        result = self.capture()
+        self.assertEqual((result["pairs"], result["poses"], result["markersPerEye"]), (48, 4, 5))
+        self.assertTrue(result["released"])
+
+    def test_optics_rejects_stale_swapped_or_missing_markers(self):
+        log, proof = optics_evidence()
+        rows = proof.splitlines()
+        first = rows[0].split()
+        # At 54 mm the near centers are at columns 69.456 and 59.544.
+        self.assertEqual((first[6], first[11]), ("3907:16", "3898:16"))
+        self.assertEqual(len({tuple(row.split()[6:]) for row in rows[:4]}), 4)
+        for bad in (first[:6] + first[11:] + first[6:11], first[:-1],
+                    first[:6] + rows[2].split()[6:], first[:7] + ["0:0"] + first[8:]):
+            with self.assertRaises(ValueError):
+                o.verify(log, "\n".join([" ".join(bad)] + rows[1:]), optics=True)
+        for token in ("frusta=2", "poses=2", "optics=2", "serial=48", "owner=1", "released=1"):
+            with self.assertRaises(ValueError):
+                o.verify(log.replace(token, "wrong", 1), proof, optics=True)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof, optics=True, grid=750)
 
     def test_sample_command_and_replay(self):
         manifest = self.root / "preflight.json"
@@ -623,6 +670,7 @@ class Package(unittest.TestCase):
             self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
+            self.check_optics(tests)
             self.check_scaled_grid(tests)
             self.check_debug_lifetime(tests)
             self.check_sample_recovery(tests)
@@ -659,6 +707,18 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_optics(self, tests):
+        folder = tests / "markers"
+        folder.mkdir()
+        loader = folder / "openxr_loader.dll"
+        loader.write_bytes((tests / loader.name).read_bytes())
+        check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader), "markers", "-v5FixtureOptics"],
+                               cwd=tests, capture_output=True, text=True, timeout=60)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        expected = optics_evidence()[1].splitlines()
+        expected.insert(-1, "cancel 656790117")  # managed harness alone cancels frame 49
+        self.assertEqual((folder / "loader.receipt").read_text().splitlines(), expected)
 
     def check_scaled_grid(self, tests):
         # The omitted option and an explicit 1 must produce identical pixels

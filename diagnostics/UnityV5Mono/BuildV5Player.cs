@@ -34,6 +34,21 @@ public static class BuildV5Player
         observer.chart = chart;
         bool small = Array.IndexOf(args, "-v5FixtureGrid75") >= 0;
         bool large = Array.IndexOf(args, "-v5FixtureGrid125") >= 0;
+        observer.opticsScene = Array.IndexOf(args, "-v5FixtureOptics") >= 0;
+        if (observer.opticsScene)
+        {
+            if (small || large || msaa) throw new Exception("Mixed optics profile");
+            // World-space quads. The nearer center shows twice the IPD disparity.
+            var centers = new[] { new Vector3(0, 0, .5f), new Vector3(-.8125f, 0, 1),
+                new Vector3(.8125f, 0, 1), new Vector3(0, -.4375f, 1), new Vector3(0, .4375f, 1) };
+            for (int i = 0; i < centers.Length; ++i)
+            {
+                var marker = i == 0 ? chart : UnityEngine.Object.Instantiate(chart);
+                marker.transform.position = centers[i];
+                float size = centers[i].z / 16;
+                marker.transform.localScale = new Vector3(size, size, 1);
+            }
+        }
         if (small || large)
         {
             if (msaa || (small && large)) throw new Exception("Mixed grid profile");
