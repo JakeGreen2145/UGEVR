@@ -45,10 +45,11 @@ internal static partial class ProfilePackages
 
     // Retain normal ZIP storage/deflate and entry-order flexibility. Verify both
     // views of each entry and consume the entire container before accepting it.
-    static void ValidateSettingsEnvelope(ReadOnlySpan<byte> bytes, ZipArchive zip,
+    static void ValidateSettingsEnvelope(byte[] archive, ZipArchive zip,
         ZipArchiveEntry manifest, byte[] manifestBytes, ZipArchiveEntry config, byte[] configBytes, string root)
     {
         const int endSize = 22, centralSize = 46, localSize = 30;
+        ReadOnlySpan<byte> bytes = archive;
         RequireSettingsZip(bytes.Length >= endSize);
         var end = bytes[^endSize..];
         var count = zip.Entries.Count;
@@ -98,8 +99,10 @@ internal static partial class ProfilePackages
                 local.Slice(4, 22).SequenceEqual(central.Slice(6, 22)) &&
                 ZipWord(local, 26) == name.Length && ZipWord(local, 28) == 0 &&
                 local.Slice(localSize, name.Length).SequenceEqual(name));
-            if (isFolder && method == 8)
-                RequireSettingsZip(compressed == 2 && bytes[payloadStart] == 3 && bytes[payloadStart + 1] == 0);
+            if (method == 0)
+                RequireSettingsZip(bytes.Slice(payloadStart, (int)compressed).SequenceEqual(payload));
+            else
+                ValidateDeflate(archive, payloadStart, (int)compressed, payload);
             localRanges.Add((start, payloadStart + (int)compressed));
         }
         RequireSettingsZip(cursor == bytes.Length - endSize);
@@ -110,5 +113,31 @@ internal static partial class ProfilePackages
             next = range.End;
         }
         RequireSettingsZip(next == directory);
+    }
+
+    static void ValidateDeflate(byte[] archive, int start, int length, byte[] payload)
+    {
+        using var compressed = new ExactDeflateInput(archive, start, length);
+        using var stream = new DeflateStream(compressed, CompressionMode.Decompress);
+        var decoded = new byte[payload.Length];
+        stream.ReadExactly(decoded);
+        RequireSettingsZip(stream.ReadByte() == -1 && compressed.Position == length &&
+            decoded.AsSpan().SequenceEqual(payload));
+    }
+
+    // DeflateStream normally buffers beyond the end marker and treats input EOF
+    // as a normal end. Advance one byte at a time and refuse premature input EOF.
+    sealed class ExactDeflateInput(byte[] archive, int start, int length) : MemoryStream(archive, start, length, false)
+    {
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty) return 0;
+            if (Position == Length) throw new FormatException("Truncated settings ZIP deflate stream.");
+            buffer[0] = (byte)base.ReadByte();
+            return 1;
+        }
     }
 }

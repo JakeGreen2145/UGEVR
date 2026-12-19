@@ -48,6 +48,7 @@ canonical.
 Import reads bounded entries in memory and validates identity and typed
 settings. Repacked ZIPs need matching local and central names, lengths,
 checksums and other entry headers, with no gaps, prefixes or trailers.
+Deflated entries must end at the declared compressed boundary.
 Archive comments, extra fields, encryption, split archives, ZIP64 and
 streamed data-descriptor headers are outside the supported repack format.
 No archive path is extracted. Extra or duplicate entries, deeper folders,

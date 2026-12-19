@@ -113,6 +113,33 @@ class Packages(unittest.TestCase):
                  game="steam:999", success=False)
         self.assertEqual(self.config.read_bytes(), prior)
 
+    def test_repack_refuses_bytes_hidden_after_an_entry_deflate_end(self):
+        archive = bytearray(self.repack())
+
+        def word(offset, size):
+            return int.from_bytes(archive[offset:offset + size], "little")
+
+        def update(offset, size, delta):
+            archive[offset:offset + size] = (word(offset, size) + delta).to_bytes(size, "little")
+
+        extra = b"hidden ZIP bytes"
+        central = word(len(archive) - 6, 4)
+        next_header = 30 + word(26, 2) + word(28, 2) + word(18, 4)
+        next_central = central + 46 + word(central + 28, 2)
+        update(18, 4, len(extra))
+        update(central + 20, 4, len(extra))
+        update(next_central + 42, 4, len(extra))
+        update(len(archive) - 6, 4, len(extra))
+        archive[next_header:next_header] = extra
+        with zipfile.ZipFile(io.BytesIO(archive)) as permissive:
+            self.assertEqual(permissive.testzip(), None)
+        self.archive.write_bytes(archive)
+        before = self.config.read_bytes()
+        self.package("inspect-package", success=False)
+        self.package(success=False)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse((self.game_dir / "shared.lock").exists())
+
     def test_review_binds_snapshot_and_incoming_settings(self):
         def apply(plan, success=False):
             return self.cli("import", "--archive", self.archive, "--build-sha256", self.build,
