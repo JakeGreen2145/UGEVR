@@ -52,3 +52,34 @@ only. Negative masks identify unload or missing initialization (-1),
 missing registry (-2), missing graphics interface or getter (-3), and
 renderer mismatch (-4). Leave production startup and package selection
 unchanged. Never cast an earlier interface to v7.
+
+## Controlled observation on 2019.4.31f1
+
+One Windows x64 Mono player on the Hub editor produced mask 1. The engine
+reported Direct3D 12 at feature level 12.1 on an NVIDIA GeForce RTX 3080.
+The registry returned v5 only. Both v6 and v7 were absent. Editor and player
+exited zero. This rules out the current v7 route on this exact player.
+No queue, resource state or VR runtime was accessed by the diagnostic.
+
+| Artifact | SHA256 |
+| --- | --- |
+| Preflight | 8709043a15fea4e9de3826282333838f02db686dadb38302b530f7b832a56dd1 |
+| UgevrRegistry.dll | d5f7834484176210f3a68c7a0951c4fc75968f7885302f23200b1d58254ad64b |
+| Build manifest | 9ec15abb65d6d557b08b170145a99c1c3b9242cefa42bea399e14685479590a7 |
+| Editor log | 943ffa3f331db51599c974371656c7beee6f30ff9f671e86b8ef9b7d5490927f |
+| Player log | 0678db190f145fc14845e30d3ab50ca2941546dddd4d8d063bc5de6230b1c3c6 |
+
+Run the following offline against the retained project. The replay checks
+request arguments, exits, logs, player inventory and the plugin against
+the preflight hash. Keep the original project path for argument identity.
+
+~~~powershell
+python -B diagnostics/UnityD3D12/test_observe.py
+python -B diagnostics/UnityD3D12/observe.py replay $root
+~~~
+
+The separate observe action consumes a trusted new preflight root plus
+--editor and --preflight-sha256. It launches a single editor build followed
+by one player only after inventory validation. Keep the original receipts
+on any failure. The reader never treats a successful observation as D3D12
+submission support.
