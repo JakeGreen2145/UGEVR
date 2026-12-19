@@ -1,9 +1,11 @@
 # Installed IL2CPP candidate inventory
 
 Read-only inventory on 2026-12-19 for #41 M4. These are observations of four
-specific installations. **Car Mechanic Simulator 2021** is the cleanest
-offline candidate. All four have x64 IL2CPP evidence and all four refuse
-generic launch. No game, launcher or target library was started.
+specific installations. **Car Mechanic Simulator 2021** has the smallest
+inspection inputs. **Disco Elysium** is the first candidate to investigate
+for [Built-in renderer fit](il2cpp-renderer-candidates.md). All four have
+x64 IL2CPP evidence and all four refuse generic launch. No game, launcher
+or target library was started.
 
 ## Build observations
 
@@ -48,18 +50,18 @@ in GameAssembly. The export pair and metadata header yielded
 
 ## Candidate selection
 
-1. **Car Mechanic Simulator 2021** has the smallest GameAssembly and metadata
-   pair. It is the first choice for further offline inspection.
-2. **Disco Elysium** is another Unity 2020.3 candidate with slightly larger
-   inputs and the same metadata header version.
-3. **Ori and the Will of the Wisps** offers an older Unity 2018.4 comparison.
-   Version 24 alone cannot establish a match to the Unity 2019 hosted fixture.
-4. **PowerWash Simulator** ships `UnityOpenXR.dll`, `openxr_loader.dll` and
-   a UnityOpenXR subsystem directory. Leave ownership unresolved. Their
-   presence cannot establish whether a player session would initialize XR.
+- **Disco Elysium** has both [shipped manifests](il2cpp-renderer-candidates.md).
+  Neither lists the selected scriptable render pipeline or XR packages.
+- **Car Mechanic Simulator 2021** is a compact input for offline inspection.
+  Its two HDRP startup declarations warrant checking the configured pipeline
+  before considering it for a Built-in renderer.
+- **Ori and the Will of the Wisps** lacks both manifests. Metadata version
+  24 alone cannot establish a match to the Unity 2019 hosted fixture.
+- **PowerWash Simulator** ships `UnityOpenXR.dll`, `openxr_loader.dll` and
+  a UnityOpenXR subsystem directory. Its manifests also list URP and OpenXR.
 
 The first three lack those specific names in the inspected plugin and
-subsystem directories. This is a ranking for a clean offline baseline only.
+subsystem directories.
 Neither absence nor presence establishes active XR, graphics API or compatibility.
 
 ## Missing evidence
