@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../sdk/examples/OpenVrPoseRegistration.cs" />
+    <Reference Include="UnityVRInjector" HintPath="../../src/bin/Release/net35/UnityVRInjector.dll" Private="false" />
+    <Reference Include="UGEVR.Pose" HintPath="../../sdk/managed/bin/Release/net35/UGEVR.Pose.dll" Private="false" />
+  </ItemGroup>
+</Project>
