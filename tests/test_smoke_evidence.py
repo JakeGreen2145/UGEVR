@@ -71,6 +71,10 @@ class EvidenceTests(unittest.TestCase):
                             pose_completion_wait_ms_source="personal")
         self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])
 
+    def test_motion_is_part_of_profile_identity(self):
+        self.receipt.update(requested_Tracking_BaseYHalfLifeMs="-1", base_motion_ms="0,-1,0,0")
+        self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])
+
     def test_no_inheritance_even_on_same_identity(self):
         other = copy.deepcopy(self.baseline)
         other["worker"]["metrics"] = dict(submittedPairs=1)

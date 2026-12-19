@@ -42,7 +42,7 @@ The current producer waits for explicit native callback acknowledgments before c
 
 ## Base camera motion
 
-Standalone OpenVR launches read the following optional settings from `BepInEx/config/dev.codex.unityvrinjector.cfg` at startup. Controller sessions and render presets ignore them. All four default to zero.
+Standalone OpenVR launches read the following optional settings from `BepInEx/config/dev.codex.unityvrinjector.cfg` at startup. Controller sessions ignore the BepInEx values and use [saved profile settings](profiles.md#base-camera-motion) instead. All four default to zero.
 
 ```ini
 [Tracking]
