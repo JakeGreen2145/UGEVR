@@ -1,0 +1,45 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import check_offline
+
+
+class OfflineChecks(unittest.TestCase):
+    def test_staged_vr_module_matches_reference_compile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            packages = stage / "Project/Packages"
+            packages.mkdir(parents=True)
+            manifest = packages / "manifest.json"
+            project = check_offline.ROOT / check_offline.RUNTIME_PROJECT
+            for dependencies in ({}, {"com.unity.modules.vr": "2.0.0"},
+                                 {"com.unity.modules.vr": "1.0.0", "com.unity.xr.management": "4.0.0"}):
+                with self.subTest(dependencies=dependencies):
+                    manifest.write_text(json.dumps({"dependencies": dependencies}), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "staged manifest"):
+                        check_offline.check_unity_modules(stage, project)
+
+            manifest.write_text('{"dependencies":{"com.unity.modules.vr":"1.0.0"}}', encoding="utf-8")
+            check_offline.check_unity_modules(stage, project)
+            missing_reference = stage / "missing_reference.csproj"
+            missing_reference.write_text("<Project><ItemGroup /></Project>", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Reference compile"):
+                check_offline.check_unity_modules(stage, missing_reference)
+
+    def test_empty_replay_suite_is_rejected(self):
+        with patch.object(check_offline.unittest.defaultTestLoader, "discover",
+                          return_value=unittest.TestSuite()) as discover:
+            with self.assertRaisesRegex(RuntimeError, "test_verify.py"):
+                check_offline.check_suite("test_verify.py")
+        discover.assert_called_once_with(str(check_offline.HERE), pattern="test_verify.py")
+
+    def test_empty_zero_exit_build_is_rejected(self):
+        empty_build = subprocess.CompletedProcess(["dotnet", "build"], 0, stdout="")
+        with patch.object(check_offline.subprocess, "run", return_value=empty_build):
+            with patch.object(Path, "glob", return_value=iter(())):
+                with self.assertRaisesRegex(RuntimeError, "Missing fresh compiled output"):
+                    check_offline.compile_references("dotnet", Path("empty-build"))
