@@ -32,6 +32,7 @@
     "smoke-inventory": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.test_smoke_inventory"], "paths": ["diagnostics/smoke_inventory.py", "tests/test_smoke_inventory.py"], "held": false},
     "spectator": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/Spectator", "-p:NuGetAudit=false"], "paths": ["*spectator*", "tests/AlternatingEyes/*"], "held": false},
     "stored-attachment-d3d11": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityAttachment/stored_probe.py", "diagnostics/UnityAttachment/StoredAttachmentProbe.cs"], "held": false},
+    "stored-attachment-replay": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "discover", "-s", "diagnostics/UnityAttachment", "-p", "test_stored_replay.py"], "paths": ["diagnostics/UnityAttachment/test_stored_replay.py"], "held": false},
     "syntax": {"resource": "repo", "argv": ["@syntax"], "paths": ["*.ps1", "*.csproj", "*.props", "*.json", "*.xml", "tools/*.py", "diagnostics/*.py", "scripts/*.py", "tests/*.py"], "held": false},
     "turning": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/Turning", "-p:NuGetAudit=false"], "paths": ["src/TrackingMath.cs", "src/CameraOffset.cs", "sdk/turning/*", "sdk/roomscale/*", "tests/Turning/*"], "held": false},
     "turning-verifier": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.Turning.test_verify"], "paths": ["diagnostics/Turning/*", "tests/Turning/*"], "held": false},

@@ -39,6 +39,20 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_stored_replay_exception_is_exact(self):
+        probe = "diagnostics/UnityAttachment/stored_probe.py"
+        test = "diagnostics/UnityAttachment/test_stored_replay.py"
+        s = dict(subject(probe, test), pr=324, head="3f3dc3fc17cf32b312f208792542fbc680b650c1",
+                 dependencies={})
+        route = r.plan(s)
+        self.assertEqual(route["route"], "repo")
+        self.assertEqual(route["tests"], ["stored-attachment-replay", "syntax"])
+        self.assertEqual(route["exclusive"], [])
+        for change in (dict(pr=325), dict(head="e"*40), dict(paths=[probe]),
+                       dict(paths=sorted([probe, test, "docs/example.md"])),
+                       dict(dependencies={"gate": "d"*40})):
+            self.assertIn("stored-attachment-d3d11", r.plan(dict(s, **change))["exclusive"])
+
     def test_three_routes_and_resource_metadata(self):
         for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
             s = subject(*paths)
