@@ -64,3 +64,31 @@ The refusal and cleanup record is
 | editor.log | `59ecd226e2bae0b8fbdb8e53d2f31a39181f94a9772b5ad08c051ea562607152` |
 | player.log | `2a10344f9c5ef6119e6cb7f24504f57098d0f18d92a810a24830d6feb2e25707` |
 | MatchedDepth.exe | `be9c632b21bc8e0b9d069323f32982623740f0b96481dd4d111aa1963c573762` |
+
+## Packaged OpenXR depth refusal at 4d57148
+
+A separate controlled OpenXR attempt used the exact 4d57148 harness
+and package. Both Unity engine revisions matched bd5abf232a62. The
+D3D11 editor used the RTX 3080, and the player selected WARP
+1414:008c. Both reported one supported Unlit/Color pass.
+
+The player exited 1 in a 33.69 s observation. The first host failure
+was xrEndFrame at tick 2 with WriteFailed, result -1, and instance
+restart refused. The depth destruction was unconfirmed. The cleanup
+record returned -1 for color and session, and zero for space and
+instance. Process exit was verified with no remaining runtime process.
+Native drain and the eight-pair depth gate remain unverified.
+
+The matched-depth failure reader reproduced the refusal from the pinned
+log. The queue recorded failure after process cleanup. The earlier
+capture-only evidence remains a separate attempt.
+
+Evidence is retained in evidence/unity-openxr-2cc96d3edede48058a9895e17ecec7f4.
+The archive, replay and cleanup summary are in X:\openxr-depth-4d57148.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| package.zip | cb68e2ca8b1d84e0f939e6bc88b004c2402de26f8d9fbdf05b17c0dfcfd6738d |
+| result.json | c5a8d4417d97a31ad6c9f48a89c7979a9f93047bc66690ed952226c123c9c9b0 |
+| player.log | 633d31f3d31fceab4ec53f06121e4dfe393cc759dbcb4e9adb7ee04f4a89ff70 |
+| replay.json | 4b6f205008cc25b8ec55b7ca5b021d457e190a0a84caa2a0d4ccb1e498e5b8ae |
