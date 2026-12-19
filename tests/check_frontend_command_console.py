@@ -40,6 +40,22 @@ class CommandConsole(unittest.TestCase):
                 key = "Tracking_RetainGamePitchAndRoll"
                 initial = baseline[key]
                 changed = "false" if initial == "true" else "true"
+                borrowed = root / "borrowed"
+                borrowed.mkdir()
+                guarded = (CLI, "configure", "--session-dir", borrowed, "--enabled", "true",
+                           "--retain-game-tilt", changed, "--expected-run-id", run,
+                           "--expected-command-revision", "0")
+                owned = (session / "session.yaml").read_bytes()
+                unowned = owned.replace(b'owned_process: "true"', b'owned_process: "false"')
+                self.assertNotEqual(owned, unowned)
+                (borrowed / "session.yaml").write_bytes(unowned)
+                (borrowed / "injector-status.yaml").write_bytes((session / "injector-status.yaml").read_bytes())
+                view = yaml.safe_load(self.call(CLI, "status", "--session-dir", borrowed).stdout)
+                self.assertEqual(view["owned_process"], "false")
+                self.assertEqual(view["process_identity"], "matched")
+                self.assertEqual(view["injector_status"], "fresh")
+                self.assertIn("owned session", self.call(*guarded, code=2).stdout)
+                self.assertFalse((borrowed / "command.txt").exists())
                 metadata = self.call(*ui, "--metadata").stdout
                 self.assertLess(len(metadata), 1024)
                 fields = yaml.safe_load(metadata)

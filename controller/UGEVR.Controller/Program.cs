@@ -735,9 +735,9 @@ internal static partial class Program
             if (guarded && enabled)
             {
                 var view = View(directory, locked);
-                if (prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
                     view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Tilt changes require active rendering and no pending command.");
+                    throw new InvalidOperationException("Tilt changes require an owned session with active rendering and no pending command.");
             }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
