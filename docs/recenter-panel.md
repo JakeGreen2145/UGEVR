@@ -26,7 +26,7 @@ or game HUD geometry. Close and reopen explicitly to change them.
 A trusted host can explicitly call `ArmControlledWristPanel(reader)` with
 its dedicated pointer and tracked wrist pose. The injector waits for the
 standing-space head's forward ray to intersect the wrist panel and for a
-valid neutral pointer sample. It uses head direction as a gaze proxy and
+valid pointer sample with primary and context both neutral. It uses head direction as a gaze proxy and
 does not poll an eye tracker. The normal explicit Wrist placement call is
 unchanged.
 
@@ -65,8 +65,8 @@ An exclusive host can opt into directional navigation using
 `OpenControlledPanelSettings(reader, navigation: true)` or
 `BindControlledPanelMenu(reader, reserved, settings: true, navigation: true)`.
 Return one absolute `ControlledPanelNavigation` level with each valid owned
-sample. Set pointer `Down` to false. Navigation-only mode leaves the ray
-unused, and a mixed pointer press cancels the editor. The host must reserve
+sample. Set pointer `Down` and `ContextDown` to false. Navigation-only mode
+leaves the ray unused, and a mixed pointer press cancels the editor. The host must reserve
 these navigation actions before gameplay, independently of the menu-toggle
 buttons. The injector never writes Unity's selected object or reads a
 keyboard, gamepad or physical controller.
@@ -83,6 +83,28 @@ ray behavior and focus styling.
 Opening requires a neutral sample before a press can start. Fixed placement retires on tracking loss. Moving placements clear the press, hide the panel and release its stereo resources during brief head or wrist tracking loss. Recovery requires a successful scene submission acknowledged for a post-loss frame with a valid HMD pose and running tracking. It also requires a current valid placement, unchanged generation, source and origin epoch, and a neutral pointer within 250 ms of the last accepted sample. A held pointer cannot wake the panel or extend that window. A frame gap outside suspension, origin or source change, invalid aim, lost focus, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call.
 
 Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful `PoseCommands.ApplyShortcut` establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.
+
+### Context click and cooperative aim handoff
+
+A ray reader can supply the separate `ContextDown` level. After a sample
+with both buttons neutral, press and release context over the same control
+to dismiss the recenter panel or cancel a placement draft. A context click
+over Recenter or Apply never invokes that control. A miss, ownership loss,
+or a mixed or overlapping primary/context press cancels the gesture.
+Release both levels before trying again.
+
+A trusted host with a separate game aim can call
+`BindControlledPanelAimHandoff()` on the Unity thread. After each panel
+frame, call the binding's `TryRoute` with a fresh increasing sequence, the
+current gameplay ray, ownership, focus, tracking and both button levels.
+Deliver aim to the cooperative recipient only when the method returns true.
+The panel reserves aim while registered, including while suspended, and on
+its dismissal frame. After dismissal or loss, a later valid neutral sample
+releases the current gameplay ray. The method never returns the panel ray
+or button events. Report loss on the panel reader independently, call
+`Cancel()` when aim samples stop, and dispose the binding on teardown.
+A new render generation requires a new binding. This contract makes no
+claim about game or OS input received outside the cooperative recipient.
 
 ## Opt-in menu entry
 
