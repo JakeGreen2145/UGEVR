@@ -81,6 +81,14 @@ internal sealed class LocalRecipient : IDisposable
         user = default(InputUser);
     }
 
+    public void SetMotorSpeeds(float low, float high)
+    {
+        if (!accepting || !user.valid || user.pairedDevices.Count != 1 ||
+            !(user.pairedDevices[0] is Gamepad pad) || !pad.added)
+            throw new InvalidOperationException("No paired gamepad for recipient feedback");
+        pad.SetMotorSpeeds(low, high);
+    }
+
     public void Dispose()
     {
         Revoke();

@@ -34,8 +34,9 @@ finally {
 
 New-Item -ItemType Directory -Path "$projectPath/Assets/Editor", "$projectPath/ProjectSettings" | Out-Null
 Copy-Item -LiteralPath "$PSScriptRoot/LocalRecipient.cs", "$PSScriptRoot/LocalInputProbe.cs",
-    "$PSScriptRoot/BackendContracts.cs", "$repo/src/PublicOwnedGamepad.cs",
+    "$PSScriptRoot/LocalFeedbackCheck.cs", "$PSScriptRoot/BackendContracts.cs", "$repo/src/PublicOwnedGamepad.cs",
     "$repo/src/PublicOwnedGamepadFeedback.cs" -Destination "$projectPath/Assets"
+Set-Content -Encoding Ascii -LiteralPath "$projectPath/Assets/csc.rsp" -Value '-unsafe'
 Copy-Item -LiteralPath "$PSScriptRoot/BuildLocalInputPlayer.cs" -Destination "$projectPath/Assets/Editor"
 Set-Content -Encoding Ascii -LiteralPath "$projectPath/ProjectSettings/ProjectVersion.txt" -Value 'm_EditorVersion: 2019.4.31f1'
 Set-Content -Encoding Ascii -LiteralPath "$projectPath/Packages/manifest.json" -Value @'
