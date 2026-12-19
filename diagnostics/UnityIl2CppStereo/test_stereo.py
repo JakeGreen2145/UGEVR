@@ -1,0 +1,102 @@
+import tempfile
+from pathlib import Path
+import unittest
+import stereo
+
+TRACE = """UGEVR_IL2CPP startup=windows_x64_2019.4.31f1 native=callable late_attach=no render=no unload=no
+AOT_STEREO marker=Unlit/Color supported=yes
+AOT_STEREO bound=d3d11 pipeline=builtin
+UGEVR_IL2CPP wrappers=camera_main,object_equality,world_pose aot=observed callback=LateUpdate
+AOT_STEREO scheduler=IssuePluginEventAndData,ExecuteCommandBuffer
+AOT_STEREO pair=1 generation=1 frame=2 time=11111111 restored=yes
+AOT_STEREO pair=2 generation=1 frame=3 time=22222222 restored=yes
+AOT_STEREO pair=3 generation=1 frame=4 time=33333333 restored=yes
+AOT_STEREO pair=4 generation=1 frame=5 time=44444444 restored=yes
+AOT_STEREO pair=5 generation=1 frame=6 time=55555555 restored=yes
+AOT_STEREO pair=6 generation=1 frame=7 time=66666666 restored=yes
+AOT_STEREO pair=7 generation=1 frame=8 time=77777777 restored=yes
+AOT_STEREO pair=8 generation=1 frame=9 time=88888888 restored=yes
+AOT_STEREO cleanup phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0
+AOT_STEREO submitted=8 valid=8 time=88888888 error=0
+UGEVR_IL2CPP cleanup=Ok
+AOT_STEREO restored=yes stopped=yes passes=23
+"""
+
+
+class StereoChecks(unittest.TestCase):
+    def test_receipts(self):
+        self.assertEqual(stereo.verify(TRACE)["passes"], 23)
+        for old, new in [("pair=2", "pair=1"), ("frame=7", "frame=6"), ("generation=1", "generation=2"),
+                         ("restored=yes", "restored=no"), ("valid=8", "valid=7"), ("44444444", "33333333"),
+                         ("instance=0", "instance=-1"), ("cleanup=Ok", "cleanup=Error"), ("Skipped", "Submitted"),
+                         ("ExecuteCommandBuffer", "missing"), ("passes=23", "passes=361"),
+                         ("UGEVR_IL2CPP", "SIMULATED UGEVR_IL2CPP")]:
+            with self.subTest(old=old), self.assertRaises(SystemExit):
+                stereo.verify(TRACE.replace(old, new, 1))
+        for extra in ["NullReferenceException: error", "AOT_STEREO failed=shader", TRACE]:
+            with self.assertRaises(SystemExit):
+                stereo.verify(TRACE + extra)
+
+    def test_graphics(self):
+        args = stereo.editor_command(Path("controlled"), Path("Unity.exe"))
+        log = "Direct3D: Launched and connected shader compiler UnityShaderCompiler.exe"
+        stereo.check_graphics(args, log)
+        for command, text in [(args + ["-nographics"], log), (args, "NullGfxDevice:"),
+                              (args, "Direct3D:"), (args, "NullGfxDevice: " + log)]:
+            with self.assertRaises(SystemExit):
+                stereo.check_graphics(command, text)
+        with self.assertRaisesRegex(SystemExit, "unsupported"):
+            stereo.verify("WARNING: Shader Unsupported: 'Unlit/Color' - All passes removed\n" + TRACE)
+
+    def test_inspect_without_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            player = root / "Player"
+            plugin = "Plugins/x86_64/"
+            assets = {}
+            data = "Il2CppCamera_Data/"
+            for name in [stereo.camera.EXE, "UnityPlayer.dll", "GameAssembly.dll",
+                         data + "il2cpp_data/Metadata/global-metadata.dat",
+                         *(data + plugin + dll for dll in stereo.PLUGINS)]:
+                path = player / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+                if name.startswith(data + plugin):
+                    assets[name[len(data):]] = stereo.digest(path)
+            stereo.save(root / "camera.json", {})
+            stereo.save(root / "module.json", dict(variation={"UnityPlayer.dll": 1},
+                                                     backend={"build/deploy/net471/il2cpp.exe": 1}))
+            stereo.save(root / "inputs.json", dict(assets=assets, revision=stereo.camera.REVISION,
+                                                    camera=stereo.digest(root / "camera.json")))
+            (root / "editor.log").write_text("Direct3D: Launched and connected shader compiler UnityShaderCompiler.exe")
+            for name in assets:
+                dest = root / "Assets" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes((player / data / name).read_bytes())
+            for name in ("StereoMarker.mat", "Stereo.unity"):
+                (root / "Assets" / name).write_text(name)
+            stereo.save(root / "build.json", dict(inputs=stereo.digest(root / "inputs.json"),
+                        module=stereo.digest(root / "module.json"), assets=stereo.inventory(root / "Assets"),
+                        arguments=["-force-d3d11"],
+                        editor_log=stereo.digest(root / "editor.log"), player=stereo.inventory(player)))
+            evidence = root / "run"
+            evidence.mkdir()
+            log = evidence / "player.log"
+            log.write_text(TRACE)
+            stereo.save(evidence / "run.json", dict(build=stereo.inspect(root), exit=0,
+                        arguments=stereo.command(root, evidence), log=stereo.digest(log)))
+            self.assertTrue(stereo.replay(evidence)["drained"])
+            with self.assertRaises(FileExistsError):
+                stereo.run(root)
+            marker = root / "Assets/StereoMarker.mat"
+            marker.write_text("changed")
+            with self.assertRaisesRegex(SystemExit, "Changed scene or material"):
+                stereo.replay(evidence)
+            marker.write_text(marker.name)
+            (player / data / plugin / "UGEVR.OpenXR.dll").write_text("changed")
+            with self.assertRaisesRegex(SystemExit, "Changed player"):
+                stereo.replay(evidence)
+
+
+if __name__ == "__main__":
+    unittest.main()
