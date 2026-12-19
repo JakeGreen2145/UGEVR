@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading;
 using UGEVR.Examples;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -46,17 +47,41 @@ sealed class MonoChecks : IDialScenes
 
     IEnumerator Start()
     {
-        var run = flow.Run(this, log.Add, true);
+        var run = new OwnerDialSteps(Thread.CurrentThread, flow.Run(this, log.Add, true));
         Check(run.MoveNext() && ReferenceEquals(run.Current, this) &&
               creates == 1 && requests == 1 && target.Calls == 0 && target.Level == 0,
               "first pending approval");
         return run;
     }
 
+    void RejectForeignSteps(IEnumerator run)
+    {
+        var subscription = Unloaded;
+        int before = log.Count, refusals = 0;
+        Exception failure = null;
+        var worker = new Thread(() => {
+            foreach (Action attempt in new Action[] {
+                () => run.MoveNext(), () => { _ = run.Current; }, () => ((IDisposable)run).Dispose()
+            }) {
+                try { attempt(); }
+                catch (InvalidOperationException error) when (error.Message == "Dial iterator requires the Unity owner") {
+                    ++refusals;
+                }
+                catch (Exception error) { failure = error; return; }
+            }
+        });
+        worker.Start();
+        worker.Join();
+        if (failure != null) throw failure;
+        Check(refusals == 3 && subscription != null && Unloaded == subscription && before == log.Count,
+              "foreign driver changed the pending run");
+    }
+
     void Replace(IEnumerator run)
     {
         var retired = target;
         Complete();
+        RejectForeignSteps(run);
         Check(run.MoveNext() && ReferenceEquals(run.Current, this) && creates == 2 && requests == 2 &&
               !ReferenceEquals(retired, target) && retired.Id == target.Id && retired.Calls == 0 &&
               target.Level == 37 && target.Captured == 37 && target.Calls == 1, "replacement effects");
@@ -80,6 +105,7 @@ sealed class MonoChecks : IDialScenes
         var run = test.Start();
         test.Replace(run);
         test.Complete();
+        test.RejectForeignSteps(run);
         Check(!run.MoveNext() && test.Unloaded == null && test.log.Count == 4 &&
               test.log[3] == "unloaded=replacement complete", "completion");
         Reject(test.flow.Run(test, test.log.Add, true), "Invalid dial run");
@@ -98,6 +124,7 @@ sealed class MonoChecks : IDialScenes
             test = new MonoChecks();
             run = test.Start();
             if (second) test.Replace(run);
+            test.RejectForeignSteps(run);
             ((IDisposable)run).Dispose();
             Check(test.Unloaded == null, "cancelled subscription");
             test.Complete();

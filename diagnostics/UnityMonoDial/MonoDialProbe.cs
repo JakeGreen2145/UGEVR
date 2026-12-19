@@ -27,6 +27,13 @@ namespace UGEVR.Examples
 
         public IEnumerator RunOnce(Action<string> report, bool explicitlyEnabled = false)
         {
+            var steps = RunCore(report, explicitlyEnabled);
+            if (!explicitlyEnabled) return steps;
+            return new OwnerDialSteps(owner, steps);
+        }
+
+        IEnumerator RunCore(Action<string> report, bool explicitlyEnabled)
+        {
             if (!explicitlyEnabled) yield break;
             if (Thread.CurrentThread != owner || !isActiveAndEnabled || active != null ||
                 report == null || !Supported())

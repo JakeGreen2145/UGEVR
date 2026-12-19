@@ -32,7 +32,10 @@ driver in a separate persistent scene would need to invoke and step
 The default call returns without touching the engine. The opted-in branch
 requires a standalone Mono build, matching platform and version, an active
 component and a non-null reporting callback. Retain the driver through
-both unloads and dispose the iterator if interrupted. Disable or destruction
+both unloads and dispose the iterator on that same thread if interrupted.
+Foreign advancement, current-value access and disposal are refused before
+entering the coroutine. The owner still needs to resume or dispose it.
+Disable or destruction
 removes the Unity callback and requests cleanup of any remaining private
 scene. An interrupted run cannot count as successful cleanup.
 
