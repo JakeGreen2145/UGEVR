@@ -89,7 +89,8 @@ def _plan(subject, canary):
     _subject(subject, canary)
     selected = {row["test"] for row in CATALOG["historical"].values()
                 if row["pr"] == subject["pr"] and row["head"] == subject["head"]}
-    unknown = False
+    # A new head for an assigned PR needs trusted reclassification.
+    unknown = not selected and any(row["pr"] == subject["pr"] for row in CATALOG["historical"].values())
     for path in subject["paths"]:
         hits = {key for key, task in CATALOG["tests"].items()
                 if any(fnmatchcase(path.lower(), glob.lower()) for glob in task["paths"])}

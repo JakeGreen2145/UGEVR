@@ -67,8 +67,22 @@ commands include offline compilation, synthetic tests, local links, syntax
 and immutable evidence checks. A changed catalog cannot change its own plan.
 The independent reviewer must check that the planned tests cover the work.
 
-The nine existing job mappings retain their exact source revisions. Seven
-use GPU resources. Isolated boot and Firewatch calibration remain held. No
+Keep all earlier job revisions. A replacement head on an assigned PR
+requires a reviewed catalog entry before routing. The shared OpenXR probe
+sources select offline compilation and report checks. The exact PR and
+head distinguish the action and matched-depth player assignments. The
+protected worker resolves openxr_offline.py from the base installation.
+It runs fixed PowerShell scripts without player switches in the reviewed
+checkout. The depth package needs both CPU WARP contracts, probe reference
+compilation, and both report checks. Only the separately authorized
+graphical editor and controlled player procedure enters the depth queue.
+
+For branches predating the registry or catalog, integrity checks read the
+current base version of each untouched file. Both rename sides count as
+changes. An edited registry must retain every current exclusion. Missing
+or invalid edited files fail, and a candidate catalog never selects tests.
+
+Isolated boot and Firewatch calibration remain held. No
 entry grants launch authority. Preserve the SteamVR and VRProbe holds, save
 isolation and restoration, gameplay profile matrix, exceptions and existing
 leases. Only owners with ready executable work submit it directly through
