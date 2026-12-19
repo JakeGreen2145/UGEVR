@@ -12,7 +12,7 @@ namespace Ugevr
     public enum AuthoringStatus
     {
         Complete, Unique, Missing, Ambiguous, Destroyed, Stale,
-        Disabled, WrongThread, InvalidScope, LimitExceeded, Unavailable
+        Disabled, WrongThread, InvalidScope, LimitExceeded, Unavailable, UnsupportedComponent
     }
 
     public sealed class AuthoringHandle
@@ -34,7 +34,7 @@ namespace Ugevr
         }
     }
 
-    public sealed class AuthoringBrowser
+    public sealed partial class AuthoringBrowser
     {
         public const int MaxRoots = 32, MaxObjects = 512, MaxDepth = AuthoringSelector.MaxDepth,
                          MaxComponents = 2048, MaxText = AuthoringSelector.MaxText;
