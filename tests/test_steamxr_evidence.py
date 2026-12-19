@@ -101,7 +101,7 @@ class SteamXREvidence(unittest.TestCase):
         for i, block in enumerate(self.lines):
             for line in block:
                 raw += f"Fri Dec 18 2026 18:25:57.299 [Info] - {line}\r\n".encode()
-            if i < 4 and update_prefixes:
+            if i < 4 and update_prefixes and "lineage.json" in docs:
                 docs["lineage.json"]["checkpoints"][i].update(bytes=len(raw), sha256=sha(raw))
         (self.base / evidence.LOG).write_bytes(raw)
         pins = {evidence.LOG: sha(raw)}
