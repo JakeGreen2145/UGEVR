@@ -1,5 +1,26 @@
 # Offline diagnostic headset matrix replay
 
+## Single-profile replay
+
+Replay one completed one-shot acquisition with its original evidence
+directory, exact stationary checkout and independently verified staging
+manifest. Pass absolute paths to the retained checkout's `evidence`
+directory and three build files. The execution checkout stays at its pinned
+location so the logged probe path and the driver's compiled pose path can
+be verified.
+
+```powershell
+python -B diagnostics/replay_headset_profiles.py --single-profile quest3 --evidence-root $originalEvidence --driver $driver --probe-exe $probeExe --probe-dll $probeDll --input-manifest $privateInputManifest --expected-input-sha256 $inputSha $runId
+```
+
+This read-only entry rehashes all 13 stationary inputs before and after
+replay, checks the exact named profile and admitted driver and probe paths,
+and reuses the inventory, lifetime, profile and same-monitor shutdown
+checks from matrix replay. It refuses extra VRProbe connections and a
+nonzero scene focus or renderer. Its result has scope `single-profile`;
+the five-profile command below still requires five distinct runs. Replay
+does not start a runtime or authorize acquisition.
+
 ## Acquisition handoff
 
 The exclusive validator must verify current driver and SteamVR inventory
