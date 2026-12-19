@@ -177,20 +177,49 @@ static class SelectorRoleChecks
               Compose(5, out _), "attachment replacement refuses old approval and leaves mount active");
         ApproveHeld();
         Check(Render(5, ObserveHeld), "fresh attachment approved after respawn");
+
+        // Replace the two approved roots together, as a host would after a
+        // scene handoff. Keep the old wrappers alive initially to distinguish
+        // exact identity refusal from Unity's destroyed-object check.
+        Check(mount.ResolveTarget(roots, out var beforeSceneMount) == AuthoringStatus.Unique,
+              "preview mount before the shared scene replacement");
+        Check(visual.InspectTarget(roots, out var beforeSceneHeld) == AuthoringStatus.Unique,
+              "preview attachment before the shared scene replacement");
+        var oldRig = rig;
+        var oldAttachment = held;
+        rig = Rig(10, 30);
+        held = Held(10);
+        roots = [rig.Root, held.Root];
+        Check(!Compose(6, out _) && !Render(6, forbidden) &&
+              !mount.TryAttach(roots, beforeSceneMount) &&
+              visual.ConfirmTarget(roots, beforeSceneHeld) != AuthoringStatus.Unique &&
+              rig.Bone.transform.PoseWrites == 0 && held.Leaf.transform.PoseWrites == 0,
+              "simultaneous scene replacement invalidates both live roles and old previews");
+        oldRig.Root.Dead = oldAttachment.Root.Dead = true;
+        ApproveHeld();
+        Check(Render(6, ObserveHeld) && !Compose(6, out _) &&
+              held.Leaf.transform.localPosition == new Vector3(0, 0, 0),
+              "renewing the replacement attachment does not grant mount approval");
+        ApproveMount();
+        Check(Compose(6, out left) && left.Position.Equals(new Position(31.5, 22.25, 33.125)) &&
+              !Render(6, forbidden) && Render(7, ObserveHeld) &&
+              store.Resolve() == snapshot && store.Mount()["revision"] == "1",
+              "both roles resume under separate fresh approval without replaying or changing saved records");
+
         store.Mapping("selector", "mount", "unsave", "--selector-role", "mount", "--expected-revision", "1");
-        Check(!Compose(6, out _) && Render(6, ObserveHeld), "mount unsave does not revoke attachment");
+        Check(!Compose(8, out _) && Render(8, ObserveHeld), "mount unsave does not revoke attachment");
         store.SaveMount("2");
         mount = OpenMount(3);
         ApproveMount();
         store.Mapping("attachment", "remove", "--selector-role", "attachment", "--selector-revision", "1", "--expected-revision", "1");
-        Check(!Render(7, forbidden) && Compose(7, out _) && store.Mapping("selector", "load")["path_0"] == "Ordinary",
+        Check(!Render(9, forbidden) && Compose(9, out _) && store.Mapping("selector", "load")["path_0"] == "Ordinary",
               "attachment removal preserves mount and default selector");
         var attachmentEdit = store.Mapping("selector", "load", "--selector-role", "attachment");
         attachmentEdit["path_1"] = "DifferentMarker";
         string editFile = Path.Combine(root, "attachment-edit.yaml");
         FlatYaml.Write(editFile, attachmentEdit);
         Check(store.Mapping("selector", "save", "--selector-role", "attachment", "--input", editFile)["revision"] == "2" &&
-              Compose(8, out _) && store.MountSelector()["revision"] == "1",
+              Compose(10, out _) && store.MountSelector()["revision"] == "1",
               "editing the attachment selector neither revokes nor rewrites the mount");
         Check(rig.Bone.transform.PoseWrites == 0 && held.Leaf.transform.localPosition == new Vector3(0, 0, 0),
               "no lasting writes to either target");

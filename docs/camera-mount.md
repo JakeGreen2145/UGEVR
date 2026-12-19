@@ -136,7 +136,10 @@ named-role lifecycle fixture. The disposable controller store and fresh managed
 host verify independent mount and attachment approvals. For each role the
 fixture exercises missing and ambiguous paths, refuses approval from before
 respawn, and resumes only after fresh approval while the other role stays
-active. It also checks saved rule removal and selector isolation. The same
+active. It also replaces both roots in one scene transition, rejects both old
+approvals even while the wrappers survive, and renews the attachment and
+mount separately while preserving their saved revisions. It checks saved
+rule removal and selector isolation. The same
 lifecycle runs in the full suite. These are managed stand-in scenarios.
 The fixture checks independent positions and axes for both composed and
 temporarily applied eye poses as the parent moves and turns about two axes.
