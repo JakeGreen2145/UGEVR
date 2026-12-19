@@ -47,6 +47,21 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
+    def test_cooperative_stereo_separates_offline_control_from_player(self):
+        folder = "diagnostics/UnityIl2CppStereo/"
+        for name in ("test_stereo.py", "StereoOffline.cs"):
+            route = r.plan(subject(folder + name))
+            self.assertEqual(route["route"], "repo")
+            self.assertIn("il2cpp-stereo-offline", route["tests"])
+        for path in ("adapters/Il2CppStereo/CooperativeStereo.cs", folder + "StereoScenario.cs",
+                     folder + "BuildIl2Cpp.cs", folder + "stereo.py"):
+            change = subject(path)
+            route = r.plan(change)
+            self.assertEqual(route["route"], "mixed")
+            self.assertIn("il2cpp-stereo-offline", route["tests"])
+            self.assertEqual(route["exclusive"], ["il2cpp-stereo"])
+            self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+
     def test_mono_player_inputs_and_offline_tests_have_separate_requirements(self):
         for name in ("BuildV5Player.cs", "Prepare.ps1", "V5PlayerProbe.cs", "observe.py",
                      "Check.ps1", "Loader.inl", "XRSettings.cs", "test_observe.py", "Validation.md"):
