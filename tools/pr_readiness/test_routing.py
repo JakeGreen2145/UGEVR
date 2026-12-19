@@ -47,6 +47,40 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
+    def test_cooperative_stereo_separates_offline_control_from_player(self):
+        folder = "diagnostics/UnityIl2CppStereo/"
+        for name in ("test_stereo.py", "StereoOffline.cs"):
+            route = r.plan(subject(folder + name))
+            self.assertEqual(route["route"], "repo")
+            self.assertIn("il2cpp-stereo-offline", route["tests"])
+        for path in ("adapters/Il2CppStereo/CooperativeStereo.cs", folder + "StereoScenario.cs",
+                     folder + "BuildIl2Cpp.cs", folder + "stereo.py"):
+            change = subject(path)
+            route = r.plan(change)
+            self.assertEqual(route["route"], "mixed")
+            self.assertIn("il2cpp-stereo-offline", route["tests"])
+            self.assertEqual(route["exclusive"], ["il2cpp-stereo"])
+            self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+
+    def test_mono_player_inputs_and_offline_tests_have_separate_requirements(self):
+        for name in ("BuildV5Player.cs", "Prepare.ps1", "V5PlayerProbe.cs", "observe.py",
+                     "Check.ps1", "Loader.inl", "XRSettings.cs", "test_observe.py", "Validation.md"):
+            with self.subTest(name=name):
+                change = subject("diagnostics/UnityV5Mono/" + name)
+                route = r.plan(change)
+                if name == "Validation.md":
+                    self.assertEqual(route["route"], "repo")
+                    self.assertNotIn("v5-mono-offline", route["tests"])
+                    continue
+                self.assertIn("v5-mono-offline", route["tests"])
+                if name in ("XRSettings.cs", "test_observe.py"):
+                    self.assertEqual(route["route"], "repo")
+                    self.assertEqual(route["exclusive"], [])
+                else:
+                    self.assertEqual(route["route"], "mixed")
+                    self.assertEqual(route["exclusive"], ["v5-mono"])
+                    self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+
     def test_v5_script_is_part_of_the_mono_loader(self):
         script = "diagnostics/UnityV5Scripted/Script.cpp"
         for paths in ((script,), (script, GPU)):
@@ -84,13 +118,18 @@ class Routing(unittest.TestCase):
                 self.assertEqual(r.plan(s)["exclusive"], ["stored-attachment-d3d11"])
 
     def test_three_routes_and_resource_metadata(self):
-        for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
-            s = subject(*paths)
-            route = r.plan(s)
-            self.assertEqual(route["route"], expected)
-            self.assertTrue(r.evaluate(s, **decisions(s))["ready"])
-            self.assertEqual(bool(route["exclusive"]), GPU in paths)
-            self.assertEqual(bool(route["tests"]), CODE in paths)
+        # All current player paths also have offline coverage. Model a GPU-only
+        # fixture here and exercise the real Mono loader separately above.
+        catalog = deepcopy(r.CATALOG)
+        catalog["tests"]["v5-mono-offline"]["paths"].remove(GPU)
+        with patch.object(r, "CATALOG", catalog), patch.object(r, "CATALOG_SHA256", digest(catalog)):
+            for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
+                s = subject(*paths)
+                route = r.plan(s)
+                self.assertEqual(route["route"], expected)
+                self.assertTrue(r.evaluate(s, **decisions(s))["ready"])
+                self.assertEqual(bool(route["exclusive"]), GPU in paths)
+                self.assertEqual(bool(route["tests"]), CODE in paths)
         self.assertEqual(r.plan(subject("docs/example.md"))["tests"], ["integrity", "links"])
         self.assertEqual(r.plan(subject("diagnostics/UnityLocalInput/BuildLocalInputPlayer.cs"))["route"],
                          "triage")
