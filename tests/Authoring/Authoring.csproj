@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringBrowser.cs" Link="AuthoringBrowser.cs" />
   </ItemGroup>
 </Project>
