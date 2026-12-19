@@ -10,8 +10,10 @@ Never substitute a packaged host or copy this library into a game.
 
 ## Offline
 
-From an x64 Visual Studio developer prompt with the [example prerequisites](../../sdk/examples/UnityTrackedRig/README.md)
-and Python 3.11+, run `powershell -NoProfile -File diagnostics/UnityTrackedRig/Test.ps1`.
+From the repository root with the [example prerequisites](../../sdk/examples/UnityTrackedRig/README.md)
+and Python 3.11+, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File diagnostics/UnityTrackedRig/Test.ps1`.
+The script resolves the x64 build tools and Windows SDK for the example,
+then restores the caller's environment. No developer prompt is required.
 This calls the existing example tests on both managed runtimes, then compiles
 the staged driver and builder against references and checks synthetic replay
 inputs. Stand-ins count three writes per first target and two per replacement.
