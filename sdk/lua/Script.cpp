@@ -89,7 +89,17 @@ int Script::invoke(lua_State* L) {
     lua_pushlightuserdata(L, self);
     std::memcpy(lua_newuserdatauv(L, sizeof self->handle_, 0), &self->handle_, sizeof self->handle_);
     lua_pushcclosure(L, read, 2);
-    lua_call(L, 1, 1);
+    if (self->configured_) {
+        // A callback can edit its copy without changing approved values.
+        lua_createtable(L, 0, 3);
+        lua_pushboolean(L, self->invert_);
+        lua_setfield(L, -2, "invert");
+        lua_pushinteger(L, self->gain_);
+        lua_setfield(L, -2, "gain_percent");
+        lua_pushinteger(L, self->offset_);
+        lua_setfield(L, -2, "offset_mm");
+    }
+    lua_call(L, self->configured_ ? 2 : 1, 1);
     return 1;
 }
 

@@ -9,6 +9,6 @@ foreach ($target in 'net35','net10.0') {
     foreach ($file in 'native-contract\UnityVRRenderBridge.dll','native-contract\openvr_api.dll','LuaPose\UGEVRLuaPose.dll') {
         Copy-Item -LiteralPath "$root\build\$file" -Destination $bin -Force
     }
-    & "$bin\LuaBridge.exe" "$root\sdk\lua\height.lua"
+    & "$bin\LuaBridge.exe" "$root\sdk\lua\height.lua" "$root\sdk\lua\adjusted-height.lua"
     if ($LASTEXITCODE) { throw "$target Lua bridge tests failed" }
 }

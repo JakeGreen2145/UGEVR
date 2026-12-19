@@ -24,6 +24,11 @@ extern "C" __declspec(dllexport) const char* UGEVR_CALL LuaReport(
     return script->error();
 }
 
+extern "C" __declspec(dllexport) void UGEVR_CALL LuaSettings(
+    Script* script, int invert, int gain, int offset) noexcept {
+    script->settings(invert != 0, gain, offset);
+}
+
 extern "C" __declspec(dllexport) void UGEVR_CALL LuaRelease(Script* script) noexcept {
     delete script;
 }

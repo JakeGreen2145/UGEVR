@@ -8,7 +8,7 @@ or additional source of tracking data.
 ## Explicit selection
 
 Build with `sdk\lua\build.ps1` as described in [Offline.md](Offline.md). Compile
-LuaPose.cs into an already trusted x64 consumer with references to the matching
+LuaPose.cs and LuaSettings.cs into an already trusted x64 consumer with references to the matching
 injector and [managed pose SDK](../managed/README.md). Supply the matching
 `build\LuaPose\UGEVRLuaPose.dll` in a trusted native library location.
 The DLL and managed consumer are trusted code separate from the Lua digest.
@@ -37,6 +37,9 @@ Use UGEVR.Examples and UGEVR.Pose. The adapter copies and hashes the same
 bounded bytes it loads. Labels are diagnostic names only. Registration must
 succeed before Lua runs. No code is read from profiles or paths by the adapter.
 The [script contract and limits](Offline.md#script-contract) still apply.
+
+For explicit profile-local values see [the settings example](Settings.md).
+TriggerTrusted never opens settings files.
 
 ## Observation and teardown
 
