@@ -217,3 +217,34 @@ probe ran. The failed automatic stop remains the result of this attempt.
 | --- | --- |
 | Final server log | effe2da9514304273dbc9ca322ecf0bfa2b95425957822cf61999009a9a8830b |
 | Recovery completion | c5aa5cae22e6d42b2829dfa5916e3412cfb043d575e2161092e7a9a477d4d505 |
+
+## Isolated boot at 7798e8c
+
+The [shutdown reader update](https://github.com/JakeGreen2145/UGEVR/pull/364)
+reached the automatic quit step. Both pre-quit process snapshots contained
+22 rows. Both log snapshots and the final pre-quit prefix matched byte for
+byte over 49,021 bytes. This attempt did not exercise the exception for
+additional Steam binding messages.
+
+The original monitor requested one quit and the server logged a graceful
+exit. The runner exited 1 after 71.407 seconds with
+`Unmatched application cleanup.` The log assigned
+`system.vrwebhelper.controllerbinding` to PID 68620 before quit. Both
+cleanup records for that alias named PID 53420. The verifier requires the
+assignment and cleanup to identify the same process. A graceful server exit
+alone cannot establish that match.
+
+The two renderers had the same private browser parent and executable,
+but different creation times. Both connected and disconnected. The
+validator accounted for all nine client lifecycles and confirmed that
+only unityvrtest loaded. No owned process remained. Global settings,
+registry, pose, driver and all 7,668 shared capture entries and controls
+were unchanged. Only LastPlayed changed in the Steam manifest.
+
+The attempt remains failed and the SteamVR hold remains in force.
+No second quit or recovery launch was needed.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Pre-quit log prefix | 6c8bf73784e60e83860af1eebfb99462fb982b5d0615f48859c1f29434a839c0 |
+| Final server log | 31b9f583a555514aff336e49f999b76014e9bd65af4d2f4584b8900b719e9081 |
