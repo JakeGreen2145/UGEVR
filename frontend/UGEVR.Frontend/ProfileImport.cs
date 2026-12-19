@@ -18,17 +18,19 @@ internal static partial class Program
         if (plan["schema_version"] != "1" || plan["package_schema_version"] is not ("1" or "2") ||
             plan["change"] is not ("replace" or "install" or "unchanged"))
             throw new FormatException("Unsupported package plan.");
-        preferences.Field("Destination", Display(options.Required("storage-root")));
+        bool componentPackage = plan["package_schema_version"] == "2";
+        preferences.Field("Destination", componentPackage ? ComponentScopePath(options, "storage-root") : Display(options.Required("storage-root")));
         preferences.Field("Game", Display(plan["game_id"]));
         preferences.Field("Build", plan["build_sha256"]);
         preferences.Field("Shared profile", Display(plan["shared_profile"]));
         preferences.Field("Operation", plan["change"]);
-        if (plan["package_schema_version"] == "2")
+        if (!componentPackage && plan["executable_components"] != "none")
+            throw new FormatException("Unsupported executable contents in a v1 package.");
+        if (componentPackage)
         {
-            preferences.Field("Package SHA-256", plan["package_sha256"]);
-            foreach (var kind in plan["executable_components"].Split(','))
-                preferences.Field("Executable " + Display(kind), Display($"{plan[kind + "_path"]} ({plan[kind + "_bytes"]} bytes, SHA-256 {plan[kind + "_sha256"]})"));
-            Console.WriteLine("Publisher trust is unverified. Import saves only settings. Executable selection is separate.");
+            preferences.Field("Archive path", ComponentScopePath(options, "archive"));
+            ShowExecutableComponents(plan, showSelections: false);
+            Console.WriteLine("Publisher trust is unverified. Import saves only settings and cannot authorize execution. Use review-components separately.");
         }
         bool keeping = plan.TryGetValue("keep_shared", out var kept);
         if (!keeping && plan["change"] == "unchanged") return 0;
@@ -46,7 +48,7 @@ internal static partial class Program
         }
         if (plan["change"] == "unchanged") return 0;
         if (fields.Length == 0) Console.WriteLine("No setting values differ. The shared file or its formatting will change.");
-        var confirmation = "IMPORT " + plan["game_id"];
+        var confirmation = (componentPackage ? "IMPORT SETTINGS " : "IMPORT ") + plan["game_id"];
         Console.WriteLine($"Type {confirmation} to continue.");
         if (Console.ReadLine() != confirmation)
         {
@@ -56,7 +58,8 @@ internal static partial class Program
         var (exit, result) = await Query(["profile", "import", .. arguments, "--expected-plan", plan["plan_sha256"]]);
         var receipt = FlatYaml.Parse(result);
         if (exit != 0) throw new IOException(receipt.GetValueOrDefault("error", "Import failed."));
-        if (receipt["config_sha256"] != plan["config_sha256"] || receipt["shared_profile"] != plan["shared_profile"])
+        if (receipt["config_sha256"] != plan["config_sha256"] || receipt["shared_profile"] != plan["shared_profile"] ||
+            (componentPackage && (receipt["package_sha256"] != plan["package_sha256"] || receipt["execution_authorized"] != "false")))
             throw new IOException("Unexpected import receipt. Inspect shared settings before retrying.");
         Console.WriteLine("Shared settings imported.");
         if (receipt.TryGetValue("rollback_id", out var id)) preferences.Field("Rollback ID", id);
