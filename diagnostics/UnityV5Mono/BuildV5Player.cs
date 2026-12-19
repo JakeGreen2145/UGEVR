@@ -32,6 +32,26 @@ public static class BuildV5Player
         AssetDatabase.CreateAsset(material, "Assets/Chart.mat");
         chart.GetComponent<Renderer>().sharedMaterial = material;
         observer.chart = chart;
+        bool small = Array.IndexOf(args, "-v5FixtureGrid75") >= 0;
+        bool large = Array.IndexOf(args, "-v5FixtureGrid125") >= 0;
+        if (small || large)
+        {
+            if (msaa || (small && large)) throw new Exception("Mixed grid profile");
+            observer.gridScaleMilli = small ? 750 : 1250;
+            // At unit depth all strip edges land on exact pixel boundaries.
+            for (int i = -5; i <= 5; ++i)
+            {
+                var strip = i == -5 ? chart : UnityEngine.Object.Instantiate(chart);
+                strip.transform.position = new Vector3(i * .25f + .0625f, 0, 1);
+                strip.transform.localScale = new Vector3(.0625f, 1, 1);
+            }
+            for (int i = 0; i < 6; ++i)
+            {
+                var strip = UnityEngine.Object.Instantiate(chart);
+                strip.transform.position = new Vector3(0, .46875f - i * .1875f, 1);
+                strip.transform.localScale = new Vector3(3, .0625f, 1);
+            }
+        }
         if (!EditorSceneManager.SaveScene(scene, "Assets/V5Player.unity")) throw new Exception("Scene save failed");
         var report = BuildPipeline.BuildPlayer(new[] { "Assets/V5Player.unity" },
             "Player/V5Mono.exe", target, BuildOptions.None);

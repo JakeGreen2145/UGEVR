@@ -10,6 +10,7 @@ using UnityEngine.Experimental.Rendering;
 public sealed class V5PlayerProbe : MonoBehaviour
 {
     public GameObject chart;
+    public int gridScaleMilli;
     Camera desktop, decoy;
     Matrix4x4 desktopView, desktopProjection, desktopCulling;
     Behaviour injector;
@@ -39,20 +40,24 @@ public sealed class V5PlayerProbe : MonoBehaviour
                   IntPtr.Size == 8 && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
                   Application.unityVersion == "2019.4.31f1" && GraphicsSettings.renderPipelineAsset == null, "player");
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
+            int grid = 0;
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
                     arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x" &&
-                    arg != "-v5FixtureMSAA4xRecovery") continue;
+                    arg != "-v5FixtureMSAA4xRecovery" && arg != "-v5FixtureGrid75" &&
+                    arg != "-v5FixtureGrid125") continue;
                 Check(boundary == 0 && !msaa, "mixed fixture profiles");
                 if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
                 recovery = arg == "-v5FixtureMSAA4xRecovery";
                 msaa = recovery;
-                resize = recovery || arg == "-v5FixtureResize";
+                grid = arg == "-v5FixtureGrid75" ? 750 : arg == "-v5FixtureGrid125" ? 1250 : 0;
+                resize = recovery || grid != 0 || arg == "-v5FixtureResize";
                 targetLoss = arg == "-v5FixtureTargetLoss";
                 sessionReset = recovery || arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
+            Check(grid == gridScaleMilli, "grid scene profile");
             Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
                   (msaa ? "Hidden/UGEVR/Resolve4x" : "Unlit/Color"), "shader profile");
             Application.runInBackground = true;
@@ -88,13 +93,15 @@ public sealed class V5PlayerProbe : MonoBehaviour
         float x = head + (eye == 0 ? -.03125f : .03125f);
         var matrix = camera.projectionMatrix;
         int scale = resize && pairs >= 60 ? 2 : 1;
+        int width = (gridScaleMilli == 750 ? 96 : gridScaleMilli == 1250 ? 160 : 128) * scale;
         var target = camera.targetTexture;
-        if (draws / 2 != pairs || !target || !target.IsCreated() || target.width != 128 * scale || target.height != 64 * scale ||
-            Vector3.Distance(camera.transform.position, new Vector3(x, 0, 0)) > .0001f ||
-            Mathf.Abs(matrix.m00 - 1) > .0001f || Mathf.Abs(matrix.m11 - 2) > .0001f ||
-            Mathf.Abs(matrix.m02 - (eye == 0 ? -.0625f : .0625f)) > .0001f ||
-            Mathf.Abs(matrix.m12) > .0001f) { failure = "camera oracle"; return; }
-        if (!ValidView(target) || (msaa && (!camera.allowMSAA || camera.actualRenderingPath != RenderingPath.Forward)))
+        if (draws / 2 != pairs || !target || !target.IsCreated() || target.width != width || target.height != width / 2 ||
+            !(Vector3.Distance(camera.transform.position, new Vector3(x, 0, 0)) <= .0001f) ||
+            !(Mathf.Abs(matrix.m00 - 1) <= .0001f) || !(Mathf.Abs(matrix.m11 - 2) <= .0001f) ||
+            !(Mathf.Abs(matrix.m02 - (eye == 0 ? -.0625f : .0625f)) <= .0001f) ||
+            !(Mathf.Abs(matrix.m12) <= .0001f)) { failure = "camera oracle"; return; }
+        if (!ValidView(target) || (gridScaleMilli != 0 && !(Mathf.Abs(camera.aspect - 2) <= .0001f)) ||
+             (msaa && (!camera.allowMSAA || camera.actualRenderingPath != RenderingPath.Forward)))
         { failure = "eye view"; return; }
         if (boundary != 0 || msaa)
         {
@@ -135,10 +142,10 @@ public sealed class V5PlayerProbe : MonoBehaviour
         var owner = Field(binding, "eyes");
         var camera = (Camera)Field(owner, "eye");
         var pointers = (IntPtr[])Field(owner, "pointers");
-        Check((bool)Field(transport, "Resolve4x") && ReferenceEquals(Field(owner, "transport"), transport) &&
+        Check((bool)Field(transport, "Resolve4x") == msaa && ReferenceEquals(Field(owner, "transport"), transport) &&
               ReferenceEquals(Field(owner, "source"), desktop) && !(bool)Field(owner, "pending") &&
               !(bool)Field(owner, "busy") && !(bool)Field(binding, "busy") &&
-              camera && !camera.enabled && !camera.targetTexture && camera.allowMSAA &&
+              camera && !camera.enabled && !camera.targetTexture && camera.allowMSAA == msaa &&
               (int)Property(transport, "LastSerial") == pairs && pointers[0] != pointers[1], "resolve owner");
         for (int i = 0; i < 2; ++i)
             Check(ReferenceEquals(Field(binding, i == 0 ? "left" : "right"), targets[i]) &&
@@ -237,7 +244,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Check(completed == (ulong)pairs && draws == pairs * 2, "pair order");
             object id = Field(transport, "current");
             object frame = Field(id, "Frame");
-            if (recovery)
+            if (recovery || gridScaleMilli != 0)
             {
                 ulong generation = pairs <= 60 ? 1UL : pairs <= 63 ? 2UL : 3UL;
                 if (pairs == 1) deviceEpoch = (ulong)Field(id, "Epoch");
@@ -260,6 +267,18 @@ public sealed class V5PlayerProbe : MonoBehaviour
                     Check(oldCopy != IntPtr.Zero, "missing old callback");
                 }
                 receipt = " " + targets[0].width + "x" + targets[0].height + " serial=" + serial;
+            }
+            if (gridScaleMilli != 0)
+            {
+                CheckRetiredEyes(transport);
+                int rw = (int)Property(transport, "RecommendedWidth"), rh = (int)Property(transport, "RecommendedHeight");
+                int w = (int)Property(transport, "AllocatedWidth"), h = (int)Property(transport, "AllocatedHeight");
+                int milli = (int)Field(transport, "ScaleMilli");
+                Check(milli == gridScaleMilli && rw == (pairs <= 60 ? 128 : 256) && rw == rh * 2 &&
+                      w == h * 2 && w * 1000 == rw * milli && h * 1000 == rh * milli, "scaled extent");
+                foreach (var target in targets) Check(target.width == w && target.height == h, "allocation");
+                receipt += " recommended=" + rw + "x" + rh + " allocated=" + w + "x" + h +
+                    " scaleMilli=" + milli + " aspect=2 frustum=1 owner=1";
             }
             if (msaa)
             {

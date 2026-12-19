@@ -115,7 +115,7 @@ static void CreateEyes(UINT eyeWidth = 128, UINT eyeHeight = 64) {
     }
 }
 
-static void Draw(unsigned n, unsigned i, int center) {
+static void Draw(unsigned n, unsigned i, int center, const D3D12_RECT* grid = nullptr, UINT count = 0) {
     Commands draw(device);
     ComPtr<ID3D12DescriptorHeap> heap;
     D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
@@ -134,6 +134,8 @@ static void Draw(unsigned n, unsigned i, int center) {
     const LONG scale = static_cast<LONG>(targets[i]->GetDesc().Width / 128);
     D3D12_RECT rect{(center-8)*scale,24*scale,(center+8)*scale,40*scale};
     draw.list->ClearRenderTargetView(handle, black, 0, nullptr);
+    if (grid) draw.list->ClearRenderTargetView(handle, white, count, grid);
+    else
 #ifdef UGEVR_V5_MONO
     if (GetEnvironmentVariableW(L"UGEVR_TEST_MSAA_CHART", nullptr, 0)) {
         CHECK(msaa);
@@ -183,6 +185,11 @@ HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
 }
 #ifdef UGEVR_V5_MONO
 static ID3D12CommandQueue* privateQueue;
+HOST void WarpGrid(unsigned n, unsigned i, const D3D12_RECT* grid, UINT count) {
+    CHECK(i < 2 && grid && count && count <= 16);
+    submission = completion->GetCompletedValue() + 1;
+    Draw(n, i, 0, grid, count);
+}
 static ComPtr<ID3D12Fence> gate;
 HOST int WarpPrivate(ID3D12CommandQueue* candidate) {
     privateQueue = candidate;

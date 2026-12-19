@@ -3,11 +3,12 @@ param([Parameter(Mandatory)][string]$Root,
       [switch]$Resize,
       [switch]$TargetLoss,
       [switch]$SessionReset,
+      [ValidateSet('0.75','1.25')][string]$EyeScale,
       [switch]$MSAA4x,
       [switch]$MSAA4xRecovery,
       [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
-if ([int]$Resize.IsPresent + [int]$TargetLoss.IsPresent + [int]$SessionReset.IsPresent + [int]$MSAA4x.IsPresent + [int]$MSAA4xRecovery.IsPresent -gt 1) {
+if ([int][bool]$EyeScale + [int]$Resize.IsPresent + [int]$TargetLoss.IsPresent + [int]$SessionReset.IsPresent + [int]$MSAA4x.IsPresent + [int]$MSAA4xRecovery.IsPresent -gt 1) {
     throw 'Select only one fixture profile'
 }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -31,7 +32,9 @@ $files = [ordered]@{}
 foreach ($file in (Get-ChildItem "$dir\Project","$dir\Scripted","$dir\Overlay" -Force -File -Recurse)) {
     $files[$file.FullName.Substring($dir.Length + 1).Replace('\','/')] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
 }
-$profileName = if ($Resize) { 'v5-mono-resize' } elseif ($TargetLoss) { 'v5-mono-target-loss' } elseif ($SessionReset) {
+$profileName = if ($EyeScale -eq '0.75') { 'v5-mono-scale75' } elseif ($EyeScale -eq '1.25') {
+    'v5-mono-scale125'
+} elseif ($Resize) { 'v5-mono-resize' } elseif ($TargetLoss) { 'v5-mono-target-loss' } elseif ($SessionReset) {
     'v5-mono-session-reset'
 } elseif ($MSAA4xRecovery) { 'v5-mono-msaa4x-recovery' } elseif ($MSAA4x) { 'v5-mono-msaa4x' } else { 'v5-mono' }
 @{ profile=$profileName; files=$files; editor=(Get-Item -LiteralPath $Editor).FullName; editorHash=(Get-FileHash $Editor).Hash.ToLowerInvariant() } |
