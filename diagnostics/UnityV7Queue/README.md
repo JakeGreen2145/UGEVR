@@ -21,7 +21,8 @@ The second attempt at `53350d5` also failed. The editor exited 0 with
 still contained `gfx-threading-mode=6` but lacked the earlier
 `gfx-enable-gfx-jobs=1`. The observer equated the mode with enabled jobs
 and exited 1 before writing a build receipt or requesting a player. There
-is no effective threading observation, replay or queue result for that build.
+is a terminal FAILED validation record but no runtime threading observation,
+replay or V7 queue receipt for that build.
 Both failed attempts retain their original dispositions.
 
 ### Configured and effective threading
