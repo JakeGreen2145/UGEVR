@@ -95,6 +95,7 @@ namespace Ugevr
         readonly Camera camera;
         readonly bool includeLayers;
         OverlayLayerLease layerLease;
+        OverlayOpacityLease opacityLease;
         OverlayWallTiming wallTiming;
         internal OverlayWallTiming WallTiming {get {return wallTiming;}}
         readonly NativeUiStateDiagnostics nativeUiState;
@@ -400,6 +401,14 @@ namespace Ugevr
         }
         public void SetDesktopLayoutFlush(DesktopLayoutFlush evidence) {desktopLayoutFlush=evidence;}
         public void SetCommonHead(RigidPose head) {if (applied) throw new InvalidOperationException("Common panel pose cannot change between eyes.");commonHead=head;commonHeadSet=true;}
+        internal void UseOpacity(float multiplier)
+        {
+            if (applied || disposed || opacityLease!=null) throw new InvalidOperationException("HUD opacity requires an unprepared overlay.");
+            if (multiplier==1 || canvases.Count==0) return;
+            var roots=new Canvas[canvases.Count];
+            for (int i=0;i<roots.Length;i++) roots[i]=canvases[i].Canvas;
+            opacityLease=new OverlayOpacityLease(roots,multiplier);
+        }
         public void UseAfterEffectsCamera(Camera ui,int isolationLayer=-1,int sceneScanLimit=OverlayLayerInventory.DefaultScanLimit)
         {
             if(applied) throw new InvalidOperationException("UI pass selection cannot change between eyes.");
@@ -412,6 +421,7 @@ namespace Ugevr
         public void SetCurrentCameraRestoration(CameraCurrentScope scope) {currentCameraRestoration=scope;}
         public void ValidateInactiveCanvases(string stage)
         {
+            if (opacityLease!=null) opacityLease.VerifyApplied();
             foreach(CanvasState state in inactiveCanvases)
             {
                 Canvas canvas=state.Canvas;
@@ -474,6 +484,7 @@ namespace Ugevr
                 float scale=(float)OverlayPanelGeometry.PixelScale(width,state.Width,state.ParentScale);
                 state.Root.localScale=new Vector3(scale,scale,scale);
             }
+            if (opacityLease!=null) opacityLease.Apply();
         }
 
         void Attempt(Action action,string name)
@@ -491,6 +502,7 @@ namespace Ugevr
             if (disposed) return; disposed=true;
             if(panelClip!=null){panelClip.Dispose();ReportPanelClipConflicts();}
             if (!applied) return;
+            if (opacityLease!=null) opacityLease.Restore(Conflict);
             foreach (CanvasState state in canvases)
             {
                 Canvas canvas=state.Canvas;
@@ -674,6 +686,7 @@ namespace Ugevr
             }
             if(wallTiming!=null) wallTiming.RectVerifyTicks=OverlayWallTiming.Timestamp()-verifyStart;
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
+            if(opacityLease!=null) Attempt(opacityLease.VerifyRestored,"final captured HUD opacity");
         }
         static string Quote(string value)
         {

@@ -1,0 +1,39 @@
+using System;
+using Ugevr;
+
+public partial class Injector
+{
+    OverlayPanelPlacement overlayPlacement;
+    float overlayOpacity=1;
+
+    void BindOverlayPresentation()
+    {
+        var follow=Config.Bind("UI","OverlayFollow",OverlayPanelFollow.HeadFollow,
+            "Captured screen-space HUD placement in tracking space: HeadFollow or Fixed.").Value;
+        overlayOpacity=Config.Bind("UI","OverlayOpacity",1f,
+            "Captured screen-space HUD opacity multiplier (0–1). Nondefault values require compatible root CanvasGroups.").Value;
+        if (!(overlayOpacity>=0 && overlayOpacity<=1))
+            throw new ArgumentOutOfRangeException("OverlayOpacity","Use a finite value from 0 to 1.");
+        if (follow==OverlayPanelFollow.HeadFollow && overlayOpacity==1) return;
+        if (!captureOverlayCanvases || universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn ||
+            depthSlice || copyPanelOnly || panelClipping!=UiPanelClipping.None)
+            throw new InvalidOperationException("Overlay placement and opacity overrides need regular Built-in overlay capture without slicing, crop, or panel clipping.");
+        overlayPlacement=new OverlayPanelPlacement(follow);
+    }
+
+    void SetOverlayPresentation(OverlayCanvasScope overlays,RigidPose gameAnchor,RigidPose head,long selection)
+    {
+        if (overlays==null || overlays.SelectedCount==0)
+        {
+            if (overlayPlacement!=null) overlayPlacement.Clear();
+            return;
+        }
+        if (overlayPlacement!=null)
+        {
+            head=overlayPlacement.Select(generation,selection,head);
+            overlays.UseOpacity(overlayOpacity);
+        }
+        overlays.SetCommonHead(TrackingMath.ComposeEye(gameAnchor,head,
+            new RigidPose(new Position(0,0,0),Orientation.Identity),origin,unitsPerMeter,retainGameTilt));
+    }
+}

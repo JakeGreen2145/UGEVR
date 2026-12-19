@@ -240,6 +240,11 @@ namespace UnityEngine
         public void DisableRectClipping(){++ClipDisables;ClipValue=false;}
     }
     public enum RenderMode {ScreenSpaceOverlay,ScreenSpaceCamera,WorldSpace}
+    public class CanvasGroup : Component
+    {
+        public bool isActiveAndEnabled=true,ignoreParentGroups;
+        public float alpha=1;
+    }
     public enum AdditionalCanvasShaderChannels {None=0,TexCoord1=1,Normal=2}
     public class Canvas : Component
     {
@@ -272,9 +277,10 @@ namespace UnityEngine
         public Rect pixelRect=new Rect {width=3840,height=2160};
         public CanvasRenderer[] Renderers=new CanvasRenderer[0];
         public Canvas[] NestedCanvases;
+        public CanvasGroup[] CanvasGroups=new CanvasGroup[0];
         public Renderer[] WorldRenderers=new Renderer[0];
         public Component[] ClipComponents=new Component[0];
-        T[] Children<T>() { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
+        T[] Children<T>() { return (T[])(object)(typeof(T)==typeof(Component)?(System.Array)ClipComponents:typeof(T)==typeof(Canvas)?(System.Array)(NestedCanvases??new[]{this}):typeof(T)==typeof(CanvasGroup)?(System.Array)CanvasGroups:typeof(T)==typeof(RectTransform)?(System.Array)Rects:typeof(T)==typeof(Renderer)?(System.Array)WorldRenderers:Renderers); }
         // Model the result storage of the two Unity query overloads.
         public T[] GetComponentsInChildren<T>(bool inactive) { return (T[])Children<T>().Clone(); }
         public void GetComponentsInChildren<T>(bool inactive, System.Collections.Generic.List<T> results)
