@@ -20,10 +20,18 @@ Run in Windows PowerShell from the pinned checkout.
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
 & ./scripts/Test-BootOwnership.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-BootBitmapIsolation.ps1
+if ($LASTEXITCODE) { throw 'Boot housekeeping isolation failed' }
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
 No actual monitor quit, process discovery or installed SteamVR is needed.
+The bitmap isolation test uses an opted-in synthetic store and a fake
+launcher in a disposable directory. It exercises the shared helper during
+startup and simulated teardown. The actual refusal stop has no housekeeping
+call. Require zero lookups, launches and stamp writes in scope, one simulated
+sweep outside scope, and restoration of inherited process values on success
+and all four failure paths. It must pass on the exact checkout before staging.
 
 ## First proof, after separate authorization only
 
@@ -46,6 +54,13 @@ or global settings as part of this check.
   installed SlimeVR provider. Keep the mixed-case fixture as offline evidence.
 
 Both cases require the same single-provider admission and shutdown checks.
+
+The boot runner sets `UGEVR_SKIP_BITMAP_HOUSEKEEPING=1` in its dedicated
+process before startup and restores the previous value on success or
+failure. This requires the matching shared housekeeping guard. The earlier
+`5db5e8d` pin lacks that guard and stays suspended. Do not edit workstation
+preferences or rely on a recent sweep timestamp. Keep any profile acquisition
+separate from this boot-only lease.
 
 In one fresh dedicated shell on the leased desktop, capture stdout, stderr,
 exit status and elapsed time for this single command.
