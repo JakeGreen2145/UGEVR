@@ -7,6 +7,7 @@ namespace Ugevr
     // and zero controls; it is never an ordinary release edge.
     public enum OpenXRLocalPhase { Admitted, Sample, Cancelled }
     public enum OpenXRLocalSource { OpenXR, Gamepad }
+    public enum OpenXRLocalConfirmSource { None, RightTrigger, SouthButton }
 
     public struct OpenXRLocalEvent
     {
@@ -21,6 +22,8 @@ namespace Ugevr
         public uint Profile;
         public double MoveX, MoveY, LookX, LookY, Trigger;
         public bool West, South, East, Start;
+        public OpenXRLocalConfirmSource ConfirmSource;
+        public bool Confirm;
     }
 
     public interface IOpenXRLocalPlayer
@@ -97,6 +100,31 @@ namespace Ugevr
             internal int? LastUnityFrame;
             internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
+            internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
+            enum TriggerState { Ready, Pressed, Releasing }
+            TriggerState trigger;
+
+            internal void MapConfirm(IOpenXRLocalPlayer player, OpenXRLocalConfirmSource source)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || Admitted || ConfirmSource != OpenXRLocalConfirmSource.None ||
+                    (source != OpenXRLocalConfirmSource.RightTrigger && source != OpenXRLocalConfirmSource.SouthButton))
+                    throw new InvalidOperationException("Select one supported confirm source before local admission");
+                ConfirmSource = source;
+            }
+
+            internal bool Confirm(OwnedDualPadState pad)
+            {
+                if (ConfirmSource == OpenXRLocalConfirmSource.SouthButton) return pad.SouthDown;
+                if (ConfirmSource != OpenXRLocalConfirmSource.RightTrigger) return false;
+                // Match the paired menu pressure thresholds. A partial release
+                // cannot produce another press until the trigger returns to rest.
+                if (pad.RightTrigger <= .02) trigger = TriggerState.Ready;
+                else if (trigger == TriggerState.Pressed && pad.RightTrigger < .6) trigger = TriggerState.Releasing;
+                else if (trigger == TriggerState.Ready && pad.RightTrigger >= .8) trigger = TriggerState.Pressed;
+                return trigger == TriggerState.Pressed;
+            }
+
             internal OpenXRLocalFeedback Feedback;
             internal OpenXRLocalFeedback RecordAddressedFeedback(IOpenXRLocalPlayer player,
                 OpenXRLocalSource source, int deviceId, Func<long> clock = null)
@@ -215,6 +243,7 @@ namespace Ugevr
                 Generation = pair.Generation, Frame = pair.Number, DisplayTime = pair.DisplayTime,
                 Profile = pair.Profile, Epoch = epoch, MoveX = pad.Pad.X, MoveY = pad.Pad.Y,
                 LookX = pad.LookX, LookY = pad.LookY, Trigger = pad.RightTrigger,
+                ConfirmSource = binding.ConfirmSource, Confirm = binding.Confirm(pad),
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
             binding.Last = input;
@@ -249,6 +278,7 @@ namespace Ugevr
             try {
                 if (!binding.Player.AcceptOpenXR(new OpenXRLocalEvent {
                     Phase = OpenXRLocalPhase.Cancelled, Generation = last.Generation,
+                    ConfirmSource = last.ConfirmSource,
                     Source = last.Source, DeviceId = last.DeviceId, GamepadSequence = last.GamepadSequence,
                     Frame = last.Frame, DisplayTime = last.DisplayTime, Profile = last.Profile, Epoch = last.Epoch
                 })) throw new InvalidOperationException("Neutral cancellation refused");

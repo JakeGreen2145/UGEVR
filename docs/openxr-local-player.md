@@ -70,6 +70,36 @@ and defers cancellation until that callback returns. A refusal or exception
 stops delivery. Failed cancellation blocks reuse of that host. A successor
 needs an explicit new connection and fresh neutral admission.
 
+## Map a digital Confirm action
+
+After binding and selecting the input source, the selected component can
+choose one Confirm control on the Unity thread before neutral admission.
+
+~~~csharp
+input.MapConfirm(this, OpenXRLocalConfirmSource.RightTrigger);
+~~~
+
+With `RightTrigger`, pressure at or above 0.8 presses Confirm. Pressure below
+0.6 releases it. Another press requires a return to 0.02 or less first.
+The existing mapper still supplies proportional `Trigger` and applies its
+stick deadzones. For a paired gamepad with a South button and no pressure
+axis, explicitly select `OpenXRLocalConfirmSource.SouthButton` instead.
+This follows `South` directly and never manufactures pressure.
+
+Read `next.ConfirmSource` and `next.Confirm` in `AcceptOpenXR`. Count a press
+only on a `Sample` that changes Confirm from false to true. Use Confirm once
+for that game action, since the underlying controls remain available.
+`Cancelled` clears Confirm without a release action. A source switch or new
+binding starts with `None` and Confirm false. A peer, duplicate selection,
+unsupported choice or change after admission is refused.
+
+Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -ConfirmOnly`
+for managed synthetic Touch and Index pairs and a button-only cached gamepad.
+The latter is a cooperative input fallback within the existing host. It
+does not add an OpenXR interaction profile or bypass paired tracking.
+The SDK action bridge continues to publish the original controls. Live
+device bindings and shipped game consumption remain unverified.
+
 ## Explicit local source handoff
 
 `Bind` still selects the paired OpenXR mapper. A cooperating player that
