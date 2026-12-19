@@ -34,6 +34,15 @@ def definition(api, symbol, body):
 
 
 class Generated(unittest.TestCase):
+    def test_managed_evidence_cannot_select_source_reader(self):
+        version = dict(artifact="Managed/UnityEngine.CoreModule.dll", source="managed_version_attribute",
+                       family="2019.4.31")
+        unity = dict(version_state="version_family_evidence", version_family=version["family"],
+                     version_evidence=[version])
+        self.assertEqual(audit.reader_eligibility(dict(unity=unity)), "player_version_unknown")
+        unity["version_state"] = "conflicting_version_evidence"
+        self.assertEqual(audit.reader_eligibility(dict(unity=unity)), "conflicting_versions")
+
     def test_only_linked_engine_call_counts(self):
         key = "System.Void " + ISSUE
         target = "CommandBuffer_IssuePluginEventAndDataInternal_mAA"
@@ -88,7 +97,7 @@ class Admission(unittest.TestCase):
             original, staged = root / "Original", root / "Prepared"
             for folder in (original, staged):
                 write(folder / "Sample.exe", native())
-                write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], dll=True))
+                write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 1), dll=True))
                 write(folder / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
                 write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", struct.pack("<II", 0xfab11baf, 24))
             core = staged / "BepInEx/interop/UnityEngine.CoreModule.dll"
@@ -117,8 +126,12 @@ class Admission(unittest.TestCase):
                 return {p: p.read_bytes() for folder in (original, staged) for p in folder.rglob("*") if p.is_file()}
 
             before = snapshot()
-            self.assertTrue(all(m["generated_cpp"] == "not_supplied" for m in run()["interop_methods"]))
+            without = run()
+            self.assertTrue(all(m["generated_cpp"] == "not_supplied" for m in without["interop_methods"]))
+            self.assertEqual(without["offline_evidence"]["source_reader"],
+                             dict(format="unity_2019_coremodule", eligibility="eligible", result="not_supplied"))
             facts = run("--player", original)
+            self.assertEqual(facts["offline_evidence"]["source_reader"]["result"], "inspected")
             methods = {m["signature"].split("::")[1]: m for m in facts["interop_methods"]}
             self.assertEqual(methods["Render()"]["body"], "throwing_stub")
             self.assertEqual(methods["Render()"]["generated_cpp"], "body_only")
@@ -130,8 +143,45 @@ class Admission(unittest.TestCase):
             self.assertIsNotNone(old)
             cpp.write_bytes(cpp.read_bytes() + b"\n")
             self.assertNotEqual(old, run("--player", original)["offline_evidence"]["identity_sha256"])
+            cpp.unlink()
+            self.assertIn(b"Missing or discontinuous", run("--player", original, ok=False))
+
+            # Invalid UTF-8 must never enter the 2019 parser for an ineligible build.
+            cpp.write_bytes(b"\xff")
+            conflict = original / "Sample_Data/Managed/UnityEngine.CoreModule.dll"
+            write(conflict, wrapper.read_bytes())
+            original_only = run("--player", original)
+            self.assertEqual(original_only["offline_evidence"]["source_reader"],
+                             dict(format="unity_2019_coremodule", eligibility="conflicting_versions",
+                                  result="not_inspected"))
+            conflict.unlink()
+            for version, reason in [(None, "player_version_unknown"),
+                                    ((2020, 3, 12, 45766), "unsupported_unity_version")]:
+                for folder in (original, staged):
+                    write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=version, dll=True))
+                    if version:
+                        write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat",
+                              struct.pack("<II", 0xfab11baf, 27))
+                before = snapshot()
+                without = run()
+                skipped = run("--player", original)
+                offline = skipped["offline_evidence"]
+                self.assertEqual(offline["source_reader"],
+                                 dict(format="unity_2019_coremodule", eligibility=reason, result="not_inspected"))
+                self.assertEqual(offline["source_pairing"], "four_player_hashes_matched")
+                self.assertEqual(offline["generated_sha256"], {})
+                self.assertEqual(offline["stripping"], "unknown")
+                self.assertEqual(offline["identity_sha256"], without["offline_evidence"]["identity_sha256"])
+                self.assertEqual(without["offline_evidence"]["source_reader"]["result"], "not_supplied")
+                self.assertEqual(without["offline_evidence"]["source_reader"]["eligibility"], reason)
+                self.assertEqual(skipped["hosted_capabilities"], without["hosted_capabilities"])
+                self.assertEqual(skipped["interop_methods"],
+                                 [dict(m, generated_cpp="not_inspected") for m in without["interop_methods"]])
+                self.assertEqual(before, snapshot())
             core.unlink()
-            self.assertTrue(all(m["body"] == "unknown" for m in run()["interop_methods"]))
+            bare = run("--player", original)
+            self.assertTrue(all(m["body"] == m["observation"] == "unknown" and
+                                m["generated_cpp"] == "not_inspected" for m in bare["interop_methods"]))
             write(original / "GameAssembly.dll", native(dll=True))
             self.assertIn(b"mismatched", run("--player", original, ok=False))
 

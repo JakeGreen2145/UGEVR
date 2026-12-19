@@ -76,8 +76,14 @@ to distinguish a missing declaration from a throwing stub or an invocation
 marker. A scripting manifest naming CoreModule supplies none of that IL.
 No signature is confirmed stripped.
 
-For native evidence, obtain independently attributable producer output for
-the same build. The generated-source reader targets Unity 2019 CoreModule
-fragments. Verify format support for this Unity 2020.3 build before drawing
-conclusions from any supplied output. Even matching source markers would
-leave runtime callability and callback delivery unverified.
+The retained report predates the [source reader check](il2cpp-admission.md#check-the-generated-source-reader).
+Applying that check to the saved version evidence gives
+`unsupported_unity_version` for Unity 2020.3.12. With no original supplied,
+the result remains `not_supplied`. No attributable Disco Elysium wrapper or
+original CoreModule fragments were found in the project inputs reviewed.
+The controlled chart and synthetic test wrappers cannot fill that gap.
+
+For native evidence, obtain independently attributable producer output
+for the same build and verify a reader against that emitter before
+interpreting the output. Even matching source markers would leave runtime
+callability and callback delivery unverified.

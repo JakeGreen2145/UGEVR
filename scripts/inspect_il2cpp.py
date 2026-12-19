@@ -44,6 +44,19 @@ def player_files(report):
             if a["state"] == "observed" and a["role"] in PLAYER}
 
 
+def reader_eligibility(report):
+    # A wrapper version, metadata header or folder name cannot date the emitter.
+    unity = report["unity"]
+    family = unity["version_family"]
+    if unity["version_state"] == "conflicting_version_evidence":
+        return "conflicting_versions"
+    if not family or not any(v["artifact"] == "UnityPlayer.dll" and
+                             v["source"] == "pe_fixed_product_version" and v["family"] == family
+                             for v in unity["version_evidence"]):
+        return "player_version_unknown"
+    return "eligible" if re.fullmatch(r"2019\.[0-9]+\.[0-9]+", family) else "unsupported_unity_version"
+
+
 def sources(directory, hashes):
     remaining = 64 * 1024 * 1024
     parts = {}
@@ -95,15 +108,23 @@ def enrich(report, exe, player):
     files = player_files(report)
     hashes = {}
     index = None
+    eligibility = reader_eligibility(report)
+    result = "not_supplied"
     if player:
         pristine = inspect(local(player) / exe.name)
         if len(files) != len(PLAYER) or player_files(pristine) != files:
             raise ValueError("Player identity incomplete or mismatched. Supply the original build of this copy.")
-        folder = player / (exe.stem + "_BackUpThisFolder_ButDontShipItWithYourGame") / "il2cppOutput"
-        index = definitions(sources(folder, hashes), [m["signature"] for m in facts["interop_methods"]])
+        if eligibility == "eligible":
+            eligibility = reader_eligibility(pristine)
+        if eligibility == "eligible":
+            folder = player / (exe.stem + "_BackUpThisFolder_ButDontShipItWithYourGame") / "il2cppOutput"
+            index = definitions(sources(folder, hashes), [m["signature"] for m in facts["interop_methods"]])
+            result = "inspected"
+        else:
+            result = "not_inspected"
     for method in facts["interop_methods"]:
         signature = method["signature"]
-        aot = "not_supplied" if index is None else evidence(index, signature)
+        aot = result if index is None else evidence(index, signature)
         method.update(generated_cpp=aot, observation=correlation(signature, method["body"], aot))
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
@@ -113,6 +134,7 @@ def enrich(report, exe, player):
         identity_sha256=hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if adapter["inputs_sha256"] else None,
         loader_pins_matched=not (facts["missing_loader_files"] or facts["unverified_loader_files"]),
+        source_reader=dict(format="unity_2019_coremodule", eligibility=eligibility, result=result),
         source_pairing="four_player_hashes_matched" if player else "not_supplied",
         native_callability="unknown", callback_delivery="unknown", stripping="unknown")
     return report
