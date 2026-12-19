@@ -70,7 +70,11 @@ The worker rechecks admission before preparing deployment, before launch
 and before each observation probe. After verified player restoration and
 graceful SteamVR shutdown, the wrapper checks the completed log and publishes
 the stack receipt only after the offline consumer accepts its player binding.
-Owned shutdown runs only after a fresh inventory check because it uses an
-idle probe. An unaudited runtime, including after partial startup or refused
-admission, stays untouched for authorized recovery. Preserve the private
-evidence if shutdown or the final inventory check fails. This sequence requires separate authorization to launch SteamVR.
+Before the stack worker is attempted, a partial startup or admission refusal
+can use the same-shell [private boot capability](isolated-boot-check.md) for
+shutdown without a probe. An accepted cleanup writes refusal-shutdown.json,
+and the startup or admission error remains the run failure. If capability or
+ownership checks fail, preserve the runtime for authorized recovery. After
+the worker is attempted, ordinary owned shutdown still requires a fresh
+inventory check before its idle probe. Preserve the private evidence if
+shutdown or the final inventory check fails. This sequence requires separate authorization to launch SteamVR.
