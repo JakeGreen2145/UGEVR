@@ -100,9 +100,10 @@ and restart the player. Do not induce physical device loss.
 
 ## Evidence boundary
 
-Offline testing uses the packaged native DLL with a separate scripted loader
-and CPU WARP. The 4× option has only offline coverage. Unity's actual
-multisample texture exposure and GL state tracking remain unverified.
-The controlled player runbook is in
-`diagnostics/UnityV5Mono/Validation.md`. Scripted evidence cannot establish
-acceptance, tracking or presentation by any external compositor.
+Single-sample eyes remain the default. In the [controlled 4× player run](../diagnostics/UnityV5Mono/Validation.md#controlled-resolve-at-66cb621),
+Unity 2019.4.31f1 rendered 48 stereo pairs through the packaged Mono injector.
+Each eye produced the expected blend of one red and three blue samples
+on a moving chart. The private scripted loader verified every pixel.
+The [standalone resolve](../diagnostics/UnityV5OpenXR/Resolve.md) has
+separate CPU WARP coverage. Neither test establishes external compositor
+acceptance, tracking or headset presentation.

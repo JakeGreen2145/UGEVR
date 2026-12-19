@@ -45,6 +45,10 @@ Mono camera continue to require single-sample eyes. The separate
 [Mono opt-in](../../docs/v5-mono.md) uses an instance-bound internal stage.
 It additionally accepts matching RGBA8 typeless textures only with an
 explicit linear RGBA8 view and direct multisample binding from the managed
-owner. This is software rendering
-with a scripted registry and dispatch. Unity MSAA delivery and external
-compositor behavior remain unverified.
+owner.
+
+The standalone export above was tested on CPU WARP. The packaged internal
+route also passed a [controlled Unity player observation](../UnityV5Mono/Validation.md#controlled-resolve-at-66cb621)
+at `66cb621`. Each eye resolved one red and three blue samples to the
+expected RGBA value across 256 chart pixels per pair. The private loader
+verified the output without connecting to an external compositor.
