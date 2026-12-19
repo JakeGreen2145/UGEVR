@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle
 }
 
 try {
@@ -24,6 +24,21 @@ try {
         @($end,$cycle.Replace('generation=1','generation=0'),$recovered)
     )) {
         if ((Read-Fixture $lines -FocusCycle).passed) { throw "Invalid recovery accepted $lines" }
+    }
+    $restartEnd = $cleanup.Replace('tick=10','tick=15').Replace('finished=10','finished=15')
+    $restart = 'OPENXR_PROBE_RESTART visible=2 empty=3 resumed=2 generation=1 next=2 begins=2 ends=1'
+    $after = $ok.Replace('88888888','122222221')
+    $report = Read-Fixture @($restartEnd,$restart,$after) -RestartCycle
+    if (!$report.passed -or $report.restartCycle.next -ne 2) { throw 'Restart cycle rejected' }
+    if ((Read-Fixture @($restartEnd,$restart,$after)).passed) { throw 'Unexpected restart cycle' }
+    foreach ($lines in @(
+        @($restartEnd,$after), @($restartEnd,$restart,$restart,$after), @($restartEnd,$restart,$recovered),
+        @($restartEnd,$restart.Replace('next=2','next=1'),$after),
+        @($restartEnd,$restart.Replace('ends=1','ends=0'),$after),
+        @($restartEnd,$restart.Replace('empty=3','empty=1'),$after),
+        @($restartEnd,$restart,$cycle,$after), @($restartEnd.Replace('space=0','space=-1'),$restart,$after)
+    )) {
+        if ((Read-Fixture $lines -RestartCycle).passed) { throw "Invalid restart accepted $lines" }
     }
     $report = Read-Fixture @($cleanup, $ok)
     if (!$report.passed -or !$report.drained -or $report.pairs -ne 8 -or

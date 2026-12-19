@@ -2,9 +2,11 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$RunPlayer,
-    [switch]$FocusCycle
+    [switch]$FocusCycle,
+    [switch]$RestartCycle
 )
 $ErrorActionPreference = 'Stop'
+if ($FocusCycle -and $RestartCycle) { throw 'Select a single probe cycle.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $source = Join-Path $repo 'diagnostics\UnityOpenXR'
 $Editor = (Resolve-Path -LiteralPath $Editor).ProviderPath
@@ -72,8 +74,9 @@ try {
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
     if ($FocusCycle) { $options += '-ugevrFocusCycle' }
+    if ($RestartCycle) { $options += '-ugevrRestartCycle' }
     $playerExit = Invoke-ProbeProcess "$player\Probe.exe" $options $log 90
-    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle
+    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle
     $report.run = $run
     $report.evidence = 'controlled-unity-scripted-openxr'
     $report.binaries = $hashes
