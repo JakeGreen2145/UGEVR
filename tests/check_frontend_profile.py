@@ -82,7 +82,7 @@ class ProfileReview(unittest.TestCase):
             self.assertIn(key[1], self.call(*edit, "personal"))
             self.assertIn("Cancelled", self.call(*personal, "--value", "-1", expected=2))
             self.call(*personal, "--value", "-2", expected=2)
-            self.call(*edit, "personal", "--reset", "true", expected=2)
+            self.assertIn("Nothing written", self.call(*edit, "personal", "--reset", "true"))
             self.assertFalse(store.exists())
             self.assertIn("Restart required", self.call(*personal, "--value", "-1", reply="SAVE personal 0\n"))
             self.assertIn("Nothing written", self.call(*personal, "--value", "-1"))

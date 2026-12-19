@@ -12,6 +12,7 @@ public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
     IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision);
+public sealed record ProfileResetEntry(string Key, string Stored, ProfileValue Before, ProfileValue After);
 
 public static class ProfileModel
 {
@@ -212,6 +213,20 @@ public sealed class ProfileStore
             ("personal", scope == "personal" ? updated : personal))[key];
         if (layer.Revision == long.MaxValue) throw new InvalidOperationException("Profile revision exhausted.");
         return (layer.Revision, layer.Values.GetValueOrDefault(key), before, after);
+    }
+
+    public (long Revision, ProfileResetEntry[] Entries) PreviewReset(string scope)
+    {
+        _ = ScopeFile(scope);
+        var (global, shared, personal, _, _) = ReadLayers(null, null);
+        var layer = scope == "global" ? global : personal;
+        if (layer.Values.Count == 0) return (layer.Revision, []);
+        if (layer.Revision == long.MaxValue) throw new InvalidOperationException("Profile revision exhausted.");
+        var before = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal));
+        var after = ProfileModel.Resolve(("global", scope == "global" ? Empty() : global), ("shared", shared),
+            ("personal", scope == "personal" ? Empty() : personal));
+        return (layer.Revision, layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new ProfileResetEntry(pair.Key, pair.Value, before[pair.Key], after[pair.Key])).ToArray());
     }
 
     (ProfileLayer Global, ProfileLayer Shared, ProfileLayer Personal, ProfileLayer Session,
