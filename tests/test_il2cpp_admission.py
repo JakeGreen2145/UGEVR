@@ -214,13 +214,22 @@ class Declarations(unittest.TestCase):
             path = exe.parent / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat"
             raw = metadata_fixture()
             write(path, raw + b"x")
-            version = dict(artifact="UnityPlayer.dll", source="pe_fixed_product_version", family="2019.4.31")
+            version = dict(artifact="UnityPlayer.dll", source="pe_fixed_product_version",
+                           family="2019.4.31", value="2019.4.31.23231")
             report = dict(unity=dict(version_family=version["family"], version_state="version_family_evidence",
                                      version_evidence=[version]),
                           artifacts=[dict(role="il2cpp_metadata_candidate", state="observed",
                                           sha256=hashlib.sha256(raw).hexdigest())],
                           engine_adapter=dict(il2_cpp=dict(metadata_header_version=24)))
             self.assertEqual(audit.declarations(report, exe)["state"], "identity_mismatch")
+            with patch.object(audit, "local", side_effect=AssertionError("unexpected metadata access")):
+                for value in ("2019.4.31.1", "2019.4.31", None):
+                    version["value"] = value
+                    self.assertEqual(audit.declarations(report, exe)["state"], "unsupported_layout")
+                version["value"] = "2019.4.31.23231"
+                report["unity"]["version_evidence"].append(dict(version, value="2019.4.31.2"))
+                self.assertEqual(audit.declarations(report, exe)["state"], "unsupported_layout")
+                report["unity"]["version_evidence"].pop()
             report["engine_adapter"]["il2_cpp"]["metadata_header_version"] = 27
             self.assertEqual(audit.declarations(report, exe)["state"], "unsupported_layout")
             report["artifacts"] = []
@@ -254,7 +263,7 @@ class Admission(unittest.TestCase):
             original, staged = root / "Original", root / "Prepared"
             for folder in (original, staged):
                 write(folder / "Sample.exe", native())
-                write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 1), dll=True))
+                write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
                 write(folder / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
                 write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
             core = staged / "BepInEx/interop/UnityEngine.CoreModule.dll"
@@ -297,6 +306,13 @@ class Admission(unittest.TestCase):
             self.assertEqual(rows["FireOnPreRender"]["visibility"], "private")
             self.assertEqual(rows["get_onPreRender"]["state"], "field_projection")
             self.assertEqual(rows["add_sceneUnloaded"]["state"], "shape_only")
+            player_module = staged / "UnityPlayer.dll"
+            approved = player_module.read_bytes()
+            try:
+                write(player_module, native(exports=["UnityMain"], version=(2019, 4, 31, 1), dll=True))
+                self.assertEqual(run("--declarations")["declarations"]["state"], "unsupported_layout")
+            finally:
+                write(player_module, approved)
             core.unlink()
             try:
                 no_wrapper = run("--declarations")

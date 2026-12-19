@@ -261,8 +261,12 @@ def declarations(report, exe):
                   callability="unknown", callback_delivery="unknown")
     if not expected:
         return dict(result, state="metadata_unavailable")
+    # The cooperative 2019.4.31f1 fixtures report this full native PE value.
+    # A shared family or managed version cannot identify the metadata layout.
+    native_versions = [v.get("value") for v in report["unity"]["version_evidence"]
+                       if v["artifact"] == "UnityPlayer.dll" and v["source"] == "pe_fixed_product_version"]
     if (reader_eligibility(report) != "eligible" or report["unity"]["version_family"] != "2019.4.31"
-            or facts["metadata_header_version"] != 24):
+            or native_versions != ["2019.4.31.23231"] or facts["metadata_header_version"] != 24):
         return dict(result, state="unsupported_layout")
     path = exe.parent / (exe.stem + "_Data") / "il2cpp_data/Metadata/global-metadata.dat"
     limit = 32 * 1024 * 1024

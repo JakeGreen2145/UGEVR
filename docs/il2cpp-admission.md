@@ -74,11 +74,12 @@ loader counts remain independent of wrapper inspection.
 
 Use `--declarations` only on an authorized local fixture copy. This adds
 `engine_adapter.il2_cpp.declarations` independently of wrappers, generated
-sources and the manifest comparison. The reader uses the 2019.4.31 editor
-layout in `il2cpp-metadata.h` with metadata version 24. It requires matching
-native UnityPlayer version evidence. Unknown, conflicting and other versions
-skip table parsing. In particular, a Unity 2020.3 version 27 header does
-not establish the table layout.
+sources and the manifest comparison. The reader uses the 2019.4.31f1 editor
+layout in `il2cpp-metadata.h` with metadata version 24. It requires the
+single native UnityPlayer PE product version `2019.4.31.23231` observed in
+the cooperative camera and graphics chart reports. Missing, conflicting
+or different revisions skip table parsing, even within the 2019.4.31 family.
+In particular, a Unity 2020.3 version 27 header does not establish the layout.
 
 The only input to the additional reader is the selected copy's
 `<stem>_Data/il2cpp_data/Metadata/global-metadata.dat`. Its SHA-256 must
