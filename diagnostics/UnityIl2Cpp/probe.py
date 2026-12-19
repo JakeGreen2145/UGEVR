@@ -49,7 +49,21 @@ def verify(log):
     samples = [line.split() for line in log.splitlines() if line.startswith("UGEVR_SAMPLE ")]
     require(len(samples) == 8 and all(len(row) == 7 and row[1] == str(index)
             for index, row in enumerate(samples, 1)), "Incomplete callback trace")
-    require([row[5] for row in samples].count("1") == 2, "Missing destroyed objects")
+    rows = [tuple(map(int, row[2:])) for row in samples]
+    _, original, scene, _, _ = rows[0]
+    _, replacement, _, _, _ = rows[2]
+    _, final, next_scene, _, _ = rows[7]
+    require(original and replacement and final and scene != next_scene, "Invalid camera or scene")
+    moved = (1, original, scene, 0, 12)
+    swapped = (2, replacement, scene, 0, 23)
+    resumed = (3, original, scene, 0, 12)
+    require(rows[:3] == [(1, original, scene, 0, 11), moved, swapped] and rows[5] == resumed,
+            "Unexpected camera motion or replacement")
+    require(rows[3:5] in ([(2, 0, 0, 1, 0), (2, 0, 0, 0, 0)],
+                          [swapped, (2, 0, 0, 1, 0)]), "Invalid destruction gap")
+    loaded = (4, final, next_scene, 1, 37)
+    require(rows[6:] in ([resumed, loaded], [loaded, (4, final, next_scene, 0, 37)]),
+            "Invalid scene transition")
 
 
 def compile_offline(root, editor):
@@ -156,7 +170,9 @@ def build(root, editor):
 
 
 def run(root):
-    manifest = json.loads((root / "build.json").read_text())
+    blob = (root / "build.json").read_bytes()
+    build_hash = hashlib.sha256(blob).hexdigest()
+    manifest = json.loads(blob)
     player = root / "Player"
     require(inventory(player) == manifest["player"], "Changed player contents")
     for key in ("inputs", "module"):
@@ -168,11 +184,12 @@ def run(root):
     try:
         result = subprocess.run(command, cwd=player, timeout=60)
     except subprocess.TimeoutExpired:
-        save(evidence / "run.json", dict(build=digest(root / "build.json"), timeout=True,
+        save(evidence / "run.json", dict(build=build_hash, timeout=True,
              arguments=list(map(str, command))))
         raise
-    save(evidence / "run.json", dict(build=digest(root / "build.json"), exit=result.returncode,
+    save(evidence / "run.json", dict(build=build_hash, exit=result.returncode,
          log=digest(log), arguments=[str(a) for a in result.args]))
+    require(digest(root / "build.json") == build_hash, "Changed build manifest during run")
     verify(log.read_text(encoding="utf-8", errors="replace"))
     require(result.returncode == 0, "Player exit failed")
     print("Controlled IL2CPP scenario passed")

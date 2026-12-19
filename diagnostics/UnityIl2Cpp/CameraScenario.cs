@@ -10,6 +10,7 @@ public sealed class CameraScenario : MonoBehaviour
     public Camera original;
     Camera replacement;
     int stage, sequence, initialScene;
+    Snapshot previous;
     bool finished, transitioned;
 
     internal void Awake() { DontDestroyOnLoad(gameObject); }
@@ -44,6 +45,15 @@ public sealed class CameraScenario : MonoBehaviour
             Math.Abs(s.qy - .7071068f) < .001f && Math.Abs(s.qw - .7071068f) < .001f, "world_pose");
     }
 
+    static void ExpectPrevious(Snapshot s, Snapshot prior)
+    {
+        Require(s.generation == prior.generation && s.destroyed == 0 &&
+            s.camera == prior.camera && s.scene == prior.scene &&
+            s.x == prior.x && s.y == prior.y && s.z == prior.z &&
+            s.qx == prior.qx && s.qy == prior.qy && s.qz == prior.qz && s.qw == prior.qw,
+            "stale_transition_" + s.sequence);
+    }
+
     internal void Update()
     {
         if (finished) return;
@@ -69,7 +79,8 @@ public sealed class CameraScenario : MonoBehaviour
                     obj.transform.rotation = Quaternion.Euler(0, 90, 0);
                     break;
                 case 3:
-                    Expect(Read(), replacement, 2, false, 23);
+                    previous = Read();
+                    Expect(previous, replacement, 2, false, 23);
                     Destroy(replacement.gameObject);
                     break;
                 case 4:
@@ -77,7 +88,7 @@ public sealed class CameraScenario : MonoBehaviour
                     Snapshot gap = Read();
                     transitioned = gap.destroyed == 1;
                     if (transitioned) Expect(gap, null, 2, true, 0);
-                    else Require(gap.generation == 2 && gap.camera != 0, "unexpected_gap");
+                    else ExpectPrevious(gap, previous);
                     Require(replacement == null, "destroy_pending");
                     break;
                 case 5:
@@ -85,7 +96,8 @@ public sealed class CameraScenario : MonoBehaviour
                     original.enabled = true;
                     break;
                 case 6:
-                    Expect(Read(), original, 3, false, 12);
+                    previous = Read();
+                    Expect(previous, original, 3, false, 12);
                     SceneManager.LoadScene(1, LoadSceneMode.Single);
                     break;
                 case 7:
@@ -94,7 +106,7 @@ public sealed class CameraScenario : MonoBehaviour
                         SceneManager.GetActiveScene().handle != initialScene, "scene");
                     transitioned = change.destroyed == 1;
                     if (transitioned) Expect(change, Camera.main, 4, true, 37);
-                    else Require(change.generation == 3 && change.scene == initialScene, "scene_transition");
+                    else ExpectPrevious(change, previous);
                     break;
                 case 8:
                     Expect(Read(), Camera.main, 4, !transitioned, 37);
