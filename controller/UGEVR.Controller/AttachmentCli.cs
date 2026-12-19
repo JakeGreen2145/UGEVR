@@ -8,14 +8,15 @@ internal static class AttachmentCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0 || args[0] is not ("save" or "load" or "remove" or "save-calibration" or "load-calibration"))
-            throw new ArgumentException("Use attachment save|load|remove|save-calibration|load-calibration.");
+        if (args.Length == 0 || args[0] is not ("save" or "load" or "remove" or "save-calibration" or "load-calibration" or "resolve"))
+            throw new ArgumentException("Use attachment save|load|remove|save-calibration|load-calibration|resolve.");
         var action = args[0];
         bool calibration = action is "save-calibration" or "load-calibration";
         bool write = action is "save" or "remove" or "save-calibration";
         var options = new Options(args[1..]);
         List<string> allowed = ["storage-root", "game-id", "build-sha256", "selector-revision"];
         if (write) allowed.Add("expected-revision");
+        if (action == "resolve") allowed.AddRange(["rule-revision", "calibration-revision"]);
         if (calibration || action == "save") allowed.Add("source");
         if (action == "save-calibration") allowed.AddRange(["offset-world", "rotation-xyzw"]);
         options.Allow(allowed.ToArray());
@@ -49,7 +50,8 @@ internal static class AttachmentCli
         var current = Path.Exists(file) ? Read(file, identity, calibration) : null;
         if (!write)
         {
-            FlatYaml.Print(current ?? throw new InvalidOperationException("No saved record for this selection."));
+            if (current == null) throw new InvalidOperationException("No saved record for this selection.");
+            FlatYaml.Print(action == "resolve" ? Resolve(options, directory, fields, identity, current) : current);
             return 0;
         }
 
@@ -78,6 +80,35 @@ internal static class AttachmentCli
         FlatYaml.Write(file, next);
         FlatYaml.Print(next);
         return 0;
+    }
+
+    static Dictionary<string, string> Resolve(Options options, string directory, Dictionary<string, string> selector,
+        Dictionary<string, string> identity, Dictionary<string, string> rule)
+    {
+        if (!rule.TryGetValue("source", out var source))
+            throw new InvalidOperationException("Visual attachment rule was removed.");
+        if (rule["revision"] != options.Required("rule-revision"))
+            throw new InvalidOperationException("Stale rule revision.");
+
+        var file = Path.Combine(directory, source + ".yaml");
+        ProfileStore.CheckPath(file);
+        var calibration = Read(file, new(identity) { ["kind"] = "personal_calibration", ["source"] = source }, calibration: true);
+        if (calibration["revision"] != options.Required("calibration-revision"))
+            throw new InvalidOperationException("Stale calibration revision.");
+
+        var snapshot = new Dictionary<string, string>(selector)
+        {
+            ["kind"] = "visual_attachment_snapshot",
+            ["selector_revision"] = selector["revision"],
+            ["selector_sha256"] = identity["selector_sha256"],
+            ["rule_revision"] = rule["revision"],
+            ["calibration_revision"] = calibration["revision"],
+            ["source"] = source,
+            ["offset_world"] = calibration["offset_world"],
+            ["rotation_xyzw"] = calibration["rotation_xyzw"]
+        };
+        snapshot.Remove("revision");
+        return snapshot;
     }
 
     static Dictionary<string, string> Read(string file, Dictionary<string, string> identity, bool calibration)
