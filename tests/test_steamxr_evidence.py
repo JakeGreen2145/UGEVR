@@ -9,14 +9,15 @@ import tempfile
 import unittest
 
 from diagnostics import steamxr_evidence as evidence
+from diagnostics import steamxr_collector_evidence as collector
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def grid(eye):
-    bits = hashlib.sha256(f"1:7:77777777:{eye}".encode()).digest()[:2]
+def grid(eye, frame=7, predicted=77777777):
+    bits = hashlib.sha256(f"1:{frame}:{predicted}:{eye}".encode()).digest()[:2]
     return [[255 * int(bit)] * 3 for byte in bits for bit in format(byte, "08b")]
 
 
@@ -121,6 +122,102 @@ class SteamXREvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "visibility.json"):
             evidence.replay(self.base, result["pinsSha256"])
 
+    def capture(self):
+        # Deliberate row padding and non-black background catch flat-index
+        # reads, origin flips or a one-pixel error at a cell boundary.
+        pitch = 8448
+        pixels = bytearray([127]) * (pitch * 1024)
+        for eye, origin in (("L", 0), ("R", 1024)):
+            for n, rgb in enumerate(grid(eye)):
+                x, y = (358, 460, 563, 665)[n % 4], (358, 460, 563, 665)[n // 4]
+                at = y * pitch + 4 * (x + origin)
+                pixels[at:at+4] = bytes([*rgb, 0])
+        (self.base / "present.bgra").write_bytes(pixels)
+        raw = (self.base / evidence.LOG).read_bytes()
+        trace = self.docs["lineage.json"]
+        client, server, comp = (trace[k] for k in ("client", "server", "compositor"))
+        before, attached, submitted, after = copy.deepcopy(trace["checkpoints"])
+        events = [
+            before,
+            dict(kind="spawn", ticks=31, client=client, argv=trace["argv"],
+                 selection=trace["selection"], layers=[]),
+            dict(kind="connected", ticks=40, client=client, server=server, channel=56),
+            attached,
+            dict(kind="present", ticks=80, compositor=comp, frameId=1200, format="BGRA8", luid="0011223344556677",
+                 width=2048, height=1024, pitch=pitch, sha256=sha(pixels)),
+            submitted,
+            dict(kind="disconnected", ticks=110, client=client, server=server, channel=56),
+            dict(kind="exit", ticks=120, client=client, exitCode=0),
+            after,
+            dict(kind="complete", ticks=140, lostEvents=0, selectionChanges=[],
+                 servers=[server], bytes=len(raw), sha256=sha(raw)),
+        ]
+        for sequence, event in enumerate(events, 1):
+            if "phase" in event:
+                event["kind"] = event.pop("phase")
+            event["sequence"] = sequence
+        return dict(run=self.base.name, server=server, compositor=comp, events=events)
+
+    def test_collect(self):
+        pins = self.save(self.docs)
+        journal = self.capture()
+        key = self.docs["submission.json"]["key"]
+        earlier = dict(key, frame=6, predictedDisplayTime=66666666)
+
+        def verify(records, projections):
+            data = json.dumps(records).encode()
+            (self.base / "observer.json").write_bytes(data)
+            return collector.verify_collection(self.base, pins, sha(data), projections)
+
+        result = verify(journal, [earlier, key])
+        self.assertEqual(key, result["key"])
+        self.assertEqual(1200, result["compositorFrameId"])
+        self.assertFalse(result["openXRBindingVerified"])
+        for i, field, value, reason in (
+            (0, "sha256", "f"*64, "prefix"), (1, "sequence", 1, "gap"),
+            (2, "server", journal["compositor"], "IPC peer"),
+            (3, "ticks", 40, "clock"), (4, "format", "RGBA8", "layout"),
+            (4, "pitch", 8192, "surface"), (4, "compositor", journal["server"], "foreign"),
+            (4, "luid", "1122334455667788", "presentation adapter"),
+            (4, "ticks", 81, "disagreement"), (5, "pathsSha256", "e"*64, "selection"),
+            (6, "channel", 57, "connection"), (7, "exitCode", 1, "scene failure"),
+            (9, "lostEvents", 1, "gap"), (9, "selectionChanges", ["module"], "selection"),
+        ):
+            altered = copy.deepcopy(journal)
+            altered["events"][i][field] = value
+            with self.subTest(index=i, field=field), self.assertRaisesRegex(ValueError, reason):
+                verify(altered, [key])
+        with self.assertRaisesRegex(ValueError, "unsubmitted"):
+            verify(journal, [earlier])
+        with self.assertRaisesRegex(ValueError, "ownership"):
+            verify(journal, [dict(earlier, generation=2), key])
+        with self.assertRaisesRegex(ValueError, "stale"):
+            verify(journal, [key, key])
+        surface = bytearray((self.base / "present.bgra").read_bytes())
+        # Replace just the right eye with a different projection. Updating
+        # the capture pin must not make two individually valid eyes a pair.
+        for n, rgb in enumerate(grid("R", 6, 66666666)):
+            x, y = (358, 460, 563, 665)[n % 4], (358, 460, 563, 665)[n // 4]
+            at = y * 8448 + 4 * (1024 + x)
+            surface[at:at+3] = bytes(rgb)
+        (self.base / "present.bgra").write_bytes(surface)
+        journal["events"][4]["sha256"] = sha(surface)
+        with self.assertRaisesRegex(ValueError, "unsubmitted"):
+            verify(journal, [earlier, key])
+        (self.base / "present.bgra").write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "present.bgra"):
+            verify(journal, [key])
+
+    def test_collector_failure_is_terminal(self):
+        trace = self.docs["lineage.json"]
+        sink = collector.SceneCollector(self.base.name, trace["server"], trace["compositor"])
+        with self.assertRaisesRegex(ValueError, "unexpected scene event"):
+            sink.observe(dict(sequence=1, kind="spawn"))
+        with self.assertRaisesRegex(ValueError, "closed"):
+            sink.observe(dict(sequence=1, kind="before"))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            sink.finish([])
+
     def test_v5_uses_its_own_client_and_switch(self):
         trace = self.docs["lineage.json"]
         old = trace["client"]["path"]
@@ -141,7 +238,11 @@ class SteamXREvidence(unittest.TestCase):
                     "steamxrsession.exe", "v5mono.exe")
         args = subprocess.list2cmdline(trace["argv"][1:])
         self.lines[1][0] = f"New Connect message from {exe} (VRApplication_Scene) (Args: {args}) 9500 "
-        self.assertEqual("d3d12", evidence.replay(self.base, self.save(self.docs))["api"])
+        pins = self.save(self.docs)
+        data = json.dumps(self.capture()).encode()
+        (self.base / "observer.json").write_bytes(data)
+        result = collector.verify_collection(self.base, pins, sha(data), [self.docs["submission.json"]["key"]])
+        self.assertEqual("d3d12", result["api"])
         trace["argv"][-4] = "-ugevrOpenXR"
         with self.assertRaisesRegex(ValueError, "unexpected arguments"):
             evidence.replay(self.base, self.save(self.docs))
