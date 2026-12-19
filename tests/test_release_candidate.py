@@ -75,6 +75,31 @@ class Candidate(unittest.TestCase):
             verify(archive, result["archiveSha256"], self.symbols, self.root / "wrong-symbols")
         self.assertFalse((self.root / "wrong-symbols").exists())
 
+    def test_export_distinguishes_regex_escapes_from_unc_paths(self):
+        out = self.root / "build/out"
+        out.mkdir(parents=True)
+        for name in PUBLIC:
+            shutil.copyfile(self.artifacts / "public" / name, out / name)
+        for pdb in self.symbols.glob("*.pdb"):
+            shutil.copyfile(pdb, out / pdb.name)
+        (out / "UGEVR.Controller.exe").write_bytes(b"build-only fixture")
+        provenance = json.loads((self.symbols / "provenance.json").read_bytes())
+
+        def export(marker, destination):
+            (out / "UnityVRInjector.dll").write_bytes(marker.encode("utf-16-le"))
+            provenance["outputSha256"] = {p.name: digest(p.read_bytes()) for p in out.iterdir()}
+            (out.parent / "provenance.json").write_bytes(encoded(provenance))
+            return subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                 str(ROOT / "scripts/Contributor-Artifacts.ps1"), "-BuildDirectory", str(out.parent),
+                 "-Destination", str(self.root / destination)], capture_output=True, text=True, timeout=20)
+
+        escaped = export(r'[^"\\\x00-\x1f]', "regex-export")
+        self.assertEqual(escaped.returncode, 0, escaped.stderr)
+        unc = export(r"\\server\share\private", "unc-export")
+        self.assertNotEqual(unc.returncode, 0)
+        self.assertIn("Possible absolute Windows path", unc.stderr)
+
     def test_modified_contributor_manifest_refused(self):
         manifest = self.artifacts / "public/manifest.json"
         manifest.write_bytes(manifest.read_bytes() + b" ")

@@ -104,7 +104,7 @@ def screen_private_paths(files, roots):
     needles = {value.lower() for root in roots for value in
                (str(root), str(root).replace("\\", "/"), str(root).replace("\\", "\\\\"))
                if len(value) > 4}
-    absolute = re.compile(r"(?i)(?:[a-z]:[\\/]|\\\\)[a-z0-9_$-][a-z0-9_. $-]*[\\/]")
+    absolute = re.compile(r"(?i)(?:[a-z]:[\\/][a-z0-9_$-][a-z0-9_. $-]*[\\/]|(?<!\\)\\\\[a-z0-9_$-][a-z0-9_. $-]*\\[a-z0-9_$-])")
     for name, data in files.items():
         views = (data.decode("utf-8", "replace"), data.decode("utf-16-le", "replace"),
                  data[1:].decode("utf-16-le", "replace"))
