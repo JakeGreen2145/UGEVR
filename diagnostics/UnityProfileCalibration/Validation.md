@@ -1,0 +1,44 @@
+# Controlled profile calibration
+
+This game-free fixture stages an empty Windows x64 Unity Mono player. It uses the public controller and the production `InjectorSession`, `PoseCommands`, `CameraLifetime`, `TrackingMath` and `EyeTargetSize` code. The fixture supplies synthetic head samples and cameras it owns. It composes and records eye poses without rendering, connecting to SteamVR, loading the injector, or using a game installation or save. Heartbeat readiness and pair counts describe synthetic fixture work.
+
+## Offline verification
+
+```powershell
+dotnet build frontend/UGEVR.Frontend -c Release
+dotnet build tests/ManagedBoundary -c Release
+dotnet build tests/CalibrationPlayer -c Release
+python -B tests/test_session_calibration.py
+```
+
+The third command compiles the same runtime source and build entry point against Unity 2019.4.31f1 editor assemblies without running Unity. Set `-p:UnityEditorDir=PATH` for a different installation location of that release. The final command attaches the controller to the managed camera test surface. It uses the same scenario and assertions as the controlled player route. The exportable view receipt starts with the first pair composed before the first heartbeat. Scalar position and rotation checks use known offsets and trigonometry independent of the production quaternion implementation.
+
+## Exclusive headless validation
+
+Use the approved exact source commit, a fresh run directory, the repository's reviewed .NET and Python toolchains with PyYAML, and a trusted Unity 2019.4.31f1 editor. The queue's sole validator must have separate authorization to run both the headless editor build and its disposable player. Allow 180 seconds total with the desktop tools already built. The Firewatch request remains independent.
+
+From the reviewed repository root:
+
+```powershell
+$unity = 'C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor/Unity.exe'
+$run = Join-Path $env:TEMP ('ugevr-profile-calibration-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $run | Out-Null
+$project = Join-Path $run 'Project'
+python -B diagnostics/UnityProfileCalibration/stage.py $project
+if ($LASTEXITCODE -ne 0) { throw 'Fixture staging failed' }
+$buildLog = Join-Path $run 'build.log'
+$build = Start-Process -FilePath $unity -ArgumentList "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildCalibrationPlayer.Build -logFile `"$buildLog`"" -WindowStyle Hidden -PassThru
+if (!$build.WaitForExit(120000)) { throw "Record editor timeout and recover only owned PID $($build.Id)" }
+if ($build.ExitCode -ne 0) { throw "Editor build failed. See $buildLog" }
+$player = Join-Path $project 'Player/ProfileCalibration.exe'
+Get-FileHash $player,(Join-Path $project 'Player/ProfileCalibration_Data/Managed/Assembly-CSharp.dll') |
+    Format-List | Out-File (Join-Path $run 'player-hashes.txt')
+python -B tests/test_session_calibration.py --unity-player $player --evidence (Join-Path $run 'Evidence')
+if ($LASTEXITCODE -ne 0) { throw "Calibration validation failed. Retain $run" }
+```
+
+The runner uses `launch --prepared true` and passes `-batchmode -nographics` to the owned fixture. The player requires Unity's Null graphics device. The driver saves all three preset vectors and conflicting global/personal tracking scales through the public profile CLI, then confirms the initial effective settings and expected first-pair coordinates. It selects every preset through public configure, checks the distinct eye positions, and separately requests height, horizontal origin, yaw and horizon. It destroys and clears only its own cameras, requires zero selection while absent, and checks both translated and unchanged replacement anchors against the previous view. All calibration values and the last calibration revision survive these transitions.
+
+A mismatched run ID must leave the existing command file byte-identical. Live preview must show the saved restart-only render scale and the still-applied render scale separately. Reviewed apply must leave both the render and tracking scales active at their previous values when the restart-only change is pending. Disable must publish zero camera selection without erasing calibration. A synthetic mismatched acknowledgment must be rejected by the controller.
+
+Retain the staged source commit, build log, player hashes and log, controller transcripts and exit statuses, session YAML and timeline, and `calibration-views.tsv`. Record cleanup separately and confirm the owned player and editor have exited. The measured positions are synthetic pose compositions. The fixture leaves actual rendering, engine-injector startup, device pose delivery and Firewatch continuity to their own validation requests.
