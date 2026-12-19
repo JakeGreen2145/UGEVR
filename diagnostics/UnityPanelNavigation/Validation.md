@@ -15,13 +15,19 @@ pair and before replay. Its player log reported a changed snapshot for the
 display-1 canvas without identifying the field. The original run does not
 establish whether Unity layout or a capture operation caused the change.
 
-The fixture now renders an unborrowed warmup, requires the original camera
-state to match, and logs any canvas changes before settling their baseline.
-A second unborrowed pass must preserve the resulting baseline before any
-capture. Every later comparison uses that same baseline and reports the
-first failing phase, field, and expected and actual values. An injected
-sorting-order change must trip the unrelated-canvas oracle; its value is
-restored and checked before capture. Display 1 is left inactive.
+`panel-navigation-a26eb80-r3` passed at `a26eb80`. The first unborrowed
+warmup logged two changes on the inactive display-1 overlay: `position`
+`(2560, 720, 0)` ? `(1920, 1080, 0)` and `sizeDelta` `(5120, 1440)` ?
+`(3840, 2160)`. The original camera snapshot matched. A second unborrowed
+pass preserved that settled canvas baseline. The deliberate `sortingOrder`
+write triggered the unrelated-HUD snapshot refusal, and restoring the value
+passed before capture began. Every measured pass kept the same settled
+canvas baseline and original camera snapshot. These observations came from the successor. The original refusal did not
+report either field.
+
+Stage, editor, player, and independent replay exited zero. Replay checked
+73 RGB24 images (60 panel and 13 display-transition images), authored traces,
+and teardown. Cleanup verified zero owned processes before lease release.
 
 A separate case keeps the original panel traces. A desktop camera sees a cyan
 world-space canvas, a green captured screen overlay, and a yellow screen
@@ -31,8 +37,9 @@ overlay assigned to a different display. The case drives the production
 The replay checks that hiding the captured HUD removes green while preserving
 the complete cyan mask and pixels outside the green HUD footprint. Yellow
 must never enter the eyes. The fixture checks unrelated canvas state and
-borrow selection but does not prove the second display rendered. Authored head motion moves the stereo
-scene while the flat projection stays unchanged, and returned stereo matches
+borrow selection. Display 1 was inactive, so the result does not establish
+rendering on a second display. Authored head motion moves the stereo scene
+while the flat projection stays unchanged, and returned stereo matches
 its initial images byte for byte. It checks the flat markers in each eye
 against the mono capture and independently projected quad.
 
@@ -65,6 +72,6 @@ Staging copies the complete compile inventory from a clean checkout and records 
 
 The original `panel-navigation-3922e87` attempt failed before the fixture compiled because the validator launched a different editor command. Its successor `panel-navigation-3922e87-r1` used the correct command and failed with CS1069 because the staged manifest omitted the built-in VR module. Neither attempt reached the panel player or yielded paired pixels.
 
-## Future controlled player check
+## Controlled player procedure
 
-A separately authorized runner would use the staged `Project` as `-projectPath` and Unity 2019.4.31f1 with `-batchmode -quit -force-d3d11 -executeMethod BuildPanelNavigation.Build`. Launch the resulting `PanelNavigation.exe` once with `-force-d3d11 -panelEvidence <fresh absolute evidence directory>`. Keep editor and player logs outside that directory. Require zero exits and replay with `python -B diagnostics/UnityPanelNavigation/verify.py <evidence directory>`. Keep the source hash manifest, trace, both RGB eyes at every step, teardown receipt and logs. These commands require graphical execution and are outside the offline implementation checks.
+A separately authorized runner uses the staged `Project` as `-projectPath` and Unity 2019.4.31f1 with `-batchmode -quit -force-d3d11 -executeMethod BuildPanelNavigation.Build`. Launch the resulting `PanelNavigation.exe` once with `-force-d3d11 -panelEvidence <fresh absolute evidence directory>`. Keep editor and player logs outside that directory. Require zero exits and replay with `python -B diagnostics/UnityPanelNavigation/verify.py <evidence directory>`. Keep the source hash manifest, trace, both RGB eyes at every step, teardown receipt and logs. These commands require graphical execution and are outside the offline implementation checks.
