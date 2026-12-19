@@ -3,8 +3,8 @@
 Use the reviewed SHA on the primary desktop. This fixture tests the standalone
 overlay from `scripts/Package-V5Mono.ps1` with the real BepInEx injector and a
 separate scripted OpenXR loader. Neither the scene nor the package references
-the other's managed assembly. The scene only reads issuer state by reflection
-and disables the injector after the 48th retired pair.
+the other's managed assembly. The default scene reads issuer state by
+reflection and disables the injector after the 48th retired pair.
 
 ## Offline preflight
 
@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require nine receipt tests, thirteen WARP passes, the exact plugin and managed
+Require eleven receipt tests, thirteen WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -42,7 +42,7 @@ Never disable a graphics adapter or trigger removal on a running device.
 
 | Control | Required observation |
 |---|---|
-| `resize` | After 60 pairs at 128×64, pair 61 at 256×128 matches all 32,768 pixels per eye. |
+| `resize` | After 60 pairs at 128×64, pairs 61–63 at 256×128 each match all 32,768 pixels per eye. Deliver stale serial 60 while 61 is armed. |
 | `reset` | A replacement fence at 1,000 cannot release the old pair. After original completion, confirm the same GL thread, then reset onto a different thread. Only the new owner can copy and unregister. A stale marker must leave cleanup armed. |
 | `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
 | `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
@@ -54,7 +54,32 @@ Check the per-mode loader receipts in `Tests` when retaining a prepared
 root. Replacements must reject stale identities and callbacks and leave
 the desktop camera and active target restored. These injected controls
 do not establish physical adapter recovery. The separately authorized
-48-pair observation below does not exercise resize or device loss.
+48-pair baseline below does not exercise resize or device loss.
+
+### Opt-in scripted resize
+
+For a resize request only, add `-Resize` to the offline `Prepare.ps1`
+invocation above. Pin the resulting `v5-mono-resize` preflight. The observer
+derives the player argument `-v5FixtureResize` from that profile and verifies
+it again on replay. Use the same commands and limits below with a fresh
+root and a separate grant for this profile. Never run both profiles under
+one authorization. No window resize, device reset or removal is requested.
+
+Require exactly 63 pairs and 126 draws. The private loader doubles its
+recommended eye size after pair 60. Both Unity targets must be distinct,
+stable within each session, released and replaced together. Session
+generation and texture revision advance from 1 to 2 at pair 61 while the
+device epoch stays fixed. Frame numbers and GL serials continue through 63.
+At pair 61 the scene posts the retired GL callback with serial 60 before
+the new copy and requires native rejection of the old retirement identity
+while 61 is pending. GL delivery timing is asynchronous. Only WARP forces
+the stale event to arrive while the replacement ticket is armed.
+
+Require 8,192 matching pixels per eye at 128×64 for pairs 1–60 and 32,768
+at 256×128 for pairs 61–63. The final three center pairs are (140,116),
+(124,100) and (156,132). Require unchanged pose and projection conventions,
+desktop restoration, release of the final targets, closed ownership and
+`close CCLSCLSI` for both session teardowns. Stop on the first discrepancy.
 
 ## Exclusive validator after separate authorization and lease claim
 
@@ -77,9 +102,10 @@ Replay is offline at the same root.
 python -B "$probe\observe.py" replay $root --preflight-sha256 $sha
 ```
 
-Require Win64 Unity 2019.4.31f1 Mono Built-in linear D3D12, both process
-exits zero, exactly 48 increasing managed identities with one revision and
-device epoch, 96 observed eye draws, and matching scripted projections and
+Require Win64 Unity 2019.4.31f1 Mono Built-in linear D3D12 and both process
+exits zero. For the default baseline require exactly 48 increasing managed
+identities with one revision and device epoch, 96 observed eye draws,
+and matching scripted projections and
 8192 correct pixels per eye per pair. Native times start at 123456789 and
 advance by 11111111. The white square moves through horizontal center pairs
 (70,58), (62,50) and (78,66). The scene verifies the tagged desktop camera

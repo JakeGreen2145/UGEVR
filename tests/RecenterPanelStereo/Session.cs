@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using Ugevr;
 
 public partial class Injector
@@ -58,11 +59,49 @@ public partial class Injector
     void Publish(bool force) =>
         session.Publish(DateTime.UtcNow, "offline", true, true, true, frameId, force, generation, frameId);
 
+    void ChangePlacementFromDesktop(string value)
+    {
+        if (controller == null)
+        {
+            session.Acknowledge(new SessionCommand { Enabled = true, Revision = session.AcknowledgedRevision + 1,
+                PanelPlacement = PanelPlacementSettings.ParseDefault(value) });
+            Publish(true);
+            return;
+        }
+        Publish(true);
+        var start = new ProcessStartInfo("dotnet") {
+            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true,
+            ArgumentList = { controller, "configure", "--session-dir", directory, "--enabled", "true",
+                "--panel-placement", value, "--timeout-seconds", "4" }
+        };
+        using var child = Process.Start(start);
+        var output = child.StandardOutput.ReadToEndAsync();
+        var timer = Stopwatch.StartNew();
+        bool acknowledged = false;
+        while (!child.HasExited && timer.Elapsed.TotalSeconds < 5)
+        {
+            var command = session.Poll(DateTime.UtcNow);
+            if (command != null)
+            {
+                Check(command.Enabled && !command.NeedsPose &&
+                    command.PanelPlacement == PanelPlacementSettings.ParseDefault(value), "typed desktop command");
+                session.Acknowledge(command);
+                Publish(true);
+                acknowledged = true;
+            }
+            Thread.Sleep(10);
+        }
+        Check(child.WaitForExit(1000) && child.ExitCode == 0 && acknowledged &&
+            output.GetAwaiter().GetResult().Contains("panel_placement: \"" + value + "\""), "desktop placement acknowledgment");
+    }
+
     void CheckStatus()
     {
         string heartbeat = File.ReadAllText(Path.Combine(directory, "injector-status.yaml"));
         Check(heartbeat.Contains("camera_shortcut_count:") == expectedCount.HasValue &&
             heartbeat.Contains("startup_camera_offset:") == expectedCount.HasValue, "profile-only heartbeat fields");
+        var placement = PanelPlacementSettings.FormatDefault(session.AppliedPanelPlacement);
+        Check(heartbeat.Contains("panel_placement: '" + placement + "'"), "committed placement heartbeat");
         if (controller == null) return;
         var start = new ProcessStartInfo("dotnet") {
             UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true,
@@ -72,6 +111,7 @@ public partial class Injector
         string output = child.StandardOutput.ReadToEnd();
         child.WaitForExit();
         Check(child.ExitCode == 0 && output.Contains("injector_status: \"fresh\"") &&
+            output.Contains("panel_placement: \"" + placement + "\"") &&
             (expectedCount.HasValue ? output.Contains("camera_shortcut_count: \"8\"") :
                 !output.Contains("camera_shortcut_count:")), "controller rejected heartbeat: " + output);
         Console.WriteLine("PASS controller status fresh, shortcut count " + (expectedCount?.ToString() ?? "omitted"));

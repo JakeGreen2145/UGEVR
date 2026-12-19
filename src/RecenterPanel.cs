@@ -2,8 +2,6 @@ using System;
 
 namespace Ugevr
 {
-    public enum ControlledPanelPlacement { Fixed, HeadFollow, Wrist }
-
     internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel }
 
     // The host draws the same layout it points at. Origin is the panel center,

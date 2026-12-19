@@ -687,9 +687,54 @@ class Program
             Produce(directory,Encoding.UTF8.GetBytes(new string('x',4097)));
             Assert(consumer.Poll(now.AddSeconds(7))==null && consumer.LastError.Contains("4096"),"Oversized commands rejected");
             LiveTrackingChecks(id,directory,now);
+            PanelPlacementChecks(id,directory,now);
         }
         finally { Directory.Delete(directory,true); }
     }
+    static void PanelPlacementChecks(string id,string directory,DateTime now)
+    {
+        var session = new InjectorSession(id,directory,4321);
+        SessionCommand Poll(long revision, string body)
+        {
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision="+revision+"\n"+body+"\n"));
+            now = now.AddSeconds(1);
+            return session.Poll(now);
+        }
+        foreach (var invalid in new[] { "enabled=true\npanel_placement=wrist", "enabled=true\npanel_placement=Fixed",
+            "enabled=false\npanel_placement=head-follow", "enabled=true\npanel_placement=head-follow\nrecenter=yaw",
+            "enabled=true\npanel_placement=head-follow\npanel_placement=fixed" })
+            Assert(Poll(1,invalid)==null && session.AcknowledgedRevision==0 &&
+                session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,"invalid placement cannot change session");
+        string oldUnits = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
+        string oldTilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+        try
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS","1");
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT","false");
+            double units = 1;
+            bool tilt = false;
+            Assert(session.ApplyStartupTracking(ref units,ref tilt),"profiled placement test");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS",oldUnits);
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT",oldTilt);
+        }
+        foreach (var tracking in new[] { "units_per_meter=1.25", "retain_game_tilt=true" })
+            Assert(Poll(1,"enabled=true\npanel_placement=head-follow\n"+tracking)==null &&
+                session.LastError.Contains("placement-only") && session.AcknowledgedRevision==0 &&
+                session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,
+                "placement rejects raw tracking field "+tracking);
+        var command = Poll(1,"enabled=true\npanel_placement=head-follow");
+        Assert(command!=null && !command.NeedsPose && command.PanelPlacement==ControlledPanelPlacement.HeadFollow &&
+            session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,"parse stages typed placement until acknowledgment");
+        session.Acknowledge(command);
+        Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow &&
+            Poll(1,"enabled=true\npanel_placement=fixed")==null,"stale revision cannot replace applied placement");
+        session.Acknowledge(Poll(2,"enabled=false"));
+        Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,"unrelated command preserves placement");
+    }
+
     static void LiveTrackingChecks(string id,string directory,DateTime now)
     {
         var session=new InjectorSession(id,directory,4321);

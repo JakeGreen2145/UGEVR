@@ -25,6 +25,8 @@ namespace Ugevr
         long lastFrame = -1;
         bool retired, drawing;
 
+        internal RigidPose SavedOffset { get { return offset; } }
+
         public StoredVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
             AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
             VisualSource reviewedSource, Func<string> resolveCurrent)
@@ -93,6 +95,12 @@ namespace Ugevr
         public bool TryRender(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
             long frame, VisualAttachmentSample sample, Action draw)
         {
+            return TryRender(approvedRoots, approvedTarget, frame, sample, null, draw);
+        }
+
+        internal bool TryRender(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
+            long frame, VisualAttachmentSample sample, RigidPose? sessionOffset, Action draw)
+        {
             if (draw == null) throw new ArgumentNullException("draw");
             if (Thread.CurrentThread != thread || retired || drawing || frame <= lastFrame ||
                 sample == null || !sample.Trusted || sample.Source != source || sample.Frame != frame ||
@@ -105,7 +113,7 @@ namespace Ugevr
                 // Consume the frame even if the live lookup or a draw fails.
                 lastFrame = frame;
                 if (!CheckReviewedSnapshot()) return false;
-                return new VisualAttachment(approvedTarget, source, offset)
+                return new VisualAttachment(approvedTarget, source, sessionOffset ?? offset)
                     .TryRender(browser, approvedRoots, approvedTarget, frame, sample, draw);
             }
             catch

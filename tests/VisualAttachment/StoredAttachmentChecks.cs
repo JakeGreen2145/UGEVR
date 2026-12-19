@@ -95,6 +95,18 @@ static class StoredAttachmentChecks
               reattachment.TryRender(replacementRoots, 2, Sample(2), () =>
                   Check(r.position == new Vector3(10.125f, 20.25f, 29.5f), "real rule reattachment pose"),
                   out _), "real rule replacement draw");
+        string otherCalibration = cli.Run("load-calibration", "--source RightAim");
+        Check(reattachment.SetSessionOffset(replacementRoots, nextOffer,
+                  new RigidPose(new Position(1, 2, 3), Orientation.Identity)) == AuthoringStatus.Complete &&
+              reattachment.TryRender(replacementRoots, 3, Sample(3), () =>
+                  Check(r.position == new Vector3(13, 22, 29), "temporary local pose"), out _) &&
+              reattachment.PreviewReset(replacementRoots, out var reset) == AuthoringStatus.Unique &&
+              reattachment.ConfirmReset(replacementRoots, reset) == AuthoringStatus.Complete,
+              "reset temporary adjustment on actual saved rule");
+        Check(cli.Resolve() == snapshot && cli.Run("load-calibration", "--source RightAim") == otherCalibration &&
+              reattachment.TryRender(replacementRoots, 4, Sample(4), () =>
+                  Check(r.position == new Vector3(10.125f, 20.25f, 29.5f), "saved pose after reset"), out _),
+              "reset preserves saved rule and both personal calibration records");
         reattachment.Detach();
         Check(cli.Resolve() == snapshot && saved == (r.localPosition, r.localRotation, r.hasChanged),
               "detach preserves real saved rule and restored pose");
@@ -134,7 +146,7 @@ static class StoredAttachmentChecks
         cli.Run("remove", "--expected-revision 2");
         Check(!revoked.TryRender(replacementRoots, revokedTarget, 1, Sample(1), forbidden) &&
               r.Writes == writes, "removed rule made no writes");
-        Check(!reattachment.TryRender(replacementRoots, 3, Sample(3), forbidden, out var removed) &&
+        Check(!reattachment.TryRender(replacementRoots, 5, Sample(5), forbidden, out var removed) &&
               removed == AuthoringStatus.Disabled && r.Writes == writes, "saved removal retires live workflow");
         Console.WriteLine("Stored attachment checks passed with real controller snapshots");
     }

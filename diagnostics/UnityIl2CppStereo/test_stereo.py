@@ -1,9 +1,12 @@
+import json
+import os
+import sys
 import tempfile
 from pathlib import Path
 import unittest
 import stereo
 
-TRACE = """UGEVR_IL2CPP startup=windows_x64_2019.4.31f1 native=callable late_attach=no render=no unload=no
+LEGACY = """UGEVR_IL2CPP startup=windows_x64_2019.4.31f1 native=callable late_attach=no render=no unload=no
 AOT_STEREO marker=Unlit/Color supported=yes
 AOT_STEREO bound=d3d11 pipeline=builtin
 UGEVR_IL2CPP wrappers=camera_main,object_equality,world_pose aot=observed callback=LateUpdate
@@ -23,7 +26,25 @@ AOT_STEREO restored=yes stopped=yes passes=23
 """
 
 
+SWITCH = "AOT_STEREO replacement=2 stale=refused retired=restored"
+TRACE = LEGACY.replace("AOT_STEREO pair=5", SWITCH + "\nAOT_STEREO pair=5")
+for pair in range(1, 9):
+    stamp = "time=" + str(pair * 11111111) + " restored=yes"
+    TRACE = TRACE.replace(stamp, stamp.replace(" restored", " camera=" + ("1" if pair <= 4 else "2") + " restored"))
+
+
 class StereoChecks(unittest.TestCase):
+    def test_replacement(self):
+        self.assertFalse(stereo.verify(LEGACY, replacement=False)["replacement"])
+        self.assertTrue(stereo.verify(TRACE)["replacement"])
+        for bad in (LEGACY, TRACE.replace(SWITCH, ""), TRACE.replace(SWITCH, SWITCH + "\n" + SWITCH),
+                    TRACE.replace("camera=2", "camera=1", 1), TRACE.replace("camera=1", "camera=2", 1),
+                    TRACE.replace("stale=refused", "stale=accepted"), TRACE.replace("retired=restored", "retired=lost")):
+            with self.assertRaises(SystemExit):
+                stereo.verify(bad)
+        with self.assertRaises(SystemExit):
+            stereo.verify(TRACE, replacement=False)
+
     def test_receipts(self):
         self.assertEqual(stereo.verify(TRACE)["passes"], 23)
         for old, new in [("pair=2", "pair=1"), ("frame=7", "frame=6"), ("generation=1", "generation=2"),
@@ -66,7 +87,7 @@ class StereoChecks(unittest.TestCase):
             stereo.save(root / "camera.json", {})
             stereo.save(root / "module.json", dict(variation={"UnityPlayer.dll": 1},
                                                      backend={"build/deploy/net471/il2cpp.exe": 1}))
-            stereo.save(root / "inputs.json", dict(assets=assets, revision=stereo.camera.REVISION,
+            stereo.save(root / "inputs.json", dict(assets=assets, scenario=stereo.SCENARIO, revision=stereo.camera.REVISION,
                                                     camera=stereo.digest(root / "camera.json")))
             (root / "editor.log").write_text("Direct3D: Launched and connected shader compiler UnityShaderCompiler.exe")
             for name in assets:
@@ -85,7 +106,15 @@ class StereoChecks(unittest.TestCase):
             log.write_text(TRACE)
             stereo.save(evidence / "run.json", dict(build=stereo.inspect(root), exit=0,
                         arguments=stereo.command(root, evidence), log=stereo.digest(log)))
-            self.assertTrue(stereo.replay(evidence)["drained"])
+            self.assertTrue(stereo.replay(evidence)["replacement"])
+            receipt = evidence / "run.json"
+            saved = receipt.read_bytes()
+            log.write_text(LEGACY)
+            receipt.write_text(json.dumps(dict(json.loads(saved), log=stereo.digest(log))))
+            with self.assertRaisesRegex(SystemExit, "camera=1"):
+                stereo.replay(evidence)
+            log.write_text(TRACE)
+            receipt.write_bytes(saved)
             with self.assertRaises(FileExistsError):
                 stereo.run(root)
             from unittest.mock import patch
@@ -114,4 +143,12 @@ class StereoChecks(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--offline"]:
+        result = unittest.main(argv=sys.argv[:1], exit=False).result
+        if not result.testsRun or not result.wasSuccessful():
+            sys.exit(1)
+        editor = Path(os.environ["LOCALAPPDATA"]) / "UGEVR/Tools/2019.4.31f1-AOT/Editor/Unity.exe"
+        with tempfile.TemporaryDirectory(prefix="stereo-") as folder:
+            stereo.prepare(Path(folder), editor)
+    else:
+        unittest.main()

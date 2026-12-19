@@ -286,6 +286,25 @@ Launch with `--render-scale 1` for the complete OpenVR per-eye recommendation or
 
 The controller passes this override only to the game process. Without the option, the injector reads `[Rendering] RenderScale` from the BepInEx configuration. The default `auto` preserves the prototype's 1400-pixel long-edge cap. Selecting `auto` explicitly also overrides a local numeric setting. A request requires a matching heartbeat before readiness. Older injectors can still launch without the option.
 
+## Controlled panel placement
+
+Use the placement-only configure command on an already rendering session.
+The controller requires a fresh matching injector status with placement
+support and no pending command.
+
+```powershell
+UGEVR configure --session-dir PATH --expected-run-id GUID --enabled true --panel-placement head-follow
+```
+
+`fixed` and `head-follow` are the session defaults available from the
+desktop and the [panel settings editor](recenter-panel.md#preview-and-apply-the-default-placement).
+The optional `panel_placement` status field reports the committed choice.
+A desktop placement command adds `panel_placement=fixed` or
+`panel_placement=head-follow` to the revisioned command file. Success
+requires both the matching acknowledgment and applied value.
+A valid desktop command retires any open panel draft. Explicit host
+placements apply only to that open panel, including wrist pose selection.
+
 ## External protocol
 
 Every successful status or pending result is a flat YAML scalar mapping with `schema_version: "1"`. Fields include `run_id`, `executable`, `executable_sha256`, `process_id`, `process_start_utc_ticks`, `state`, `process_alive`, `engine_ready`, `runtime_ready`, `rendering_active`, `injector_status`, `cleanup_complete` and `deployment_restored`. The injector adds `unity_version`, `runtime`, `submitted_pairs`, `acknowledged_revision` and `injector_error`. Identity fields remain in stopped session records. Early argument errors return an `error` scalar without creating a session; later deployment failures retain the session identity.
