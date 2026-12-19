@@ -68,7 +68,139 @@ static class Program
         }
         CheckToggle();
         CheckAimResponse();
+        foreach (bool leftPrimary in new[] { false, true })
+        {
+            CheckCrossing(leftPrimary, false, false);
+            CheckCrossing(leftPrimary, true, false);
+            CheckCrossing(leftPrimary, false, true);
+            CheckBackwardPass(leftPrimary);
+        }
         Console.WriteLine("Local gameplay ownership, aim, movement and fallback checks passed.");
+    }
+
+    static void CheckBackwardPass(bool leftPrimary)
+    {
+        var local = new object();
+        var source = new object();
+        var two = leftPrimary ? GameplayAim.TwoHandLeftPrimary : GameplayAim.TwoHandRightPrimary;
+        var sample = new OwnedGameplayTick {
+            Recipient = local, PairedSource = source, Generation = 1, IsLocalGameplay = true,
+            GameMuzzle = Pose(default(Position), 0)
+        };
+        using (var input = new LocalGameplayInput(local, source, 1, two))
+        {
+            Position Step(double x, double span)
+            {
+                var primary = Pose(default(Position), 0);
+                var support = Pose(new Position(x, 0, -Math.Sqrt(span*span - x*x)), 0);
+                sample.LeftHand = leftPrimary ? primary : support;
+                sample.RightHand = leftPrimary ? support : primary;
+                ++sample.Tick;
+                Check(input.TryConsume(local, sample.Tick, sample, out var intent), "backward pass");
+                var ray = intent.RayDirection;
+                Near(ray.X*ray.X + ray.Y*ray.Y + ray.Z*ray.Z, 1);
+                return ray;
+            }
+            double peak = 0;
+            var last = Step(-1e-8, .1);
+            Near(last.X, 1);
+            foreach (double x in new[] { 0, 1e-8, .001, -.001, -1e-8, 1e-8 })
+            {
+                var ray = Step(x, .1);
+                peak = Math.Max(peak, Math.Acos(Math.Min(1, last.X*ray.X + last.Y*ray.Y + last.Z*ray.Z))*180/Math.PI);
+                last = ray;
+            }
+            Check(peak < .3, "backward mid-band flip");
+            Near(Step(0, .2).Z, -1);
+            Check(Step(-.04, .1).X < -.9, "negative turn entry");
+            Near(Step(0, .1).X, -1);
+            Near(Step(1e-8, .1).X, -1);
+            Near(Step(0, .04).Z, 1);
+            Near(Step(0, .1).X, 1);
+            Check(Step(-.04, .1).X < -.9, "negative turn before loss");
+            if (leftPrimary) sample.RightHand = null;
+            else sample.LeftHand = null;
+            ++sample.Tick;
+            Check(input.TryConsume(local, sample.Tick, sample, out var fallback), "support loss");
+            Near(fallback.RayDirection.Z, 1);
+            Near(Step(0, .1).X, 1);
+            Console.WriteLine("PASS {0} backward mid-band peak degrees={1:F5}", two, peak);
+        }
+    }
+
+    static void CheckCrossing(bool leftPrimary, bool axial, bool filteredToggle)
+    {
+        var local = new object();
+        var source = new object();
+        var two = leftPrimary ? GameplayAim.TwoHandLeftPrimary : GameplayAim.TwoHandRightPrimary;
+        var one = leftPrimary ? GameplayAim.LeftHand : GameplayAim.RightHand;
+        var sample = new OwnedGameplayTick {
+            Recipient = local, PairedSource = source, Generation = 1, IsLocalGameplay = true,
+            Forward = 1, GameMuzzle = Pose(new Position(4, 5, 6), Math.PI)
+        };
+        using (var input = new LocalGameplayInput(local, source, 1, two, GameplayMovement.Game,
+            filteredToggle, filteredToggle ? .04 : 0, 0))
+        {
+            GameplayIntent Step(int? offset)
+            {
+                sample.Tick += .01;
+                var primary = Pose(default(Position), 0);
+                double d = offset.GetValueOrDefault() * .001;
+                RigidPose? support = offset.HasValue
+                    ? (RigidPose?)Pose(axial ? new Position(0, 0, d) : new Position(d, 0, 0), .4)
+                    : null;
+                sample.LeftHand = leftPrimary ? primary : support;
+                sample.RightHand = leftPrimary ? support : primary;
+                Check(input.TryConsume(local, sample.Tick, sample, out var intent), "crossing sample");
+                Near(intent.Forward, 1);
+                Near(intent.Right, 0);
+                Near(intent.RayOrigin.X, 4); Near(intent.RayOrigin.Y, 5); Near(intent.RayOrigin.Z, 6);
+                var ray = intent.RayDirection;
+                Near(ray.Y, 0);
+                Near(ray.X*ray.X + ray.Z*ray.Z, 1);
+                return intent;
+            }
+            if (filteredToggle)
+            {
+                Expected(Step(200), GameplayAim.Game, 0, 1, 0, -1);
+                sample.AimToggleDown = true;
+            }
+            var previous = Step(200);
+            Expected(previous, two, 0, 1, axial ? 0 : 1, axial ? 1 : 0);
+            sample.AimToggleDown = false;
+            double peak = 0;
+            for (int i = 1; i <= 800; ++i)
+            {
+                int offset = Math.Abs(400 - i) - 200;
+                var next = Step(offset);
+                Check(next.EffectiveAim == (Math.Abs(offset) <= 50 ? one : two) &&
+                    next.AimChange == GameplayAimChange.None, "false tracking loss or re-entry");
+                var a = previous.RayDirection;
+                var b = next.RayDirection;
+                double change = Math.Atan2(Math.Abs(a.Z*b.X - a.X*b.Z), a.X*b.X + a.Z*b.Z) * 180 / Math.PI;
+                peak = Math.Max(peak, change);
+                if (!filteredToggle)
+                {
+                    if (Math.Abs(offset) <= 50) Expected(next, one, 0, 1, 0, 1);
+                    if (Math.Abs(offset) == 100 && !axial)
+                        Expected(next, two, 0, 1, Math.Sign(offset)*Math.Sqrt(.5), Math.Sqrt(.5));
+                    if (Math.Abs(offset) >= 150)
+                        Expected(next, two, 0, 1, axial ? 0 : Math.Sign(offset), axial ? Math.Sign(offset) : 0);
+                }
+                previous = next;
+            }
+            Check(peak > 1 && peak <= (axial ? 2.7 : 1.35), "angular discontinuity at crossing");
+            Check(previous.RayDirection.X > .999 || axial, "support failed to regain aim");
+            var lost = Step(null);
+            Expected(lost, filteredToggle ? GameplayAim.Game : one, 0, 1, 0, filteredToggle ? -1 : 1);
+            Check(lost.AimChange == (filteredToggle ? GameplayAimChange.TrackingLost : GameplayAimChange.None),
+                "missing real support loss");
+            var restored = Step(-200);
+            if (filteredToggle) Expected(restored, GameplayAim.Game, 0, 1, 0, -1);
+            else Expected(restored, two, 0, 1, axial ? 0 : -1, axial ? -1 : 0);
+            Console.WriteLine("PASS {0} axial={1} filteredToggle={2} peak degrees per .001 unit={3:F5}",
+                two, axial, filteredToggle, peak);
+        }
     }
 
     static void CheckAimResponse()
