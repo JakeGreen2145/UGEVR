@@ -16,11 +16,11 @@ internal static partial class ProfilePackages
     static string Hash(string text) => Hash(Utf8.GetBytes(text));
 
     sealed record Package(Dictionary<string, string> Metadata, string Settings, Component[]? Components = null,
-        string? ArchiveDigest = null)
+        string? ArchiveDigest = null, string? ArchiveLayout = null)
     {
         public string Digest => Hash(Settings);
 
-        public byte[] Encode()
+        public byte[] ManifestBytes()
         {
             var manifest = new Dictionary<string, string>(Metadata)
             {
@@ -32,10 +32,15 @@ internal static partial class ProfilePackages
             if (Components != null)
                 foreach (var component in Components)
                     manifest[component.Kind + "_sha256"] = component.Digest;
+            return Utf8.GetBytes(FlatYaml.Encode(manifest));
+        }
+
+        public byte[] Encode()
+        {
             using var buffer = new MemoryStream();
             using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             {
-                Write(zip, Manifest, Utf8.GetBytes(FlatYaml.Encode(manifest)));
+                Write(zip, Manifest, ManifestBytes());
                 Write(zip, Config, Utf8.GetBytes(Settings));
                 if (Components != null)
                     foreach (var component in Components)
@@ -63,6 +68,12 @@ internal static partial class ProfilePackages
     {
         if (entry.FullName != expected || entry.Length > limit || entry.CompressedLength != entry.Length)
             throw new FormatException("Expected bounded, stored profile entry " + expected + ".");
+        return ReadBoundedEntry(entry, limit);
+    }
+
+    static byte[] ReadBoundedEntry(ZipArchiveEntry entry, int limit)
+    {
+        if (entry.Length < 0 || entry.Length > limit) throw new FormatException("Profile entry exceeds its size limit.");
         var bytes = new byte[(int)entry.Length];
         using var stream = entry.Open();
         stream.ReadExactly(bytes);
@@ -84,11 +95,15 @@ internal static partial class ProfilePackages
         file.ReadExactly(bytes);
         using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
         if (zip.Entries.Count is < 2 or > 5) throw new FormatException("Unexpected profile ZIP entry count.");
-        var data = FlatYaml.Parse(Utf8.GetString(ReadEntry(zip.Entries[0], Manifest, 4096)));
+        var (manifestEntry, configEntry, root) = LocateSettings(zip);
+        var manifestBytes = ReadBoundedEntry(manifestEntry, 4096);
+        var data = FlatYaml.Parse(Utf8.GetString(manifestBytes));
         if (!data.Remove("package_schema_version", out var version) || version is not ("1" or "2"))
             throw new FormatException("Unsupported package schema version.");
-        if (version == "1" && (zip.Entries.Count != 2 || bytes.Length > SettingsArchiveLimit))
+        if (version == "1" && (zip.Entries.Count > (root.Length == 0 ? 2 : 3) || bytes.Length > SettingsArchiveLimit))
             throw new FormatException("V1 requires only manifest.yaml and config.txt within 128 KiB.");
+        if (version == "2" && (root.Length != 0 || zip.Entries[0] != manifestEntry || zip.Entries[1] != configEntry))
+            throw new FormatException("V2 requires the canonical controller profile ZIP layout.");
         if (!data.Remove("component", out var component) || component != Config ||
             !data.Remove("dependencies", out var dependencies) || dependencies != "none" ||
             !data.Remove("config_sha256", out var digest))
@@ -96,15 +111,18 @@ internal static partial class ProfilePackages
         var components = version == "2" ? ReadComponents(zip, data) : null;
         var identity = store.ValidateMetadata(data, build);
         RequireBuild(identity);
-        var settings = ProfileModel.Parse(Utf8.GetString(ReadEntry(zip.Entries[1], Config, 65536)));
+        var configBytes = ReadBoundedEntry(configEntry, 65536);
+        var settings = ProfileModel.Parse(Utf8.GetString(configBytes));
         var package = new Package(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(settings),
             components, components == null ? null : Hash(bytes));
         if (package.Digest != digest) throw new FormatException("Profile settings hash mismatch.");
-        // Check local headers too, including bytes
-        // ignored by ZIP readers (extra fields, prefixes, comments and trailers).
-        if (!bytes.AsSpan().SequenceEqual(package.Encode()))
-            throw new FormatException($"Expected an unmodified controller v{version} profile ZIP.");
-        return package;
+        if (bytes.AsSpan().SequenceEqual(package.Encode())) return package;
+        if (version == "2") throw new FormatException("Expected an unmodified controller v2 profile ZIP.");
+        if (!manifestBytes.AsSpan().SequenceEqual(package.ManifestBytes()) ||
+            !configBytes.AsSpan().SequenceEqual(Utf8.GetBytes(package.Settings)))
+            throw new FormatException("Repacked settings require canonical manifest and config payloads.");
+        ValidateSettingsEnvelope(bytes, zip, manifestEntry, manifestBytes, configEntry, configBytes, root);
+        return package with { ArchiveDigest = Hash(bytes), ArchiveLayout = root.Length == 0 ? "flat" : "single-root" };
     }
 
     static void RequireBuild(Dictionary<string, string> identity)
@@ -411,6 +429,8 @@ internal static partial class ProfilePackages
             package = Load(store, path, build);
             if (action == "import" && package.Components != null && expected == null)
                 throw new ArgumentException("V2 settings import requires --expected-plan from inspect-package.");
+            if (action == "import" && package.ArchiveLayout != null && expected == null)
+                throw new ArgumentException("Repacked settings import requires --expected-plan from inspect-package.");
             if (keep.Length != 0)
             {
                 output["keep_shared"] = string.Join(",", keep);
@@ -429,6 +449,11 @@ internal static partial class ProfilePackages
         output["package_schema_version"] = package.Components == null ? "1" : "2";
         output["config_sha256"] = package.Digest;
         output["executable_components"] = "none";
+        if (package.ArchiveLayout != null)
+        {
+            output["archive_layout"] = package.ArchiveLayout;
+            output["package_sha256"] = package.ArchiveDigest!;
+        }
         if (package.Components != null) DescribeComponents(package, output);
     }
 }
