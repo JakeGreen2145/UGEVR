@@ -2,6 +2,7 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$RunPlayer,
+    [switch]$SessionLoss,
     [string]$InjectorArchive,
     [string]$ArchiveSha256,
     [switch]$FocusCycle,
@@ -10,6 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
+if ($SessionLoss -and !$InjectorArchive) { throw 'Session loss requires the packaged injector.' }
 if ($InjectorArchive -or $ArchiveSha256) {
     if (!$InjectorArchive -or $ArchiveSha256 -notmatch '^[0-9a-f]{64}$' -or
         (Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -105,6 +107,18 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
+    if ($SessionLoss) {
+        $options += '-ugevrSessionLoss'
+        if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
+            (Get-ChildItem -LiteralPath $player -Recurse -File | Where-Object Name -in 'openvr_api.dll','UnityVRRenderBridge.dll')) {
+            throw 'Archive changed or an OpenVR binary is present.'
+        }
+        foreach ($path in 'Probe.exe','UnityPlayer.dll','Probe_Data\Managed\Assembly-CSharp.dll') {
+            $hashes[$path] = (Get-FileHash -LiteralPath "$player\$path").Hash
+        }
+        $hashes['observerSource'] = (Get-FileHash -LiteralPath "$assets\OpenXRProbe.cs").Hash
+        $hashes['loaderSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRProbeLoader.cpp").Hash
+    }
     if ($FocusCycle) { $options += '-ugevrFocusCycle' }
     if ($RestartCycle) { $options += '-ugevrRestartCycle' }
     if ($ResizeCycle) { $options += '-ugevrResizeCycle' }
@@ -113,13 +127,25 @@ try {
     if (Test-Path -LiteralPath "$player\BepInEx\LogOutput.log") {
         Copy-Item -LiteralPath "$player\BepInEx\LogOutput.log" -Destination $logs
     }
-    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
+    if ($SessionLoss) {
+        $report = & "$PSScriptRoot\Read-UnityOpenXRLoss.ps1" -Log $log -ExitCode $playerExit
+        $report.sessionLoss = $true
+        $report.logs = [ordered]@{}
+        foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
+            if (Test-Path -LiteralPath "$logs\$name") {
+                $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash
+            }
+        }
+    } else {
+        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
+    }
     if ($InjectorArchive) { $report.archiveSha256 = $ArchiveSha256 }
     $report.run = $run
     $report.evidence = 'controlled-unity-scripted-openxr'
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 4
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
+    if ($SessionLoss -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {

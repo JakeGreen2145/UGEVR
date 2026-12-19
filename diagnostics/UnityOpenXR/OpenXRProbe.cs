@@ -27,6 +27,10 @@ public sealed class OpenXRProbe : MonoBehaviour
     delegate int ReadFocus(out uint visible, out uint empty, out uint resumed);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadRestart(out uint begins, out uint ends);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int ReadLoss(out uint created, out uint lost, out uint retired);
+    ReadLoss loss;
+    int terminalPasses;
     ReadFocus focus;
     ReadRestart restart;
     EnableCycle resize;
@@ -69,6 +73,81 @@ public sealed class OpenXRProbe : MonoBehaviour
         if (count != scheduled + 1 || !ReferenceEquals(Field(Field(owner, "selection"), "camera"), desktop))
             throw new InvalidOperationException("Missing callback or wrong desktop camera");
         return true;
+    }
+
+    void VerifyLossDrain(uint index)
+    {
+        var status = Status();
+        uint created, lost, retired;
+        ulong submitted, valid, time;
+        int error;
+        if (!(bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null) ||
+            Field(owner, "left") != null || Field(owner, "right") != null ||
+            status == null || (ulong)Field(status, "Generation") != 0 || (int)Field(status, "SessionState") != 7 ||
+            Field(status, "State").ToString() != "Drained" || Field(status, "RequiredRestart").ToString() != "Session" ||
+            (int)Field(status, "Stage") != 9 || (int)Field(status, "Tick") != 3 ||
+            (ulong)Field(status, "Finished") != 2 || Field(status, "LastOutcome").ToString() != "Submitted")
+            throw new InvalidOperationException("Missing session loss retirement " + status);
+        foreach (string name in new[] { "DestroyColor", "DestroySpace", "DestroySession", "DestroyInstance" })
+            if ((int)Field(status, name) != 0) throw new InvalidOperationException(name + " failed");
+        if (loss(out created, out lost, out retired) != 1 || created != index || lost != index || retired != index ||
+            pixels(out submitted, out valid, out time, out error) != 1 || error != 0 ||
+            submitted != index || valid != submitted || time != lastTime)
+            throw new InvalidOperationException("Missing native loss or pixel evidence for owner " + index);
+        Debug.Log("OPENXR_PROBE_LOSS_DRAIN owner=" + index + " created=" + created + " lost=" + lost +
+            " retired=" + retired + " valid=" + valid + " time=" + time + " " + status +
+            " color=0 space=0 session=0 instance=0");
+    }
+
+    void ObserveLoss()
+    {
+        if (!injector || !injector.isActiveAndEnabled || Field(injector, "system") != null ||
+            (bool)Field(injector, "runtimeReady") || GetModuleHandle("openvr_api.dll") != IntPtr.Zero ||
+            GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
+            throw new InvalidOperationException("Inactive injector or mixed runtime");
+        object active = Field(injector, "openXR");
+        bool terminal = (bool)Field(injector, "stopXR");
+        if (!ReferenceEquals(owner, active))
+        {
+            if (active == null || replacedOwner || scheduled != 1 || terminal || !(bool)Field(injector, "restartedXR"))
+                throw new InvalidOperationException("Unexpected owner replacement");
+            VerifyLossDrain(1);
+            owner = active;
+            replacedOwner = true;
+        }
+        if (terminal)
+        {
+            if (!replacedOwner || scheduled != 2 || !(bool)Field(injector, "restartedXR"))
+                throw new InvalidOperationException("Early terminal stop " + Status());
+            if (++terminalPasses < 3) return;
+            VerifyLossDrain(2);
+            Debug.Log("OPENXR_PROBE_LOSS_STOP replacements=1 terminalPasses=3 openvr=absent");
+            stopping = true;
+            return;
+        }
+        if (terminalPasses != 0) throw new InvalidOperationException("Terminal stop reversed");
+        ulong count = (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null);
+        ulong index = replacedOwner ? 2UL : 1UL;
+        if (count > 1 || (count == 0 && scheduled == index))
+            throw new InvalidOperationException("Unexpected owner pair count");
+        if (count == 0 || scheduled == index) return;
+        var frame = owner.GetType().GetProperty("LastScheduled", Instance).GetValue(owner, null);
+        var left = (RenderTexture)Field(owner, "left");
+        var right = (RenderTexture)Field(owner, "right");
+        if (!ReferenceEquals(Field(Field(owner, "selection"), "camera"), desktop) ||
+            !left || !right || left == right || !left.IsCreated() || !right.IsCreated() ||
+            (ulong)Field(frame, "Generation") != index || (ulong)Field(frame, "Number") != 2 ||
+            (long)Field(frame, "DisplayTime") != (long)index * 11111111L)
+            throw new InvalidOperationException("Loss pair identity mismatch");
+        if (!replacedOwner) originalEyes = new[] { left, right };
+        else foreach (var original in originalEyes)
+            if (ReferenceEquals(original, left) || ReferenceEquals(original, right))
+                throw new InvalidOperationException("Replacement reused a retired eye");
+        scheduled = index;
+        lastTime = (ulong)(long)Field(frame, "DisplayTime");
+        Debug.Log("OPENXR_PROBE_LOSS_PAIR generation=" + Field(frame, "Generation") +
+            " frame=" + Field(frame, "Number") + " time=" + lastTime + " fresh=yes camera=main");
+        marker.transform.position = new Vector3(-10 * .4f / 128, 0, .4f);
     }
 
     void FinishInjected()
@@ -140,6 +219,16 @@ public sealed class OpenXRProbe : MonoBehaviour
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
             if ((focusCycle && restartCycle) || (resizeCycle && (focusCycle || restartCycle)))
                 throw new InvalidOperationException("Conflicting probe cycles");
+            if (Array.IndexOf(args, "-ugevrSessionLoss") >= 0)
+            {
+                if (!injected || focusCycle || restartCycle || resizeCycle)
+                    throw new InvalidOperationException("Loss requires standalone packaged injection");
+                loss = (ReadLoss)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadLoss"), typeof(ReadLoss));
+                var enable = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeEnableLossCycle"), typeof(EnableCycle));
+                if (enable() != 1) throw new InvalidOperationException("Loss fixture refused");
+            }
             if (resizeCycle)
                 resize = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbePrepareResize"), typeof(EnableCycle));
@@ -246,6 +335,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             try
             {
                 if (++passes > 360) throw new TimeoutException("Missing completed projections");
+                if (loss != null) { ObserveLoss(); return; }
                 if (scheduled < (resize != null && !replacedOwner ? 4UL : 8UL))
                 {
                     // Give each scheduled pair a distinct position. A delayed copy

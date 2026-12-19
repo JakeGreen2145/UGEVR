@@ -184,3 +184,45 @@ of old-size sources without modifying either destination slice.
 
 This is explicit owner replacement in a controlled player. It does not
 exercise in-place resizing, device replacement or an external runtime.
+
+## Standalone packaged session loss on a85896f
+
+Use the packaged injector mode with -SessionLoss and no other cycle.
+The private loader emits XR_SESSION_STATE_LOSS_PENDING only after it
+validates the first projected pair from each owner. It permits a second
+instance after ordered destruction of the first. The second marker has a
+different position. No system loader, OpenVR DLLs or game files are used.
+
+One Windows x64 Unity 2019.4.31f1 Mono Built-in D3D11 player passed in 13
+observer passes, exit zero. The first loss retired generation 1 and the
+plugin created one replacement. Generation 2 used new eye textures. Both
+owners submitted frame 2 at 11111111 and 22222222 ns respectively. Both
+losses occurred at tick 3 with stage 9 and invalidated generation zero.
+Both the host log and the observer confirmed zero results for color, space,
+session and instance teardown each time. The expected second refusal was
+logged as an error. Three terminal observations confirmed the plugin
+stayed stopped with no OpenVR modules. This covers scripted post-submit
+state loss only. No external runtime or headset was tested.
+
+| Artifact | SHA256 |
+| --- | --- |
+| Development zip | ef341dd9e222dc73326d0c69d718972380e5b7e07cd878cf2cb7134d3a7f9f1a |
+| UnityVRInjector.dll | 618ce1d0acd2df820cfe1560a00c8772ea3798a896ff688730ff6e0ae850ffac |
+| UGEVR.OpenXR.dll | 0036de4dbb55f71503c6ae9785f62f4ca489ef5a78c657bb59a650e7ed991b29 |
+| Scripted loader | 460118807dbf85017c6e79b36a42c6c2fbf3f02f6258ab2760bebdd0afa1d21f |
+| Player log | fe8ae6e21f0a358b9f8a797fb2e022c58c9068cecefedd16f1dc96aeb4e617b1 |
+
+For offline replay set $evidence to the retained run directory.
+
+~~~powershell
+$receipt = Get-Content -Raw "$evidence/result.json" | ConvertFrom-Json
+foreach ($item in $receipt.logs.PSObject.Properties) {
+    if ((Get-FileHash -LiteralPath "$evidence/$($item.Name)").Hash -ne $item.Value) { throw $item.Name }
+}
+./scripts/Read-UnityOpenXRLoss.ps1 -Log "$evidence/player.log" -ExitCode $receipt.exitCode
+./scripts/Test-UnityOpenXRLossReport.ps1
+~~~
+
+Test-OpenXRProbeLoader.ps1 exercises the two native lifetimes on WARP.
+The packaged player supplies the independent proof that the injector
+decides when to replace and when to stop.
