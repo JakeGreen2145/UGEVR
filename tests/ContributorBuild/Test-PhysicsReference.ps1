@@ -10,7 +10,8 @@ $expected = '0C1B678CA171ACCAA7F0C9D2219F4BA073BABA2C09F0E4114AAF81C4FDD4DF6F'
 $installed = Join-Path $sourceReferences $module
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expected) { throw 'Installed physics reference differs from pin.' }
 
-$root = Join-Path $env:TEMP ('ugevr-physics-ref-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+$tempBase = (Get-Item -LiteralPath $env:TEMP).FullName
+$root = Join-Path $tempBase ('ugevr-physics-ref-' + [guid]::NewGuid().ToString('N').Substring(0,12))
 $references = Join-Path $root 'editor\Data\Managed\UnityEngine'
 New-Item -ItemType Directory -Path $references -Force | Out-Null
 $privateEditor = Join-Path $root 'editor\Unity.exe'
@@ -36,4 +37,12 @@ Copy-Item -LiteralPath $installed -Destination $privateModule
 [IO.File]::AppendAllText($privateModule, 'changed contributor fixture')
 Assert-PhysicsRefused (Join-Path $root 'changed')
 if ((Get-FileHash -LiteralPath $installed).Hash -ne $expected) { throw 'Installed physics reference changed.' }
+# Only delete this run's fixture after both refusals and the installed hash check.
+$fixture = Get-Item -LiteralPath $root
+if ($fixture.FullName -ne $root -or $fixture.Parent.FullName -ne $tempBase -or
+    $fixture.Name -cnotmatch '^ugevr-physics-ref-[a-f0-9]{12}$' -or
+    ($fixture.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Unexpected physics test cleanup path.'
+}
+Remove-Item -LiteralPath $fixture.FullName -Recurse -Force
 Write-Output 'PASS pinned physics reference, missing module refusal and modified private copy refusal.'

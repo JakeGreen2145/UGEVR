@@ -125,7 +125,10 @@ catch {
     $loaderRefused = $true
 }
 if (!$loaderRefused -or (Test-Path -LiteralPath $Destination)) { throw 'Accepted reference table must stop at the loader guard.' }
+$env:TEMP = Join-Path (Split-Path -Parent $Destination) "refusal-temp"
+New-Item -ItemType Directory -Path $env:TEMP | Out-Null
 & $Refusal -EditorPath $Editor -BepInExArchive $missingLoader
+if (Get-ChildItem -LiteralPath $env:TEMP -Force) { throw "Successful refusal test left its fixture." }
 """, encoding="ascii")
         run = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(runner),
