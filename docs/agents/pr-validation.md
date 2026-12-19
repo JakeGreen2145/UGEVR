@@ -17,6 +17,8 @@ The independent reviewer applies the repo-only publication and merge gates using
    ```
 6. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
+Schedule offline self-tests of the Issue and Consume binaries outside the reviewer’s publication window. The process check can see a short-lived self-test while looking for another publisher. If it stops the handoff, reconcile the process and check the hosted results and publication journals before proceeding.
+
 ## Agent assignments and check reuse
 
 - Use standard inference by default. On assignment, verify the provider, model, reasoning effort and service tier. Set Codex `serviceTier` explicitly to `default` and clear any inherited priority setting.
@@ -30,6 +32,10 @@ The independent reviewer applies the repo-only publication and merge gates using
 Use the trusted policy and test classification for the exact changes and dependencies. A path touching runtime code may require applicable repository checks such as unit tests, compile checks or isolated CPU fixtures. Exclusive validation depends on the resources each required test actually uses. GPU work or work using a genuine singleton or shared resource, such as shared SteamVR state or a protected save, needs the exclusive queue and any applicable authorization. Unknown or disputed classification blocks eligibility pending resolution. Authors cannot exempt their own changes.
 
 For mixed PRs, run repository checks in the implementation lane and queue only the exclusive portion. Once review, applicable gates, staging, inputs and the runbook are ready, submit the exact executable job directly through the shared durable CLI. Include the pinned PR identity, exclusive scope, prerequisites and acceptance and cleanup criteria. Keep planning and blocked work with its owner outside the runnable queue. Use durable records for handoff and preserve existing leases and history. Follow the [queue documentation](../../tools/validation_queue/USAGE.md) for the supported CLI and lease procedure. Submission does not grant an exception or authorize a launch.
+
+For a private software fixture, send the exact PR head, job ID, submission path, test results, reviewer and timeout behavior. Keep machine-readable hashes and receipts in the referenced files. The validator checks one clean checkout of that commit and verifies the staged package and tools required by the runbook. Git already identifies tracked sources. Avoid a second clone or a separate raw-byte inventory for those same files.
+
+Build packages from a clean checkout. Windows line endings in an edited worktree can differ from a fresh checkout even when Git reports no changes. If a required artifact check fails, stop before launch. Preserve the original result and resolve the packaging difference before seeking fresh approval. Leave the checkout and index checks enabled. The [scaled-depth run](../software-status.md#openxr-on-mono) records how a clean rebuild resolved a line-ending mismatch.
 
 The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
 
