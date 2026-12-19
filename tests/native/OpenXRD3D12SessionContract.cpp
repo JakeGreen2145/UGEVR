@@ -1,5 +1,11 @@
 #include "OpenXRD3D12SessionScript.h"
 
+static XrResult XRAPI_CALL RequestExit(XrSession handle) {
+    CHECK(handle == session);
+    script.calls += 'E';
+    return XR_SUCCESS;
+}
+
 int main() {
     ComPtr<IDXGIFactory4> factory;
     OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
@@ -90,6 +96,7 @@ int main() {
         start(owner);
         CHECK(counter == 7);
         submit(owner, 1);
+        CHECK(!owner.RequestExit(RequestExit)); // private fence still pending
         nextState = XR_SESSION_STATE_STOPPING;
         CHECK(!owner.Poll() && owner.Status().draining && !owner.Status().generation);
         CHECK(owner.Run(counter, 2, source).protocol.outcome == Outcome::Inactive);
@@ -200,6 +207,20 @@ int main() {
         }
         CHECK(trace == "CSI" && References(b.Get()) == baseline);
         script.Expect("khs");
+    }
+    {
+        D3D12Session owner(dispatch, counter);
+        start(owner);
+        CHECK(!owner.RequestExit(RequestExit));
+        submit(owner, 7);
+        complete(7);
+        CHECK(!owner.RequestExit(nullptr) && owner.RequestExit(RequestExit) && !owner.RequestExit(RequestExit));
+        CHECK(!owner.Poll() && owner.Run(counter, 2, source).protocol.outcome == Outcome::Inactive);
+        script.Expect("WBLATDRPE");
+        nextState = XR_SESSION_STATE_STOPPING;
+        CHECK(owner.Poll() && !owner.Status().generation && !owner.Status().failure);
+        CHECK(owner.Stop());
+        script.Expect("VXkhs");
     }
     std::puts("PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart and deferred cleanup");
 }

@@ -29,6 +29,9 @@ public:
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D12Device*, uint32_t, uint32_t, DXGI_FORMAT);
     [[nodiscard]] bool Poll();
+    [[nodiscard]] bool RequestExit(PFN_xrRequestExitSession request) {
+        return !prediction && !token && session.RequestExit(request);
+    }
     [[nodiscard]] xr::Report Predict(uint64_t generation, uint64_t number, uint64_t revision,
                                       std::array<XrView, 2>& views);
     [[nodiscard]] v5copy::Ticket Stage(xr::Frame, uint64_t revision, v5copy::Eyes inputs);
