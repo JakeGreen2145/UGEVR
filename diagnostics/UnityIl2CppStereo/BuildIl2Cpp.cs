@@ -40,7 +40,10 @@ public static class BuildIl2Cpp
         scenario.marker.GetComponent<Renderer>().sharedMaterial = material;
         if (!EditorSceneManager.SaveScene(scene, "Assets/Stereo.unity"))
             throw new Exception("Scene save failed");
-        var report = BuildPipeline.BuildPlayer(new[] { "Assets/Stereo.unity" },
+        var next = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        if (!EditorSceneManager.SaveScene(next, "Assets/Next.unity"))
+            throw new Exception("Replacement scene save failed");
+        var report = BuildPipeline.BuildPlayer(new[] { "Assets/Stereo.unity", "Assets/Next.unity" },
             "Player/Il2CppCamera.exe", target, BuildOptions.None);
         if (report.summary.result != BuildResult.Succeeded ||
             PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.IL2CPP)

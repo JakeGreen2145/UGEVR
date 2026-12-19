@@ -49,7 +49,7 @@ namespace Ugevr
 
     internal sealed partial class OpenXRD3D11Scheduler
     {
-        internal enum Pass { Submitted }
+        internal enum Pass { Submitted, Refused }
         internal readonly OpenXRD3D11Host host = new OpenXRD3D11Host();
     }
 
@@ -201,7 +201,13 @@ static class StereoOffline
             return;
         }
         var route = new CooperativeStereo("offline");
-        Action pump = delegate { OpenXRD3D11Handoff.Frame f; route.Pump(out f); };
+        int generation = 1;
+        Action pump = delegate
+        {
+            OpenXRD3D11Handoff.Frame f;
+            if (route.Pump(generation, out f) == OpenXRD3D11Scheduler.Pass.Refused)
+                throw new InvalidOperationException("Stale camera callback");
+        };
         Exception failure = null;
         var worker = new Thread(delegate()
         {
@@ -226,6 +232,38 @@ static class StereoOffline
         Offline.owner.LateUpdate();
         switch (args[0])
         {
+            case "unload":
+                var handoff = new SceneHandoff(route, source, generation);
+                int next = ++UnityEngine.SceneManagement.SceneManager.active.handle;
+                Refused(delegate { handoff.VerifyGap(next); });
+                source.dead = true;
+                handoff.RequireRefused();
+                Offline.owner.LateUpdate();
+                Refused(delegate { handoff.VerifyGap(handoff.OldScene); });
+                handoff.VerifyGap(next);
+                var fresh = Make(); // Same instance ID as the destroyed camera.
+                Refused(delegate { handoff.Resume(fresh, next); });
+                Offline.owner.LateUpdate();
+                Refused(delegate { handoff.Resume(fresh, next + 1); });
+                handoff.Resume(fresh, next);
+                generation = 2;
+                for (int i = 0; i < 4; ++i)
+                {
+                    handoff.RequireRefused();
+                    pump();
+                    if (!ReferenceEquals(fresh, OpenXRBuiltInOwner.submitted))
+                        throw new Exception("Wrong scene camera");
+                    Offline.owner.LateUpdate();
+                }
+                if (OpenXRBuiltInOwner.submissions != 6 || OpenXRBuiltInOwner.owners != 1 ||
+                    !route.TryDrain() || OpenXRBuiltInOwner.drains != 1) throw new Exception("Scene drain");
+                handoff.RequireRefused();
+                Refused(pump);
+                StartupCamera.Disable();
+                Offline.owner.LateUpdate();
+                Snapshot drained;
+                if (StartupCamera.Read(out drained)) throw new Exception("Late callback republished after disable");
+                return;
             case "replace":
             case "destroy-replace":
             case "gap":
@@ -252,6 +290,7 @@ static class StereoOffline
                 replacement.transform.position = new Vector3(0, 0, 0);
                 if (route.TryReacquire(source) || !route.TryReacquire(replacement) ||
                     route.TryReacquire(replacement)) throw new Exception("Wrong selection");
+                generation = 2;
                 for (int i = 0; i < 4; ++i)
                 {
                     pump();

@@ -28,12 +28,14 @@ CLEANUP = ("cleanup phase=Drained tick={tick} failedCall=none loaderError=0 fail
 SCENARIO = "camera-replacement-v1"
 LOCAL = "local-change-v1"
 STEADY = "steady-v1"
-MODES = {"replacement": SCENARIO, "local": LOCAL, "steady": STEADY}
+SCENE = "scene-unload-v1"
+MODES = {"replacement": SCENARIO, "local": LOCAL, "steady": STEADY, "scene": SCENE}
 
 
 def verify(text, scenario=SCENARIO):
     require(scenario is None or scenario in MODES.values(), "Unknown stereo scenario")
-    replacement = scenario == SCENARIO
+    scene = scenario == SCENE
+    replacement = scenario in (SCENARIO, SCENE)
     local = scenario == LOCAL
     lines = [s.strip() for s in text.splitlines()]
     require(not any(re.match(r"^(?:\S*Exception:|Shader error|SIMULATED )", s) for s in lines),
@@ -45,7 +47,10 @@ def verify(text, scenario=SCENARIO):
                 camera.PREFIX + camera.EXPECTED[1],
                 PREFIX + "scheduler=IssuePluginEventAndData,ExecuteCommandBuffer"]
     for i in range(1, 9):
-        if replacement and i == 5:
+        if scene and i == 5:
+            expected.extend([PREFIX + "scene=unloaded camera=absent old=invalid",
+                             PREFIX + "scene=loaded camera=2 late=refused"])
+        elif replacement and i == 5:
             expected.append(PREFIX + "replacement=2 stale=refused retired=restored")
         if local and i == 2:
             expected.append(PREFIX + "local=changed generation=2 frame=4 stale=refused")
@@ -56,6 +61,8 @@ def verify(text, scenario=SCENARIO):
                         f"time={period*11111111}{source} restored=yes")
     tick = 11 if local else 10
     expected.append(PREFIX + CLEANUP.format(tick=tick))
+    if scene:
+        expected.append(PREFIX + "scene=drained late=refused")
     if local:
         expected.append(PREFIX + "local=drained events=1 empty=1")
     expected.extend([PREFIX + f"submitted=8 valid=8 time={99999999 if local else 88888888} error=0",
@@ -64,9 +71,9 @@ def verify(text, scenario=SCENARIO):
         require(trace[i:i+1] == [event], f"Expected {event}, observed {trace[i:i+1]}")
     require(len(trace) == len(expected) + 1, "Missing or duplicate final receipt")
     match = re.fullmatch(r"AOT_STEREO restored=yes stopped=yes passes=(\d+)", trace[-1])
-    require(match and (12 if local else 11) <= int(match[1]) <= 360, "Invalid restoration or pass count")
+    require(match and (12 if local or scene else 11) <= int(match[1]) <= 360, "Invalid restoration or pass count")
     return dict(pairs=8, passes=int(match[1]), tick=tick, restored=True, drained=True,
-                replacement=replacement, local_change=local)
+                replacement=replacement, local_change=local, scene_change=scene)
 
 
 def prepare(root, editor, scenario=SCENARIO):
@@ -97,9 +104,9 @@ def prepare(root, editor, scenario=SCENARIO):
                     camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
                    cwd=root, check=True)
     for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop",
-                  "replace", "destroy-replace", "gap", "nested", "local"):
+                  "replace", "destroy-replace", "gap", "nested", "local", "unload"):
         subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
-    print("Stereo thread, sample, camera replacement, LOCAL origin, cancellation and drain controls passed.")
+    print("Stereo thread, sample, camera replacement, scene unload, LOCAL origin, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
         args = [csc, "/nologo", "/warnaserror", "/platform:x64", "/target:library",
                 f"/out:Stereo{mode}.dll", *("/r:" + str(p) for p in refs), *sorted(assets.glob("*.cs"))]
@@ -195,6 +202,8 @@ def _inspect(root):
     require(not any(Path(p).name.lower() in ("openvr_api.dll", "unityvrrenderbridge.dll",
             "winhttp.dll", "bepinex.dll") for p in files), "Unexpected runtime")
     require("scenario" not in inputs or inputs["scenario"] in MODES.values(), "Unknown stereo scenario")
+    if inputs.get("scenario") == SCENE:
+        require("Next.unity" in manifest["assets"], "Missing replacement scene")
     return hashlib.sha256(blob).hexdigest(), inputs.get("scenario")
 
 
@@ -203,7 +212,8 @@ def inspect(root):
 
 
 def command(root, evidence, scenario=SCENARIO):
-    flags = {LOCAL: ["-ugevrLocalChange"], STEADY: ["-ugevrSteady"]}.get(scenario, [])
+    flags = {LOCAL: ["-ugevrLocalChange"], STEADY: ["-ugevrSteady"],
+             SCENE: ["-ugevrSceneChange"]}.get(scenario, [])
     return [str(root / "Player" / camera.EXE), "-force-d3d11", "-screen-fullscreen", "0",
             "-screen-width", "640", "-screen-height", "480", "-logFile", str(evidence / "player.log"), *flags]
 
