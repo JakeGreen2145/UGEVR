@@ -46,6 +46,7 @@ if ($LuaSourceArchive) {
 if (Test-Path -LiteralPath $root) { throw 'Invalid inputs left output.' }
 
 New-Item -ItemType Directory -Path $root | Out-Null
+if ($LuaSourceArchive) { & "$PSScriptRoot\Test-LuaSnapshot.ps1" -LuaSourceArchive $LuaSourceArchive -Root $root }
 '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>' |
     Set-Content "$root\Directory.Packages.props"
 '<Project><Import Project="missing-sentinel.props" /></Project>' | Set-Content "$root\Directory.Build.props"

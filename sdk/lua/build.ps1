@@ -13,7 +13,9 @@ $contributor = $PSCmdlet.ParameterSetName -eq 'Contributor'
 $nativeFlags = @()
 if ($contributor) {
     $out = Get-Item -LiteralPath $ContributorOutput
-    $archive = (Get-Item -LiteralPath $ContributorArchive).FullName
+    $work = New-Item -ItemType Directory -Path (Join-Path $out.Parent.FullName 'lua-compile')
+    $archive = Join-Path $work.FullName 'lua-5.4.8.tar.gz'
+    Copy-Item -LiteralPath $ContributorArchive -Destination $archive
     $nativeFlags = '/Z7','/experimental:deterministic',"/pathmap:$PathMapRoot=/_/ugevr"
 } else {
     $out = New-Item -Force -ItemType Directory "$root\build\LuaPose"
@@ -28,10 +30,8 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
     '4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae') {
     throw "Lua source digest mismatch. Replace $archive"
 }
-$work = if ($contributor) {
-    New-Item -ItemType Directory -Path (Join-Path $out.Parent.FullName 'lua-compile')
-} else {
-    New-Item -ItemType Directory -Path (Join-Path $out.FullName ([guid]::NewGuid().ToString()))
+if (!$contributor) {
+    $work = New-Item -ItemType Directory -Path (Join-Path $out.FullName ([guid]::NewGuid().ToString()))
 }
 Push-Location $work.FullName
 try {

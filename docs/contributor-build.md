@@ -73,8 +73,9 @@ require separate validation.
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
 before building. Pass its path explicitly to opt in. The build checks the
-pinned archive SHA-256 before creating output and uses Windows system tar to
-extract it offline. Provenance records the Git revision, resolved tool versions,
+pinned archive SHA-256 before creating output, then verifies a private copy
+and extracts only that copy with Windows system tar. Provenance records the Git
+revision, resolved tool versions,
 Lua archive hash, Windows tar version and hash, and output hashes.
 
 ```powershell
