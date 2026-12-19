@@ -40,18 +40,29 @@ def decisions(s, canary=False):
 
 class Routing(unittest.TestCase):
     def test_stored_replay_exception_is_exact(self):
-        probe = "diagnostics/UnityAttachment/stored_probe.py"
-        test = "diagnostics/UnityAttachment/test_stored_replay.py"
-        s = dict(subject(probe, test), pr=324, head="3f3dc3fc17cf32b312f208792542fbc680b650c1",
-                 dependencies={})
-        route = r.plan(s)
-        self.assertEqual(route["route"], "repo")
-        self.assertEqual(route["tests"], ["stored-attachment-replay", "syntax"])
-        self.assertEqual(route["exclusive"], [])
-        for change in (dict(pr=325), dict(head="e"*40), dict(paths=[probe]),
-                       dict(paths=sorted([probe, test, "docs/example.md"])),
+        probe, test = r.STORED_PROBE, r.STORED_TEST
+        s = dict(subject(probe, test), pr=324, dependencies={})
+        delta = r.STORED_REPLAY_DELTA
+        raw = "".join(f":{' '.join(delta[path])}\0{path}\0" for path in sorted(delta))
+        for base, head in (("b"*40, "a"*40), ("d"*40, "e"*40)):
+            refreshed = dict(s, base=base, head=head)
+            with patch.object(r.policy, "git", side_effect=[base + "\n", raw]):
+                route = r.plan(refreshed)
+            self.assertEqual(route["route"], "repo")
+            self.assertEqual(route["tests"], ["stored-attachment-replay", "syntax"])
+            self.assertEqual(route["exclusive"], [])
+        for change in (dict(pr=325), dict(paths=[probe]), dict(paths=sorted([probe, test, "docs/example.md"])),
                        dict(dependencies={"gate": "d"*40})):
-            self.assertIn("stored-attachment-d3d11", r.plan(dict(s, **change))["exclusive"])
+            with patch.object(r.policy, "git") as git:
+                self.assertIn("stored-attachment-d3d11", r.plan(dict(s, **change))["exclusive"])
+                git.assert_not_called()
+        for unverified in ([s["base"] + "\n", raw.replace(delta[probe][2], "f"*40)],
+                           [s["base"] + "\n", raw.replace(delta[test][3], "f"*40)],
+                           [s["base"] + "\n", raw.replace("100644", "100755", 1)],
+                           [s["base"] + "\n", raw + ":100644\0other\0"],
+                           ["f"*40 + "\n"], OSError("missing trusted Git objects")):
+            with patch.object(r.policy, "git", side_effect=unverified):
+                self.assertEqual(r.plan(s)["exclusive"], ["stored-attachment-d3d11"])
 
     def test_three_routes_and_resource_metadata(self):
         for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
@@ -141,19 +152,67 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                          "integrity", "links", "probe-compile", "probe-loader", "probe-report", "syntax"])
         self.assertEqual(r.exclusive_test(s, digest(route), "openxr-depth")["resource"], "gpu")
         self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-actions"))
-        self.assertEqual(r.plan(dict(s, head="f"*40))["route"], "triage")
+        self.assertEqual(r.plan(dict(s, head="f"*40))["route"], "mixed")
         shared = subject("diagnostics/UnityOpenXR/OpenXRProbe.cs", "scripts/Test-UnityOpenXRProbe.ps1")
         self.assertEqual(r.plan(shared)["tests"], ["probe-compile", "probe-report", "syntax"])
         self.assertEqual(r.plan(shared)["exclusive"], [])
         actions = r.CATALOG["historical"]["openxr-actions-62d4912"]
-        self.assertEqual(r.plan(dict(shared, pr=291, head=actions["head"]))["exclusive"], ["openxr-actions"])
+        self.assertEqual(r.plan(dict(shared, pr=291, head=actions["head"]))["route"], "triage")
+
+    def test_reviewed_feature_paths_survive_main_refresh_without_evidence_reuse(self):
+        cases = {
+            258: ("openxr-depth", ["controller", "depth-evidence", "depth-warp", "integrity", "links",
+                                  "probe-compile", "probe-loader", "probe-report", "syntax"]),
+            286: ("chart-restart", ["chart-offline", "controller", "integrity", "links", "syntax"]),
+            291: ("openxr-actions", ["actions-offline", "controller", "integrity", "links",
+                                    "probe-compile", "probe-loader", "probe-report", "syntax"]),
+            292: ("v5-mono", ["controller", "integrity", "links", "syntax", "v5-camera", "v5-mono-offline", "v5-transport"]),
+        }
+        for pr, (exclusive, tests) in cases.items():
+            with self.subTest(pr=pr):
+                feature = r.FEATURES[str(pr)]
+                old = dict(subject(*feature["paths"]), pr=pr)
+                new = dict(old, base="e"*40, head="f"*40)
+                for candidate in (old, new):
+                    route = r.plan(candidate)
+                    self.assertEqual(route["route"], "mixed")
+                    self.assertEqual(route["exclusive"], [exclusive])
+                    self.assertEqual(route["tests"], tests)
+                self.assertNotEqual(digest(r.plan(new)), digest(r.plan(old)))
+                self.assertFalse(r.evaluate(new, **decisions(old))["ready"])
+                fresh = decisions(new)
+                fresh["exclusive"] = fresh["pins"]["exclusive"] = {}
+                self.assertEqual(r.evaluate(new, **fresh)["reasons"], ["EXCLUSIVE_REQUIRED"])
+                unnamed = dict(new, paths=["docs/new-scope.md"])
+                self.assertEqual(r.plan(unnamed)["route"], "triage")
+                expanded = dict(new, paths=sorted(new["paths"] + ["src/Unreviewed.cs"]))
+                self.assertEqual(r.plan(expanded)["route"], "triage")
+
+    def test_additional_exclusive_obligations_remain_visible_in_triage(self):
+        paths = r.FEATURES["291"]["paths"] + ["src/OpenXRD3D11Depth.cs", GPU]
+        route = r.plan(dict(subject(*paths), pr=291))
+        self.assertEqual(route["route"], "triage")
+        self.assertEqual(route["exclusive"], ["openxr-actions", "openxr-depth", "v5-mono"])
+
+    def test_actions_worker_uses_only_fixed_offline_commands(self):
+        outputs = [b"\n".join(markers) for _, _, markers in openxr_offline.ACTION_CHECKS]
+        with patch.object(openxr_offline.shutil, "which", return_value=str(Path(sys.executable).resolve())), \
+             patch.object(openxr_offline.subprocess, "check_output", side_effect=outputs) as run:
+            self.assertEqual(openxr_offline.run("actions-offline"), b"\n".join(outputs))
+            commands = [call.args[0][1:] for call in run.call_args_list]
+            self.assertEqual(commands[0], ["-NoProfile", "-NonInteractive", "-File", "scripts/Test-OpenXRActionHost.ps1"])
+            self.assertEqual(commands[3][-2:], ["-IncludeScheduler", "-IncludePoseSdk"])
+            self.assertEqual(len(commands), 6)
+            self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
     def test_exact_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
         self.assertEqual(len({row["pr"] for row in jobs.values()}), 9)
         held = set()
         for request, old in jobs.items():
-            s = dict(subject("docs/history.md"), pr=old["pr"], head=old["head"])
+            feature = r.FEATURES.get(str(old["pr"]))
+            s = dict(subject(*(feature["paths"] if feature else ["docs/history.md"])),
+                     pr=old["pr"], head=old["head"])
             key = digest(r.plan(s))
             selected = r.exclusive_test(s, key, old["test"])
             if old["pr"] in (234, 303):

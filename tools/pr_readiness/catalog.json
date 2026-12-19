@@ -1,6 +1,7 @@
 {
   "version": 3,
   "tests": {
+    "actions-offline": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "actions-offline"], "paths": ["scripts/Test-OpenXRActionHost.ps1"], "held": false},
     "alternating-contract": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/AlternatingEyes", "-p:NuGetAudit=false"], "paths": ["tests/AlternatingEyes/*", "src/StereoCaptureHistory.cs", "diagnostics/UnityAlternatingEyes/*"], "held": false},
     "alternating-eyes": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityAlternatingEyes/AlternatingEyesProbe.cs", "scripts/Test-UnityAlternatingEyes.ps1"], "held": false},
     "authoring": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/AuthoringOperations", "-p:NuGetAudit=false"], "paths": ["src/Authoring*", "tests/Authoring*"], "held": false},
@@ -38,6 +39,7 @@
     "turning-verifier": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.Turning.test_verify"], "paths": ["diagnostics/Turning/*", "tests/Turning/*"], "held": false},
     "v5-camera": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Camera.test_receipt"], "paths": ["diagnostics/UnityV5Camera/*", "src/V5StereoCamera.cs"], "held": false},
     "v5-mono": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityV5Mono/Check.ps1", "diagnostics/UnityV5Mono/Loader.inl"], "held": false},
+    "v5-mono-offline": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Mono.test_observe"], "paths": ["diagnostics/UnityV5Mono/test_observe.py"], "held": false},
     "v5-transport": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Transport.test_receipt"], "paths": ["diagnostics/UnityV5Transport/*"], "held": false},
     "visual-attachment": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/VisualAttachment", "-p:NuGetAudit=false"], "paths": ["tests/VisualAttachment/*", "diagnostics/UnityAttachment/*.cs", "src/*VisualAttachment.cs"], "held": false}
   },
