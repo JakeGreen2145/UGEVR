@@ -10,6 +10,8 @@ namespace Ugevr
 
     public struct OpenXRLocalEvent
     {
+        internal object FeedbackSelection;
+        internal ulong Offer;
         public OpenXRLocalPhase Phase;
         public OpenXRLocalSource Source;
         public int DeviceId;
@@ -45,6 +47,14 @@ namespace Ugevr
             internal int? LastUnityFrame;
             internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
+            internal OpenXRLocalFeedback Feedback;
+            internal OpenXRLocalFeedback RecordFeedback(IOpenXRLocalPlayer player, Func<long> clock = null)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || Feedback != null)
+                    throw new InvalidOperationException("Expected the selected player without a recorder");
+                return Feedback = new OpenXRLocalFeedback(player, clock);
+            }
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
             {
                 Owner = owner; Player = player; Eligible = eligible;
@@ -55,6 +65,7 @@ namespace Ugevr
                 Owner.CheckThread();
                 if (Owner.current != this) return;
                 Owner.current = null;
+                if (Feedback != null) Feedback.Close();
                 if (!Owner.dispatching) Owner.Cancel(this);
             }
         }
@@ -151,9 +162,12 @@ namespace Ugevr
             binding.Admitted = true;
             dispatching = true;
             try {
+                if (binding.Feedback != null && input.Phase == OpenXRLocalPhase.Sample)
+                    binding.Feedback.Begin(ref input);
                 if (!binding.Player.AcceptOpenXR(input))
                     throw new InvalidOperationException("Local input refused");
                 if (!binding.Eligible()) binding.Dispose();
+                if (binding.Bound && binding.Feedback != null) binding.Feedback.Commit();
             } catch {
                 binding.Dispose();
                 throw;

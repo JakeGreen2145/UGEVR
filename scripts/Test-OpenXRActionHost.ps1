@@ -237,7 +237,7 @@ try {
         if ($LASTEXITCODE) { throw 'Device fixture compilation failed' }
         $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
             'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
-            'OpenXRLocalInput','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
+            'OpenXRLocalInput','OpenXRLocalFeedback','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
         $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
         $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
         & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:ActionHostContract /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
