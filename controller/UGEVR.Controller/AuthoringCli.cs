@@ -17,8 +17,7 @@ internal static class AuthoringCli
         var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
         var build = options.Required("build-sha256");
         if (!ProfileStore.ValidHash(build)) throw new ArgumentException("Invalid --build-sha256.");
-        var directory = Path.Combine(store.GameDirectory, "personal", "selectors");
-        var file = Path.Combine(directory, build + ".yaml");
+        var file = SelectorFile(store, build);
 
         if (!save)
         {
@@ -34,9 +33,8 @@ internal static class AuthoringCli
             throw new FormatException("Encoded selector exceeds 64 KiB.");
 
         ProfileStore.CheckPath(file);
-        Directory.CreateDirectory(directory);
-        ProfileStore.CheckPath(file + ".lock");
-        using var lease = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using var lease = LockSelector(file);
         ProfileStore.CheckPath(file);
         long current = Path.Exists(file) ? Read(file, store.GameId, build, stored: true).Revision : 0;
         if (current != proposal.Revision)
@@ -46,7 +44,16 @@ internal static class AuthoringCli
         return 0;
     }
 
-    static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build, bool stored)
+    internal static string SelectorFile(ProfileStore store, string build) =>
+        Path.Combine(store.GameDirectory, "personal", "selectors", build + ".yaml");
+
+    internal static FileStream LockSelector(string file)
+    {
+        ProfileStore.CheckPath(file + ".lock");
+        return new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    internal static Dictionary<string, string> ReadStrings(string file)
     {
         var text = ProfileStore.ReadRawText(file).TrimStart('\uFEFF');
         // Require strings even for names like null, true and 001.
@@ -54,9 +61,14 @@ internal static class AuthoringCli
         {
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
             if (!line[(line.IndexOf(':') + 1)..].TrimStart().StartsWith('"'))
-                throw new FormatException("Selector values must be double-quoted strings.");
+                throw new FormatException("Authoring values must be double-quoted strings.");
         }
-        var fields = FlatYaml.Parse(text);
+        return FlatYaml.Parse(text);
+    }
+
+    internal static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build, bool stored)
+    {
+        var fields = ReadStrings(file);
         var remaining = new Dictionary<string, string>(fields, StringComparer.Ordinal);
         string Required(string key) => remaining.Remove(key, out var value) ? value
             : throw new FormatException("Missing selector field: " + key);
