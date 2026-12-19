@@ -39,6 +39,8 @@ $packages = [ordered]@{
 }
 foreach ($id in $packages.Keys) { Assert-InputHash "$PackageCache\$id\1.0.3\$id.1.0.3.nupkg" $packages[$id] }
 $sdk = '10.0.16299.0'
+if ($CompilerRoot) { $CompilerRoot = (Get-Item -LiteralPath $CompilerRoot).FullName }
+if ($SdkRoot) { $SdkRoot = (Get-Item -LiteralPath $SdkRoot).FullName }
 $tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $sdk
 $compiler = Get-Item -LiteralPath $tools.Compiler
 if ($compiler.Directory.Parent.Parent.Parent.Name -ne '14.29.30133') { throw 'Select MSVC 14.29.30133 with -CompilerRoot.' }
@@ -55,8 +57,11 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($loader, "$root\work\vendor\BepInEx")
 '{"sdk":{"version":"10.0.300","rollForward":"disable"}}' | Set-Content "$root\global.json" -Encoding ASCII
 
+'<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>' |
+    Set-Content "$root\NuGet.Config" -Encoding ASCII
+
 function Build-Managed($Project) {
-    & dotnet build $Project @args -c Release -m:1 --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false `
+    & dotnet build $Project @args -c Release -m:1 --configfile "$root\NuGet.Config" --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false -p:ImportDirectoryBuildProps=false -p:ImportDirectoryBuildTargets=false -p:ImportDirectoryPackagesProps=false `
         "-p:GameManaged=$managed" "-p:PathMap=$root=/_/ugevr" -p:UseSharedCompilation=false -p:ConcurrentBuild=false
     if ($LASTEXITCODE) { throw "Managed build failed: $Project" }
 }

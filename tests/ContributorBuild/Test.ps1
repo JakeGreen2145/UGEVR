@@ -33,6 +33,19 @@ $bad.BepInExArchive = $build
 Assert-Refusal $bad "$root\wrong-loader" 'Missing or mismatched pinned input'
 if (Test-Path -LiteralPath $root) { throw 'Invalid inputs left output.' }
 
+New-Item -ItemType Directory -Path $root | Out-Null
+'<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>' |
+    Set-Content "$root\Directory.Packages.props"
+'<Project><Import Project="missing-sentinel.props" /></Project>' | Set-Content "$root\Directory.Build.props"
+'<Project><Import Project="missing-sentinel.targets" /></Project>' | Set-Content "$root\Directory.Build.targets"
+'<invalid' | Set-Content "$root\NuGet.Config"
+$repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+$tool = & "$repo\scripts\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion '10.0.16299.0'
+$compilerDirectory = (Get-Item -LiteralPath $tool.Compiler).Directory.Parent.Parent.Parent
+$sdkDirectory = (Get-Item -LiteralPath (($tool.Include -split ';')[1])).Parent.Parent.Parent
+$inputs.CompilerRoot = Resolve-Path -LiteralPath $compilerDirectory.FullName -Relative
+$inputs.SdkRoot = Resolve-Path -LiteralPath $sdkDirectory.FullName -Relative
+
 $oldGame = $env:UGEVR_GAME_MANAGED
 $oldProperty = $env:GameManaged
 try {
