@@ -32,6 +32,7 @@ class ManagedChecks
 #if UGEVR_V5_MONO
     enum Shape { Single, Typed4x, Unity4x, Mixed, Srgb }
     [DllImport("WarpHost")] static extern void WarpShape(Shape shape);
+    [DllImport("WarpHost")] static extern uint WarpResolvePairs();
     [DllImport("WarpHost")] static extern void WarpDebugLifetime();
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5Open(string path, out int width, out int height);
@@ -542,8 +543,9 @@ class ManagedChecks
         string path = V5MonoOptions.Loader(command, out resolve, out scaleMilli);
         Check(scaleMilli == (downscale ? 750 : mode == "scale-unit" || command.Length == 3 ? 1000 : 1250));
         Check(path == args[0] && resolve == request);
+        bool markerResolve = mode == "msaa-upright" || mode == "msaa-flip-right" || mode == "msaa-flip-both";
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
-            mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
+            markerResolve || mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
             Shape.Typed4x : Shape.Single);
 #endif
         IntPtr a, b;
@@ -679,6 +681,13 @@ class ManagedChecks
         bool four = false;
 #if UGEVR_V5_MONO
         four = resolve;
+        // Reuse the single-sample chart and negative controls only after
+        // opening the real four-sample route and selecting typeless eyes.
+        if (markerResolve)
+        {
+            Check(four && transport.Resolve4x);
+            mode = mode.Substring("msaa-".Length);
+        }
         if (four)
         {
             left.antiAliasing = right.antiAliasing = 4;
@@ -700,6 +709,8 @@ class ManagedChecks
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
 #if UGEVR_V5_MONO
             Check(GL.invertCulling != throwDuringRender && eye.projectionMatrix.t < eye.projectionMatrix.b);
+            if (markerResolve) Check(eye.allowMSAA && eye.targetTexture.antiAliasing == 4 &&
+                eye.targetTexture.bindTextureMS && eye.actualRenderingPath == RenderingPath.Forward);
             if (throwDuringRender) throw new InvalidOperationException("Injected render exception");
             if (mode == "markers" || mode == "upright" || mode == "flip-right" || mode == "flip-both")
                 MarkerGrid(eye, index, draws / 2 + 1, mode != "markers",
@@ -767,6 +778,11 @@ class ManagedChecks
                     Check(error.Message == "Invalid v5 camera transport state");
                 }
                 Check(draws == 2 * n && source.enabled && !source.targetTexture && Camera.onPreRender == null);
+                if (markerResolve)
+                {
+                    Check(WarpResolvePairs() == n);
+                    Console.WriteLine("WARP four-sample submissions before refusal: " + n);
+                }
                 Check(!owner.Stop() && serial == 0 && queued != IntPtr.Zero);
                 deliver();
                 Check(owner.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
@@ -809,6 +825,11 @@ class ManagedChecks
         Check(owner.Stop() && owner.Stop());
 #if UGEVR_V5_MONO
         Check(GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+        if (markerResolve)
+        {
+            Check(WarpResolvePairs() == 48 && !GL.invertCulling);
+            Console.WriteLine("PASS WARP upright 48 four-sample pairs, canceled 49 before submission");
+        }
 #endif
         WarpEnd();
 #if !UGEVR_V5_MONO

@@ -160,6 +160,10 @@ static void Execute() {
 // The CLR test drives the same plugin and holds back individual GL events.
 RenderThread* renderer;
 #define HOST extern "C" __declspec(dllexport)
+#ifdef UGEVR_V5_MONO
+static unsigned resolvePairs;
+HOST unsigned WarpResolvePairs() { return resolvePairs; }
+#endif
 HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
     LoadWarp();
 #ifdef UGEVR_V5_MONO
@@ -172,6 +176,7 @@ HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
                 CHECK(states[i].resource == targets[i].Get() && targets[i]->GetDesc().SampleDesc.Count == 4);
                 CHECK(states[i].expected == D3D12_RESOURCE_STATE_RESOLVE_SOURCE && states[i].current == states[i].expected);
             }
+            ++resolvePairs;
             work = list;
             return submission;
         };
