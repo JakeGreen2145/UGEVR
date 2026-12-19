@@ -16,8 +16,9 @@ public partial class Injector
     readonly object universal = null, highDefinition = null;
     ulong generation = 4, frameId;
     double now;
-    bool eligible = true;
-    bool ShortcutEligible() => eligible && cameras.Current != null;
+    bool eligible = true, rendering = true;
+    bool ShortcutContextEligible() => eligible && cameras.Current != null;
+    bool ShortcutEligible() => ShortcutContextEligible() && rendering;
     double InputClock() => now;
     static class Logger
     {
@@ -179,6 +180,70 @@ public partial class Injector
         catch(InvalidOperationException error) when(error.Message=="second eye") { ResetPanel(); }
         CheckRestored(); Closed();
         GL.failAt=-1;
-        Console.WriteLine("PASS controlled panel stereo, pointer, applied recenter, camera/viewport loss, draw expiry, dismissal, interruptions and draw failure");
+        Check(!OpenControlledPanel(read, (ControlledPanelPlacement)99),"invalid placement");
+        foreach (var placement in new[] { ControlledPanelPlacement.HeadFollow, ControlledPanelPlacement.Wrist })
+        {
+            bool wrist = placement == ControlledPanelPlacement.Wrist;
+            head = new RigidPose(new Position(0,1,0), Orientation.Identity);
+            sample.Wrist = new RigidPose(new Position(0,1,.45), Orientation.Identity);
+            sample.Aim = head;
+            sample.Down = true;
+            Check(OpenControlledPanel(read, placement),"open moving panel");
+            Step();
+            Check(GL.vertices.Count == 8 && Math.Abs(panel.Anchor.Position.Z - (wrist ? .57 : 1)) < 1e-6,
+                "initial moving anchor");
+            sample.Down = false;
+            Step();
+            var moved = new RigidPose(new Position(.25,1,.45), Orientation.Yaw(.3));
+            if (wrist) sample.Wrist = moved;
+            else head = moved;
+            sample.Aim = moved;
+            sample.Down = true;
+            Step();
+            var expected = moved.Position + moved.Rotation.Rotate(new Position(0,0,wrist ? .12 : 1));
+            Check((panel.Anchor.Position - expected).Equals(new Position()) &&
+                panel.Anchor.Rotation.Equals(moved.Rotation) && panel.Pressed == PanelAction.Recenter &&
+                GL.vertices.Count == 8, "moving panel draw and hit use the same pose");
+            if (wrist) { sample.Wrist = null; Step(); }
+            else Step(ETrackingResult.Running_OutOfRange);
+            Check(panelReader==read && !panel.Visible && panel.Pressed==PanelAction.None &&
+                GL.vertices.Count==0 && Material.last.destroyed, "loss hides and disposes moving panel");
+            if (wrist) sample.Wrist = moved;
+            else
+            {
+                rendering = false;
+                sample.Down = false;
+                Step();
+                Check(panelReader==read && !panel.Visible && PanelRegistrationEligible(),
+                    "wait for resumed scene submission");
+                rendering = true;
+                sample.Down = true;
+            }
+            Step();
+            Check(!panel.Visible && GL.vertices.Count==0,"held input cannot wake moving panel");
+            sample.Down = false;
+            Step();
+            Check(panel.Visible && panel.Pressed==PanelAction.None && GL.vertices.Count==8 &&
+                Logger.applied==1,"neutral wakes without releasing cancelled press");
+            sample.Down = true;
+            Step();
+            Check(panel.Pressed==PanelAction.Recenter,"new press after tracking recovery");
+            sample.Aim.Position.X += 2;
+            sample.Down = false;
+            Step();
+            Check(panel.Visible && Logger.applied==1,"off-target release after recovery");
+            // Native invalid-pose callbacks enter this same suspension path.
+            SuspendPanelTracking();
+            sample.OriginEpoch++;
+            Step();
+            Closed();
+            Check(OpenControlledPanel(read, placement),"open for recovery timeout");
+            Step();
+            SuspendPanelTracking();
+            now += .26;
+            Step();
+            Closed();
+        }
+        Console.WriteLine("PASS controlled panel stereo, fixed/follow/wrist placement, tracking recovery, pointer, camera loss, expiry and cleanup");
     }
 }
