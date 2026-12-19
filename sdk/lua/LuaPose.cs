@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
@@ -57,8 +56,7 @@ namespace UGEVR.Examples
         public static PoseStatus TriggerWithSettings(OpenVrPoseHost host, string profile, string file,
             byte[] source, string approvedSha256, string root, out LuaPose registration, out string error)
         {
-            if (String.IsNullOrEmpty(root) || (profile != null && profile.EndsWith(".", StringComparison.Ordinal)) ||
-                (file != null && file.EndsWith(".", StringComparison.Ordinal)))
+            if (!LuaSettingsStore.ValidSelection(root, profile, file))
             {
                 registration = null;
                 error = "Invalid settings selection.";
@@ -100,7 +98,7 @@ namespace UGEVR.Examples
                 if (root != null)
                 {
                     try { candidate.store = new LuaSettingsStore(root, name, digest); }
-                    catch (Exception e) when (StorageError(e))
+                    catch (Exception e) when (LuaSettingsStore.StorageError(e))
                     {
                         error = name + " settings: " + e.Message;
                         return PoseStatus.Invalid;
@@ -124,12 +122,6 @@ namespace UGEVR.Examples
             }
         }
 
-        static bool StorageError(Exception e)
-        {
-            return e is IOException || e is UnauthorizedAccessException || e is ArgumentException ||
-                   e is NotSupportedException || e is System.Security.SecurityException;
-        }
-
         void ApplySettings()
         {
             LuaSettings(script, Settings.Invert ? 1 : 0, Settings.GainPercent, Settings.OffsetMm);
@@ -147,7 +139,7 @@ namespace UGEVR.Examples
             if (Read(out generation, out frame, out value, out error) == PoseStatus.CallbackFailed)
                 return PoseStatus.CallbackFailed;
             try { store.Save(next); }
-            catch (Exception e) when (StorageError(e))
+            catch (Exception e) when (LuaSettingsStore.StorageError(e))
             {
                 error = Name + " settings: " + e.Message;
                 return PoseStatus.Invalid;

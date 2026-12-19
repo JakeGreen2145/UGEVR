@@ -26,6 +26,18 @@ namespace UGEVR.Examples
     // Trusted, existing local Windows directory. No part of a Lua label is a path.
     internal sealed class LuaSettingsStore
     {
+        internal static bool ValidSelection(string root, string profile, string file)
+        {
+            return !String.IsNullOrEmpty(root) && profile != null && file != null &&
+                   !profile.EndsWith(".", StringComparison.Ordinal) && !file.EndsWith(".", StringComparison.Ordinal);
+        }
+
+        internal static bool StorageError(Exception e)
+        {
+            return e is IOException || e is UnauthorizedAccessException || e is ArgumentException ||
+                   e is NotSupportedException || e is System.Security.SecurityException;
+        }
+
         [StructLayout(LayoutKind.Explicit, Size = 52)]
         struct FileInfoWin32
         {
