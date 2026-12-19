@@ -50,9 +50,6 @@ namespace Ugevr.Roomscale
         Position Sweep(Position request)
         {
             var delta = new Vector3((float)request.X, 0, (float)request.Z);
-            if (float.IsNaN(delta.x) || float.IsNaN(delta.z)
-                || float.IsInfinity(delta.x) || float.IsInfinity(delta.z))
-                throw new ArgumentOutOfRangeException(nameof(request));
             Transform body = controller.transform;
             Vector3 before = body.position;
             controller.Move(delta);

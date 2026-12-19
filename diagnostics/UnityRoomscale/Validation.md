@@ -1,6 +1,6 @@
 # Controlled CharacterController roomscale
 
-The extension binds an authored local Unity `CharacterController` and applies tracked horizontal deltas during its existing movement phase. This slice targets an upright Mono owner with a yaw-only view basis and a fixed positive units-per-meter scale. It has no injector hook and makes no changes to startup settings, player discovery, network ownership or input.
+The extension binds an authored local Unity `CharacterController` and applies tracked horizontal deltas during its existing movement phase. This slice targets an upright Mono owner with a yaw-only view basis and a units-per-meter scale in the positive normal Unity float range. Requests, accepted displacement and view correction must fit in finite Unity coordinates. It has no injector hook and makes no changes to startup settings, player discovery, network ownership or input.
 
 ## Movement owner contract
 

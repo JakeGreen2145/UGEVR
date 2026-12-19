@@ -18,6 +18,7 @@ namespace Ugevr.Roomscale
     // same upright anchor/origin basis and units used to compose its tracked view.
     internal sealed class HorizontalRoomscale
     {
+        const double MinNormalUnityFloat = 1.1754943508222875e-38;
         Position previous, consumed;
         Orientation basis = Orientation.Identity;
         double scale = 1;
@@ -28,7 +29,7 @@ namespace Ugevr.Roomscale
             double unitsPerMeter, Transition transition, Func<Position, Position> sweep)
         {
             if (hasPhase && phase <= lastPhase) return Result(PhaseStatus.Duplicate);
-            if (!Finite(unitsPerMeter) || unitsPerMeter <= 0)
+            if (!(unitsPerMeter >= MinNormalUnityFloat && unitsPerMeter <= float.MaxValue))
                 throw new ArgumentOutOfRangeException(nameof(unitsPerMeter));
             if (transition < Transition.None || transition > Transition.Recenter)
                 throw new ArgumentOutOfRangeException(nameof(transition));
@@ -44,6 +45,9 @@ namespace Ugevr.Roomscale
             lastPhase = phase;
             if (transition != Transition.None || changedBasis) hasSample = false;
             if (transition == Transition.Recenter) consumed = default(Position);
+            // A new scale or basis can make prior compensation unrepresentable.
+            // Refuse the phase before touching the Unity body in that case.
+            if (changedBasis && transition != Transition.Recenter) ViewCorrection();
             if (!trackedHead.HasValue || !Finite(trackedHead.Value))
             {
                 hasSample = false;
@@ -63,8 +67,15 @@ namespace Ugevr.Roomscale
             // Advance the sample before sweeping. Rejected displacement never
             // becomes input to a later phase, even if the obstruction is removed.
             Position request = basis.Rotate(delta * scale);
+            if (!UnityPosition(request))
+                throw new ArgumentOutOfRangeException(nameof(trackedHead), "Roomscale request exceeds Unity position range.");
             Position accepted = sweep(request);
-            consumed += basis.Inverse().Rotate(Horizontal(accepted)) * (1 / scale);
+            if (!UnityPosition(accepted))
+                throw new InvalidOperationException("Roomscale sweep produced invalid accepted displacement.");
+            Position local = basis.Inverse().Rotate(Horizontal(accepted));
+            consumed += new Position(local.X / scale, 0, local.Z / scale);
+            if (!Finite(consumed))
+                throw new InvalidOperationException("Roomscale accumulated displacement is nonfinite.");
             var result = Result(PhaseStatus.Swept);
             result.Requested = request;
             result.Accepted = accepted;
@@ -74,10 +85,20 @@ namespace Ugevr.Roomscale
         PhaseResult Result(PhaseStatus status) => new PhaseResult
         {
             Status = status,
-            ViewCorrection = basis.Rotate(consumed * -scale)
+            ViewCorrection = ViewCorrection()
         };
 
+        Position ViewCorrection()
+        {
+            Position correction = basis.Rotate(consumed * -scale);
+            if (!UnityPosition(correction))
+                throw new InvalidOperationException("Roomscale view correction exceeds Unity position range.");
+            return correction;
+        }
+
         static Position Horizontal(Position position) => new Position(position.X, 0, position.Z);
+        static bool UnityPosition(Position value) => Math.Abs(value.X) <= float.MaxValue
+            && Math.Abs(value.Y) <= float.MaxValue && Math.Abs(value.Z) <= float.MaxValue;
         static bool Finite(Position value) => Finite(value.X) && Finite(value.Y) && Finite(value.Z);
         static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
     }

@@ -45,7 +45,42 @@ static class Program
         Equal(motion.Step(13, new Position(11, 0, 0), yaw, 1, Transition.None, motor),
             PhaseStatus.Baseline, 0);
         if (sweeps != 2) throw new Exception("Unexpected sweep count: " + sweeps);
+        CheckNumericLimits();
         Console.WriteLine("Roomscale phase and reconciliation checks passed.");
+    }
+
+    static void CheckNumericLimits()
+    {
+        var motion = new HorizontalRoomscale();
+        Position NeverSweep(Position request) => throw new Exception("Invalid phase reached the motor.");
+        PhaseResult Step(ulong phase, double x, double scale, Func<Position, Position> sweep)
+            => motion.Step(phase, new Position(x, 0, 0), Orientation.Identity, scale, Transition.None, sweep);
+
+        Throws<ArgumentOutOfRangeException>(() => Step(0, 0, double.Epsilon, NeverSweep));
+        Throws<ArgumentOutOfRangeException>(() => Step(0, 0, double.MaxValue, NeverSweep));
+        Equal(Step(0, 0, 1, NeverSweep), PhaseStatus.Baseline, 0);
+        Throws<ArgumentOutOfRangeException>(() => Step(1, double.MaxValue, 1, NeverSweep));
+
+        motion = new HorizontalRoomscale();
+        Equal(Step(0, 0, 1, NeverSweep), PhaseStatus.Baseline, 0);
+        Throws<InvalidOperationException>(() => Step(1, 1, 1, request => new Position(0, double.NaN, 0)));
+
+        motion = new HorizontalRoomscale();
+        Equal(Step(0, 0, 1, NeverSweep), PhaseStatus.Baseline, 0);
+        Equal(Step(1, 1, 1, request => new Position(float.MaxValue, 0, 0)), PhaseStatus.Swept, -float.MaxValue);
+        Throws<InvalidOperationException>(() => Step(2, 2, 2, NeverSweep));
+
+        motion = new HorizontalRoomscale();
+        Equal(Step(0, 0, 1, NeverSweep), PhaseStatus.Baseline, 0);
+        Equal(Step(1, 1, 1, request => new Position(float.MaxValue, 0, 0)), PhaseStatus.Swept, -float.MaxValue);
+        Throws<InvalidOperationException>(() => Step(2, 2, 1, request => new Position(float.MaxValue, 0, 0)));
+    }
+
+    static void Throws<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return; }
+        throw new Exception("Expected " + typeof(T).Name);
     }
 
     static void Equal(PhaseResult result, PhaseStatus status, double correctionX)
