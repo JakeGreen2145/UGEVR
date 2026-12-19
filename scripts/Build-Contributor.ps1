@@ -1,0 +1,108 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Destination,
+    [Parameter(Mandatory)][string]$EditorPath,
+    [Parameter(Mandatory)][string]$BepInExArchive,
+    [string]$PackageCache = $(if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME\.nuget\packages" }),
+    [string]$CompilerRoot, [string]$SdkRoot
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+if (Test-Path -LiteralPath $root) { throw 'Destination exists. Choose a new private directory.' }
+function Assert-InputHash($Path, $Expected) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-FileHash -LiteralPath $Path).Hash -ne $Expected) {
+        throw "Missing or mismatched pinned input: $Path"
+    }
+}
+
+$editor = Get-Item -LiteralPath $EditorPath
+$unity = '2019.4.31f1_bd5abf232a62'
+if ($editor.Name -ne 'Unity.exe' -or $editor.VersionInfo.ProductVersion -ne $unity) {
+    throw "Expected Unity.exe from $unity"
+}
+$managed = Join-Path $editor.DirectoryName 'Data\Managed\UnityEngine'
+$references = [ordered]@{
+    'UnityEngine.dll' = 'A9467DF5A95009E585027A12995D9ECD825B53741192977265DC3127E8C72397'
+    'UnityEngine.CoreModule.dll' = '2C1083488E5B9D4B3B1BE65E2123FA67842DBAE134B6D47121E4894F10E48D9B'
+    'UnityEngine.ImageConversionModule.dll' = '4D1879B7C2B09BD259F62480D73A76659995C8EF64B3BA0F56AF6EAC865B18A0'
+    'UnityEngine.UIModule.dll' = 'AA7048768202D7ED401E73EE56CFF194A1AFD3AB5F0CC71253E407DFFC73DEB7'
+}
+foreach ($name in $references.Keys) { Assert-InputHash "$managed\$name" $references[$name] }
+$loaderHash = '82F9878551030F54657792C0740D9D51A09500EEAE1FBA21106B0C441E6732C4'
+$loader = (Get-Item -LiteralPath $BepInExArchive).FullName
+Assert-InputHash $loader $loaderHash
+$packages = [ordered]@{
+    'microsoft.netframework.referenceassemblies' = '141A093F90C7645D101CCD312E6F727781C965540EB92A52280F95411A698441'
+    'microsoft.netframework.referenceassemblies.net35' = 'B16156111A88670D91A757FBD465FCB4856E034B1A4D523AE2C41A470F3578F9'
+}
+foreach ($id in $packages.Keys) { Assert-InputHash "$PackageCache\$id\1.0.3\$id.1.0.3.nupkg" $packages[$id] }
+$sdk = '10.0.16299.0'
+$tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $sdk
+$compiler = Get-Item -LiteralPath $tools.Compiler
+if ($compiler.Directory.Parent.Parent.Parent.Name -ne '14.29.30133') { throw 'Select MSVC 14.29.30133 with -CompilerRoot.' }
+$revision = git -C $repo rev-parse HEAD
+if ($LASTEXITCODE) { throw 'Cannot identify source commit.' }
+
+# Only committed inputs, with fresh intermediates even when the checkout has stale bin/obj.
+New-Item -ItemType Directory -Path $root,"$root\feed","$root\out" | Out-Null
+foreach ($id in $packages.Keys) { Copy-Item -LiteralPath "$PackageCache\$id\1.0.3\$id.1.0.3.nupkg" -Destination "$root\feed" }
+git -C $repo archive --format=zip "--output=$root\source.zip" $revision src sdk controller/UGEVR.Controller vendor tests/PoseSdk tests/ContributorBuild
+if ($LASTEXITCODE) { throw 'Source export failed.' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory("$root\source.zip", "$root\work")
+[IO.Compression.ZipFile]::ExtractToDirectory($loader, "$root\work\vendor\BepInEx")
+'{"sdk":{"version":"10.0.300","rollForward":"disable"}}' | Set-Content "$root\global.json" -Encoding ASCII
+
+function Build-Managed($Project) {
+    & dotnet build $Project -c Release -m:1 --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false `
+        "-p:GameManaged=$managed" "-p:PathMap=$root=/_/ugevr" -p:UseSharedCompilation=false -p:ConcurrentBuild=false
+    if ($LASTEXITCODE) { throw "Managed build failed: $Project" }
+}
+$saved = @{}
+foreach ($key in 'UGEVR_GAME_MANAGED','GameManaged','INCLUDE','LIB','CL','_CL_','LINK','_LINK_','DOTNET_PROCESSOR_COUNT') {
+    $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+    [Environment]::SetEnvironmentVariable($key, $null)
+}
+Push-Location -LiteralPath "$root\work"
+try {
+    $env:DOTNET_PROCESSOR_COUNT = '1'
+    Build-Managed src\UnityVRInjector.csproj
+    Build-Managed controller\UGEVR.Controller\UGEVR.Controller.csproj
+    Build-Managed sdk\managed\UGEVR.Pose.csproj
+    Build-Managed tests\ContributorBuild\PoseRegistration.csproj
+    $env:INCLUDE = $tools.Include
+    $env:LIB = $tools.Lib
+    & $compiler.FullName /nologo /LD /EHs /std:c++17 /MD /O2 /Z7 /Brepro /Isdk\include /Isdk\host `
+        src\RenderBridge.cpp src\OpenVrPoseHost.cpp sdk\host\PosePublisher.cpp vendor\openvr_api.lib `
+        /FeUnityVRRenderBridge.dll /link /MACHINE:X64 /Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:UnityVRRenderBridge.pdb
+    if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
+    & $compiler.FullName /nologo /O2 /W4 /WX /Brepro /Isdk\include /TC /c tests\PoseSdk\client.c /Fopose-client.obj
+    if ($LASTEXITCODE) { throw 'Standalone C pose client build failed.' }
+
+    $out = "$root\out"
+    Copy-Item -LiteralPath UnityVRRenderBridge.dll,UnityVRRenderBridge.pdb,pose-client.obj -Destination $out
+    foreach ($dir in 'src\bin\Release\net35','controller\UGEVR.Controller\bin\Release\net10.0',
+                      'sdk\managed\bin\Release\net35','tests\ContributorBuild\bin\Release\net35') {
+        Get-ChildItem -LiteralPath $dir -File | Copy-Item -Destination $out
+    }
+    $hashes = [ordered]@{}
+    foreach ($file in Get-ChildItem -LiteralPath $out -File | Sort-Object Name) {
+        $hashes[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    [ordered]@{
+        revision = $revision
+        dotnet = (dotnet --version)
+        compiler = $compiler.VersionInfo.FileVersion
+        windowsSdk = $sdk
+        unity = $unity
+        unitySha256 = $references
+        bepInExSha256 = $loaderHash
+        nuget103Sha256 = $packages
+        outputSha256 = $hashes
+    } | ConvertTo-Json -Depth 4 | Set-Content "$root\provenance.json" -Encoding UTF8
+} finally {
+    Pop-Location
+    foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+}
