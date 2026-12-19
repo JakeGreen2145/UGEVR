@@ -221,6 +221,16 @@ public class Injector : BaseUnityPlugin
         }
     }
 
+    bool enablePoseHost;
+    public OpenVrPoseHost PoseHost { get; private set; }
+
+    void ClosePoseHost()
+    {
+        if (PoseHost == null) return;
+        PoseHost.Close();
+        PoseHost = null;
+    }
+
     void Awake()
     {
         if(!callbacks.StartInjector())
@@ -248,6 +258,8 @@ public class Injector : BaseUnityPlugin
             if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
                 throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
             ExistingXr.RequireInactive();
+            enablePoseHost=Config.Bind("Extensions","EnablePoseHost",false,
+                "Allow an explicitly registered in-process client to read validated tracking poses. Loads no code.").Value;
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
             if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
                 "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)
@@ -1076,6 +1088,7 @@ public class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) highDefinition.Dispose();
         if(outerTaa!=null)
         {
@@ -1237,6 +1250,16 @@ public class Injector : BaseUnityPlugin
         }
         RigidPose head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
+        if (enablePoseHost)
+        {
+            if (PoseHost == null) PoseHost = new OpenVrPoseHost();
+            int code;
+            int status = PoseHost.Publish(generation, frameId, head, out code);
+            if (status != 0)
+                Logger.LogWarning("POSE_CLIENT_STOPPED generation="+generation+" frame="+frameId+" status="+status+" client="+code);
+            // A callback may synchronously disable or destroy this component.
+            if (quitting || draining || !active) return;
+        }
         if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
         bool fromKeyboard;
         if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
@@ -1996,6 +2019,7 @@ public class Injector : BaseUnityPlugin
     {
         if(!callbacks.Stop()) return;
         quitting=true;
+        ClosePoseHost();
         if(cameras!=null) cameras.Dispose();
         if(cloudGuard!=null)
         {
