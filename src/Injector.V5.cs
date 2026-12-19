@@ -49,8 +49,8 @@ public partial class Injector
                 target.hideFlags = HideFlags.HideAndDontSave;
                 target.useMipMap = false;
                 target.antiAliasing = 1;
-                if (!target.Create() || target.width != w || target.height != h || target.sRGB ||
-                    target.format != RenderTextureFormat.ARGB32 || target.GetNativeTexturePtr() == IntPtr.Zero)
+                if (!target.Create() || target.width != w || target.height != h ||
+                    !V5StereoCamera.LinearRgba8(target) || target.GetNativeTexturePtr() == IntPtr.Zero)
                     throw new InvalidOperationException("Invalid linear RGBA8 eye texture.");
                 return target;
             }

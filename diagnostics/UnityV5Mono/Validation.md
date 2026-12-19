@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require fifteen receipt tests, eighteen WARP passes, the exact plugin and managed
+Require fifteen receipt tests, twenty-one WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -47,6 +47,9 @@ Never disable a graphics adapter or trigger removal on a running device.
 | `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
 | `target-loss` | Release the right eye after three retirements. Replace both eyes at unchanged size. Serial 3 must submit no command list while 4 is armed. Verify three more pairs. |
 | `target-producer` | Lose the right target after copy delivery. Both native references must remain leased until the original producer fence completes. Cancel the old prediction and resume. |
+| `format-loss` | Change the right eye's reported graphics format to BGRA after the first draw. Cancel before the second draw or GL scheduling, restore the desktop and drain without projection. |
+| `format-producer` | Report sRGB for the right eye with the original copy in flight. Keep both targets until the producer fence completes, cancel the prediction and resume with a new linear pair. |
+| `format-private` | Report BGRA for the left eye after submission. Keep both targets through the private fence and verify the submitted image before replacement. |
 | `target-private` | Lose the right target after submission behind a blocked private queue. Verify no early release, then unblock and require both slices to pass before teardown. |
 | `session-reset` | Request replacement while pair 3 is scheduled. Delay its GL event, producer fence and private fence in turn. Require the old binding through retirement, then exactly one new session. Deliver serial 3 with 4 armed and verify no command list is submitted by 3. |
 | `session-timeout` | Withhold producer completion after requesting a reset. At update 120, require a timeout and no new allocation. Stop must retain both leases through completion and the final render marker. |
@@ -54,6 +57,11 @@ Never disable a graphics adapter or trigger removal on a running device.
 | `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |
 | `limit` | Repeated target loss permits three replacements. The fourth request stops without a fifth allocation pair. |
 | `invalid` | A zero-width recommendation for the second view during replacement must stop stereo without a new allocation. |
+
+The format controls change managed metadata while keeping the original
+WARP texture and pointer. They test the linear RGBA8 lease, including the
+typed Unity view of a typeless resource. They exercise neither conversion
+nor MSAA resolve. Only single-sample eyes are supported.
 
 Check the per-mode loader receipts in `Tests` when retaining a prepared
 root. Replacements must reject stale identities and callbacks and leave

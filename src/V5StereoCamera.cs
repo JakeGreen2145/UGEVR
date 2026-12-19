@@ -64,13 +64,25 @@ namespace Ugevr
             if (!TargetsCurrent()) throw new InvalidOperationException("Eye resource changed");
         }
 
+        // Unity can expose a typeless native resource. Neither its address
+        // nor the linear flag identifies the color view used for rendering.
+        internal static bool LinearRgba8(RenderTexture target)
+        {
+            if (target.sRGB || target.format != RenderTextureFormat.ARGB32) return false;
+#if UGEVR_V5_MONO
+            return target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
+#else
+            return true;
+#endif
+        }
+
         internal bool TargetsCurrent()
         {
             for (int i = 0; i < 2; ++i)
             {
                 var t = targets[i];
                 if (!t || !t.IsCreated() || t.width != width || t.height != height ||
-                    t.depth <= 0 || t.sRGB || t.dimension != TextureDimension.Tex2D ||
+                    t.depth <= 0 || !LinearRgba8(t) || t.dimension != TextureDimension.Tex2D ||
                     t.antiAliasing != 1 || t.useMipMap || pointers[i] == IntPtr.Zero ||
                     t.GetNativeTexturePtr() != pointers[i]) return false;
             }

@@ -324,9 +324,10 @@ class Package(unittest.TestCase):
                  str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-SessionReset"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass",
+            modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "format-loss", "pass",
                      "reset", "texture", "timeout", "resize", "private", "limit", "invalid",
-                     "target-loss", "target-producer", "target-private", "session-reset", "session-timeout")
+                     "target-loss", "target-producer", "format-producer", "target-private", "format-private",
+                     "session-reset", "session-timeout")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
@@ -372,9 +373,9 @@ class Package(unittest.TestCase):
                     self.assertFalse(proof.exists())
                 elif mode == "bad-luid":
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
-                elif mode in ("xr-loss", "graphics-loss", "timeout", "invalid", "session-timeout"):
+                elif mode in ("xr-loss", "graphics-loss", "format-loss", "timeout", "invalid", "session-timeout"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
-                elif mode in ("reset", "texture", "target-producer"):
+                elif mode in ("reset", "texture", "target-producer", "format-producer"):
                     self.assertEqual(proof.read_text().splitlines(), [
                         "cancel 123456789", "pair 1 134567900 8192 8192",
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
@@ -385,7 +386,7 @@ class Package(unittest.TestCase):
                     managed, expected = loss_evidence(session)
                     self.assertEqual(proof.read_text().splitlines(), expected.splitlines())
                     self.assertTrue(o.verify(managed, proof.read_text(), loss=not session, session=session)["staleRejected"])
-                elif mode in ("private", "target-private"):
+                elif mode in ("private", "target-private", "format-private"):
                     self.assertEqual(proof.read_text().splitlines(), ["pair 1 123456789 8192 8192", "close CCLSCLSI"])
                 elif mode == "limit":
                     self.assertEqual(proof.read_text().splitlines(), ["close C" + "CLS" * 4 + "I"])
