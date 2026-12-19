@@ -9,6 +9,8 @@ import sys
 # No caller arguments reach PowerShell. In particular the default probe mode
 # compiles references and runs the refusal contract, never -RunPlayer.
 CHECKS = {
+    "d3d12-session-warp": ("Test-OpenXRD3D12Session", (
+        b"PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart and deferred cleanup",)),
     "depth-evidence": ("Test-UnityMatchedDepthEvidence", (b"Matched depth evidence controls passed.",)),
     "depth-warp": ("Test-OpenXRDepth", (b"OpenXR matched D24 stereo passed through the packaged host on CPU WARP.",
                                         b"cascade", b"color-fault", b"session-fault")),
@@ -122,6 +124,17 @@ def run(name):
         if len(counts) != 1 or int(counts[0]) < 3 or output.strip().splitlines()[-1] != b"OK":
             raise ValueError("incomplete dial replay controls")
         return output
+    if name == "virtual-display-warp":
+        return run_check("diagnostics/SteamXRVirtualDisplay/Test.ps1", ("-Warp",), (
+            b"PASS staging object code present, stand-in imports only kernel and CRT",
+            b"PASS private virtual display callbacks, single copy, timing and 19 refusal paths",
+            b"PASS synthetic frame 48 of 48, missing submission and swapped eyes refused",
+            b"PASS WARP padded=0 mapped pitch=",
+            b"PASS WARP padded=1 mapped pitch=",
+            b"PASS overwrite read back before Take, pending/stale reuse, foreign token/LUID and failed retirement refused",
+            b"PASS #563 synthetic 48-row trace, client frame 7 / present 1200, "
+            b"wrong adapter, missing selected key and swapped WARP eyes refused",
+        ))
     if name == "v5-copy-warp":
         return v5_copy_warp()
     if name == "actions-offline":

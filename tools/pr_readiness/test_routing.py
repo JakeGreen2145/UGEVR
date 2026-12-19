@@ -193,6 +193,46 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["support-render"]["argv"][4:], [
             "tests.test_render_evidence"])
 
+    def test_external_scene_staging_keeps_the_private_player_gate(self):
+        fixture = "diagnostics/UnityV5External/"
+        paths = [fixture + name for name in ("BuildExternal.cs", "ExternalProbe.cs", "FrameGrid.shader",
+                                             "Prepare.ps1", "check_offline.py", "receipt.py", "test_receipt.py")]
+        self.assertEqual(r.CATALOG["tests"]["v5-external-offline"]["argv"],
+                         ["python", "-I", "-S", "-B", fixture + "check_offline.py"])
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn("v5-external-offline", r.plan(subject(path))["tests"])
+        native = ["scripts/Test-OpenXRD3D12Session.ps1", "tests/native/OpenXRD3D12SessionContract.cpp",
+                  "src/OpenXRD3D12Session.cpp", "src/OpenXRD3D12Session.h"]
+        for path in native:
+            with self.subTest(path=path):
+                self.assertIn("d3d12-session-warp", r.plan(subject(path))["tests"])
+        header = "diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h"
+        shared = r.plan(subject(header))
+        self.assertIn("v5-copy-warp", shared["tests"])
+        self.assertEqual(shared["exclusive"], ["v5-mono"])
+        route = r.plan(subject(*paths, *native, header, GPU))
+        self.assertEqual(route["route"], "mixed")
+        self.assertIn("d3d12-session-warp", route["tests"])
+        self.assertIn("v5-external-offline", route["tests"])
+        self.assertEqual(route["exclusive"], ["v5-mono"])
+        self.assertEqual(r.plan(subject(fixture + "Unknown.cs"))["route"], "triage")
+
+    def test_virtual_display_requires_software_readback(self):
+        for filename in ("CheckSynthetic.py", "CheckWarp.py", "CompileOnly.cpp", "SelectedPresent.h",
+                         "Staging.h", "StandIn.cpp", "Test.ps1", "Warp.cpp"):
+            with self.subTest(filename=filename):
+                route = r.plan(subject("diagnostics/SteamXRVirtualDisplay/" + filename))
+                self.assertEqual(route["route"], "repo")
+                self.assertIn("virtual-display-warp", route["tests"])
+                self.assertEqual(route["exclusive"], [])
+        with patch.object(openxr_offline, "run_check") as run:
+            openxr_offline.run("virtual-display-warp")
+            script, flags, markers = run.call_args.args
+            self.assertEqual((script, flags), ("diagnostics/SteamXRVirtualDisplay/Test.ps1", ("-Warp",)))
+            self.assertIn(b"PASS WARP padded=1 mapped pitch=", markers)
+            self.assertTrue(any(b"swapped WARP eyes refused" in marker for marker in markers))
+
     def test_v5_copy_changes_require_the_packaged_player(self):
         for path in ("UnityV5Copy/Copy.cpp", "UnityV5Copy/Copy.h", "UnityV5OpenXR/Checks.cpp",
                      "UnityV5OpenXR/Test.ps1"):
