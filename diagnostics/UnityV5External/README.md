@@ -12,25 +12,18 @@ inventory is in the [SteamXR collector plan](../../docs/openxr-steamvr-collector
 records the D3D12 inputs to that inventory. Neither staging nor replay
 authorizes a player build, a driver change or an external session.
 
-The original 16 external-scene paths in `61ce754...65f06f5` required **triage**
-under the deployed `60a67865` catalog. This comparison includes the
-optional physics reference from #557 in both trees. Recheck against
-the actual merge base before admission. The
-per-path rule in `routing._plan` rejects empty matches and matches limited
-to syntax and integrity, even when other files select functional suites.
+[The catalog at #567](../../tools/pr_readiness/catalog.json) covers the
+17 changed paths in [#562](https://github.com/JakeGreen2145/UGEVR/pull/562).
+The external scene uses `v5-external-offline` for reference compilation,
+shader checks and receipt controls. The native session contract uses
+`d3d12-session-warp`. Changes to the shared staged header also select
+`v5-copy-warp`, `v5-mono-offline` and the private `v5-mono` player.
 
-| Catalog match | Paths |
-| --- | --- |
-| None | `BuildExternal.cs`, `ExternalProbe.cs`, `FrameGrid.shader` in this directory |
-| None | `diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h`, `tests/native/OpenXRD3D12SessionContract.cpp` |
-| Syntax only | `Prepare.ps1`, `receipt.py`, `test_receipt.py` in this directory |
-
-The other eight paths select `controller`, `integrity`, `links`, `syntax`,
-`v5-mono-offline` and `v5-transport` plus exclusive `v5-mono` through
-`diagnostics/UnityV5Mono/Loader.inl`. That private scripted regression
-cannot exercise the external loader. Obtain trusted coverage for the
-eight paths above and the new offline entry below. Recompute the exact plan before submission. Keep
-external delivery a separate obligation even if the scripted check passes.
+At `bb726e7` the private player rendered 48 single-sample RGBA8 pairs
+in 96 draws. Replay verified 8,192 pixels per eye, stable bindings,
+restoration, release and drain. The package excluded this external scene
+and used the scripted loader. External shader import, runtime binding
+and compositor delivery remain open.
 
 ## Controlled validation order
 
