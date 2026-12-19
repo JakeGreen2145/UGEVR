@@ -22,13 +22,23 @@ Status records the reason, optional result and separate destroy results. Inspect
 | Restart | Caller action |
 | --- | --- |
 | None | Continue normal event processing if active. |
-| Session | Correct the reported refusal or refresh configuration, then create a new owner. Includes lost events, session loss and pending LOCAL changes. |
+| Session | Correct the reported refusal or refresh configuration, then create a new owner. Includes lost events, session loss and invalid or overlapping LOCAL changes. |
 | Device | Supply a healthy device matching the runtime requirements and rebuild the session. |
 | Instance | Replace the instance, dispatch and system before rebuilding. |
 | Exit | Honor runtime exit without automatic restart. |
 
-A stopped owner never retries, even when a restart requirement remains recorded. No background recovery runs. A LOCAL change retires immediately without applying a timed pose correction. For planned resize, stop and explicitly replace the owner with a newly negotiated size. A source size mismatch remains a per-frame copy refusal.
+A stopped owner never retries, even when a restart requirement remains recorded. No background recovery runs. For planned resize, stop and explicitly replace the owner with a newly negotiated size. A source size mismatch remains a per-frame copy refusal.
+
+## Timed LOCAL space changes
+
+A matching LOCAL change with a positive changeTime schedules one boundary. Earlier display times stay in the current generation. The first wait at or beyond that time suppresses view location and image acquisition. The frame still begins and ends with zero layers. Only a successful end advances the generation. The existing session, space, swapchain and frame number sequence continue. Read Status again after every frame, including a skipped frame. A stale generation is refused before the next wait.
+
+A pending boundary survives STOPPING and READY on the same session. A second change before the first takes effect, an invalid time or generation exhaustion requires session replacement. Instance loss while ending the empty frame overrides recovery. Stop cancels future work.
+
+The [Built-in producer](openxr-built-in-eyes.md) recenters position and yaw using the next valid stereo midpoint. This deliberately resets calibration across generations. It does not use poseInPreviousSpace for continuous world alignment. The D3D11 host drains up to 16 queued events per tick and defers prediction until the queue reports empty. The host regression verifies that a burst of visibility events cannot conceal an already-effective change. This behavior is specific to D3D11.
+
+The session contract covers an overlapping change, a pause across the boundary and failure of the closing frame. Run `scripts/Test-OpenXRD3D11Handoff.ps1` for public managed prediction and pixel readback before and after the skipped frame, and `scripts/Test-OpenXRBuiltInEyes.ps1` for recalibration against the controlled Unity surface. These checks use scripted events. Real runtime origin changes remain unverified.
 
 ## Evidence limits
 
-The focused script compiles the session, frame and transfer sources with MSVC C++17 /W4 /WX /O2 /MD. Scripted ABI calls check binding, creation, partial failure, event gating, frame skipping, loss, resume, stale generations and cleanup against a CPU WARP device. The separate [frame check](openxr-d3d11-frame.md) exercises projection and pixel readback. No loader or runtime is used. Loader integration, capability negotiation, Unity production, automatic resize or sleep recovery, hardware device loss, physical observations and qualification on two runtime families remain open.
+The focused script compiles the session, frame and transfer sources with MSVC C++17 /W4 /WX /O2 /MD. Scripted ABI calls check binding, creation, partial failure, event gating, frame skipping, loss, resume, stale generations and cleanup against a CPU WARP device. The separate [frame check](openxr-d3d11-frame.md) exercises projection and pixel readback. The [packaged injector](openxr-d3d11-host.md) has separate scripted-loader evidence. Automatic resize, sleep recovery, hardware device loss and qualification on two real runtime families remain open.

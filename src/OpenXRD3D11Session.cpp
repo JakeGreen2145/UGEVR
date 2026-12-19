@@ -111,6 +111,7 @@ void D3D11Session::Transition(XrSessionState next) {
             return;
         }
         frame.emplace(xr.frames, binding, counter + 1);
+        frame->localChange = localChange;
         try {
             result = frame->Initialize();
         } catch (const std::bad_alloc&) {
@@ -162,8 +163,13 @@ bool D3D11Session::Poll() {
     }
     case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING: {
         const auto& change = reinterpret_cast<const XrEventDataReferenceSpaceChangePending&>(event);
-        if (change.session == binding.session && change.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
-            return Retire(Stage::ReferenceChange);
+        if (change.session == binding.session && change.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+            // One outstanding boundary. Overlapping changes require a fresh session.
+            if (change.changeTime <= 0 || localChange || counter == UINT64_MAX)
+                return Retire(Stage::ReferenceChange);
+            localChange = change.changeTime;
+            if (frame) frame->localChange = localChange;
+        }
         break;
     }
     case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
@@ -203,6 +209,14 @@ StereoReport D3D11Session::Observe(StereoReport report) noexcept {
         observe("xrReleaseSwapchainImage", p.release);
         observe("xrEndFrame", p.end);
         Retire(Stage::Frame, first, restart);
+    } else if (localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
+        // WaitFrame suppressed rendering and xrEndFrame succeeded without a layer.
+        if (counter == UINT64_MAX || !frame->loop.AdvanceGeneration(counter + 1)) {
+            Retire(Stage::ReferenceChange);
+        } else {
+            status.generation = ++counter;
+            frame->localChange = localChange = 0;
+        }
     }
     return report;
 }

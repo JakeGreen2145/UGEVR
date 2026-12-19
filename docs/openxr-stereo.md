@@ -1,9 +1,7 @@
 # OpenXR predicted stereo camera math (#43)
 
 `OpenXRStereo` converts one successful `OpenXRD3D11Handoff.Take` prediction into
-a value snapshot. It retains the original frame ID and target dimensions. This
-is managed math only. No injector call site, render scheduling or native
-submission is enabled here.
+a value snapshot. It retains the original frame ID and target dimensions. The [Built-in eye producer](openxr-built-in-eyes.md) uses this math before native submission.
 
 ## Camera integration
 

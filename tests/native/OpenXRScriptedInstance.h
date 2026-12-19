@@ -22,8 +22,10 @@ XrResult Requirements(XrInstance i, XrSystemId id, XrGraphicsRequirementsD3D11KH
     out->minFeatureLevel = D3D_FEATURE_LEVEL_10_0;
     return XR_SUCCESS;
 }
+bool sentReady;
 XrResult CreateSession(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
     Check(i == instance && info->systemId == 9, "session");
+    sentReady = false;
     *out = session;
     return XR_SUCCESS;
 }
@@ -47,7 +49,8 @@ Texture* image;
 XrResult Poll(XrInstance i, XrEventDataBuffer* event) {
     Check(i == instance, "poll instance");
     trace += 'P';
-    if (fault.empty()) {
+    if (fault.empty() && !sentReady) {
+        sentReady = true;
         XrEventDataSessionStateChanged ready{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
             session, XR_SESSION_STATE_READY};
         std::memcpy(event, &ready, sizeof(ready));

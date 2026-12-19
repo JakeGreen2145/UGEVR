@@ -24,6 +24,7 @@ namespace Ugevr
         RenderTexture bootstrap, left, right;
         IntPtr leftPtr, rightPtr;
         bool active;
+        ulong calibratedGeneration;
 
         internal bool Stopping { get; private set; }
         internal bool Drained { get; private set; }
@@ -139,7 +140,11 @@ namespace Ugevr
                     OpenXRStereo pair;
                     try { pair = new OpenXRStereo(p); }
                     catch (ArgumentException) { return false; }
-                    if (!origin.Initialized) origin.Recenter("true", pair.Head);
+                    if (!origin.Initialized || calibratedGeneration != p.Id.Generation)
+                    {
+                        origin.Recenter("true", pair.Head);
+                        calibratedGeneration = p.Id.Generation;
+                    }
                     if (!selection.Valid(token)) return false;
                     if (eyes == null)
                     {

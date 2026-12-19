@@ -53,7 +53,7 @@ class HostContract
         first();
         first();
         Check(GetModuleHandle(path) != IntPtr.Zero);
-        Verify("CPWL", 0, 0);
+        Verify("CPPWL", 0, 0);
         Check(host.Take(out p) && p.Id.Generation == 1 && p.Id.Number == 1);
         var stale = p.Id;
         Check(host.Submit(Issue, p.Id, left, right));
@@ -102,7 +102,7 @@ class HostContract
         first();
         late(); // identical local ticket on the replacement
         drain();
-        Verify("CPWL", 1, 1);
+        Verify("CPPWL", 1, 1);
         pending();
         Check(next.Stop(Issue));
         pending();
@@ -142,7 +142,7 @@ class HostContract
         pending();
         Check(next.Take(out p) && p.Id.Generation == 3 && next.Submit(Issue, p.Id, left, oldRight));
         late(); // same ticket, retired owner
-        Verify("CPWL", 1, 0);
+        Verify("CPPWL", 1, 0);
         pending();
         Check(next.Read(out status) && status.LastOutcome == Host.Outcome.WriteFailed);
         Verify("AwRs", 0, 0); // neither destination slice changed
@@ -152,6 +152,20 @@ class HostContract
         pending();
         Check(next.Read(out status) && status.LastOutcome == Host.Outcome.Submitted);
         Verify("PWLAwRE", 0, 1);
+        Fault("burst");
+        Check(next.Tick(Issue));
+        pending();
+        Check(!next.Take(out p) && next.Read(out status) && status.State == Host.Phase.Waiting);
+        Verify(new string('P', 16), 0, 1);
+        Check(next.Tick(Issue));
+        pending();
+        Check(!next.Take(out p) && next.Read(out status) && status.Generation == 4);
+        Verify("PPPWs", 0, 1); // VISIBLE, effective LOCAL change, empty queue, no locate.
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Take(out p) && p.Id.Generation == 4 && next.Skip(Issue, p.Id));
+        pending();
+        Verify("PWLs", 0, 1);
         Check(next.Stop(Issue));
         pending();
         Check(next.Release());
@@ -169,7 +183,7 @@ class HostContract
             status.LastOutcome == Host.Outcome.ImageWaitFailed && status.Generation == 0 &&
             status.RequiredRestart == Host.Restart.Instance && status.Failure == -2 &&
             Marshal.PtrToStringAnsi(status.FailedCall) == "xrWaitSwapchainImage" && !next.Tick(Issue));
-        Verify("CPWLAwsABS", 0, 1);
+        Verify("CPPWLAwsABS", 0, 1);
         Check(next.Stop(Issue));
         pending();
         Check(next.Read(out status) && status.State == Host.Phase.Drained && status.Failure == -2 &&
