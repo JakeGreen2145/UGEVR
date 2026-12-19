@@ -2,10 +2,9 @@
 
 ## Acquisition handoff
 
-The exclusive validator needs a fresh passing [boot-only proof](isolated-boot-check.md),
-verified current driver and SteamVR inventory, and a separate exact authorization
-and lease for the five-profile acquisition. A successful boot-only proof grants
-no probe authority. Keep the source checkout clean, build the diagnostic driver
+The exclusive validator must verify current driver and SteamVR inventory
+and obtain [separate authorization and a lease](software-status.md#headset-coverage)
+for the five-profile acquisition. The boot decision alone grants no probe authority. Keep the source checkout clean, build the diagnostic driver
 and VRProbe at the exact reviewed revision, and verify that the driver's generated
 pose path points at the pinned checkout pose. Keep the driver, generated build,
 probe dependency directory, pose and resources immutable during acquisition.

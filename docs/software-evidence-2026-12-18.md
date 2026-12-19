@@ -1,6 +1,6 @@
 # Software evidence through a280630
 
-> **SteamVR validation hold.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all five named diagnostic sessions, ten gameplay runs and three example stack sessions. These historical results do not establish driver isolation. Use offline replay only until the isolation controls are verified.
+> **Historical SteamVR evidence.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all five named diagnostic sessions, ten gameplay runs and three example stack sessions. These historical results do not establish driver isolation. See [current simulator admission requirements](software-status.md#headset-coverage).
 
 This archive preserves the December run details. See the [current dashboard](software-status.md) for subsequent integration.
 

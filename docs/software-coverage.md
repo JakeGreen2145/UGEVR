@@ -6,7 +6,7 @@ The [original audit](https://github.com/JakeGreen2145/UGEVR/blob/4760f8ca9a0ab45
 
 Read each row from left to right. The evidence column identifies the strongest observation this audit could substantiate or the nearest implemented interface. A source link alone establishes only that an implementation exists. The last column identifies a gap or a decisive test. It does not authorize a run.
 
-Scripted players, synthetic inputs and WARP tests cover their stated fixtures. Physical headset and actuator qualification remains separate. Historical SteamVR results retain the limits of the [driver audit](driver-isolation-audit.md). New SteamVR sessions remain on hold.
+Scripted players, synthetic inputs and WARP tests cover their stated fixtures. Physical headset and actuator qualification remains separate. Historical SteamVR results retain the limits of the [driver audit](driver-isolation-audit.md). New simulated sessions require [individual admission](software-status.md#headset-coverage).
 
 Jump to [rendering and tracking](#rendering-and-tracking), [interaction and authoring](#interaction-and-authoring) or [sessions and extensions](#sessions-and-extensions).
 

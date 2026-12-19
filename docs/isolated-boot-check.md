@@ -1,6 +1,6 @@
 # Private simulator boot and refusal recovery
 
-The SteamVR hold remains in force. Only the exclusive validator may perform a
+The [boot hold was lifted](software-status.md#headset-coverage). Only the exclusive validator may perform a
 separately authorized, leased boot. No panel, probe, application, input or
 gameplay work is part of this check.
 
@@ -182,7 +182,7 @@ and session, an observed browser subprocess role and strictly ordered
 creation times through the connected parent to the pinned monitor.
 Every recorded connection still requires a full lifecycle. The two
 observed shutdown aliases require an exact pre-quit assignment to the
-disconnecting browser client. The hold remains in force.
+disconnecting browser client. The hold remained in force at that point.
 
 ## Isolated boot at c4a0fc3
 
@@ -243,7 +243,7 @@ only unityvrtest loaded. No owned process remained. Global settings,
 registry, pose, driver and all 7,668 shared capture entries and controls
 were unchanged. Only LastPlayed changed in the Steam manifest.
 
-The attempt remains failed and the SteamVR hold remains in force.
+The verifier result remains failed. The [admission decision](software-status.md#headset-coverage) accepts the independent cleanup evidence for lifting the boot hold.
 No second quit or recovery launch was needed.
 
 The shutdown reader now reports the assigned and cleared PIDs when an

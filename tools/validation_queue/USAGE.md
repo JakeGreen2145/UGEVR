@@ -65,7 +65,7 @@ account. A digest printed by a worker or read from the inbox has no authority.
 Use the separately trusted dispatcher and protected deployment as the execution
 boundary. Without those checks, keep the job unclaimed.
 
-Keep the [SteamVR hold](../../docs/isolated-boot-check.md), title and save
+Keep the [simulator safeguards](../../docs/software-status.md#headset-coverage), title and save
 constraints, and exact exceptions. Finish or recover an active lease under its
 original scope. Revocation blocks a fresh claim and requires safe owned cleanup
 if a run is active. The legacy examples below require an isolated offline queue
