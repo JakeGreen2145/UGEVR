@@ -46,16 +46,22 @@ plugin's shutdown path, IL2CPP, OpenXR or compositor delivery.
 
 Use a clean checkout on a Windows x64 development machine with Visual Studio
 C++ tools, Windows SDK, Framework csc, Python 3.11+ and the pinned Unity
-6000.0.64f1 references. The following commands stage a new project, check
-headers and managed references and run CPU WARP and synthetic receipt
-controls. They do not launch Unity. Keep logs outside the stage.
+6000.0.64f1 references. Run the complete offline suite from the checkout
+root. It uses a temporary stage, checks both reference sets, exercises
+CPU WARP and synthetic replay, and rejects a changed staged DLL.
+
+~~~powershell
+python -I -S -B diagnostics/UnityV7Queue/check_offline.py
+~~~
+
+For a separately requested retained stage, use the following commands.
+They do not launch Unity. Keep logs outside the stage.
 
 ~~~powershell
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:UseSharedCompilation = 'false'
 $probe = 'diagnostics\UnityV7Queue'
 $root = Join-Path $env:TEMP ('V7Queue-' + [guid]::NewGuid().ToString('N'))
-python -B -m unittest diagnostics.UnityV7Queue.test_observe
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$probe\Prepare.ps1" -Root $root
 $pin = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --preflight-sha256 $pin
@@ -79,8 +85,9 @@ These controls do not induce a live reset.
 Only a separately assigned validator with an exact grant and exclusive
 lease may run the following commands. Bind the preflight digest to the
 reviewed bundle. Extract only Project and preflight.json into a fresh root.
-Recheck the exact editor, project, source, command lines, process conflicts
-and publisher idle immediately before use. Require permission for the
+Recheck the exact editor, project, source, command lines, resource conflicts
+and applicable catalog immediately before use. Unrelated repository work
+may continue. Require permission for the
 [shared capture helper](../UnityD3D12/observe.py) to terminate its own direct
 disposable child on timeout at 240 seconds for the editor or 60 seconds for
 the player. Timeout is failure. The scene itself stops issuing after 20
