@@ -13,6 +13,7 @@ namespace Ugevr
         public RigidPose Aim;
         public RigidPose? Wrist;
         public bool Exclusive, Down;
+        public ControlledPanelNavigation Navigation;
     }
 
     public delegate ControlledPanelPointer ReadControlledPanelPointer(ulong generation, ulong frame, RigidPose head);
@@ -97,6 +98,7 @@ public partial class Injector
     long panelOrigin, panelSource, panelEditRevision;
     double panelTime, panelDistanceMeters, panelScale;
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
+    bool panelNavigation;
 
     void OnApplicationFocus(bool focused)
     {
@@ -128,9 +130,16 @@ public partial class Injector
     public ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
         bool settings = false)
     {
+        return BindControlledPanelMenu(reader, reserved, settings, false);
+    }
+
+    public ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
+        bool settings, bool navigation)
+    {
         const ControlledPanelMenuButtons known = ControlledPanelMenuButtons.Keyboard | ControlledPanelMenuButtons.StickClick;
         if (Thread.CurrentThread != panelThread || reader == null || panelReader != null || readingPanel ||
-            panelMenu != null || (settings && session == null) || reserved == ControlledPanelMenuButtons.None || (reserved & ~known) != 0 ||
+            panelMenu != null || (settings && session == null) || (navigation && !settings) ||
+            reserved == ControlledPanelMenuButtons.None || (reserved & ~known) != 0 ||
             reader.GetInvocationList().Length != 1 || !PanelEligible() || !RecenterPanelStereo.Supported)
             return null;
         ulong menuGeneration = generation;
@@ -139,7 +148,7 @@ public partial class Injector
             () =>
             {
                 if (menuPanelOpen) ResetPanel();
-                else menuPanelOpen = settings ? OpenControlledPanelSettings(reader) : OpenControlledPanel(reader);
+                else menuPanelOpen = settings ? OpenControlledPanelSettings(reader,navigation) : OpenControlledPanel(reader);
             },
             () => { if (menuPanelOpen) ResetPanel(); },
             () => panelMenu = null);
@@ -148,9 +157,15 @@ public partial class Injector
 
     public bool OpenControlledPanelSettings(ReadControlledPanelPointer reader)
     {
+        return OpenControlledPanelSettings(reader, false);
+    }
+
+    public bool OpenControlledPanelSettings(ReadControlledPanelPointer reader, bool navigation)
+    {
         if (session == null || !OpenControlledPanel(reader, session.AppliedPanelPlacement)) return false;
         panelEditRevision = session.AcknowledgedRevision;
         panelEditingPlacement = true;
+        panelNavigation = navigation;
         return true;
     }
 
@@ -195,6 +210,7 @@ public partial class Injector
         menuPanelOpen = false;
         panelReader = null;
         panelEditingPlacement = false;
+        panelNavigation = false;
         panelSuspended = false;
         panelRecoveryFrame = 0;
         panelRecoverySubmitted = false;
@@ -276,10 +292,14 @@ public partial class Injector
         // A host callback may have closed the panel or disabled the component.
         if (panelReader == null) return;
         double now = InputClock();
+        bool validInput = panelNavigation
+            ? !pointer.Down && pointer.Navigation >= ControlledPanelNavigation.None &&
+                pointer.Navigation <= ControlledPanelNavigation.Back
+            : RecenterPanel.Valid(pointer.Aim);
         if (!pointer.Exclusive || panelGeneration != generation || pointer.Generation != generation || pointer.Frame != frameId ||
             pointer.Source <= 0 || pointer.OriginEpoch <= 0 ||
             (panelSource != 0 && (pointer.Source != panelSource || pointer.OriginEpoch != panelOrigin)) ||
-            !RecenterPanel.Valid(pointer.Aim) ||
+            !validInput ||
             !PanelFresh(now) || !PanelEligible() || !PanelEditCurrent() || poseCommands.HasShortcut)
         {
             ResetPanel();
@@ -320,12 +340,18 @@ public partial class Injector
         {
             if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor,
                 panelSuspended, panelEditingPlacement, panelScale)) ResetPanel();
-            else panelSuspended = false;
+            else
+            {
+                panelSuspended = false;
+                if (panelNavigation) panel.StartPlacementNavigation(panelPlacement);
+            }
             return;
         }
         panel.Move(anchor);
-        var action = panel.Sample((long)generation, pointer.Source, (long)frameId,
-            true, pointer.Aim, pointer.Down, panelTime, poseCommands);
+        var action = panelNavigation
+            ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
+            : panel.Sample((long)generation, pointer.Source, (long)frameId,
+                true, pointer.Aim, pointer.Down, panelTime, poseCommands);
         if (panelEditingPlacement)
         {
             if (action == PanelAction.Apply)

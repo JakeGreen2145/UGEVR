@@ -352,7 +352,98 @@ public partial class Injector
         CheckStatus();
         CheckMenuEntry();
         CheckGeometry();
+        CheckPlacementNavigation();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
+
+        void CheckPlacementNavigation()
+        {
+            const ControlledPanelNavigation neutral=ControlledPanelNavigation.None;
+            const ControlledPanelNavigation submit=ControlledPanelNavigation.Submit;
+            var originalPosition=origin.Center;
+            var originalRotation=origin.Yaw;
+            var originalShortcutCount=session.CameraShortcutCount;
+            var white=new Color32(248,252,255,255);
+            var accent=new Color32(88,231,213,255);
+            sample.Aim=default;
+            sample.Down=false;
+            void Nav(ControlledPanelNavigation button)
+            {
+                sample.Navigation=button;
+                Step();
+            }
+            void Edge(ControlledPanelNavigation button)
+            {
+                Nav(neutral);
+                Nav(button);
+            }
+            Color32 Border(int x,int y) => Material.last.mainTexture.visible[(199-y)*600+x];
+            Check(OpenControlledPanelSettings(read,navigation:true),"explicit navigation editor");
+            Nav(submit);
+            Nav(submit);
+            Check(panel.NavigatingPlacement && panel.Hover==PanelAction.PreviewFixed && Border(20,20)==white,
+                "held opening Submit cannot act; applied option gets visible focus");
+            Edge(ControlledPanelNavigation.Up);
+            Check(panel.Hover==PanelAction.PreviewFixed,"focus does not wrap");
+            Edge(ControlledPanelNavigation.Right);
+            Nav(ControlledPanelNavigation.Down);
+            Check(panel.Hover==PanelAction.PreviewFollow && Border(310,20)==white && Border(20,20)==accent &&
+                GL.vertices.Count==8,"focus distinguishes staged placement in both-eye draw; no move without neutral");
+            Edge(submit);
+            Check(panelPlacement==ControlledPanelPlacement.HeadFollow &&
+                session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed && panel.Hover==PanelAction.PreviewFollow,
+                "Submit previews without saving and keeps focus");
+            Edge(ControlledPanelNavigation.Down);
+            Check(panel.Hover==PanelAction.Cancel,"down reaches Cancel from Follow");
+            Edge(ControlledPanelNavigation.Left);
+            Check(panel.Hover==PanelAction.Apply && Border(20,110)==white,"left reaches Apply");
+            Edge(submit);
+            Closed();
+            Check(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,"Apply commits exactly one staged default");
+            CheckStatus();
+
+            Check(OpenControlledPanelSettings(read,navigation:true),"open navigation again");
+            Nav(neutral);
+            Check(panel.Hover==PanelAction.PreviewFollow,"new focus follows committed choice");
+            Edge(ControlledPanelNavigation.Left);
+            Edge(submit);
+            Edge(ControlledPanelNavigation.Back);
+            Closed();
+            Check(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,"Back discards navigation preview");
+
+            foreach (var loss in new[]{"focus","desktop-revision","mixed-pointer","bad-action","stale-frame"})
+            {
+                Check(OpenControlledPanelSettings(read,navigation:true),"navigation loss fixture");
+                Nav(neutral);
+                Edge(ControlledPanelNavigation.Left);
+                Edge(submit);
+                Edge(ControlledPanelNavigation.Down);
+                Nav(neutral);
+                Check(panel.Hover==PanelAction.Apply,"focus is on Apply before invalidation");
+                if (loss=="focus") OnApplicationFocus(false);
+                if (loss=="desktop-revision") ChangePlacementFromDesktop("head-follow");
+                if (loss=="mixed-pointer") sample.Down=true;
+                if (loss=="stale-frame") ++frameId;
+                Nav(loss=="bad-action" ? (ControlledPanelNavigation)99 : submit);
+                Closed();
+                sample.Down=false;
+                Check(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,
+                    "invalid navigation cannot apply the staged Fixed choice");
+            }
+
+            const ControlledPanelMenuButtons key=ControlledPanelMenuButtons.Keyboard;
+            using var menu=BindControlledPanelMenu(read,key,settings:true,navigation:true);
+            Check(menu!=null,"owned menu can open the navigation editor");
+            menu.Sample(1,ControlledPanelMenuButtons.None,true,true,true);
+            Check(menu.Sample(2,key,true,true,true)==ControlledPanelMenuButtons.None,"menu key stays reserved");
+            Nav(neutral);
+            Check(menuPanelOpen && panel.NavigatingPlacement,"menu selects the explicit navigation route");
+            Edge(ControlledPanelNavigation.Back);
+            Closed();
+            Check(origin.Center.Equals(originalPosition) && origin.Yaw.Equals(originalRotation) &&
+                session.CameraShortcutCount==originalShortcutCount,"editor navigation never changes gameplay tracking");
+            sample.Navigation=neutral;
+            sample.Aim=head;
+        }
 
         void CheckGeometry()
         {

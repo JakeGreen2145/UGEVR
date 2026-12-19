@@ -3,6 +3,7 @@ using System;
 namespace Ugevr
 {
     internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel }
+    public enum ControlledPanelNavigation { None, Left, Right, Up, Down, Submit, Back }
 
     // The host draws the same layout it points at. Origin is the panel center,
     // +Z points away from the viewer. All poses share one tracking space in meters.
@@ -13,11 +14,12 @@ namespace Ugevr
         public RigidPose Anchor { get; private set; }
         public bool Visible { get; private set; }
         public bool EditingPlacement { get; private set; }
+        internal bool NavigatingPlacement { get; private set; }
         public PanelAction Hover { get; private set; }
         public PanelAction Pressed { get; private set; }
         internal double ScaledPixelsPerMeter { get; private set; } = PixelsPerMeter;
         long generation, source, frame;
-        bool held;
+        bool held, navigationArmed;
 
         internal static bool Valid(RigidPose pose)
         {
@@ -33,6 +35,8 @@ namespace Ugevr
         {
             Visible=false;
             EditingPlacement=false;
+            NavigatingPlacement=false;
+            navigationArmed=false;
             Hover=Pressed=PanelAction.None;
         }
 
@@ -112,20 +116,26 @@ namespace Ugevr
             return EditingPlacement ? PlacementAtPixel((int)x,(int)y) : AtPixel((int)x,(int)y);
         }
 
+        bool Advance(long trackingGeneration,long pointerId,long currentFrame,bool eligible,double now)
+        {
+            if (!Visible) return false;
+            if (!eligible || trackingGeneration!=generation || pointerId!=source ||
+                currentFrame<=frame || currentFrame-frame!=1 || !(now>=0 && now<Double.MaxValue))
+            {
+                Close();
+                return false;
+            }
+            frame=currentFrame;
+            return true;
+        }
+
         // Supply one sample per rendered frame. Lost authority invalidates the
         // fixed anchor and all press state, including across a tracking reset.
         public PanelAction Sample(long trackingGeneration,long pointerId,long currentFrame,
             bool eligible,RigidPose aim,bool down,double now,PoseCommands commands)
         {
-            if (!Visible) return PanelAction.None;
-            if (!eligible || trackingGeneration!=generation || pointerId!=source ||
-                currentFrame<=frame || currentFrame-frame!=1 || !Valid(aim) ||
-                !(now>=0 && now<Double.MaxValue) || commands==null)
-            {
-                Close();
+            if (!Advance(trackingGeneration,pointerId,currentFrame,eligible && Valid(aim) && commands!=null,now))
                 return PanelAction.None;
-            }
-            frame=currentFrame;
             Hover=Hit(aim);
             if (Hover!=Pressed) Pressed=PanelAction.None;
             if (down && !held) Pressed=Hover;
@@ -144,6 +154,44 @@ namespace Ugevr
                 commands.RequestShortcut(now,false,true);
             }
             return action;
+        }
+
+        internal void StartPlacementNavigation(ControlledPanelPlacement placement)
+        {
+            NavigatingPlacement = true;
+            Hover = placement == ControlledPanelPlacement.HeadFollow ? PanelAction.PreviewFollow : PanelAction.PreviewFixed;
+        }
+
+        internal PanelAction Navigate(long trackingGeneration,long pointerId,long currentFrame,
+            ControlledPanelNavigation input,double now)
+        {
+            int index = Array.IndexOf(PlacementButtons,Hover);
+            if (!Advance(trackingGeneration,pointerId,currentFrame,NavigatingPlacement && index>=0,now))
+                return PanelAction.None;
+            if (input==ControlledPanelNavigation.None)
+            {
+                navigationArmed=true;
+                return PanelAction.None;
+            }
+            if (!navigationArmed) return PanelAction.None;
+            navigationArmed=false;
+            // The authored layout is Fixed/Follow above Apply/Cancel.
+            switch (input)
+            {
+                case ControlledPanelNavigation.Left: if (index%2==1) --index; break;
+                case ControlledPanelNavigation.Right: if (index%2==0) ++index; break;
+                case ControlledPanelNavigation.Up: if (index>=2) index-=2; break;
+                case ControlledPanelNavigation.Down: if (index<2) index+=2; break;
+                case ControlledPanelNavigation.Back:
+                    Close();
+                    return PanelAction.Cancel;
+                case ControlledPanelNavigation.Submit:
+                    var action = Hover;
+                    if (action==PanelAction.Apply || action==PanelAction.Cancel) Close();
+                    return action;
+            }
+            Hover=PlacementButtons[index];
+            return PanelAction.None;
         }
     }
 }
