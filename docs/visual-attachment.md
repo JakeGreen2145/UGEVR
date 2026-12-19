@@ -11,6 +11,9 @@ Approval requires host knowledge that gameplay does not consume this transform, 
 
 False means no draw or mutation occurred. The host may then render normally. After admission the callback must draw synchronously without gameplay, reparenting, hierarchy edits or other transform writers. For a synchronized pair, wrap both draws together. Local position, local rotation and the changed flag are restored before return, including on draw failure. Apply, draw and cleanup exceptions propagate. Do not retry the draw on exception. A destroyed transform cannot be restored and cleanup never follows a replacement. A failed cleanup setter raises `VisualRestorationException` with the original operation error and each independent cleanup error. A failed pose restore leaves the transform marked changed if the flag setter succeeds. Stop using the scope on such failures. To detach, stop invoking it.
 
+For an explicitly cooperative gameplay consumer, see the separate
+[phase-owned transform scope](phase-owned-transform.md).
+
 ## Offline rule and personal calibration
 
 Use `selector load` to review the saved target for the exact game and build. Only a GameObject selector (empty `component_type`) is eligible. Pass the revision you approved explicitly. Saving a rule records one visual source for that selection. It grants no runtime approval, stores no runtime IDs and never activates tracking or changes a session.

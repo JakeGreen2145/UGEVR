@@ -54,6 +54,7 @@ var build = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Ca
 MountPersistenceChecks.Run(cli, directory);
 SelectorRoleChecks.Run(cli, directory);
 TransformInspectionChecks.Run();
+PhaseTransformChecks.Run();
 
 Dictionary<string, string> Select(string action, bool wrongBuild = false)
 {
