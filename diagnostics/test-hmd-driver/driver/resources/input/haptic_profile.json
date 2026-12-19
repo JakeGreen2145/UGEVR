@@ -1,0 +1,16 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "unityvrtest",
+  "device_class": "TrackedDeviceClass_Controller",
+  "resource_root": "unityvrtest",
+  "driver_name": "unityvrtest",
+  "legacy_binding": "{unityvrtest}/input/haptic_legacy.json",
+  "input_bindingui_mode": "controller_handed",
+  "input_source": {
+    "/input/thumbstick": { "type": "joystick", "order": 1 },
+    "/input/trigger": { "type": "trigger", "value": true, "order": 2 },
+    "/input/a": { "type": "button", "click": true, "order": 3 },
+    "/input/b": { "type": "button", "side": "right", "click": true, "order": 4 },
+    "/output/haptic": { "type": "vibration", "order": 5 }
+  }
+}

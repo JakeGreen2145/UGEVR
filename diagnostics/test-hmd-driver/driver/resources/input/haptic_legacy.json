@@ -1,0 +1,53 @@
+{
+  "name": "UGEVR diagnostic sticks, triggers and buttons",
+  "controller_type": "unityvrtest",
+  "options": { "mirror_actions": false },
+  "bindings": {
+    "/actions/legacy": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/thumbstick", "mode": "joystick",
+          "inputs": { "position": { "output": "/actions/legacy/in/left_axis0_value" } }
+        },
+        {
+          "path": "/user/hand/right/input/thumbstick", "mode": "joystick",
+          "inputs": { "position": { "output": "/actions/legacy/in/right_axis0_value" } }
+        },
+        {
+          "path": "/user/hand/left/input/trigger", "mode": "trigger",
+          "inputs": { "pull": { "output": "/actions/legacy/in/left_axis1_value" } }
+        },
+        {
+          "path": "/user/hand/left/input/trigger", "mode": "button",
+          "parameters": { "click_activate_threshold": "0.55", "click_deactivate_threshold": "0.5" },
+          "inputs": { "click": { "output": "/actions/legacy/in/left_axis1_press" } }
+        },
+        {
+          "path": "/user/hand/right/input/trigger", "mode": "trigger",
+          "inputs": { "pull": { "output": "/actions/legacy/in/right_axis1_value" } }
+        },
+        {
+          "path": "/user/hand/right/input/trigger", "mode": "button",
+          "parameters": { "click_activate_threshold": "0.55", "click_deactivate_threshold": "0.5" },
+          "inputs": { "click": { "output": "/actions/legacy/in/right_axis1_press" } }
+        },
+        {
+          "path": "/user/hand/left/input/a", "mode": "button",
+          "inputs": { "click": { "output": "/actions/legacy/in/left_a_press" } }
+        },
+        {
+          "path": "/user/hand/right/input/a", "mode": "button",
+          "inputs": { "click": { "output": "/actions/legacy/in/right_a_press" } }
+        },
+        {
+          "path": "/user/hand/right/input/b", "mode": "button",
+          "inputs": { "click": { "output": "/actions/legacy/in/right_applicationmenu_press" } }
+        }
+      ],
+      "haptics": [
+        { "output": "/actions/legacy/out/left_haptic", "path": "/user/hand/left/output/haptic" },
+        { "output": "/actions/legacy/out/right_haptic", "path": "/user/hand/right/output/haptic" }
+      ]
+    }
+  }
+}
