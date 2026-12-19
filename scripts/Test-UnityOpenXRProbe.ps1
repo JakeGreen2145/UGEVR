@@ -11,9 +11,15 @@ param(
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion,
+    [switch]$ActionClient,
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($ActionClient -and (!$RunPlayer -or !$InjectorArchive -or !$ArchiveSha256 -or $PoseClient -or
+    $EdgeOcclusion -or $SessionLoss -or $ColorSpace -or $LocalSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or
+    (Get-Variable MatchedDepth -ValueOnly -ErrorAction SilentlyContinue))) {
+    throw 'Use ActionClient only with the pinned standalone scripted action package.'
+}
 if ($PoseClient -and (!$RunPlayer -or !$InjectorArchive -or $LocalSpace -ne 'change' -or
     $EdgeOcclusion -or $SessionLoss -or $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
     throw 'Use PoseClient only with the packaged LOCAL change probe and its pinned archive.'
@@ -97,12 +103,15 @@ try {
         Copy-Item -LiteralPath "$source\EdgeOcclusion.shader" -Destination "$assets\Resources"
     }
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
-    & $loaderBuilder -OutputDirectory "$project\loader"
+    & $loaderBuilder -ActionClient:$ActionClient -OutputDirectory "$project\loader"
     if ($InjectorArchive) {
         Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
         $payload = "$project\package\payload"
         if (!(Test-Path -LiteralPath "$payload\UGEVR.OpenXR.dll") -or
             (Get-ChildItem -LiteralPath $payload -Filter openxr_loader.dll -Recurse)) { throw 'Invalid OpenXR package' }
+        if ($ActionClient -and (Get-Content "$project\package\distribution.yaml") -cnotcontains 'openxr_scripted_actions: "paired-v1"') {
+            throw 'Missing action host package marker.'
+        }
         Copy-Item -LiteralPath "$project\package\distribution.yaml" -Destination $logs
     } else {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
@@ -148,7 +157,11 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $ActionClient) {
+        if ($ActionClient) {
+            $options += '-ugevrPairedActions'
+            $hashes['actionSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRActionScript.h").Hash
+        }
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
         if ($LocalSpace) { $options += @('-ugevrLocal',$LocalSpace) }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -234,9 +247,13 @@ try {
     } else {
         $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
     }
-    if ($EdgeOcclusion) {
+    if ($ActionClient -or $EdgeOcclusion) {
         try {
-            $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
+            if ($ActionClient) {
+                $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log
+            } else {
+                $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
+            }
         } catch {
             if ($report.passed) { $report.failure = $_.Exception.Message }
             $report.passed = $false
@@ -252,7 +269,7 @@ try {
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 5
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion) -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $ActionClient) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {

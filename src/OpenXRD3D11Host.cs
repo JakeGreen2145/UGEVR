@@ -5,7 +5,7 @@ using Handoff = Ugevr.OpenXRD3D11Handoff;
 namespace Ugevr
 {
     // Bind Issue to CommandBuffer.IssuePluginEventAndData. Use a single producer.
-    internal sealed class OpenXRD3D11Host
+    internal sealed partial class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int eventId, IntPtr data);
         internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained }

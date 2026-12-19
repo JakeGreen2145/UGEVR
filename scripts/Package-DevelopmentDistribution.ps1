@@ -8,9 +8,11 @@ param(
     [string]$BepInExArchive,
     [switch]$DisableBepInExDiskLog,
     [switch]$IncludeOpenXRHost,
+    [switch]$IncludeOpenXRActions,
     [string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion
 )
 $ErrorActionPreference='Stop'
+if ($IncludeOpenXRActions -and !$IncludeOpenXRHost) { throw 'Actions require IncludeOpenXRHost.' }
 $repo=Split-Path $PSScriptRoot -Parent
 $package=[IO.Path]::GetFullPath($Destination).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $archive=$package+'.zip'
@@ -59,7 +61,7 @@ $dirty=$dirty -or [bool](& git -C $repo status --porcelain --untracked-files=nor
 $null=New-Item -ItemType Directory -Path $package
 if ($IncludeOpenXRHost) {
     $hostBuild = Join-Path $stage 'openxr'
-    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild -IncludePoseSdk
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild -IncludePoseSdk -IncludeActions:$IncludeOpenXRActions
 }
 $payload=Join-Path $package 'payload'
 $null=New-Item -ItemType Directory -Path $payload,(Join-Path $package 'controller'),(Join-Path $package 'scripts'),(Join-Path $package 'docs'),(Join-Path $package 'vendor')
@@ -141,6 +143,7 @@ $headers=[ordered]@{
     openvr_revision=(Get-Content -LiteralPath (Join-Path $repo 'vendor/OpenVR-commit.txt')).Trim();
     ugevr_license='not-declared'; manifest_self_hash='excluded'
 }
+if ($IncludeOpenXRActions) { $headers.openxr_scripted_actions='paired-v1' }
 if ($IncludeOpenXRHost) { $headers.openxr_d3d11_host='payload/UGEVR.OpenXR.dll' }
 foreach($entry in $headers.GetEnumerator()) { $lines.Add($entry.Key+': '+(Scalar $entry.Value)) }
 $lines.Add('source_files:')

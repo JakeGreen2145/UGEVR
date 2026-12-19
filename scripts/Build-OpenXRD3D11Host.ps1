@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)]$Tools, [Parameter(Mandatory)][string]$OutputDirectory, [switch]$IncludePoseSdk)
+param([Parameter(Mandatory)]$Tools, [Parameter(Mandatory)][string]$OutputDirectory, [switch]$IncludePoseSdk, [switch]$IncludeActions)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a fresh native host build directory.' }
@@ -15,6 +15,7 @@ try {
         'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
+    if ($IncludeActions) { $sources = @('/DUGEVR_OPENXR_ACTIONS') + $sources + "$repo\src\OpenXRActions.cpp" }
     if ($IncludePoseSdk) {
         # Preserve the publisher's exception guard across callbacks with C linkage.
         & $tools.Compiler /nologo /EHs /std:c++17 /W4 /WX /O2 /MD /c "/I$repo\sdk\include" "/I$repo\sdk\host" `
@@ -28,6 +29,11 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports UGEVR.OpenXR.dll
     if ($LASTEXITCODE) { throw 'Cannot inspect native host exports.' }
+    foreach ($name in 'EnableActions','ReadActions') {
+        if ([bool]($exports -match ("\sUgevrXr11" + $name + "\s*$")) -ne [bool]$IncludeActions) {
+            throw "Unexpected action export status UgevrXr11$name"
+        }
+    }
     foreach ($name in 'Event','Create','Tick','Take','Queue','Stop','Read','Release') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
     }

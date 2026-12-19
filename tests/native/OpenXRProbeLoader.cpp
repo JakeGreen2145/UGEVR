@@ -176,7 +176,14 @@ XrResult XRAPI_CALL xrEnumerateSwapchainImages(XrSwapchain c, uint32_t n, uint32
     return XR_SUCCESS;
 }
 
+#ifdef UGEVR_ACTION_PROBE
+#include "OpenXRActionScript.h"
+#endif
 XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
+#ifdef UGEVR_ACTION_PROBE
+    if (i != instance || phase != Phase::Idle) return Fail(Order);
+    return script::Poll(out);
+#else
     constexpr XrSessionState states[]{XR_SESSION_STATE_IDLE, XR_SESSION_STATE_READY,
         XR_SESSION_STATE_SYNCHRONIZED, XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
     if (i != instance || phase != Phase::Idle) return Fail(Order);
@@ -221,6 +228,7 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     ++eventIndex;
     memcpy(out, &event, sizeof(event));
     return XR_SUCCESS;
+#endif
 }
 
 XrResult XRAPI_CALL xrBeginSession(XrSession s, const XrSessionBeginInfo* info) {
@@ -233,8 +241,13 @@ XrResult XRAPI_CALL xrBeginSession(XrSession s, const XrSessionBeginInfo* info) 
 }
 
 XrResult XRAPI_CALL xrEndSession(XrSession s) {
+#ifdef UGEVR_ACTION_PROBE
+    if (s != session || currentState != XR_SESSION_STATE_STOPPING || !running ||
+        phase != Phase::Idle || ends || submitted != 4) return Fail(Order);
+#else
     if (!restartProbe || s != session || currentState != XR_SESSION_STATE_STOPPING ||
         !running || phase != Phase::Idle || ends || emptyFrames != 1) return Fail(Order);
+#endif
     ++ends;
     running = false;
     return XR_SUCCESS;
@@ -398,6 +411,13 @@ XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain c) {
     return c == chain && phase == Phase::Idle ? XR_SUCCESS : Fail(Order);
 }
 XrResult XRAPI_CALL xrDestroySpace(XrSpace value) {
+#ifdef UGEVR_ACTION_PROBE
+    if (value != space) {
+        if (value != reinterpret_cast<XrSpace>(script::setId + 10 + script::removed)) return Fail(Order);
+        ++script::removed;
+        return XR_SUCCESS;
+    }
+#endif
     if (colorProbe && (!madeSpace || cleanupStep++ != 1)) return Fail(Order);
     if (lossProbe && cleanupStep++ != 1) return Fail(Order);
     return value == space ? XR_SUCCESS : Fail(Order);
@@ -430,6 +450,23 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
     ENTRY(xrEnumerateInstanceExtensionProperties)
     ENTRY(xrCreateInstance)
     if (i != instance) return XR_ERROR_HANDLE_INVALID;
+#ifdef UGEVR_ACTION_PROBE
+    using namespace script;
+    ENTRY(xrStringToPath)
+    ENTRY(xrCreateActionSet)
+    ENTRY(xrCreateAction)
+    ENTRY(xrSuggestInteractionProfileBindings)
+    ENTRY(xrCreateActionSpace)
+    ENTRY(xrAttachSessionActionSets)
+    ENTRY(xrSyncActions)
+    ENTRY(xrGetCurrentInteractionProfile)
+    ENTRY(xrGetActionStateBoolean)
+    ENTRY(xrGetActionStateFloat)
+    ENTRY(xrGetActionStateVector2f)
+    ENTRY(xrGetActionStatePose)
+    ENTRY(xrLocateSpace)
+    ENTRY(xrDestroyActionSet)
+#endif
     ENTRY(xrDestroyInstance)
     ENTRY(xrGetSystem)
     ENTRY(xrEnumerateViewConfigurations)

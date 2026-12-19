@@ -22,7 +22,10 @@ struct ActionPair {
 class Actions final : public SessionInput {
 public:
     using Publish = void (*)(const ActionPair*, InputState);
+    using Deliver = void (*)(void*, const ActionPair*, InputState);
     Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish) noexcept : get(resolve), send(publish) {}
+    Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner) noexcept
+        : get(resolve), deliver(callback), context(owner) {}
     Actions(const Actions&) = delete;
     Actions& operator=(const Actions&) = delete;
     ~Actions() override { Close(); }
@@ -39,7 +42,13 @@ private:
     XrResult Read(ActionPair&) noexcept;
     void Reset(InputState) noexcept;
     PFN_xrGetInstanceProcAddr get;
-    Publish send;
+    void Notify(const ActionPair* pair) noexcept {
+        if (deliver) deliver(context, pair, state);
+        else send(pair, state);
+    }
+    Publish send{};
+    Deliver deliver{};
+    void* context{};
     PFN_xrStringToPath path{};
     PFN_xrCreateActionSet createSet{};
     PFN_xrCreateAction create{};

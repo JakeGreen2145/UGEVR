@@ -30,6 +30,7 @@ public sealed class OpenXRProbe : MonoBehaviour
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadLoss(out uint created, out uint lost, out uint retired);
     ReadLoss loss;
+    ReadLoss actionCounts;
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int EnableColor(uint offer);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -229,6 +230,9 @@ public sealed class OpenXRProbe : MonoBehaviour
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(args, "-ugevrPairedActions") >= 0)
+                actionCounts = (ReadLoss)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadActions"), typeof(ReadLoss));
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
@@ -506,6 +510,17 @@ public sealed class OpenXRProbe : MonoBehaviour
                     desktop.transform.rotation != Quaternion.identity)
                     throw new InvalidOperationException("Invalid stereo evidence or restoration " +
                         submitted + "/" + valid + " time=" + time + " failure=" + error);
+                if (actionCounts != null)
+                {
+                    var route = owner.GetType().GetProperty("ActionRoute", Instance).GetValue(owner, null);
+                    foreach (var line in (string[])route.GetType().GetProperty("Receipts", Instance).GetValue(route, null))
+                        Debug.Log("OPENXR_ACTION " + line);
+                    uint syncs, poses, spaces;
+                    if (!injected || actionCounts(out syncs, out poses, out spaces) != 1 ||
+                        syncs != 9 || poses != 36 || spaces != 4)
+                        throw new InvalidOperationException("Action lifecycle mismatch");
+                    Debug.Log("OPENXR_ACTION native syncs=" + syncs + " poses=" + poses + " spaces=" + spaces);
+                }
                 if (color != null)
                 {
                     uint selected, left, right;

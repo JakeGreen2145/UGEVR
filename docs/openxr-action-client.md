@@ -1,0 +1,81 @@
+# Scripted paired actions in the standalone Mono player
+
+This diagnostic exercises [the paired analog mapper](openxr-actions.md) with a
+recording IOwnedDualGamepad. It creates no Unity input device and sends no game
+input. It cannot establish physical tracking, game consumption or runtime
+compatibility. Shipped input profiles and their identity requirements are unchanged.
+
+## Ownership
+
+Build the D3D11 host with IncludeActions and request -ugevrPairedActions exactly
+once alongside -ugevrOpenXR and the trusted private loader path. The injector
+refuses conflicting gameplay profiles and input diagnostics. The render owner
+requires the preloaded scripted loader's ProbeReadActions export before loading
+the instance. This marker detects a wrong fixture. Trust still depends on the
+reviewed sources, private staging and archive digest.
+
+The host attaches one set to the existing session before polling. During a
+prediction it copies both hands under one generation, frame and display time.
+The main thread takes that snapshot once inside the eye callback. The mapper
+receives it only after successful scheduling. The graphics and pose contracts
+retain their original structures. There is no second frame wait or event loop.
+
+After four submitted pairs the script drops focus, stops and restarts the
+session in one event batch. A revocation counter survives immediate refocus.
+The old recording recipient must observe neutral and confirm removal before
+another three neutral predictions can admit its successor. Disable seals the
+route before host drain. A failed native action destroy blocks replacement.
+
+## Offline checks
+
+Run `scripts/Test-OpenXRActionHost.ps1` for the production host with pose and
+action exports, private loader, CPU WARP and managed recording consumer. It
+checks wrong and repeated reads, an unmarked module, a failing sync, cleanup
+failure, altered traces and eight ordered stereo readbacks. Use
+`scripts/Test-OpenXRActions.ps1` for the separate dispatch and mapping suite.
+`scripts/Test-UnityOpenXRProbe.ps1` without switches compiles the observer
+against editor references without starting Unity.
+
+## Exclusive validator only
+
+Requires exact review, queue authorization and the exclusive lease. Use one
+clean checkout with the pinned BepInEx archive and prepared references. Build
+a fresh distribution for this revision. Do not reuse a depth or pose package.
+Use PowerShell 7 with a fresh destination and the controlled Unity 2019.4.31f1
+Mono reference directory.
+
+~~~powershell
+& ./scripts/Package-DevelopmentDistribution.ps1 -Destination $out -GameManaged $managed -IncludeOpenXRHost -IncludeOpenXRActions
+$archive = "$out.zip"
+& ./scripts/Test-DevelopmentDistribution.ps1 -Archive $archive
+$pin = (Get-FileHash -LiteralPath $archive).Hash
+& ./scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer -InjectorArchive $archive -ArchiveSha256 $pin -ActionClient
+~~~
+
+Use only the disposable Built-in D3D11 scene. No other cycle, controller
+session, installation, SteamVR, runtime registration or hardware is required.
+Stop on first refusal and retain the evidence directory. Confirm zero residual
+processes. Preserve the independently recorded archive and result.json hashes.
+
+For offline replay set $dir to the retained evidence directory, $pin and
+$resultPin to the respective independent hashes.
+
+~~~powershell
+$ErrorActionPreference = 'Stop'
+if ((Get-FileHash "$dir/result.json").Hash -ne $resultPin) { throw 'Changed result' }
+$r = Get-Content "$dir/result.json" -Raw | ConvertFrom-Json
+if (!$r.passed -or !$r.actions -or $r.archiveSha256 -ne $pin -or $r.run -ne (Split-Path $dir -Leaf)) { throw 'Wrong run' }
+foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
+    if ((Get-FileHash "$dir/$name").Hash -ne $r.logs.$name) { throw "Changed $name" }
+}
+$frames = & ./scripts/Read-UnityOpenXRProbe.ps1 -Injected -Log "$dir/player.log" -ExitCode $r.exitCode
+if (!$frames.passed) { throw $frames.failure }
+& ./scripts/Read-UnityOpenXRActions.ps1 -Log "$dir/player.log"
+~~~
+
+Require exit zero, eight pixel-verified pairs ending at 88888888 ns, tick 10
+drained, four zero graphics destroys, one set attached and destroyed, nine syncs
+including the abandoned final prediction, 36 pose locations and four released
+action spaces. The independent reader checks the ordered Touch and Index
+samples, two distinct recipient admissions, exact mapped writes and one
+neutral cancellation and removal per recipient.

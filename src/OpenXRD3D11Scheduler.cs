@@ -8,7 +8,7 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 namespace Ugevr
 {
     // Single Unity producer. Keep this object and its borrowed textures alive until TryDrain succeeds.
-    internal sealed class OpenXRD3D11Scheduler
+    internal sealed partial class OpenXRD3D11Scheduler
     {
         internal delegate bool RecordEyes(CommandBuffer commands, Prediction prediction,
             out RenderTexture left, out RenderTexture right);
