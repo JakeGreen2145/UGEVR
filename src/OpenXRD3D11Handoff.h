@@ -33,6 +33,9 @@ public:
         return GetCurrentThreadId() == owner && instance.CreateSession(device, format, linearScene);
     }
     bool Poll();
+    [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput> input) noexcept {
+        return GetCurrentThreadId() == owner && instance.AttachInput(std::move(input));
+    }
     const D3D11Instance& Instance() const noexcept { return instance; }
     [[nodiscard]] StereoReport Predict(uint64_t generation, uint64_t number) noexcept;
     [[nodiscard]] bool Complete(int ticket) noexcept { return ticket > 0 && Resolve(ticket); }

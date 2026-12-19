@@ -52,6 +52,7 @@ namespace Ugevr
         public bool Started {get {return started && !finished;}}
         public bool Complete {get {return finished;}}
         internal bool RepeatResume;
+        internal bool SingleRelease { get; set; }
         bool resumeConsumed,restartRequested;
         // Focus or tracking alone must never recreate a device. Only an explicit
         // disable can arm recovery, including while neutral release drains.
@@ -260,7 +261,7 @@ namespace Ugevr
             if(pad==null || !pad.HasOwnedDevice) {Remove();return;}
             try {var state=pad.ReadDual();if(!state.Pad.Added || !state.Pad.Current) {Remove();return;}if(state.Neutral) {ReleaseObserved=true;Remove();return;}}catch {}
             if(GameplayRefusal!=null) {Remove();return;}
-            if(now>=releaseDeadline) {if(ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}Remove();}
+            if(now>=releaseDeadline) {if(!SingleRelease && ReleaseAttempts<2) {++ReleaseAttempts;try {pad.QueueDual(false,0,0,0,0);}catch {}}Remove();}
         }
         void Remove()
         {if(pad!=null && pad.NeedsCleanup) for(int i=0;i<2 && pad.NeedsCleanup;++i) {++RemoveAttempts;try {pad.Remove();}catch {}}Finish();}

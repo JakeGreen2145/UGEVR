@@ -1,5 +1,7 @@
 #pragma once
 #include "OpenXRD3D11Frame.h"
+#include "OpenXRSessionInput.h"
+#include <memory>
 #include <wrl/client.h>
 
 namespace ugevr::openxr {
@@ -31,6 +33,7 @@ struct SessionStatus {
     Stage reason = Stage::None;
     std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
     const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
+    std::optional<XrResult> inputFailure, destroyInput;
 };
 
 // Serialized, non-reentrant owner of one session on a dedicated borrowed instance.
@@ -47,12 +50,16 @@ public:
                               uint32_t height, DXGI_FORMAT, bool linearScene = false);
     // Consume one event. False on empty queue or terminal status.
     [[nodiscard]] bool Poll();
+    // Explicit opt-in between Create and the first session state event.
+    [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
     void Stop() noexcept;
     const SessionStatus& Status() const noexcept { return status; }
 
 private:
     friend class D3D11Handoff;
+    Report Predict(uint64_t, uint64_t, std::array<XrView, 2>&) noexcept;
+    std::unique_ptr<SessionInput> input;
     StereoReport Observe(StereoReport) noexcept;
     void Transition(XrSessionState);
     void Invalidate() noexcept;
