@@ -1,5 +1,8 @@
 # Visual attachment
 
+For temporary visibility or shadow changes on a selected renderer, use the
+separate [renderer scope](renderer-scope.md).
+
 The [controlled Unity player](../diagnostics/UnityAttachment/README.md) verified placement, rotation and restoration with synthetic poses and a controller-selected mesh. It supplied the selector and offset directly. Production activation and render hooks remain open for #51. The host must own an explicitly enabled AuthoringBrowser on the Unity main thread. Resolve a GameObject selector under approved roots and construct a VisualAttachment for that handle and one source (Hmd, LeftAim, LeftGrip, RightAim or RightGrip). Keep independent calibration per selection and source. The RigidPose offset contains XYZ in game world units along source-local axes and a local quaternion for all three rotational degrees of freedom.
 
 For each synchronous render scope, call TryRender with the current browser and approved roots, the exact handle separately approved for visual use, a nonnegative render frame ID, a VisualAttachmentSample and a draw callback. The tracking owner must authenticate validity, source, session and freshness before setting Trusted. Supply the matching frame ID and a Unity world pose with origin, recentering and units already applied. Never substitute another hand or aim for grip. World position is the source position plus the source-rotated offset. World rotation is source times offset.
