@@ -117,6 +117,13 @@ static class Program
             Near(Step(1e-8, .1).X, -1);
             Near(Step(0, .04).Z, 1);
             Near(Step(0, .1).X, 1);
+            Check(Step(-.04, .1).X < -.9, "negative turn before loss");
+            if (leftPrimary) sample.RightHand = null;
+            else sample.LeftHand = null;
+            ++sample.Tick;
+            Check(input.TryConsume(local, sample.Tick, sample, out var fallback), "support loss");
+            Near(fallback.RayDirection.Z, 1);
+            Near(Step(0, .1).X, 1);
             Console.WriteLine("PASS {0} backward mid-band peak degrees={1:F5}", two, peak);
         }
     }

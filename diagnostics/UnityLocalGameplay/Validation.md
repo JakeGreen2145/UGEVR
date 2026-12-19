@@ -10,8 +10,13 @@ With either primary selected, the two-hand target points toward the support
 hand at separations of 0.15 world units or more. At 0.05 or less it uses
 primary-hand forward and reports that single hand as the effective aim.
 Between these distances a smoothstep weight blends the angle along the
-shorter arc. At 0.10 the target is halfway around the arc. An exactly
-opposite target uses a deterministic turning plane.
+shorter arc, with a special case near the backward direction. At 0.10 the
+target is halfway around the turn. Within about 2.5 degrees of directly
+backward the blend holds the previous turning plane in controller space.
+Without a previous plane it turns toward local right. The allowed turn
+per sample widens until the shortest arc applies again at a forward dot
+product of -0.98. Reaching either distance limit, losing tracking or
+cancelling clears this memory.
 
 An active tracked toggle stays selected during a close pass with two valid
 poses. The optional time filter follows the blended target through contact.
@@ -23,8 +28,11 @@ The offline contract sweeps from +0.20 to -0.20 and back in 0.001-unit
 steps, with a fixed primary and both choices of hand. It checks transverse
 and axial motion, full re-entry, unit length, unchanged muzzle and movement,
 and a filtered transverse pass with the toggle active. Its peak step
-measurements describe those paths only. The archived player checks cover
-coincidence and loss, not the crossing sweep.
+measurements describe those paths only. A separate unsmoothed sweep at
+0.10 crosses the backward direction from both sides, verifies the turn
+stays on the chosen side and checks reset after contact and loss. The
+archived player checks cover coincidence and loss. Only the offline
+contract exercises these sweeps.
 
 The adapter resolves intent synchronously and leaves execution to the actual consumer. The fixture's recipient casts the delivered gameplay ray into a known physics scene, transforms the delivered stick using its body rotation, and calls `CharacterController.Move`. This is neither a visual weapon orientation nor a camera override. In the first case the same owner performs its separate [roomscale phase](../UnityRoomscale/Validation.md) after the ordinary movement call. The oracle checks the independently observed gameplay displacement before the roomscale sweep and the roomscale displacement separately.
 
