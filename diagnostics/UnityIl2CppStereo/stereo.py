@@ -1,0 +1,215 @@
+"""Dedicated cooperative AOT stereo fixture. Default action never starts Unity."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent / "UnityIl2Cpp"))
+import probe as camera
+from probe import require, digest, inventory, save
+
+SOURCES = """OpenXRStartup OpenXRBuiltInEyes OpenXRD3D11Scheduler OpenXRD3D11Host
+OpenXRD3D11Handoff OpenXRStereo CameraOffset TrackingMath EyeProjection EngineCallbacks
+CameraLifetime RenderActivity""".split()
+PLUGINS = (camera.PLUGIN, "UGEVR.OpenXR.dll", "openxr_loader.dll")
+PREFIX = "AOT_STEREO "
+CLEANUP = ("cleanup phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 "
+           "restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0")
+
+
+def verify(text):
+    lines = [s.strip() for s in text.splitlines()]
+    require(not any(re.match(r"^(?:\S*Exception:|Shader error|SIMULATED )", s) for s in lines),
+            "Exception or offline trace")
+    require(not any("Shader Unsupported: 'Unlit/Color'" in s for s in lines), "Unlit/Color unsupported")
+    trace = [s for s in lines if s.startswith((PREFIX, camera.PREFIX))]
+    expected = [camera.PREFIX + camera.EXPECTED[0], PREFIX + "marker=Unlit/Color supported=yes",
+                PREFIX + "bound=d3d11 pipeline=builtin",
+                camera.PREFIX + camera.EXPECTED[1],
+                PREFIX + "scheduler=IssuePluginEventAndData,ExecuteCommandBuffer"]
+    expected.extend(PREFIX + f"pair={i} generation=1 frame={i+1} time={i*11111111} restored=yes"
+                    for i in range(1, 9))
+    expected.extend([PREFIX + CLEANUP, PREFIX + "submitted=8 valid=8 time=88888888 error=0",
+                     camera.PREFIX + camera.EXPECTED[2]])
+    for i, event in enumerate(expected):
+        require(trace[i:i+1] == [event], f"Expected {event}, observed {trace[i:i+1]}")
+    require(len(trace) == len(expected) + 1, "Missing or duplicate final receipt")
+    match = re.fullmatch(r"AOT_STEREO restored=yes stopped=yes passes=(\d+)", trace[-1])
+    require(match and 11 <= int(match[1]) <= 360, "Invalid restoration or pass count")
+    return dict(pairs=8, passes=int(match[1]), tick=10, restored=True, drained=True)
+
+
+def prepare(root, editor):
+    # Reuse the exact cooperative startup and native camera offline controls.
+    camera.compile_offline(root, editor)
+    assets = root / "Assets"
+    (assets / "CameraScenario.cs").rename(root / "CameraScenario.cs")
+    (assets / "Editor/BuildIl2Cpp.cs").rename(root / "CameraBuilder.cs")
+    (root / "inputs.json").rename(root / "camera.json")
+    for name in SOURCES:
+        shutil.copy2(REPO / "src" / (name + ".cs"), assets)
+    shutil.copy2(REPO / "adapters/Il2CppStereo/CooperativeStereo.cs", assets)
+    shutil.copy2(HERE / "StereoScenario.cs", assets)
+    shutil.copy2(HERE / "BuildIl2Cpp.cs", assets / "Editor")
+    (root / "Packages/manifest.json").write_text(
+        '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}', encoding="ascii")
+    managed = editor.parent / "Data/Managed"
+    engine = managed / "UnityEngine"
+    refs = [engine / ("UnityEngine" + suffix + ".dll") for suffix in ("", ".CoreModule", ".PhysicsModule")]
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    for mode in ("Player", "Editor"):
+        args = [csc, "/nologo", "/warnaserror", "/platform:x64", "/target:library",
+                f"/out:Stereo{mode}.dll", *("/r:" + str(p) for p in refs), *sorted(assets.glob("*.cs"))]
+        if mode == "Editor":
+            args.extend(["/define:UNITY_EDITOR", "/r:" + str(managed / "UnityEditor.dll"),
+                         assets / "Editor/BuildIl2Cpp.cs"])
+        else:
+            args.append("/define:UNITY_STANDALONE_WIN,ENABLE_IL2CPP")
+        subprocess.run(args, cwd=root, check=True)
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                    "$ErrorActionPreference='Stop'; $tools=& ./scripts/Resolve-BuildTools.ps1; "
+                    "& ./scripts/Build-OpenXRD3D11Host.ps1 -Tools $tools -OutputDirectory $env:STEREO_HOST; "
+                    "& ./scripts/Build-OpenXRProbeLoader.ps1 -OutputDirectory $env:STEREO_LOADER"],
+                   cwd=REPO, env=dict(os.environ, STEREO_HOST=str(root / "host"),
+                                      STEREO_LOADER=str(root / "loader")), check=True, timeout=180)
+    for folder, name in zip(("host", "loader"), PLUGINS[1:]):
+        shutil.copy2(root / folder / name, assets / "Plugins/x86_64")
+    inputs = json.loads((root / "camera.json").read_bytes())
+    inputs.update(assets=inventory(assets), packages=inventory(root / "Packages"),
+                  camera=digest(root / "camera.json"))
+    sources = [Path(__file__), *refs, REPO / "tests/native/OpenXRProbeLoader.cpp",
+               *sorted((REPO / "src").glob("OpenXR*.cpp")), *sorted((REPO / "src").glob("OpenXR*.h")),
+               *sorted((REPO / "vendor/openxr").glob("*.h")),
+               REPO / "scripts/Build-OpenXRD3D11Host.ps1", REPO / "scripts/Build-OpenXRProbeLoader.ps1"]
+    inputs["files"].update({str(p): digest(p) for p in sources})
+    save(root / "inputs.json", inputs)
+    print("Stereo player and editor references compiled, host and scripted loader staged.")
+
+
+def editor_command(root, editor):
+    return [str(editor), "-batchmode", "-force-d3d11", "-quit", "-projectPath", str(root),
+            "-buildTarget", "Win64", "-executeMethod", "BuildIl2Cpp.Build",
+            "-logFile", str(root / "editor.log")]
+
+
+def check_graphics(args, log):
+    require("-force-d3d11" in args and "-nographics" not in args, "Missing editor D3D11 request")
+    require("NullGfxDevice:" not in log and "Direct3D:" in log and
+            "Launched and connected shader compiler UnityShaderCompiler.exe" in log,
+            "No D3D11 editor shader compilation")
+
+
+def build(root, editor):
+    # The non-rendering camera builder uses -nographics, which stripped every
+    # pass in the first stereo build. Keep that command out of this fixture.
+    data = editor.parent / "Data"
+    variation = data / "PlaybackEngines/windowsstandalonesupport/Variations/win64_nondevelopment_il2cpp"
+    backend = data / "il2cpp"
+    compiler = data / "Tools/UnityShaderCompiler.exe"
+    require((variation / "UnityPlayer.dll").is_file() and compiler.is_file() and
+            (backend / "build/deploy/net471/il2cpp.exe").is_file(), "Missing IL2CPP or shader compiler")
+    save(root / "module.json", dict(variation=inventory(variation), backend=inventory(backend),
+                                    shader_compiler=digest(compiler)))
+    args = editor_command(root, editor)
+    subprocess.run(args, cwd=root, timeout=1800, check=True)
+    save(root / "build.json", dict(player=inventory(root / "Player"), assets=inventory(root / "Assets"),
+         arguments=args, packages=inventory(root / "Packages"), settings=inventory(root / "ProjectSettings"),
+         inputs=digest(root / "inputs.json"), module=digest(root / "module.json"),
+         editor_log=digest(root / "editor.log")))
+
+
+def inspect(root):
+    manifest = json.loads((root / "build.json").read_bytes())
+    inputs = json.loads((root / "inputs.json").read_bytes())
+    for key in ("inputs", "module"):
+        require(digest(root / (key + ".json")) == manifest[key], "Changed " + key)
+    require(inputs["camera"] == digest(root / "camera.json") and
+            manifest["editor_log"] == digest(root / "editor.log"), "Changed build provenance")
+    player = root / "Player"
+    check_graphics(manifest["arguments"], (root / "editor.log").read_text(encoding="utf-8", errors="replace"))
+    require("StereoMarker.mat" in manifest["assets"] and "Stereo.unity" in manifest["assets"],
+            "Missing serialized stereo marker")
+    module = json.loads((root / "module.json").read_bytes())
+    require(manifest["assets"] == inventory(root / "Assets"), "Changed scene or material")
+    require(inputs["revision"] == camera.REVISION and "UnityPlayer.dll" in module["variation"] and
+            "build/deploy/net471/il2cpp.exe" in module["backend"], "Missing AOT inputs")
+    require(all(manifest["assets"].get(k) == v for k, v in inputs["assets"].items()),
+            "Staged assets changed")
+    files = inventory(player)
+    for name in (camera.EXE, "GameAssembly.dll", "UnityPlayer.dll",
+                 "Il2CppCamera_Data/il2cpp_data/Metadata/global-metadata.dat"):
+        require(name in files and (player / name).stat().st_size > 0, "Missing AOT output " + name)
+    require(files == manifest["player"], "Changed player")
+    for name in PLUGINS:
+        paths = [p for p in files if Path(p).name.lower() == name.lower()]
+        expected = "Plugins/x86_64/" + name
+        require(paths == ["Il2CppCamera_Data/" + expected] and
+                files[paths[0]] == inputs["assets"][expected], "Plugin mismatch " + name)
+    require(not any(Path(p).name.lower() in ("openvr_api.dll", "unityvrrenderbridge.dll",
+            "winhttp.dll", "bepinex.dll") for p in files), "Unexpected runtime")
+    return digest(root / "build.json")
+
+
+def command(root, evidence):
+    return [str(root / "Player" / camera.EXE), "-force-d3d11", "-screen-fullscreen", "0",
+            "-screen-width", "640", "-screen-height", "480", "-logFile", str(evidence / "player.log")]
+
+
+def replay(evidence):
+    root = evidence.parent
+    run = json.loads((evidence / "run.json").read_bytes())
+    log = evidence / "player.log"
+    require(run["build"] == inspect(root) and run["arguments"] == command(root, evidence)
+            and run["log"] == digest(log), "Run association mismatch")
+    result = verify(log.read_text(encoding="utf-8", errors="replace"))
+    require(type(run["exit"]) is int and run["exit"] == 0 and "timeout" not in run, "Player exit failed")
+    return dict(result, build=run["build"], evidence=str(evidence))
+
+
+def run(root):
+    identity = inspect(root)
+    evidence = root / "run"
+    evidence.mkdir()
+    print(evidence, flush=True)
+    args = command(root, evidence)
+    try:
+        result = subprocess.run(args, cwd=root / "Player", timeout=90)
+    except subprocess.TimeoutExpired:
+        save(evidence / "run.json", dict(build=identity, timeout=True, arguments=args))
+        raise
+    log = evidence / "player.log"
+    save(evidence / "run.json", dict(build=identity, exit=result.returncode, arguments=args,
+                                     log=digest(log) if log.is_file() else None))
+    print(json.dumps(replay(evidence)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="offline", choices=["offline", "build", "run", "replay"])
+    parser.add_argument("--editor", type=Path)
+    parser.add_argument("--root", type=Path)
+    options = parser.parse_args()
+    if options.action in ("run", "replay"):
+        require(options.root, "Specify a trusted build root")
+        folder = options.root.resolve()
+        if options.action == "run":
+            run(folder)
+        else:
+            print(json.dumps(replay(folder / "run")))
+    else:
+        require(options.editor, "Specify --editor")
+        folder = options.root.resolve() if options.root else Path(tempfile.mkdtemp(prefix="stereo-"))
+        if options.root:
+            folder.mkdir()
+        print(folder, flush=True)
+        prepare(folder, options.editor.resolve())
+        if options.action == "build":
+            build(folder, options.editor.resolve())
+            print(inspect(folder))
