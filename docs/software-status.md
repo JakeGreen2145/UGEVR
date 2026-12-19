@@ -128,8 +128,8 @@ Two private single-sample D3D12 runs used the same scripted recommendations. The
 
 | Eye scale | First 60 pairs | Last 3 pairs | White pixels per eye before and after resize |
 | --- | --- | --- | --- |
-| 0.75 | 96 ? 48 | 192 ? 96 | 2,448 then 9,792 |
-| 1.25 | 160 ? 80 | 320 ? 160 | 6,800 then 27,200 |
+| 0.75 | 96 × 48 | 192 × 96 | 2,448 then 9,792 |
+| 1.25 | 160 × 80 | 320 × 160 | 6,800 then 27,200 |
 
 All 63 pairs matched across runs for projected grid coverage, 2:1 aspect ratio and viewing frustum. Each run recorded 126 draws, rejected stale input after resize, restored and released the targets and exited cleanly. These runs used the private loader without an external XR runtime.
 
