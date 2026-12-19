@@ -56,7 +56,7 @@ escaping, sorted keys, compact separators and no nonfinite values. Hash
 those bytes with SHA-256 for the subject, catalog, plan and logical argv.
 
 Take the union of positive case-insensitive path patterns. An asterisk
-matches across slashes. Include exact historical PR and head assignments.
+matches across slashes. Preserve recorded historical PR and head assignments.
 There is no author exemption or candidate-supplied command. Each path
 needs coverage beyond syntax and generic integrity checks. For example,
 UnityLocalInput preparation changes need staging and package verification.
@@ -67,15 +67,22 @@ commands include offline compilation, synthetic tests, local links, syntax
 and immutable evidence checks. A changed catalog cannot change its own plan.
 The independent reviewer must check that the planned tests cover the work.
 
-Keep all earlier job revisions. A replacement head on an assigned PR
-requires a reviewed catalog entry before routing. The shared OpenXR probe
-sources select offline compilation and report checks. The exact PR and
-head distinguish the action and matched-depth player assignments. The
+Keep all earlier job revisions. A trusted feature assignment matches
+the PR number and a feature anchor in the current diff. Its reviewed paths
+select required tests on replacement heads. Unreviewed scope requires triage.
+Additional recognized exclusive obligations remain visible. The shared OpenXR
+probe sources select offline compilation and report checks. The scoped action
+and matched-depth assignments also require separate player evidence. The
 protected worker resolves openxr_offline.py from the base installation.
 It runs fixed PowerShell scripts without player switches in the reviewed
 checkout. The depth package needs both CPU WARP contracts, probe reference
 compilation, and both report checks. Only the separately authorized
 graphical editor and controlled player procedure enters the depth queue.
+
+PR #324 is eligible for parser-only replay when trusted Git independently
+confirms that current main is its base and the complete two-file delta matches
+the reviewed before and after blobs, modes, and statuses. Other changes to the
+stored attachment launcher retain the graphical test obligation.
 
 For branches predating the registry or catalog, integrity checks read the
 current base version of each untouched file. Both rename sides count as
