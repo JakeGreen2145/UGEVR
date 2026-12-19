@@ -18,6 +18,7 @@ sealed class Program
     readonly string assembly = Hash(File.ReadAllBytes(typeof(Program).Assembly.Location));
     string hostId;
     LuaPose active;
+    LuaPackageHandoff.Receipt receipt;
     ulong frame;
 
     Program(string root, string archive)
@@ -37,20 +38,45 @@ sealed class Program
 
     void Stop()
     {
-        if (active != null && active.Disable() != PoseStatus.Ok)
+        // ReloadTrusted can already have detached the old client before a settings refusal.
+        if (active != null && active.Disable() is not (PoseStatus.Ok or PoseStatus.Stopped))
             throw new InvalidOperationException("Owner could not detach");
+        RetireReceipt();
+        if (active != null) AssertRetired(active);
         active = null;
         // Invalid descriptors are refused before registration. Busy means a leaked client.
         if (owner.Host.Start(default, out var ticket) != (int)PoseStatus.Invalid || ticket != 0)
             throw new InvalidOperationException("Expected an empty host");
     }
 
+    void RetireReceipt()
+    {
+        if (receipt == null) return;
+        receipt.Dispose();
+        try
+        {
+            receipt.RunIfCurrent(() => throw new InvalidOperationException("Stale receipt admitted"));
+            throw new InvalidOperationException("Expected a retired receipt");
+        }
+        catch (ObjectDisposedException) { receipt = null; }
+    }
+
+    static void AssertRetired(LuaPose previous)
+    {
+        if (previous.Settings != null ||
+            previous.Read(out _, out _, out _, out _) != PoseStatus.Stopped ||
+            previous.SaveSettings(new LuaSettings(true, 300, 0), out _) != PoseStatus.Stopped)
+            throw new InvalidOperationException("Retired client still accessible");
+    }
+
     string Attempt(string request)
     {
         bool delivered = false, registered = false, accepted = false;
+        string refusal = "refused script";
         try
         {
-            LuaPackageHandoff.Consume(root, archive, Game, Build, Profile, hostId, request, (bytes, digest) =>
+            RetireReceipt();
+            receipt = LuaPackageHandoff.ConsumeTracked(root, archive, Game, Build, Profile, hostId, request, (bytes, digest) =>
             {
                 if (delivered) throw new InvalidOperationException("Duplicate handoff");
                 delivered = true;
@@ -60,15 +86,23 @@ sealed class Program
                 // Remain under the selection lease through synchronous registration.
                 LuaPose next;
                 string error;
+                var previous = active;
                 var status = active == null
-                    ? LuaPose.TriggerTrusted(owner.Host, Profile, "script.lua", bytes, digest, out next, out error)
+                    ? LuaPose.TriggerWithSettings(owner.Host, Profile, "script.lua", bytes, digest,
+                        Path.Combine(root, "lua-settings", Hash(Encoding.UTF8.GetBytes(archive))), out next, out error)
                     : active.ReloadTrusted(bytes, digest, out next, out error);
+                if (status == PoseStatus.Invalid)
+                {
+                    refusal = "refused activation";
+                    return;
+                }
                 if (status != PoseStatus.Ok)
                     throw new InvalidOperationException($"Trusted activation failed: {status} {error}");
                 active = next;
+                if (previous != null) AssertRetired(previous);
                 registered = true;
             });
-            if (!registered) return "refused script";
+            if (!registered) return refusal;
             accepted = true;
             return "activated " + active.Sha256.ToLowerInvariant();
         }
@@ -83,9 +117,49 @@ sealed class Program
         }
     }
 
-    string Sample()
+    string Dispatch(string command)
     {
         if (active == null) return "disabled";
+        bool entered = false, completed = false;
+        string result = null;
+        try
+        {
+            receipt.RunIfCurrent(() =>
+            {
+                entered = true;
+                if (command == "save")
+                {
+                    var next = new LuaSettings(!active.Settings.Invert, 100, 0);
+                    if (active.SaveSettings(next, out var error) != PoseStatus.Ok)
+                        throw new InvalidOperationException(error);
+                    result = "saved";
+                }
+                else
+                {
+                    if (command == "hold")
+                    {
+                        Console.WriteLine("admitted");
+                        if (Console.ReadLine() != "resume") throw new InvalidOperationException("Expected resume");
+                    }
+                    result = Sample();
+                }
+            });
+            completed = true;
+            return result;
+        }
+        catch (Exception ex) when (!entered && ex is FormatException or ArgumentException or
+                                   InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return "retired";
+        }
+        finally
+        {
+            if (!completed) Stop();
+        }
+    }
+
+    string Sample()
+    {
         ++frame;
         if (owner.Publish(1, frame, 1 + frame * 0.25) != 0 || owner.Code != 0 ||
             active.Read(out var generation, out var observed, out var value, out _) != PoseStatus.Ok ||
@@ -102,9 +176,11 @@ sealed class Program
             while (Console.ReadLine() is string line)
             {
                 if (line == "quit") break;
-                if (line == "sample")
+                if (line is "sample" or "save" or "hold")
                 {
-                    Console.WriteLine(Sample());
+                    var result = Dispatch(line);
+                    Console.WriteLine(result);
+                    if (result == "retired") Challenge();
                     continue;
                 }
                 if (line == "stop")
