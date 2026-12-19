@@ -19,7 +19,7 @@ The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Ste
 
 The injector combines tracked poses with the selected game camera, applies per-eye offsets and asymmetric projections, and restores the camera after rendering. A [native render bridge](docs/native-frame-contract.md) coordinates pose waits and texture submission with Unity's render thread.
 
-[Optional input adapters](docs/gameplay-input.md) have exercised movement, turning and selected interactions in both games. Controls, menus and effects still depend on the game. Known issues include Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts. See the [earlier OpenVR experiments](docs/openvr-experiments.md) for tracking, input and wireless transport results.
+[Optional input adapters](docs/gameplay-input.md) have exercised movement, turning and selected interactions in both games. In a separate [headless Unity roomscale test](diagnostics/UnityRoomscale/Validation.md#controlled-result-at-f2693d6), the local character stopped at a closed door and stayed put when it opened. Roomscale in either game remains unverified. Controls, menus and effects still depend on the game. Known issues include Firewatch body clipping, intermittent focus loss and SteamVR shutdown timeouts. See the [earlier OpenVR experiments](docs/openvr-experiments.md) for tracking, input and wireless transport results.
 
 ## Inspect a game without launching it
 
