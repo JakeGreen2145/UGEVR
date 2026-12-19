@@ -1,12 +1,15 @@
 # Exclusive validator only, in a new PowerShell process. No application or probe.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+$priorBitmapSkip = [Environment]::GetEnvironmentVariable('UGEVR_SKIP_BITMAP_HOUSEKEEPING','Process')
 $token = @{}
 $mutex = New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $held = $false
 try {
     $held = $mutex.WaitOne(0)
     if (!$held) { throw 'Another scenario is active.' }
+    # The boot-only lease never covers pruning captures outside this session.
+    $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING = '1'
     $start = . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -StartMonitorWithSlowShutdown -RefusalBoot $token
     $base = Split-Path $env:VR_PATHREG_OVERRIDE -Parent
     Write-Output $base
@@ -41,6 +44,7 @@ try {
     $completed | ConvertTo-Json | Set-Content -LiteralPath "$base/boot-complete.json" -Encoding UTF8
     $completed
 } finally {
+    [Environment]::SetEnvironmentVariable('UGEVR_SKIP_BITMAP_HOUSEKEEPING',$priorBitmapSkip,'Process')
     if ($held) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
 }

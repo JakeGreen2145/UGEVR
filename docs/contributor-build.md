@@ -74,6 +74,19 @@ reviewer. Keep private build directories, symbols and input paths local.
 See [PR readiness and validation](agents/pr-validation.md) for evidence
 bindings, the shadow rollout and the desktop queue handoff.
 
+Production validation decisions need digests of actual verified build or test
+artifacts. The [single-file App trial](agents/pr-validation.md#coordinator-controlled-trial)
+uses an exact Markdown file digest with independent attestation for its limited
+scope. Keep build and runtime claims tied to their own verified evidence.
+
+Before rebuilding, compare the committed source, toolchain and dependency
+inputs, and the check scope against retained provenance. Reuse trusted exact-source
+artifacts for matching inputs under current gates. Automate repeatable checks
+and rerun the checks affected by changed inputs or required by the current gate.
+Share a short summary of new results and references to retained evidence.
+For agent assignments and evidence reuse, see the
+[workflow guidance](agents/pr-validation.md#agent-assignments-and-check-reuse).
+
 ## Include the offline Lua SDK example
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)

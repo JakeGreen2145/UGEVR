@@ -59,6 +59,15 @@ leaves. Python negative controls exercise the trace reader. Prepare compiles
 against installed Unity and uGUI references and stages a unique local
 project. None of these steps establishes actual Unity handler delivery.
 
+The first Null player attempt at `0e029af` remains failed. The retained
+trace (SHA256 `f2c2b134aef3a50f59780b2b0f90fde0874d94379fea907efcd7868f2e67785a`)
+had no current event camera on A exit and omitted R enter and exit. It
+cannot establish why R missed. Both graphics now participate in the initial
+canvas layout. The up handler swaps their raycast eligibility. Independent
+game raycasts require A alone before the press and R alone after release
+at the original screen coordinate (240, 180). The required event sequence
+and trace reader are unchanged.
+
 ## Exclusive validation runbook
 
 One separately authorized validator sequence on the primary Windows desktop.
@@ -97,3 +106,18 @@ release, scroll, tracking/focus/selection/capture loss during press and drag,
 replacement during up, held recovery and disposal. Record cleanup separately.
 Timeout is a stop and escalation condition. A pass applies only to this
 controlled scene and synthetic channel.
+
+## Headless trace refusal
+
+The single queued attempt at `0e029afb52e0ea74d89e98ba9b6d9a415b5b9266` built in 27.576 seconds and ran the Null graphics player in 4.693 seconds. Both processes exited zero. The exact verifier refused 150 trace lines where it required 151 handler records plus a module receipt. Comparing scenario, target and event keys against the expected sequence identifies two missing replacement-target records, `replace R enter` and `replace R exit`. The trace ends with `preserved 2 3`. The length refusal prevented full field validation.
+
+Postflight confirmed the exact clean checkout and zero remaining owned processes. The disposable project and partial trace were retained. The queue recorded a failed attempt and released the lease.
+
+Evidence retained under `build/ugui-pointer-c0d9c7ce1afe4e218a492203bb0c899c` in the runtime checkout.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Player/events.txt | `f2c2b134aef3a50f59780b2b0f90fde0874d94379fea907efcd7868f2e67785a` |
+| replay-refusal.json | `847dbd948020280a06d961145bd0958488d3bfdb23ba0e718383edbd314c8859` |
+| cleanup.json | `e10d10c5abb7bc1605791a0579abdefc146a453cfe124cc7d1523752d283b9b9` |
+| queue-receipt.json | `87483a97afb9558def4e43e4ee4563c879616cf1977ba5eb756ec166188770f1` |
