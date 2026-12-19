@@ -21,7 +21,7 @@ Pass the returned `plan_sha256` to `profile import` as `--expected-plan HASH`. T
 
 ## Version 1
 
-Only unmodified controller exports are supported. The ZIP is limited to 128 KiB and contains exactly two stored entries in this order.
+Only unchanged ZIPs produced by the controller are supported, including [UEVR settings conversions](uevr-profile-conversion.md). The ZIP is limited to 128 KiB and contains exactly two stored entries in this order.
 
 1. `manifest.yaml` (4 KiB maximum) uses the controller's flat UTF-8 YAML mapping. In order, it carries `schema_version` ("1"), `profile_id` (canonical nonzero lowercase GUID), `game_id`, `build_sha256`, `package_schema_version` ("1"), `component` ("config.txt"), `config_sha256` (lowercase SHA-256 of the second entry) and `dependencies` ("none").
 2. `config.txt` (64 KiB maximum) contains the serialized shared layer with its revision and supported Tracking and Rendering settings. Authored shared world scale and camera presets travel with the profile. Review those values before sharing.
