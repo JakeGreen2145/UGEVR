@@ -30,6 +30,14 @@ public sealed class OpenXRProbe : MonoBehaviour
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadLoss(out uint created, out uint lost, out uint retired);
     ReadLoss loss;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int EnableColor(uint offer);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int ReadColor(out uint selected, out uint left, out uint right);
+    ReadColor color;
+    uint offer;
+    bool refused;
+    string activeSpace;
     int terminalPasses;
     ReadFocus focus;
     ReadRestart restart;
@@ -208,7 +216,9 @@ public sealed class OpenXRProbe : MonoBehaviour
             marker = GameObject.CreatePrimitive(PrimitiveType.Cube);
             marker.transform.position = new Vector3(0, 0, .4f);
             marker.transform.localScale = new Vector3(.08f, .08f, .01f);
-            marker.GetComponent<Renderer>().sharedMaterial = new Material(shader) { color = Color.white };
+            var material = new Material(shader);
+            if (shader.name == "Unlit/Color") material.color = Color.white;
+            marker.GetComponent<Renderer>().sharedMaterial = material;
             bootstrap = new RenderTexture(1, 1, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
             // Restrict dependency lookup to the private fixture directory and System32.
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
@@ -217,6 +227,22 @@ public sealed class OpenXRProbe : MonoBehaviour
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
+            int colorArg = Array.IndexOf(args, "-ugevrColor");
+            if (colorArg >= 0)
+            {
+                activeSpace = QualitySettings.activeColorSpace.ToString();
+                if (!injected || focusCycle || restartCycle || resizeCycle ||
+                    Array.IndexOf(args, "-ugevrSessionLoss") >= 0 || shader.name != "Hidden/UGEVR/ProbeColor" ||
+                    args[colorArg + 1] != activeSpace || (activeSpace != "Linear" && activeSpace != "Gamma"))
+                    throw new InvalidOperationException("Unexpected color probe configuration " + activeSpace);
+                offer = UInt32.Parse(args[colorArg + 2]);
+                refused = offer == 87 || (activeSpace == "Gamma" && offer != 28);
+                var enable = (EnableColor)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeEnableColor"), typeof(EnableColor));
+                color = (ReadColor)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadColor"), typeof(ReadColor));
+                if (enable(offer) != 1) throw new InvalidOperationException("Color fixture refused");
+            }
             if ((focusCycle && restartCycle) || (resizeCycle && (focusCycle || restartCycle)))
                 throw new InvalidOperationException("Conflicting probe cycles");
             if (Array.IndexOf(args, "-ugevrSessionLoss") >= 0)
@@ -327,6 +353,21 @@ public sealed class OpenXRProbe : MonoBehaviour
         stopping = true;
     }
 
+    void ObserveRefusal()
+    {
+        if (!injector || !injector.isActiveAndEnabled || !ReferenceEquals(owner, Field(injector, "openXR")) ||
+            (bool)Field(injector, "restartedXR") || Field(injector, "system") != null ||
+            (bool)Field(injector, "runtimeReady") || GetModuleHandle("openvr_api.dll") != IntPtr.Zero ||
+            GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero ||
+            (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null) != 0 ||
+            Field(owner, "left") != null || Field(owner, "right") != null)
+            throw new InvalidOperationException("Unexpected work during format refusal");
+        if (!(bool)Field(injector, "stopXR")) return;
+        if (!(bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null))
+            throw new InvalidOperationException("Missing refusal drain");
+        stopping = true;
+    }
+
     void LateUpdate()
     {
         if (done) return;
@@ -336,6 +377,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             {
                 if (++passes > 360) throw new TimeoutException("Missing completed projections");
                 if (loss != null) { ObserveLoss(); return; }
+                if (refused) { ObserveRefusal(); return; }
                 if (scheduled < (resize != null && !replacedOwner ? 4UL : 8UL))
                 {
                     // Give each scheduled pair a distinct position. A delayed copy
@@ -408,16 +450,30 @@ public sealed class OpenXRProbe : MonoBehaviour
                 int error;
                 var status = Status();
                 if (status == null || Field(status, "State").ToString() != "Drained" ||
-                    (int)Field(status, "Failure") != int.MinValue)
+                    (int)Field(status, "Failure") != (refused ? -26 : int.MinValue))
                     throw new InvalidOperationException("Missing clean drain");
+                if (refused && ((int)Field(status, "Stage") != 15 || (ulong)Field(status, "Generation") != 0 ||
+                    (int)Field(status, "Tick") != 1 || (ulong)Field(status, "Finished") != 0 ||
+                    Field(status, "RequiredRestart").ToString() != "Session"))
+                    throw new InvalidOperationException("Wrong refusal " + status);
                 foreach (var name in new[] { "DestroyColor", "DestroySpace", "DestroySession", "DestroyInstance" })
-                    if ((int)Field(status, name) != 0) throw new InvalidOperationException(name + " failed");
+                    if ((int)Field(status, name) != (refused && (name == "DestroyColor" || name == "DestroySpace")
+                        ? int.MinValue : 0)) throw new InvalidOperationException(name + " failed");
                 if (pixels(out submitted, out valid, out time, out error) != 1 || error != 0 ||
                     submitted != scheduled || valid != submitted || time != lastTime || !desktop || !desktop.enabled ||
                     desktop.targetTexture || desktop.transform.position != Vector3.zero ||
                     desktop.transform.rotation != Quaternion.identity)
                     throw new InvalidOperationException("Invalid stereo evidence or restoration " +
                         submitted + "/" + valid + " time=" + time + " failure=" + error);
+                if (color != null)
+                {
+                    uint selected, left, right;
+                    if (color(out selected, out left, out right) != 1 || selected != (refused ? 0u : offer) ||
+                        valid != (refused ? 0UL : 8UL) || QualitySettings.activeColorSpace.ToString() != activeSpace)
+                        throw new InvalidOperationException("Inconsistent color receipt");
+                    Debug.Log("OPENXR_PROBE_COLOR space=" + activeSpace + " offer=" + offer + " selected=" +
+                        selected + " left=" + left.ToString("X8") + " right=" + right.ToString("X8") + " openvr=absent");
+                }
                 if (resize != null)
                 {
                     if ((int)Field(status, "Tick") != 6 || (ulong)Field(status, "Finished") != 6 ||

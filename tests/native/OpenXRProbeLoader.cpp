@@ -10,7 +10,9 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr auto opaque = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+bool colorProbe, listed, madeSpace;
+unsigned selected, samples[2];
 constexpr int width = 256;
 UINT height = 256;
 constexpr float angle = 0.7853981634f;
@@ -123,6 +125,8 @@ XrResult XRAPI_CALL xrCreateSession(XrInstance i, const XrSessionCreateInfo* inf
 }
 
 XrResult XRAPI_CALL xrCreateReferenceSpace(XrSession s, const XrReferenceSpaceCreateInfo* info, XrSpace* out) {
+    if (colorProbe && (!listed || madeSpace)) return Fail(Order);
+    madeSpace = true;
     constexpr XrPosef identity{{0,0,0,1}, {0,0,0}};
     if (s != session || info->referenceSpaceType != XR_REFERENCE_SPACE_TYPE_LOCAL ||
         memcmp(&identity, &info->poseInReferenceSpace, sizeof(identity))) return Fail(Configuration);
@@ -130,13 +134,22 @@ XrResult XRAPI_CALL xrCreateReferenceSpace(XrSession s, const XrReferenceSpaceCr
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL xrEnumerateSwapchainFormats(XrSession, uint32_t n, uint32_t* count, int64_t* out) {
-    *count = 1;
-    if (n) *out = format;
+XrResult XRAPI_CALL xrEnumerateSwapchainFormats(XrSession s, uint32_t n, uint32_t* count, int64_t* out) {
+    if (s != session || !device || !count) return Fail(Configuration);
+    *count = colorProbe && format == DXGI_FORMAT_R8G8B8A8_UNORM ? 2u : 1u;
+    if (n) {
+        if (n < *count) return XR_ERROR_SIZE_INSUFFICIENT;
+        if (!out) return Fail(Configuration);
+        if (*count == 2) out[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        out[*count - 1] = format;
+        listed = true;
+    }
     return XR_SUCCESS;
 }
 
 XrResult XRAPI_CALL xrCreateSwapchain(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
+    if (colorProbe && (!madeSpace || selected)) return Fail(Order);
+    selected = static_cast<unsigned>(info->format);
     if (s != session || !device || info->format != format || info->width != width || info->height != height ||
         info->arraySize != 2 || info->sampleCount != 1 || info->mipCount != 1 || info->faceCount != 1 ||
         info->createFlags || info->usageFlags != (XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
@@ -285,8 +298,21 @@ bool ProjectionMatches(const XrFrameEndInfo& info) {
     return true;
 }
 
-// A 0.08 m square at 0.395 m projects to about 26 pixels. Ignore alpha and
-// allow a small edge band, but require a solid white core on black.
+// Independent byte oracle for the diagnostic shader. sRGB constants use
+// round(255 * (1.055 * (linearByte / 255)^(1/2.4) - .055)). Alpha is exact.
+bool MarkerColor(UINT slice, const BYTE* p) {
+    constexpr int linear[][4] = {{32,128,192,73}, {160,64,96,181}};
+    constexpr int encoded[][4] = {{99,188,225,73}, {208,137,165,181}};
+    const bool exact = selected == DXGI_FORMAT_R8G8B8A8_UNORM;
+    const auto expected = exact ? linear[slice] : encoded[slice];
+    for (int c = 0; c < 3; ++c) {
+        const int channel = selected == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? 2 - c : c;
+        if (abs(p[channel] - expected[c]) > (exact ? 0 : 1)) return false;
+    }
+    return p[3] == expected[3];
+}
+
+// A 0.08 m square at 0.395 m projects to about 26 pixels.
 Failure Inspect(UINT slice) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(staging.Get(), slice, D3D11_MAP_READ, 0, &mapped))) return Graphics;
@@ -300,7 +326,9 @@ Failure Inspect(UINT slice) {
     for (int y = 0; y < static_cast<int>(height); ++y) {
         auto p = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
         for (int x = 0; x < width; ++x, p += 4) {
-            const bool bright = p[0] >= 224 && p[1] >= 224 && p[2] >= 224;
+            const bool bright = colorProbe ? MarkerColor(slice, p) : p[0] >= 224 && p[1] >= 224 && p[2] >= 224;
+            if (colorProbe && x == center && y == centerY)
+                samples[slice] = (unsigned(p[0]) << 24) | (unsigned(p[1]) << 16) | (unsigned(p[2]) << 8) | p[3];
             const bool dark = p[0] <= 16 && p[1] <= 16 && p[2] <= 16;
             if (bright) { ++white; sumX += x; sumY += y; }
             if (abs(x - center) <= 10 && abs(y - centerY) <= (tall ? 13 : 10) && !bright) matches = false;
@@ -344,6 +372,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
 }
 
 XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain c) {
+    if (colorProbe && (!selected || cleanupStep++ != 0)) return Fail(Order);
     if (lossProbe && (losses != instances || cleanupStep++ != 0)) return Fail(Order);
     target.Reset();
     staging.Reset();
@@ -351,10 +380,13 @@ XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain c) {
     return c == chain && phase == Phase::Idle ? XR_SUCCESS : Fail(Order);
 }
 XrResult XRAPI_CALL xrDestroySpace(XrSpace value) {
+    if (colorProbe && (!madeSpace || cleanupStep++ != 1)) return Fail(Order);
     if (lossProbe && cleanupStep++ != 1) return Fail(Order);
     return value == space ? XR_SUCCESS : Fail(Order);
 }
 XrResult XRAPI_CALL xrDestroySession(XrSession s) {
+    if (colorProbe && (!listed || madeSpace != (selected != 0) || cleanupStep++ != (selected ? 2u : 0u)))
+        return Fail(Order);
     if (lossProbe && cleanupStep++ != 2) return Fail(Order);
     context.Reset();
     device.Reset();
@@ -364,6 +396,7 @@ XrResult XRAPI_CALL xrDestroySession(XrSession s) {
 }
 
 EXPORT XrResult XRAPI_CALL xrDestroyInstance(XrInstance i) {
+    if (colorProbe && (destroyed || cleanupStep++ != (selected ? 3u : 1u))) return Fail(Order);
     if (lossProbe) {
         if (cleanupStep++ != 3 || destroyed || running || device || i != instance) return Fail(Order);
         ++retired;
@@ -410,7 +443,7 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
 // The fixture remains loaded across two distinct owners. Never reset a live
 // instance or discard earlier pixel failures, time or projection counts.
 EXPORT int __cdecl ProbePrepareResize() {
-    if (!destroyed || !bound || running || focusProbe || restartProbe || failure ||
+    if (!destroyed || !bound || running || colorProbe || focusProbe || restartProbe || failure ||
         submitted != 4 || validPairs != 4 || height != 256 || phase != Phase::Idle ||
         device || context || image || staging || target) return 0;
     height = 320;
@@ -421,8 +454,25 @@ EXPORT int __cdecl ProbePrepareResize() {
     return 1;
 }
 
+EXPORT int __cdecl ProbeEnableColor(unsigned offer) {
+    if (bound || colorProbe || lossProbe || focusProbe || restartProbe ||
+        (offer != 28 && offer != 29 && offer != 91 && offer != 87)) return 0;
+    colorProbe = true;
+    format = static_cast<DXGI_FORMAT>(offer);
+    return 1;
+}
+
+EXPORT int __cdecl ProbeReadColor(unsigned* actual, unsigned* left, unsigned* right) {
+    if (!colorProbe || !destroyed || !listed || device || context || image || target || staging ||
+        cleanupStep != (selected ? 4u : 2u) || !actual || !left || !right) return 0;
+    *actual = selected;
+    *left = samples[0];
+    *right = samples[1];
+    return 1;
+}
+
 EXPORT int __cdecl ProbeEnableLossCycle() {
-    if (bound || lossProbe || focusProbe || restartProbe) return 0;
+    if (bound || colorProbe || lossProbe || focusProbe || restartProbe) return 0;
     lossProbe = true;
     return 1;
 }
@@ -436,7 +486,7 @@ EXPORT int __cdecl ProbeReadLoss(unsigned* created, unsigned* lost, unsigned* dr
 }
 
 EXPORT int __cdecl ProbeEnableRestartCycle() {
-    if (bound || lossProbe || focusProbe || restartProbe) return 0;
+    if (bound || colorProbe || lossProbe || focusProbe || restartProbe) return 0;
     restartProbe = true;
     return 1;
 }
@@ -449,7 +499,7 @@ EXPORT int __cdecl ProbeReadRestart(unsigned* started, unsigned* stopped) {
 }
 
 EXPORT int __cdecl ProbeEnableFocusCycle() {
-    if (bound || lossProbe || focusProbe || restartProbe) return 0;
+    if (bound || colorProbe || lossProbe || focusProbe || restartProbe) return 0;
     focusProbe = true;
     return 1;
 }

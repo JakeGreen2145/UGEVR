@@ -34,6 +34,8 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     } elseif ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR cleanup (phase=.+)$') {
         if ($hostCleanup -or $starts -ne 1 -or $injections) { $report.cleanupFailure = 'Invalid injector cleanup order' }
         $hostCleanup = 'OPENXR_PROBE_CLEANUP ' + $Matches[1].TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_PROBE_COLOR\b') {
+        $report.failure = 'Use the dedicated color evidence reader'
     } elseif ($line -cmatch '^OPENXR_PROBE_INJECTOR\b') {
         ++$injections
         if ($Injected -and !$cleanups -and !$completed -and

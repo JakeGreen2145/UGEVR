@@ -8,9 +8,17 @@ public static class BuildOpenXRProbe
 {
     public static void Build()
     {
+        var args = System.Environment.GetCommandLineArgs();
+        int color = System.Array.IndexOf(args, "-ugevrBuildColor");
+        if (color >= 0)
+        {
+            string space = args[color + 1];
+            if (space != "Linear" && space != "Gamma") throw new System.Exception("Bad probe color space");
+            PlayerSettings.colorSpace = space == "Linear" ? ColorSpace.Linear : ColorSpace.Gamma;
+        }
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var probe = new GameObject("OpenXR controlled probe").AddComponent<OpenXRProbe>();
-        probe.shader = Shader.Find("Unlit/Color");
+        probe.shader = Shader.Find(color >= 0 ? "Hidden/UGEVR/ProbeColor" : "Unlit/Color");
         if (!probe.shader || !EditorSceneManager.SaveScene(scene, "Assets/Probe.unity"))
             throw new System.Exception("Cannot prepare controlled scene");
         const BuildTarget target = BuildTarget.StandaloneWindows64;
