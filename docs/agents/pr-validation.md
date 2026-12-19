@@ -17,7 +17,7 @@ The independent reviewer applies the repo-only publication and merge gates using
    ```
 6. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
-Schedule offline self-tests of the Issue and Consume binaries outside the reviewerâ€™s publication window. The process check can see a short-lived self-test while looking for another publisher. If it stops the handoff, reconcile the process and check the hosted results and publication journals before proceeding.
+Schedule offline self-tests of the Issue and Consume binaries outside the reviewer’s publication window. The process check can see a short-lived self-test while looking for another publisher. If it stops the handoff, reconcile the process and check the hosted results and publication journals before proceeding.
 
 ## Agent assignments and check reuse
 
