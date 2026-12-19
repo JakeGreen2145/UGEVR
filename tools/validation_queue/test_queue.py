@@ -11,7 +11,10 @@ import unittest
 from argparse import Namespace
 from unittest.mock import Mock
 
-from validation_queue import execute, fresh
+if __package__:
+    from .validation_queue import canonical_digest, execute, fresh
+else:
+    from validation_queue import canonical_digest, execute, fresh
 
 ROOT = Path(__file__).resolve().parent
 CLI = ROOT / "validation_queue.py"
@@ -169,6 +172,45 @@ class QueueTests(unittest.TestCase):
         authority.side_effect = None
         self.assertTrue(execute(state, claim)["claimed"])
         self.assertEqual(state["lease"]["id"], "direct")
+
+    def test_direct_admission_refuses_mode_change_even_with_replacement_ref(self):
+        path = "diagnostics/UnityAttachment/StoredAttachmentProbe.cs"
+        source = self.repo / path
+        source.parent.mkdir(parents=True)
+        source.write_text("synthetic source", encoding="utf-8")
+        self.git("add", path)
+        self.commit()
+        base = self.git("rev-parse", "HEAD")
+        blob = self.git("rev-parse", f"HEAD:{path}")
+        self.git("update-index", "--cacheinfo", f"120000,{blob},{path}")
+        self.commit()
+        head = self.git("rev-parse", "HEAD")
+        self.git("replace", head, base)
+
+        cli = self.repo / "tools" / "validation_queue" / CLI.name
+        cli.parent.mkdir(parents=True)
+        shutil.copyfile(CLI, cli)
+        local = self.queue.parent / "local"
+        registry = local / "UGEVR" / "validation-queue"
+        authority = registry / "admission"
+        authority.mkdir(parents=True)
+        spec = self.spec("changed-mode", commit=head)
+        preparation = self.preparation(commit=head)
+        (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": "a" * 64}))
+        (authority / "changed-mode.json").write_text(json.dumps({
+            "subject": {"head": head, "base": base, "paths": [path], "dependencies": {}},
+            "plan_sha256": "b" * 64, "test_id": "stored-attachment-d3d11",
+            "request_sha256": canonical_digest(spec), "preparation_sha256": canonical_digest(preparation),
+            "attempt": 1, "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
+            "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64,
+        }))
+        submission = self.save({"request": spec, "preparation": preparation})
+        env = {**os.environ, "LOCALAPPDATA": str(local)}
+        result = subprocess.run([sys.executable, "-B", str(cli), "submit", str(submission)],
+                                env=env, check=False, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertIn("symlink, gitlink or unsupported mode", json.loads(result.stdout)["error"])
+        self.assertFalse((registry / "queue.json").exists())
 
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")

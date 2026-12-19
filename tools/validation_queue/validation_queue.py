@@ -457,7 +457,7 @@ def readiness(state, now):
 
 def git(repository):
     def run(*args):
-        return subprocess.run(["git", "-C", str(repository), *args], check=True,
+        return subprocess.run(["git", "--no-replace-objects", "-C", str(repository), *args], check=True,
                               capture_output=True, text=True, timeout=15).stdout.strip()
 
     root = Path(run("rev-parse", "--show-toplevel")).resolve()
@@ -505,12 +505,13 @@ def authorize_admission(directory, spec, preparation, now):
     # The deployed CLI and routing package must come from a protected checkout.
     root = Path(__file__).resolve().parents[2]
     def run_git(*args):
-        return subprocess.check_output(["git", "-C", str(root), *args], timeout=15)
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args], timeout=15)
 
     heads = run_git("merge-base", "--all", subject["base"], subject["head"]).splitlines()
     require(len(heads) == 1, "exact subject must have one merge base")
-    paths = run_git("diff", "--name-only", "--no-renames", "-z", heads[0].decode("ascii"),
-                    subject["head"]).decode("utf-8").split("\0")[:-1]
+    delta = run_git("diff", "--raw", "--no-ext-diff", "--no-renames", "-z",
+                    heads[0].decode("ascii"), subject["head"])
+    paths = reviewed_diff_paths(delta)
     require(subject["paths"] == sorted(set(paths)), "protected subject does not match the complete Git diff")
     catalog_path = "tools/pr_readiness/catalog.json"
     catalog = json.loads(run_git("show", f'{deployment["base"]}:{catalog_path}'))
@@ -532,6 +533,19 @@ def authorize_admission(directory, spec, preparation, now):
             "catalog test is portable, held, or outside the exact reviewed plan")
     return {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
             "authority_sha256": canonical_digest(approval)}
+
+
+def reviewed_diff_paths(delta):
+    fields = delta.split(b"\0")
+    require(fields[-1] == b"" and len(fields) % 2 == 1, "invalid raw Git diff")
+    paths = []
+    regular_modes = {b"000000", b"100644", b"100755"}
+    for header, path in zip(fields[:-1:2], fields[1::2]):
+        modes = header[1:].split()[:2]
+        require(header.startswith(b":") and len(modes) == 2 and set(modes) <= regular_modes,
+                "reviewed Git diff contains a symlink, gitlink or unsupported mode")
+        paths.append(path.decode("utf-8"))
+    return sorted(set(paths))
 
 
 def add(state, spec, now, historical=None):

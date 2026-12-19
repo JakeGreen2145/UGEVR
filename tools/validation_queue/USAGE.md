@@ -37,6 +37,8 @@ unfinished inputs and held scope outside new submissions.
    `plan_sha256`, `test_id`, `request_sha256`, `preparation_sha256`,
    `attempt`, `issued_at`, `expires_at`, `author`, `reviewer` and
    `review_sha256`. The trust producer owns authentication and revocation.
+   The CLI checks the raw Git diff with replacement refs disabled and refuses
+   changed symlinks, gitlinks and unsupported file modes.
    Worker submissions cannot choose the authority location or test classification.
 3. After rechecking conflicts and exact inputs, the sole validator uses
    `claim --id <id> --jit-confirmed --repo <checkout> --worker <name>`.
