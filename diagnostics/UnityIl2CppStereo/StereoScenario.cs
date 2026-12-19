@@ -7,6 +7,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using Host = Ugevr.OpenXRD3D11Host;
 
+#if !STEREO_OFFLINE
 [DefaultExecutionOrder(1000)]
 public sealed class StereoScenario : MonoBehaviour
 {
@@ -15,6 +16,12 @@ public sealed class StereoScenario : MonoBehaviour
     [DllImport("openxr_loader", CallingConvention = CallingConvention.Cdecl)]
     static extern int ProbeRead(out ulong submitted, out ulong valid, out ulong time, out int failure);
 
+    [DllImport("openxr_loader", CallingConvention = CallingConvention.Cdecl)]
+    static extern int ProbeEnableLocal(uint mode);
+    [DllImport("openxr_loader", CallingConvention = CallingConvention.Cdecl)]
+    static extern int ProbeReadLocal(out uint events, out uint empty);
+
+    bool local, steady;
     public GameObject marker;
     Camera desktop;
     RenderTexture bootstrap;
@@ -76,6 +83,15 @@ public sealed class StereoScenario : MonoBehaviour
             Check(material && material.shader && material.shader.name == "Unlit/Color", "Marker material");
             Check(material.shader.isSupported, "Unlit/Color unsupported");
             Report("marker=Unlit/Color supported=yes");
+            var args = Environment.GetCommandLineArgs();
+            local = Array.IndexOf(args, "-ugevrLocalChange") >= 0;
+            steady = Array.IndexOf(args, "-ugevrSteady") >= 0;
+            Check(!local || !steady, "Conflicting scenario");
+            if (local)
+            {
+                Check(ProbeEnableLocal(1) == 1, "LOCAL fixture refused");
+                OpenXRBuiltInOwner.Local = new LocalProof();
+            }
             CreateDesktop(Vector3.zero);
             bootstrap = new RenderTexture(1, 1, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
             Check(bootstrap.Create() && ProbeBind(bootstrap.GetNativeTexturePtr()) == 1, "ProbeBind");
@@ -135,7 +151,7 @@ public sealed class StereoScenario : MonoBehaviour
             Host.Status status;
             if (!route.Read(out status)) return;
             Check(status.State != Host.Phase.Failed, "Host " + status);
-            if (status.Finished != 9 || status.Tick != 10) return;
+            if (status.Finished != (local ? 10UL : 9UL) || status.Tick != (local ? 11 : 10)) return;
             Check(status.LastOutcome == Host.Outcome.Submitted, "Last completion " + status);
             stopping = true;
             return;
@@ -150,11 +166,18 @@ public sealed class StereoScenario : MonoBehaviour
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
         {
             ++pairs;
+            if (local)
+            {
+                Check(OpenXRBuiltInOwner.Local.Observed == pairs, "Missing LOCAL observation");
+                if (pairs == 2) Report("local=changed generation=2 frame=4 stale=refused");
+            }
             Report("pair=" + pairs + " generation=" + frame.Generation + " frame=" + frame.Number +
                 " time=" + frame.DisplayTime + " camera=" + cameraGeneration + " restored=yes");
-            Check(frame.Generation == 1 && frame.Number == (ulong)pairs + 1 &&
-                frame.DisplayTime == pairs * 11111111L, "Prediction identity");
-            if (pairs == 4)
+            bool shifted = local && pairs > 1;
+            int period = shifted ? pairs + 1 : pairs;
+            Check(frame.Generation == (shifted ? 2UL : 1UL) && frame.Number == (ulong)period + 1 &&
+                frame.DisplayTime == period * 11111111L, "Prediction identity");
+            if (!local && !steady && pairs == 4)
             {
                 retired = activeDesktop;
                 desktop.enabled = false;
@@ -200,11 +223,18 @@ public sealed class StereoScenario : MonoBehaviour
                 Check(s.State == Host.Phase.Drained && s.Failure == int.MinValue && s.DestroyColor == 0 &&
                     s.DestroySpace == 0 && s.DestroySession == 0 && s.DestroyInstance == 0, "Host teardown");
                 CheckCamera();
+                if (local)
+                {
+                    uint events, empty;
+                    Check(ProbeReadLocal(out events, out empty) == 1, "ProbeReadLocal");
+                    OpenXRBuiltInOwner.Local.VerifyDrain(s, events, empty);
+                    Report("local=drained events=" + events + " empty=" + empty);
+                }
                 ulong submitted, valid, time;
                 int error;
                 Check(ProbeRead(out submitted, out valid, out time, out error) == 1, "ProbeRead");
                 Report("submitted=" + submitted + " valid=" + valid + " time=" + time + " error=" + error);
-                Check(submitted == 8 && valid == 8 && time == 88888888 && error == 0, "Stereo pixels");
+                Check(submitted == 8 && valid == 8 && time == (local ? 99999999UL : 88888888UL) && error == 0, "Stereo pixels");
             }
         }
         catch (Exception e) { Fail(e); }
@@ -215,5 +245,65 @@ public sealed class StereoScenario : MonoBehaviour
         done = true;
         if (failure == null) Report("restored=yes stopped=yes passes=" + passes);
         Application.Quit(failure == null ? 0 : 1);
+    }
+}
+#endif
+
+// The fixture owns one route. Observe the validated pair while the host still
+// holds the taken prediction, before either texture is offered for submission.
+namespace Ugevr
+{
+    internal sealed partial class OpenXRD3D11Scheduler
+    {
+        internal void RequireStaleRefusal(OpenXRD3D11Handoff.Frame current)
+        {
+            Host.Status status;
+            if (!host.Read(out status) || status.State != Host.Phase.Running || status.Generation != 2 ||
+                status.Tick != 4 || status.Finished != 3 || status.LastOutcome != Host.Outcome.Skipped)
+                throw new InvalidOperationException("Missing LOCAL boundary");
+            current.Generation = 1; // Keep the live frame number and display time.
+            if (host.Skip(delegate {}, current)) throw new InvalidOperationException("Stale LOCAL ticket");
+        }
+    }
+
+    internal sealed partial class OpenXRBuiltInOwner
+    {
+        internal static LocalProof Local;
+
+        partial void CapturePose(OpenXRStereo pair)
+        {
+            if (Local != null) Local.Observe(pair, calibratedGeneration, origin, scheduler);
+        }
+    }
+
+    internal sealed class LocalProof
+    {
+        internal int Observed { get; private set; }
+
+        static bool Near(double value, double expected) { return Math.Abs(value - expected) < .000001; }
+
+        internal void Observe(OpenXRStereo pair, ulong calibrated, TrackingOrigin origin,
+            OpenXRD3D11Scheduler scheduler)
+        {
+            ulong generation = Observed == 0 ? 1UL : 2UL;
+            int period = Observed == 0 ? 1 : Observed + 2;
+            double center = Observed == 0 ? 0 : .125;
+            if (Observed >= 8 || pair.Id.Generation != generation || calibrated != generation ||
+                pair.Id.Number != (ulong)period + 1 || pair.Id.DisplayTime != period * 11111111L ||
+                !origin.Initialized || !Near(origin.Center.X, center) || !Near(pair.Head.Position.X, center) ||
+                !Near(pair.Left.EyeToHead.Position.X, -.032) || !Near(pair.Right.EyeToHead.Position.X, .032))
+                throw new InvalidOperationException("LOCAL calibration or stereo mismatch");
+            if (Observed == 1) scheduler.RequireStaleRefusal(pair.Id);
+            ++Observed;
+        }
+
+        internal void VerifyDrain(Host.Status status, uint events, uint empty)
+        {
+            if (Observed != 8 || events != 1 || empty != 1 || status.State != Host.Phase.Drained ||
+                status.Tick != 11 || status.Finished != 11 || status.LastOutcome != Host.Outcome.Skipped ||
+                status.DestroyColor != 0 || status.DestroySpace != 0 || status.DestroySession != 0 ||
+                status.DestroyInstance != 0)
+                throw new InvalidOperationException("LOCAL drain or boundary receipt");
+        }
     }
 }

@@ -21,14 +21,20 @@ OpenXRD3D11Handoff OpenXRStereo CameraOffset TrackingMath EyeProjection EngineCa
 CameraLifetime RenderActivity""".split()
 PLUGINS = (camera.PLUGIN, "UGEVR.OpenXR.dll", "openxr_loader.dll")
 PREFIX = "AOT_STEREO "
-CLEANUP = ("cleanup phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 "
-           "restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0")
+CLEANUP = ("cleanup phase=Drained tick={tick} failedCall=none loaderError=0 failure=-2147483648 "
+           "restart=None reason=0 outcome=Skipped finished={tick} color=0 space=0 session=0 instance=0")
 
 
 SCENARIO = "camera-replacement-v1"
+LOCAL = "local-change-v1"
+STEADY = "steady-v1"
+MODES = {"replacement": SCENARIO, "local": LOCAL, "steady": STEADY}
 
 
-def verify(text, replacement=True):
+def verify(text, scenario=SCENARIO):
+    require(scenario is None or scenario in MODES.values(), "Unknown stereo scenario")
+    replacement = scenario == SCENARIO
+    local = scenario == LOCAL
     lines = [s.strip() for s in text.splitlines()]
     require(not any(re.match(r"^(?:\S*Exception:|Shader error|SIMULATED )", s) for s in lines),
             "Exception or offline trace")
@@ -41,19 +47,30 @@ def verify(text, replacement=True):
     for i in range(1, 9):
         if replacement and i == 5:
             expected.append(PREFIX + "replacement=2 stale=refused retired=restored")
-        source = f" camera={1 if i <= 4 else 2}" if replacement else ""
-        expected.append(PREFIX + f"pair={i} generation=1 frame={i+1} time={i*11111111}{source} restored=yes")
-    expected.extend([PREFIX + CLEANUP, PREFIX + "submitted=8 valid=8 time=88888888 error=0",
+        if local and i == 2:
+            expected.append(PREFIX + "local=changed generation=2 frame=4 stale=refused")
+        source = f" camera={2 if replacement and i > 4 else 1}" if scenario else ""
+        shifted = local and i > 1
+        period = i + int(shifted)
+        expected.append(PREFIX + f"pair={i} generation={2 if shifted else 1} frame={period+1} "
+                        f"time={period*11111111}{source} restored=yes")
+    tick = 11 if local else 10
+    expected.append(PREFIX + CLEANUP.format(tick=tick))
+    if local:
+        expected.append(PREFIX + "local=drained events=1 empty=1")
+    expected.extend([PREFIX + f"submitted=8 valid=8 time={99999999 if local else 88888888} error=0",
                      camera.PREFIX + camera.EXPECTED[2]])
     for i, event in enumerate(expected):
         require(trace[i:i+1] == [event], f"Expected {event}, observed {trace[i:i+1]}")
     require(len(trace) == len(expected) + 1, "Missing or duplicate final receipt")
     match = re.fullmatch(r"AOT_STEREO restored=yes stopped=yes passes=(\d+)", trace[-1])
-    require(match and 11 <= int(match[1]) <= 360, "Invalid restoration or pass count")
-    return dict(pairs=8, passes=int(match[1]), tick=10, restored=True, drained=True, replacement=replacement)
+    require(match and (12 if local else 11) <= int(match[1]) <= 360, "Invalid restoration or pass count")
+    return dict(pairs=8, passes=int(match[1]), tick=tick, restored=True, drained=True,
+                replacement=replacement, local_change=local)
 
 
-def prepare(root, editor):
+def prepare(root, editor, scenario=SCENARIO):
+    require(scenario in MODES.values(), "Unknown stereo scenario")
     # Reuse the exact cooperative startup and native camera offline controls.
     camera.compile_offline(root, editor)
     assets = root / "Assets"
@@ -73,14 +90,16 @@ def prepare(root, editor):
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     offline = root / "StereoOffline.exe"
     subprocess.run([csc, "/nologo", "/warnaserror", "/platform:x64", "/main:StereoOffline",
-                    "/define:UNITY_STANDALONE_WIN,ENABLE_IL2CPP", "/out:" + str(offline),
-                    assets / "StartupCamera.cs", assets / "CooperativeStereo.cs",
+                    "/define:UNITY_STANDALONE_WIN,ENABLE_IL2CPP,STEREO_OFFLINE", "/out:" + str(offline),
+                    assets / "StartupCamera.cs", assets / "CooperativeStereo.cs", assets / "StereoScenario.cs",
+                    *(assets / (name + ".cs") for name in ("OpenXRStereo", "OpenXRD3D11Handoff",
+                                                          "EyeProjection", "TrackingMath", "CameraOffset")),
                     camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
                    cwd=root, check=True)
     for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop",
-                  "replace", "destroy-replace", "gap", "nested"):
+                  "replace", "destroy-replace", "gap", "nested", "local"):
         subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
-    print("Stereo thread, sample, camera replacement, cancellation and drain controls passed.")
+    print("Stereo thread, sample, camera replacement, LOCAL origin, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
         args = [csc, "/nologo", "/warnaserror", "/platform:x64", "/target:library",
                 f"/out:Stereo{mode}.dll", *("/r:" + str(p) for p in refs), *sorted(assets.glob("*.cs"))]
@@ -99,7 +118,7 @@ def prepare(root, editor):
     for folder, name in zip(("host", "loader"), PLUGINS[1:]):
         shutil.copy2(root / folder / name, assets / "Plugins/x86_64")
     inputs = json.loads((root / "camera.json").read_bytes())
-    inputs.update(scenario=SCENARIO, assets=inventory(assets), packages=inventory(root / "Packages"),
+    inputs.update(scenario=scenario, assets=inventory(assets), packages=inventory(root / "Packages"),
                   camera=digest(root / "camera.json"))
     sources = [Path(__file__), HERE / "StereoOffline.cs", camera.HERE / "CameraScenario.cs", *refs, REPO / "tests/native/OpenXRProbeLoader.cpp",
                *sorted((REPO / "src").glob("OpenXR*.cpp")), *sorted((REPO / "src").glob("OpenXR*.h")),
@@ -175,37 +194,38 @@ def _inspect(root):
                 files[paths[0]] == inputs["assets"][expected], "Plugin mismatch " + name)
     require(not any(Path(p).name.lower() in ("openvr_api.dll", "unityvrrenderbridge.dll",
             "winhttp.dll", "bepinex.dll") for p in files), "Unexpected runtime")
-    require("scenario" not in inputs or inputs["scenario"] == SCENARIO, "Unknown stereo scenario")
-    return hashlib.sha256(blob).hexdigest(), "scenario" in inputs
+    require("scenario" not in inputs or inputs["scenario"] in MODES.values(), "Unknown stereo scenario")
+    return hashlib.sha256(blob).hexdigest(), inputs.get("scenario")
 
 
 def inspect(root):
     return _inspect(root)[0]
 
 
-def command(root, evidence):
+def command(root, evidence, scenario=SCENARIO):
+    flags = {LOCAL: ["-ugevrLocalChange"], STEADY: ["-ugevrSteady"]}.get(scenario, [])
     return [str(root / "Player" / camera.EXE), "-force-d3d11", "-screen-fullscreen", "0",
-            "-screen-width", "640", "-screen-height", "480", "-logFile", str(evidence / "player.log")]
+            "-screen-width", "640", "-screen-height", "480", "-logFile", str(evidence / "player.log"), *flags]
 
 
 def replay(evidence):
     root = evidence.parent
     run = json.loads((evidence / "run.json").read_bytes())
     log = (evidence / "player.log").read_bytes()
-    identity, replacement = _inspect(root)
-    require(run["build"] == identity and run["arguments"] == command(root, evidence)
+    identity, scenario = _inspect(root)
+    require(run["build"] == identity and run["arguments"] == command(root, evidence, scenario)
             and run["log"] == hashlib.sha256(log).hexdigest(), "Run association mismatch")
-    result = verify(log.decode("utf-8", errors="replace"), replacement)
+    result = verify(log.decode("utf-8", errors="replace"), scenario)
     require(type(run["exit"]) is int and run["exit"] == 0 and "timeout" not in run, "Player exit failed")
     return dict(result, build=run["build"], evidence=str(evidence))
 
 
 def run(root):
-    identity = inspect(root)
+    identity, scenario = _inspect(root)
     evidence = root / "run"
     evidence.mkdir()
     print(evidence, flush=True)
-    args = command(root, evidence)
+    args = command(root, evidence, scenario)
     require(identity == digest(root / "build.json"), "Changed build manifest before launch")
     try:
         result = subprocess.run(args, cwd=root / "Player", timeout=90)
@@ -223,8 +243,10 @@ if __name__ == "__main__":
     parser.add_argument("action", nargs="?", default="offline", choices=["offline", "build", "run", "replay"])
     parser.add_argument("--editor", type=Path)
     parser.add_argument("--root", type=Path)
+    parser.add_argument("--scenario", choices=MODES, help="Select at preparation/build time only")
     options = parser.parse_args()
     if options.action in ("run", "replay"):
+        require(not options.scenario, "Run and replay use the scenario from the verified build")
         require(options.root, "Specify a trusted build root")
         folder = options.root.resolve()
         if options.action == "run":
@@ -237,7 +259,7 @@ if __name__ == "__main__":
         if options.root:
             folder.mkdir()
         print(folder, flush=True)
-        prepare(folder, options.editor.resolve())
+        prepare(folder, options.editor.resolve(), MODES[options.scenario or "replacement"])
         if options.action == "build":
             build(folder, options.editor.resolve())
             print(inspect(folder))

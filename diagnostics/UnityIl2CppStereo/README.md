@@ -43,13 +43,45 @@ Older builds report `replacement=false`. Their steady-state results below
 do not establish replacement, real pixels or drain for the new scenario.
 A fresh authorized player run is still required for those claims.
 
+## Timed LOCAL reference-space change
+
+Choose one scenario when preparing or building the fixture. The verified
+inputs select the player arguments and the exact receipt sequence on replay.
+Run and replay refuse a scenario override.
+
+| `--scenario` | Camera | Expected projection frames | Drain tick |
+| --- | --- | --- | --- |
+| `replacement` (default) | Switch after four pairs | 2?9 | 10 |
+| `steady` | Keep the first camera | 2?9 | 10 |
+| `local` | Keep the first camera | 2, then 4?10 | 11 |
+
+The LOCAL case reuses the [Mono scripted change](../../scripts/Read-UnityOpenXRLocal.ps1).
+The private loader issues one event after the first projection. At 22222222 ns
+frame 3 must end without a layer. The next prediction has generation 2 and both
+eyes move 125 mm along X. The fixture checks the calibrated origin and the
+left and right offsets of ?32 and +32 mm before submission. While the host
+holds frame 4 it tries a skip with the old generation, keeping the live
+frame number and time. Any returned ticket fails the test. The original
+generation-2 frame must still submit and both eyes must pass the moving
+marker readback. The last projection time is 99999999 ns. After drain the
+loader must report exactly one event and one empty boundary frame.
+
+The offline suite feeds scripted predictions through the actual managed
+stereo conversion and fixture checks with a simulated host. It tests stale
+acceptance, missed recalibration, asymmetric eye shifts and incomplete drain.
+It cannot demonstrate native ticket refusal, Unity pixels or render-thread
+cleanup. Those require a separately authorized build and player run. Historic
+steady-state logs lack camera fields and are accepted only for their old
+manifest format.
+
 ## Reproduction
 
 Use the [private editor prerequisites](../../docs/windows-aot-toolchain.md)
 and a fresh short local path. The first Python command runs the receipt
 tests and prepares a temporary fixture using the private editor references
 without starting Unity. Omit `--offline` for receipt tests alone. The build
-repeats preflight. Reserve the editor and player for the exclusive
+repeats preflight. For the LOCAL case append `--scenario local` to the
+build command only. Reserve the editor and player for the exclusive
 runtime worker. Use only a trusted local build directory.
 
 ~~~powershell
