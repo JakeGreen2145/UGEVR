@@ -10,7 +10,11 @@ public sealed partial class AttachmentProbe
 {
     partial void RunStored(ref bool handled)
     {
-        if (Array.IndexOf(Environment.GetCommandLineArgs(), "--stored-attachment-v1") < 0) return;
+        var args = Environment.GetCommandLineArgs();
+        bool legacy = Array.IndexOf(args, "--stored-attachment-v1") >= 0;
+        bool reset = Array.IndexOf(args, "--stored-attachment-v2") >= 0;
+        if (!legacy && !reset) return;
+        Require(!(legacy && reset), "select one stored attachment mode");
         handled = true;
         directory = Path.GetDirectoryName(Application.consoleLogPath);
         var context = File.ReadAllLines(Path.Combine(directory, "stored-context.txt"));
@@ -100,6 +104,15 @@ public sealed partial class AttachmentProbe
         Capture("replacement");
         UnityEngine.Debug.Log("STORED scene replacement and draw restoration");
 
+        if (reset)
+        {
+            bool verified = false;
+            RunStoredReset(context, snapshot, selector, cli, replacement, roots, ref verified);
+            Require(verified, "reset fixture missing");
+            saved = replacement.transform.localPosition;
+            rotation = replacement.transform.localRotation;
+        }
+
         var revoked = enable();
         var modified = enable();
         Require(revoked.ResolveTarget(roots, out target) == AuthoringStatus.Unique &&
@@ -111,6 +124,9 @@ public sealed partial class AttachmentProbe
         Restored(replacement.transform, saved, rotation, false);
         UnityEngine.Debug.Log("STORED modified and removed rules refused");
     }
+
+    partial void RunStoredReset(string[] context, string snapshot, AuthoringSelector selector,
+        StoredAttachmentCli cli, GameObject replacement, GameObject[] roots, ref bool verified);
 
     static VisualAttachmentSample StoredSample(long frame, Position position, Orientation rotation)
     {
