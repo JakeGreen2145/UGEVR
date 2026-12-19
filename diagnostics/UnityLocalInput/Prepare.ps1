@@ -10,17 +10,29 @@ if (Test-Path -LiteralPath $projectPath) {
     throw "Fixture preparation requires a new project path."
 }
 $archive = Get-Item -LiteralPath $Package
-if ((Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash -ne
-    '44292986F3782E932BA71604C02CC6F17572E89F61C0215E60C09275111A29F4') {
-    throw "Input System 1.0.2 archive hash mismatch."
-}
 
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
-New-Item -ItemType Directory -Path "$projectPath/Assets/Editor", "$projectPath/Packages/com.unity.inputsystem",
-    "$projectPath/ProjectSettings" | Out-Null
-tar -xf $archive.FullName -C "$projectPath/Packages/com.unity.inputsystem" --strip-components 1
-if ($LASTEXITCODE -ne 0) { throw "Input System archive extraction failed." }
+New-Item -ItemType Directory -Path $projectPath | Out-Null
+$stagedArchive = Join-Path $projectPath "inputsystem-$([guid]::NewGuid().ToString('N')).tgz"
+$archiveRead = $null
+try {
+    [IO.File]::Copy($archive.FullName, $stagedArchive)
+    # Keep the staged bytes locked against writes and replacement while tar reads them.
+    $archiveRead = [IO.File]::Open($stagedArchive, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    if ((Get-FileHash -InputStream $archiveRead -Algorithm SHA256).Hash -ne
+        '44292986F3782E932BA71604C02CC6F17572E89F61C0215E60C09275111A29F4') {
+        throw "Input System 1.0.2 archive hash mismatch."
+    }
+    New-Item -ItemType Directory -Path "$projectPath/Packages/com.unity.inputsystem" | Out-Null
+    tar -xf $stagedArchive -C "$projectPath/Packages/com.unity.inputsystem" --strip-components 1
+    if ($LASTEXITCODE -ne 0) { throw "Input System archive extraction failed." }
+}
+finally {
+    if ($archiveRead) { $archiveRead.Dispose() }
+    if (Test-Path -LiteralPath $stagedArchive) { Remove-Item -LiteralPath $stagedArchive }
+}
 
+New-Item -ItemType Directory -Path "$projectPath/Assets/Editor", "$projectPath/ProjectSettings" | Out-Null
 Copy-Item -LiteralPath "$PSScriptRoot/LocalRecipient.cs", "$PSScriptRoot/LocalInputProbe.cs",
     "$PSScriptRoot/BackendContracts.cs", "$repo/src/PublicOwnedGamepad.cs",
     "$repo/src/PublicOwnedGamepadFeedback.cs" -Destination "$projectPath/Assets"

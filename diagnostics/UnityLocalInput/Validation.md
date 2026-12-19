@@ -8,12 +8,13 @@ The disposable player uses a supported-layout list that excludes native devices.
 
 ## Offline checks
 
-Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` checks the archive SHA-256 before creating a new project. Supply `-Package` to use the same archive at a different local path.
+Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` copies the archive into a new project directory, verifies the staged SHA-256 and extracts from that copy while holding it read-only. Supply `-Package` to use the same archive at a different local path.
 
 ```powershell
 $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToString('N'))"
 ./diagnostics/UnityLocalInput/Prepare.ps1 -Project $project
 ./diagnostics/UnityLocalInput/Compile-Offline.ps1 -Project $project
+./diagnostics/UnityLocalInput/Test-Prepare.ps1 -Scratch "$project-preparation-checks"
 dotnet run --project tests/ManagedBoundary -c Release -- --gamepad
 ```
 
