@@ -9,7 +9,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from argparse import Namespace
-from unittest.mock import Mock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 if __package__:
     from .validation_queue import canonical_digest, execute, fresh
@@ -155,7 +156,7 @@ class QueueTests(unittest.TestCase):
         spec = self.cli("inspect", "direct")["item"]["request"]
         state = fresh()
         authority = Mock(return_value={"test_id": "gpu-fixture", "authority_sha256": "a" * 64})
-        submission = Namespace(command="submit", authority=authority,
+        submission = Namespace(command="admit", authority=authority,
                                file=self.save({"request": spec, "preparation": self.preparation()}))
         with self.assertRaisesRegex(ValueError, "not ready.*gate_unverified"):
             execute(state, submission)
@@ -172,6 +173,47 @@ class QueueTests(unittest.TestCase):
         authority.side_effect = None
         self.assertTrue(execute(state, claim)["claimed"])
         self.assertEqual(state["lease"]["id"], "direct")
+
+    def test_authority_can_expire_during_admission_and_claim_verification(self):
+        checked = "2026-01-01T00:00:00+00:00"
+        valid_at = "2026-01-01T00:00:05+00:00"
+        elapsed = "2026-01-01T00:02:01+00:00"
+        for expiry, message in (("2026-01-01T00:01:00+00:00", "not current"),
+                                ("2026-01-01T00:05:00+00:00", "stale")):
+            with self.subTest(message=message):
+                binding = {"test_id": "gpu-fixture", "authority_sha256": "a" * 64,
+                           "issued_at": checked, "expires_at": expiry}
+                state = fresh()
+                clock = Mock(return_value=valid_at)
+                digest_check = execute.__globals__["check_preparation_inputs"]
+
+                def slow_hash(preparation):
+                    verified = digest_check(preparation)
+                    clock.return_value = elapsed
+                    return verified
+
+                def slow_authority(*_):
+                    clock.return_value = elapsed
+                    return binding
+
+                submit = Namespace(command="admit", authority=Mock(return_value=binding),
+                                   authority_checked_at=checked,
+                                   file=self.save({"request": self.spec("direct"), "preparation": self.preparation()}))
+                with patch.dict(execute.__globals__, {"timestamp": clock, "check_preparation_inputs": slow_hash}):
+                    with self.assertRaisesRegex(ValueError, message):
+                        execute(state, submit)
+                self.assertEqual(state, fresh())
+
+                clock.return_value = valid_at
+                with patch.dict(execute.__globals__, {"timestamp": clock}):
+                    self.assertTrue(execute(state, submit)["created"])
+                    claim = Namespace(command="claim", authority=slow_authority, id="direct", repo=self.repo,
+                                      worker="validator", jit_confirmed=True,
+                                      authority_checked_at="2026-01-01T00:00:00.100000+00:00")
+                    with self.assertRaisesRegex(ValueError, message):
+                        execute(state, claim)
+                self.assertIsNone(state["lease"])
+                self.assertEqual(state["requests"]["direct"]["attempts"], [])
 
     def test_direct_admission_refuses_mode_change_even_with_replacement_ref(self):
         path = "diagnostics/UnityAttachment/StoredAttachmentProbe.cs"
@@ -197,20 +239,35 @@ class QueueTests(unittest.TestCase):
         spec = self.spec("changed-mode", commit=head)
         preparation = self.preparation(commit=head)
         (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": "a" * 64}))
-        (authority / "changed-mode.json").write_text(json.dumps({
+        approval = {
             "subject": {"head": head, "base": base, "paths": [path], "dependencies": {}},
             "plan_sha256": "b" * 64, "test_id": "stored-attachment-d3d11",
             "request_sha256": canonical_digest(spec), "preparation_sha256": canonical_digest(preparation),
             "attempt": 1, "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
-            "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64,
-        }))
+            "author": "author", "reviewer": "reviewer", "review_sha256": canonical_digest({
+                "actor": "reviewer", "decision": "approved", "plan_sha256": "b" * 64}),
+            **self.admission_sources(),
+        }
+        (authority / "changed-mode.json").write_text(json.dumps(approval))
         submission = self.save({"request": spec, "preparation": preparation})
         env = {**os.environ, "LOCALAPPDATA": str(local)}
-        result = subprocess.run([sys.executable, "-B", str(cli), "submit", str(submission)],
+        deposit = subprocess.check_output([sys.executable, "-B", str(cli), "submit", str(submission)],
+                                          env=env, text=True, timeout=20)
+        pin = json.loads(deposit)["submission_sha256"]
+        result = subprocess.run([sys.executable, "-B", str(cli), "admit", "changed-mode",
+                                 "--submission-sha256", pin, "--admission-sha256", canonical_digest(approval),
+                                 "--authority-checked-at", datetime.now(timezone.utc).isoformat()],
                                 env=env, check=False, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
         self.assertIn("symlink, gitlink or unsupported mode", json.loads(result.stdout)["error"])
         self.assertFalse((registry / "queue.json").exists())
+
+    def admission_sources(self):
+        return {key: {"thread_id": actor, "item_id": key, "message_id": f"message-{key}",
+                      "recipient_thread_id": "dispatcher", "updated_at": "2000-01-01T00:00:00+00:00",
+                      "message_sha256": "d" * 64}
+                for key, actor in (("assignment_source", "steward"), ("review_source", "reviewer"),
+                                   ("approval_source", "approver"))}
 
     def test_direct_admission_with_integrated_catalog(self):
         from tools.pr_readiness import routing
@@ -250,7 +307,9 @@ class QueueTests(unittest.TestCase):
                     "test_id": "stored-attachment-d3d11", "request_sha256": canonical_digest(spec),
                     "preparation_sha256": canonical_digest(preparation), "attempt": 1,
                     "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
-                    "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64}
+                    "author": "author", "reviewer": "reviewer", "review_sha256": canonical_digest({
+                        "actor": "reviewer", "decision": "approved", "plan_sha256": canonical_digest(plan)}),
+                    **self.admission_sources()}
         (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": plan["catalog_sha256"]}))
         record = authority / "interop.json"
         env = {**os.environ, "LOCALAPPDATA": str(local)}
@@ -261,23 +320,56 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
             return json.loads(result.stdout)
 
-        self.assertIn("authorization", call("submit", submission, code=1)["error"])
-        record.write_text(json.dumps({**approval, "test_id": "head-contact"}))
-        self.assertIn("catalog test", call("submit", submission, code=1)["error"])
+        pending = call("submit", submission)
+        self.assertFalse(pending["ready"])
+        self.assertFalse((authority.parent / "queue.json").exists())
+        admit = ("admit", "interop", "--submission-sha256", pending["submission_sha256"])
+
+        def trust(value=approval, checked_at=None):
+            return ("--admission-sha256", canonical_digest(value), "--authority-checked-at",
+                    checked_at or datetime.now(timezone.utc).isoformat())
+
+        self.assertIn("authorization", call(*admit, *trust(), code=1)["error"])
+        wrong = {**approval, "test_id": "head-contact"}
+        record.write_text(json.dumps(wrong))
+        self.assertIn("out-of-band pin", call(*admit, *trust(), code=1)["error"])
+        self.assertIn("catalog test", call(*admit, *trust(wrong), code=1)["error"])
+        wrong_source = {**approval, "review_source": {**approval["review_source"], "thread_id": "author"}}
+        record.write_text(json.dumps(wrong_source))
+        self.assertIn("exact reviewer", call(*admit, *trust(wrong_source), code=1)["error"])
+        wrong_review = {**approval, "review_sha256": "f" * 64}
+        record.write_text(json.dumps(wrong_review))
+        self.assertIn("review projection", call(*admit, *trust(wrong_review), code=1)["error"])
+        current = datetime.now(timezone.utc)
+        newer_grant = {**approval, "issued_at": current.isoformat()}
+        record.write_text(json.dumps(newer_grant))
+        self.assertIn("predates the grant", call(*admit, *trust(newer_grant, (current - timedelta(seconds=30)).isoformat()),
+                                                code=1)["error"])
         record.write_text(json.dumps(approval))
+        self.assertIn("stale", call(*admit, *trust(checked_at="2000-01-01T00:00:00+00:00"), code=1)["error"])
         exclusions = policy / "trial_exclusions.json"
         original = exclusions.read_bytes()
         exclusions.write_bytes(original + b" ")
-        self.assertIn("deployed policy differs", call("submit", submission, code=1)["error"])
+        self.assertIn("deployed policy differs", call(*admit, *trust(), code=1)["error"])
         exclusions.write_bytes(original)
-        self.assertTrue(call("submit", submission)["created"])
-        record.unlink()
+        admission_check = trust()
+        self.assertTrue(call(*admit, *admission_check)["created"])
         claim = ("claim", "--id", "interop", "--repo", self.repo, "--worker", "offline", "--jit-confirmed")
-        self.assertIn("authorization", call(*claim, code=1)["error"])
+        self.assertIn("new original authority observation", call(*claim, *admission_check, code=1)["error"])
+        record.write_text(json.dumps({**approval, "review_sha256": "f" * 64}))
+        self.assertIn("out-of-band pin", call(*claim, *trust(), code=1)["error"])
+        record.unlink()
+        self.assertIn("authorization", call(*claim, *trust(), code=1)["error"])
         self.assertIsNone(call("list")["lease"])
         record.write_text(json.dumps(approval))
-        self.assertTrue(call(*claim)["claimed"])
+        leased = call(*claim, *trust())
+        self.assertTrue(leased["claimed"])
         self.assertEqual(call("list")["lease"]["id"], "interop")
+        receipt = self.save(self.passed())
+        call("complete", "interop", "--token", leased["token"], "--result", receipt)
+        self.assertFalse(call(*claim, *trust())["claimed"])
+        self.assertIsNone(call("list")["lease"])
+        self.assertIn("fresh reviewed ID", call("retry", "interop", "--reason", "offline control", code=1)["error"])
 
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")
