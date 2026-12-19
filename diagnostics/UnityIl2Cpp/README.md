@@ -1,0 +1,97 @@
+# Cooperative IL2CPP startup camera (#41)
+
+This fixture builds its own non-VR Windows x64 player. Including the startup
+component and DLL in that project opts the player in. The adapter lives under
+`adapters/Il2Cpp` outside the Mono plugin's compilation tree. It has no loader
+for existing games, late attachment, controller integration, rendering, XR,
+camera writes or module unload. Installed-player inspection stays unchanged.
+
+## Offline desktop checks
+
+Run from the repository root in PowerShell with 64-bit Python 3.11+, Windows
+PowerShell, .NET Framework 4.x, VS C++ x64 tools with vswhere and a Windows
+10 SDK. The default editor is Unity Hub's 2019.4.31f1 installation under
+Program Files. Supply `--editor` with the full Unity.exe path for another
+installation of the same revision, 2019.4.31f1_bd5abf232a62.
+
+```powershell
+python -B diagnostics/UnityIl2Cpp/probe.py
+python -B diagnostics/UnityIl2Cpp/test_probe.py
+```
+
+The default action writes a fresh temporary project, compiles the MSVC DLL
+and checks both player and editor source against the installed assemblies.
+The separate CLR executable substitutes Offline.cs for the engine, runs the
+actual startup, scenario, callback and disable methods, and calls the real
+DLL. It exercises reused IDs, both destruction timings, duplicate ownership,
+invalid samples, missing library, wrong version/thread/size and terminal drain.
+The second command tests build and run guards with inert files and mocked
+process creation. Neither command starts Unity. All simulated output is marked
+and rejected by the player verifier. No AOT or engine execution follows from
+these checks.
+
+## Worker 1 controlled run
+
+Use a licensed editor with matching Windows Build Support (IL2CPP), including
+`Data/PlaybackEngines/windowsstandalonesupport/Variations/win64_nondevelopment_il2cpp/UnityPlayer.dll`
+and `Data/il2cpp/build/deploy/net471/il2cpp.exe`. The compiler alone is
+insufficient. VS 2019 C++ tools and a Windows 10 SDK are the desktop baseline.
+Use a short, new, writable local project path with space for the IL2CPP cache.
+Run these separate stages only when editor and player runs are authorized.
+
+```powershell
+$root = Join-Path $env:TEMP ("ic-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+python -B diagnostics/UnityIl2Cpp/probe.py build --root $root
+if ($LASTEXITCODE) { throw "Check build output in $root" }
+python -B diagnostics/UnityIl2Cpp/probe.py run --root $root
+```
+
+Build repeats offline checks, then launches batch Unity with a 30-minute
+limit. It creates two scenes, selects StandaloneWindows64 IL2CPP, Low managed
+stripping and engine stripping, and imports the DLL for the player only.
+The runtime initialization attribute, Preserve, link.xml and concrete calls
+root the owner, snapshot and P/Invoke path. Offline.cs never enters Assets.
+Use a fresh root for each build. No dependency download or module installation
+step is provided.
+
+Run accepts only a trusted local build directory. Hashes detect drift and
+do not authenticate arbitrary executables. Each run uses a new log directory,
+batch mode, no graphics and a 60-second timeout. Retain the following together.
+
+* inputs.json records SHA-256 for the source assets, native DLL, bridge source,
+  runner, editor, references and compilers, plus SDK and toolset versions.
+* module.json inventories the player variation and IL2CPP backend. build.json
+  binds those manifests to the editor log, command, generated project settings,
+  scenes, imported assets, packages, cached C++ if retained and the full player
+  tree including GameAssembly.dll and global-metadata.dat. Unity may discard
+  intermediate C++ files. Preserve the project for any further investigation.
+* Each run directory contains player.log and run.json with the build manifest
+  digest and process outcome. On early failures inspect the first refusal or
+  compiler error and retain partial logs. A timeout or missing cleanup is
+  inconclusive for teardown.
+
+## Reading the result
+
+The persistent BeforeSceneLoad owner samples Camera.main in LateUpdate on
+the startup thread. Unity null semantics distinguish a destroyed retained
+wrapper from a missing selection. Reference, active scene and camera scene
+changes invalidate continuity. Generation advances on acquisition. Sequence
+advances even for an absent camera, which has zero identity and pose.
+StartupCamera.Read returns availability of a sample. Check camera != 0 for
+a usable world-space position and quaternion. Read and Disable are main-thread
+operations. The native V1 entry copies a 48-byte sequential value under a lock.
+Disable stops publication, drops the reference, drains synchronous calls,
+clears the snapshot and retires the owner for this process.
+
+Only the scenario changes the cameras. Its next Update reads back the native
+copy against known parented world coordinates, motion, live replacement,
+destruction, an empty interval, reacquisition and single-scene replacement.
+UGEVR_SAMPLE records sequence, generation, instance ID, scene handle, destroyed
+flag and world X. Three subsequent Updates check the terminal native state.
+A pass requires eight ordered samples, both invalidations, startup and
+world-pose capability events, successful drain, scenario completion, and exit
+zero. Refusals separate platform/backend, missing wrapper, AOT execution
+exception, native library/export, ABI, ownership, thread and sample errors.
+A failure before startup can leave all runtime capabilities unobserved.
+Only a successful controlled player run establishes evidence for that exact
+build. It says nothing about other versions or stripped third-party players.
