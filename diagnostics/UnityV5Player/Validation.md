@@ -85,3 +85,30 @@ python -B "$probe\observe.py" replay $root --preflight-sha256 $sha
   and callback sequence. It does not establish all resource transitions,
   callback quiescence, unload safety, reuse, reset or loss in a real player,
   frame progress during an open XR prediction, or any VR compatibility cell.
+
+## Controlled observation at a0b56b6
+
+The six receipt tests and nine WARP cases passed. Preparation took 7.81 s.
+The single observation took 31.54 s, including approximately 23 s between
+editor request and exit and 4 s between player request and exit.
+
+The editor exited 0. The Unity 2019.4.31f1 (bd5abf232a62) player started
+threaded D3D12 on an RTX 3080 and exited 1 after `Copy refused -5`.
+The single copy callback arrived on thread 43608, while bootstrap and the
+cleanup marker both ran on thread 43368. Both source descriptors were
+13 by 7, DXGI format 27 and flags 1. The guard refused before submission,
+so both fence values and both pixel match counts were zero.
+`take=5` and `drained=1` record the refusal and successful marker drain.
+The player process exited. The retained log contains no independent receipt
+from the native unload export.
+
+Evidence is in `X:\v5-a0b56b6`. Both logs, requests, exit records and the
+build inventory were retained. Offline replay could not complete because
+the player exit gate stopped observation before it wrote run.json.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| preflight.json | `634ec868c7110044036362fe88a278fdf2bef628ebff0d688aee9dface381b62` |
+| UgevrV5Player.dll | `bd0228ea1a75d4315f0c5205408091904da61c26570263389400bef1a39670b0` |
+| build.json | `9ca743e844f1381835034a1e6e67b3839ef0bcded17027b46c5c38348cd5d9fe` |
+| player.log | `719f0368a892bae9c51d78ccb8e075331fdac6dd177a0b8527327b40dceeda2e` |
