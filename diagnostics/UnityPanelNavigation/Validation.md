@@ -74,10 +74,18 @@ native game compositor submission. The supported path exercised here borrows
 a screen-overlay Canvas into the eye scene. Camera and world Canvas pixels
 come from ordinary rendering.
 
-The new paired-pixel assertions have synthetic replay controls. Actual
-Unity blending, canvas rendering and geometry for this extension await
-separate authorized player qualification. The earlier 73-image result
-remains bound to its original fixture revision.
+The paired-pixel assertions have synthetic replay controls. The retained
+`panel-navigation-a92f73b` attempt passed at `a92f73b` in the private Unity
+2019.4.31f1 Built-in Mono D3D11 player. Stage, editor, player and independent
+replay each exited zero. Replay verified 89 RGB24 images (60 panel, 13 flat
+display, and 16 HUD presentation), including fixed and following positions
+in both eyes, half-opacity blending, and zero-opacity equality with the
+ordinary eye. The camera and world UI masks and the pixels outside the
+captured HUD footprint matched their per-pose baselines. The route trace
+confirmed the desktop IMGUI repaint was excluded from the manual eye draws
+and the captured Canvas alpha and state were restored. Cleanup verified zero
+owned processes before lease release. The earlier 73-image result remains
+bound to its original fixture revision.
 
 ## Offline commands
 

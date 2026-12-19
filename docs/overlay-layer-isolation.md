@@ -58,6 +58,10 @@ for authored motion, opacity, refusal, and restoration checks with managed
 stand-ins. The [controlled overlay presentation fixture](../diagnostics/UnityPanelNavigation/Validation.md#overlay-extraction-and-presentation-extension)
 has separate paired-pixel controls for the captured HUD, ordinary
 screen-camera and world-space UI, and exclusion of a desktop IMGUI repaint.
-It awaits a separately authorized player run for native blending evidence.
+The retained Unity 2019.4.31f1 D3D11 run at `a92f73b` passed all 89 RGB24
+image checks. Its 16 overlay presentation images include fixed and following
+positions, half-alpha blending, and zero-opacity equality in both eyes.
+Camera and world UI stayed unchanged against matching ordinary renders.
 Screen-camera, world-space and IMGUI extraction remain outside this
-screen-overlay adapter.
+screen-overlay adapter. The result also leaves a separate HUD texture,
+in-game compatibility and native compositor delivery unverified.
