@@ -16,6 +16,11 @@ std::optional<UnityAdapter> adapter;
 PluginStatus status{0, -1, Result::InvalidBinding};
 uint64_t lastGeneration;
 uintptr_t lastToken;
+OpenVRLease runtimeLease;
+std::optional<OpenVRSubmission> submission;
+OpenVROwner owner{};
+vr::IVRCompositor* queuedRuntime; // Identity only, never dereferenced across events.
+OpenVROutcome outcome{};
 
 struct Ticket {
     uint64_t generation;
@@ -25,6 +30,11 @@ struct Ticket {
 std::optional<Ticket> ticket;
 
 void Invalidate(Result reason) {
+    if (status.ownerPending && !runtimeLease.Held() &&
+        (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
+        outcome.transfer != Result::DeviceLost)
+        outcome.transfer = reason;
+    submission.reset();
     ticket.reset();
     // A cancelled callback can still be in Unity's command stream.
     status.retirementRequired |= status.inFlight;
@@ -45,6 +55,26 @@ void UNITY_INTERFACE_API DeviceEvent(UnityGfxDeviceEventType event) {
     if (status.result == Result::Ready) status.generation = lastGeneration;
 }
 
+Result RenderOpenVR(int id) {
+    const auto frame = outcome.frame;
+    const auto valid = adapter->Check(id, frame.generation);
+    if (valid != Result::Ready) return valid;
+    auto* queue = adapter->Queue();
+    auto* runtime = owner.current(owner.context, frame, queue);
+    if (!runtime || (status.inFlight && runtime != queuedRuntime)) {
+        outcome.status = SubmissionStatus::Unavailable;
+        return Result::InvalidBinding;
+    }
+    if (!status.inFlight) queuedRuntime = runtime;
+    if (!submission) submission.emplace(adapter->Device(), queue, frame.generation, runtimeLease);
+    const auto report = status.inFlight ? submission->Submit(frame, runtime)
+                                        : submission->Queue(queue, frame, ticket->pair);
+    outcome.status = report.status;
+    if (report.left) outcome.left = static_cast<int>(*report.left);
+    if (report.right) outcome.right = static_cast<int>(*report.right);
+    return report.transfer.value_or(Result::InvalidBinding);
+}
+
 void UNITY_INTERFACE_API Render(int id, void* data) {
     std::lock_guard lock(mutex);
     if (id != status.eventId || !status.callbackOutstanding ||
@@ -52,8 +82,10 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
     status.callbackOutstanding = false;
     if (stopped || !ticket || ticket->generation != status.generation) return;
 
-    const auto result = status.inFlight ? adapter->Poll(id, status.generation)
-                                        : adapter->Copy(id, status.generation, ticket->pair);
+    const auto result = status.ownerPending ? RenderOpenVR(id) :
+        status.inFlight ? adapter->Poll(id, status.generation) :
+                          adapter->Copy(id, status.generation, ticket->pair);
+    if (status.ownerPending) outcome.transfer = result;
     ticket.reset();
     status.result = result;
     switch (result) {
@@ -77,11 +109,21 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
     }
 }
 
-RenderRequest Request(uint64_t generation, const Stereo* pair) {
+RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame* frame = nullptr,
+                      const OpenVROwner* host = nullptr) {
     std::lock_guard lock(mutex);
     if (stopped || !generation || generation != status.generation || status.callbackOutstanding ||
         status.retirementRequired || status.inFlight != (pair == nullptr) || lastToken == UINTPTR_MAX)
         return {};
+    if (pair && status.ownerPending) return {};
+    if (frame) {
+        if (!host || !host->current || !host->joined || !host->retired ||
+            !frame->number || !frame->revision ||
+            (generation == outcome.frame.generation && frame->number <= outcome.frame.number)) return {};
+        owner = *host;
+        status.ownerPending = true;
+        outcome = {*frame, SubmissionStatus::Copy, Result::Ready, -1, -1};
+    }
     auto& next = ticket.emplace();
     next.generation = generation;
     if (pair) {
@@ -94,6 +136,16 @@ RenderRequest Request(uint64_t generation, const Stereo* pair) {
     status.callbackOutstanding = true;
     return {Render, status.eventId, reinterpret_cast<void*>(++lastToken)};
 }
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, const Stereo* pair,
+                                                  const OpenVROwner* host) {
+    return frame && pair ? Request(frame->generation, pair, frame, host) : RenderRequest{};
+}
+
+OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
+    std::lock_guard lock(mutex);
+    return outcome;
 }
 
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {
@@ -124,7 +176,16 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
         Invalidate(Result::InvalidBinding);
     }
     status.retirementRequired = Transfer::Collect() != 0;
-    return !status.callbackOutstanding && !status.inFlight && !status.retirementRequired;
+    if (status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
+    if (status.ownerPending) {
+        if (!owner.joined(owner.context, reinterpret_cast<void*>(lastToken))) return false;
+        if (runtimeLease.Held() && (!owner.retired(owner.context, outcome.frame) ||
+                                    !runtimeLease.Retire(outcome.frame))) return false;
+        queuedRuntime = nullptr;
+        owner = {};
+        status.ownerPending = false;
+    }
+    return true;
 }
 
 // Unity serializes load/unload. Do not hold the state lock across registration.
@@ -156,7 +217,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         std::lock_guard lock(mutex);
         stopped = true;
         Invalidate(Result::InvalidBinding);
-        safe = !status.callbackOutstanding && !status.retirementRequired;
+        safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired;
         status.eventId = -1;
         registry = nullptr;
     }

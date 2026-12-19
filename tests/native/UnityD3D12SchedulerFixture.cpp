@@ -2,9 +2,11 @@
 #include "../../src/UnityD3D12Plugin.h"
 #include <IUnityGraphicsD3D12.h>
 #include <cstddef>
+#include <cstdlib>
 
 static_assert(sizeof(PluginStatus) == 24 && offsetof(PluginStatus, callbackOutstanding) == 16);
 static_assert(sizeof(RenderRequest) == 24 && offsetof(RenderRequest, token) == 16);
+static_assert(sizeof(OpenVROutcome) == 40 && offsetof(PluginStatus, ownerPending) == 19);
 static_assert(sizeof(Stereo) == 64 && offsetof(Texture, state) == 8);
 
 namespace {
@@ -87,3 +89,128 @@ FIXTURE void CheckPixels(int targets) {
 FIXTURE void CheckUnload() {
     CHECK(!notify && References(left.Get()) == baseline);
 }
+
+namespace {
+using namespace vr;
+constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+OpenVRFrame expected{};
+void* joinedToken;
+bool released, stale;
+unsigned calls;
+ULONG targetBaseline;
+
+struct Script final : IVRCompositor {
+    EVRCompositorError Submit(EVREye eye, const Texture_t* texture, const VRTextureBounds_t* bounds,
+                              EVRSubmitFlags flags) override {
+        CHECK(calls < 2 && eye == (calls ? Eye_Right : Eye_Left));
+        CHECK(texture->eType == TextureType_DirectX12 && texture->eColorSpace == ColorSpace_Auto);
+        CHECK(bounds->uMin == 0 && bounds->uMax == 1 && bounds->vMin == 1 && bounds->vMax == 0);
+        CHECK(flags == Submit_Default);
+        auto* data = static_cast<D3D12TextureData_t*>(texture->handle);
+        CHECK(data->m_pResource == (calls ? second.Get() : first.Get()));
+        CHECK(data->m_pCommandQueue == queue.Get() && data->m_nNodeMask == 0);
+        Verify(device.Get(), queue.Get(), data->m_pResource, 0, calls ? 2 : 0, source);
+        ++calls;
+        return expected.number == 3 && calls == 1 ? VRCompositorError_InvalidTexture : VRCompositorError_None;
+    }
+    // Every other IVRCompositor_029 call violates frame ownership.
+#pragma warning(push)
+#pragma warning(disable:4100)
+    void SetTrackingSpace( ETrackingUniverseOrigin eOrigin ) override { std::abort(); }
+    ETrackingUniverseOrigin GetTrackingSpace() override { std::abort(); }
+    EVRCompositorError WaitGetPoses( VR_ARRAY_COUNT( unRenderPoseArrayCount ) TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, VR_ARRAY_COUNT( unGamePoseArrayCount ) TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount ) override { std::abort(); }
+    EVRCompositorError GetLastPoses( VR_ARRAY_COUNT( unRenderPoseArrayCount ) TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, VR_ARRAY_COUNT( unGamePoseArrayCount ) TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount ) override { std::abort(); }
+    EVRCompositorError GetLastPoseForTrackedDeviceIndex( TrackedDeviceIndex_t unDeviceIndex, TrackedDevicePose_t *pOutputPose, TrackedDevicePose_t *pOutputGamePose ) override { std::abort(); }
+    EVRCompositorError GetSubmitTexture( Texture_t *pOutTexture, bool *pNeedsFlush, EVRCompositorTextureUsage eUsage, const Texture_t *pTexture, const VRTextureBounds_t *pBounds = 0, EVRSubmitFlags nSubmitFlags = Submit_Default ) override { std::abort(); }
+    EVRCompositorError SubmitWithArrayIndex( EVREye eEye, const Texture_t *pTexture, uint32_t unTextureArrayIndex, const VRTextureBounds_t *pBounds = 0, EVRSubmitFlags nSubmitFlags = Submit_Default ) override { std::abort(); }
+    void ClearLastSubmittedFrame() override { std::abort(); }
+    void PostPresentHandoff() override { std::abort(); }
+    bool GetFrameTiming( Compositor_FrameTiming *pTiming, uint32_t unFramesAgo = 0 ) override { std::abort(); }
+    uint32_t GetFrameTimings( VR_ARRAY_COUNT( nFrames ) Compositor_FrameTiming *pTiming, uint32_t nFrames ) override { std::abort(); }
+    float GetFrameTimeRemaining() override { std::abort(); }
+    void GetCumulativeStats( Compositor_CumulativeStats *pStats, uint32_t nStatsSizeInBytes ) override { std::abort(); }
+    void FadeToColor( float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground = false ) override { std::abort(); }
+    HmdColor_t GetCurrentFadeColor( bool bBackground = false ) override { std::abort(); }
+    void FadeGrid( float fSeconds, bool bFadeGridIn ) override { std::abort(); }
+    float GetCurrentGridAlpha() override { std::abort(); }
+    EVRCompositorError SetSkyboxOverride( VR_ARRAY_COUNT( unTextureCount ) const Texture_t *pTextures, uint32_t unTextureCount ) override { std::abort(); }
+    void ClearSkyboxOverride() override { std::abort(); }
+    void CompositorBringToFront() override { std::abort(); }
+    void CompositorGoToBack() override { std::abort(); }
+    void CompositorQuit() override { std::abort(); }
+    bool IsFullscreen() override { std::abort(); }
+    uint32_t GetCurrentSceneFocusProcess() override { std::abort(); }
+    uint32_t GetLastFrameRenderer() override { std::abort(); }
+    bool CanRenderScene() override { std::abort(); }
+    void ShowMirrorWindow() override { std::abort(); }
+    void HideMirrorWindow() override { std::abort(); }
+    bool IsMirrorWindowVisible() override { std::abort(); }
+    void CompositorDumpImages() override { std::abort(); }
+    bool ShouldAppRenderWithLowResources() override { std::abort(); }
+    void ForceInterleavedReprojectionOn( bool bOverride ) override { std::abort(); }
+    void ForceReconnectProcess() override { std::abort(); }
+    void SuspendRendering( bool bSuspend ) override { std::abort(); }
+    vr::EVRCompositorError GetMirrorTextureD3D11( vr::EVREye eEye, void *pD3D11DeviceOrResource, void **ppD3D11ShaderResourceView ) override { std::abort(); }
+    void ReleaseMirrorTextureD3D11( void *pD3D11ShaderResourceView ) override { std::abort(); }
+    vr::EVRCompositorError GetMirrorTextureGL( vr::EVREye eEye, vr::glUInt_t *pglTextureId, vr::glSharedTextureHandle_t *pglSharedTextureHandle ) override { std::abort(); }
+    bool ReleaseSharedGLTexture( vr::glUInt_t glTextureId, vr::glSharedTextureHandle_t glSharedTextureHandle ) override { std::abort(); }
+    void LockGLSharedTextureForAccess( vr::glSharedTextureHandle_t glSharedTextureHandle ) override { std::abort(); }
+    void UnlockGLSharedTextureForAccess( vr::glSharedTextureHandle_t glSharedTextureHandle ) override { std::abort(); }
+    uint32_t GetVulkanInstanceExtensionsRequired( VR_OUT_STRING() char *pchValue, uint32_t unBufferSize ) override { std::abort(); }
+    uint32_t GetVulkanDeviceExtensionsRequired( VkPhysicalDevice_T *pPhysicalDevice, VR_OUT_STRING() char *pchValue, uint32_t unBufferSize ) override { std::abort(); }
+    void SetExplicitTimingMode( EVRCompositorTimingMode eTimingMode ) override { std::abort(); }
+    EVRCompositorError SubmitExplicitTimingData() override { std::abort(); }
+    bool IsMotionSmoothingEnabled() override { std::abort(); }
+    bool IsMotionSmoothingSupported() override { std::abort(); }
+    bool IsCurrentSceneFocusAppLoading() override { std::abort(); }
+    EVRCompositorError SetStageOverride_Async( const char *pchRenderModelPath, const HmdMatrix34_t *pTransform = 0, const Compositor_StageRenderSettings *pRenderSettings = 0, uint32_t nSizeOfRenderSettings = 0 ) override { std::abort(); }
+    void ClearStageOverride() override { std::abort(); }
+    bool GetCompositorBenchmarkResults( Compositor_BenchmarkResults *pBenchmarkResults, uint32_t nSizeOfBenchmarkResults ) override { std::abort(); }
+    EVRCompositorError GetLastPosePredictionIDs( uint32_t *pRenderPosePredictionID, uint32_t *pGamePosePredictionID ) override { std::abort(); }
+    EVRCompositorError GetPosesForFrame( uint32_t unPosePredictionID, VR_ARRAY_COUNT( unPoseArrayCount ) TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount ) override { std::abort(); }
+#pragma warning(pop)
+} script, replacement;
+
+OpenVROwner host{
+    nullptr,
+    [](void*, OpenVRFrame frame, ID3D12CommandQueue* direct) -> IVRCompositor* {
+        CHECK(frame == expected && direct == queue.Get());
+        return stale ? &replacement : &script;
+    },
+    [](void*, void* token) { return token && token == joinedToken; },
+    [](void*, OpenVRFrame frame) {
+        CHECK(frame == expected && calls == 2 && References(first.Get()) > targetBaseline);
+        return released;
+    }
+};
+}
+
+FIXTURE OpenVROwner* PrepareFrame(uint64_t generation, unsigned number) {
+    if (!targetBaseline) {
+        Paint(device.Get(), queue.Get(), first.Get(), 1);
+        Paint(device.Get(), queue.Get(), second.Get(), 1);
+        Commands setup(device.Get());
+        D3D12_RESOURCE_BARRIER transitions[2]{};
+        transitions[0].Transition = {first.Get(), 0, rt, source};
+        transitions[1].Transition = {second.Get(), 0, rt, source};
+        setup.list->ResourceBarrier(2, transitions);
+        setup.Run(queue.Get());
+        targetBaseline = References(first.Get());
+    }
+    CHECK(References(first.Get()) == targetBaseline);
+    expected = {generation, number, 7};
+    joinedToken = nullptr;
+    released = stale = false;
+    calls = 0;
+    static OpenVROwner unsupported{nullptr, host.current, host.joined, nullptr};
+    return number ? &host : &unsupported;
+}
+
+FIXTURE void CheckFrame(unsigned count, void* token, int release, int superseded) {
+    CHECK(calls == count);
+    joinedToken = token;
+    released = release != 0;
+    stale = superseded != 0;
+}
+
+FIXTURE void FinishCopy() { Commands(device.Get()).Run(queue.Get()); }

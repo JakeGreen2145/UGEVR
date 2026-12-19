@@ -1,5 +1,5 @@
 #pragma once
-#include "D3D12Transfer.h"
+#include "OpenVRD3D12Submission.h"
 #include <IUnityGraphics.h>
 
 namespace ugevr::d3d12 {
@@ -12,6 +12,22 @@ struct PluginStatus {
     bool callbackOutstanding;
     bool inFlight;
     bool retirementRequired;
+    bool ownerPending;
+};
+
+// Borrowed callbacks must remain callable through drain. Serialized, no reentry.
+struct OpenVROwner {
+    void* context;
+    vr::IVRCompositor* (*current)(void*, OpenVRFrame, ID3D12CommandQueue*);
+    bool (*joined)(void*, void* lastToken);
+    bool (*retired)(void*, OpenVRFrame);
+};
+
+struct OpenVROutcome {
+    OpenVRFrame frame;
+    SubmissionStatus status;
+    Result transfer;
+    int left, right; // -1 when no call was made
 };
 
 struct RenderRequest {
@@ -36,4 +52,8 @@ UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12Poll(uint
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12Cancel(void* token);
 // Requires exclusive access to retired queues. Passing true seals new requests.
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
+    const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
+    const ugevr::d3d12::OpenVROwner* owner);
+UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
 #undef UGEVR_PLUGIN
