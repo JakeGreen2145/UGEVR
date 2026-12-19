@@ -23,9 +23,41 @@ public sealed class StereoScenario : MonoBehaviour
     bool stopping, done;
     string failure;
     string loader;
-    Matrix4x4 projection, view, culling;
-    Rect rect;
-    int mask;
+    DesktopState activeDesktop, retired;
+    int cameraGeneration;
+
+    sealed class DesktopState
+    {
+        readonly Camera camera;
+        readonly Matrix4x4 projection, view, culling;
+        readonly Rect rect;
+        readonly int mask;
+        internal readonly Vector3 Position;
+
+        internal DesktopState(Camera source, Vector3 position)
+        {
+            camera = source;
+            Position = position;
+            projection = source.projectionMatrix;
+            view = source.worldToCameraMatrix;
+            culling = source.cullingMatrix;
+            mask = source.cullingMask;
+            rect = source.rect;
+        }
+
+        internal void Verify(bool active)
+        {
+            Check(camera && camera.enabled == active && !camera.targetTexture &&
+                camera.transform.position.Equals(Position) && camera.transform.rotation.Equals(Quaternion.identity) &&
+                camera.projectionMatrix.Equals(projection) && camera.worldToCameraMatrix.Equals(view) &&
+                camera.cullingMatrix.Equals(culling) && camera.rect.Equals(rect) && camera.cullingMask == mask &&
+                camera.clearFlags == CameraClearFlags.SolidColor && camera.backgroundColor.Equals(Color.black) &&
+                !camera.allowHDR && !camera.allowMSAA && camera.nearClipPlane == .05f && camera.farClipPlane == 10,
+                "Desktop restoration");
+        }
+
+        internal Camera Source { get { return camera; } }
+    }
 
     static void Check(bool ok, string reason) { if (!ok) throw new InvalidOperationException(reason); }
     static void Report(string value) { Debug.Log("AOT_STEREO " + value); }
@@ -44,13 +76,7 @@ public sealed class StereoScenario : MonoBehaviour
             Check(material && material.shader && material.shader.name == "Unlit/Color", "Marker material");
             Check(material.shader.isSupported, "Unlit/Color unsupported");
             Report("marker=Unlit/Color supported=yes");
-            desktop = new GameObject("Desktop").AddComponent<Camera>();
-            desktop.tag = "MainCamera";
-            desktop.clearFlags = CameraClearFlags.SolidColor;
-            desktop.backgroundColor = Color.black;
-            desktop.nearClipPlane = .05f;
-            desktop.farClipPlane = 10;
-            desktop.allowHDR = desktop.allowMSAA = false;
+            CreateDesktop(Vector3.zero);
             bootstrap = new RenderTexture(1, 1, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
             Check(bootstrap.Create() && ProbeBind(bootstrap.GetNativeTexturePtr()) == 1, "ProbeBind");
             Report("bound=d3d11 pipeline=builtin");
@@ -58,14 +84,37 @@ public sealed class StereoScenario : MonoBehaviour
         catch (Exception e) { Fail(e); }
     }
 
+    void CreateDesktop(Vector3 position)
+    {
+        desktop = new GameObject("Desktop").AddComponent<Camera>();
+        desktop.tag = "MainCamera";
+        desktop.clearFlags = CameraClearFlags.SolidColor;
+        desktop.backgroundColor = Color.black;
+        desktop.nearClipPlane = .05f;
+        desktop.farClipPlane = 10;
+        desktop.allowHDR = desktop.allowMSAA = false;
+        desktop.transform.position = position;
+    }
+
     void CheckCamera()
     {
-        Check(desktop && desktop.enabled && Camera.main == desktop && !desktop.targetTexture &&
-            desktop.transform.position.Equals(Vector3.zero) && desktop.transform.rotation.Equals(Quaternion.identity) &&
-            desktop.projectionMatrix.Equals(projection) && desktop.worldToCameraMatrix.Equals(view) &&
-            desktop.cullingMatrix.Equals(culling) && desktop.rect.Equals(rect) && desktop.cullingMask == mask &&
-            desktop.clearFlags == CameraClearFlags.SolidColor && desktop.backgroundColor.Equals(Color.black) &&
-            desktop.nearClipPlane == .05f && desktop.farClipPlane == 10, "Desktop restoration");
+        Check(ReferenceEquals(Camera.main, desktop), "Wrong main camera");
+        activeDesktop.Verify(true);
+        if (retired != null) retired.Verify(false);
+    }
+
+    void Reacquire()
+    {
+        Snapshot sample;
+        Camera source;
+        Check(StartupCamera.ReadSource(out sample, out source) && ReferenceEquals(source, desktop) &&
+            sample.generation == 2 && sample.destroyed == 0, "Replacement publication");
+        Check(!route.TryReacquire(retired.Source), "Accepted retired camera");
+        Check(route.TryReacquire(desktop) && !route.TryReacquire(desktop), "Replacement selection");
+        cameraGeneration = sample.generation;
+        activeDesktop = new DesktopState(desktop, Vector3.right);
+        CheckCamera();
+        Report("replacement=2 stale=refused retired=restored");
     }
 
     void Advance()
@@ -73,26 +122,26 @@ public sealed class StereoScenario : MonoBehaviour
         Check(++passes <= 360, "Projection timeout");
         if (route == null)
         {
-            projection = desktop.projectionMatrix;
-            view = desktop.worldToCameraMatrix;
-            culling = desktop.cullingMatrix;
-            mask = desktop.cullingMask;
-            rect = desktop.rect;
+            activeDesktop = new DesktopState(desktop, Vector3.zero);
+            Snapshot initial;
+            Check(StartupCamera.Read(out initial) && initial.generation == 1, "Initial publication");
+            cameraGeneration = initial.generation;
             route = new CooperativeStereo(loader);
             Report("scheduler=IssuePluginEventAndData,ExecuteCommandBuffer");
         }
+        if (retired != null && cameraGeneration == 1) Reacquire();
         if (pairs == 8)
         {
             Host.Status status;
             if (!route.Read(out status)) return;
             Check(status.State != Host.Phase.Failed, "Host " + status);
-            if (status.Finished != 9) return;
+            if (status.Finished != 9 || status.Tick != 10) return;
             Check(status.LastOutcome == Host.Outcome.Submitted, "Last completion " + status);
             stopping = true;
             return;
         }
         CheckCamera();
-        marker.transform.position = new Vector3((pairs * 4 - 14) * .4f / 128, 0, .4f);
+        marker.transform.position = activeDesktop.Position + new Vector3((pairs * 4 - 14) * .4f / 128, 0, .4f);
         var active = RenderTexture.active;
         OpenXRD3D11Handoff.Frame frame;
         var pass = route.Pump(out frame);
@@ -102,9 +151,17 @@ public sealed class StereoScenario : MonoBehaviour
         {
             ++pairs;
             Report("pair=" + pairs + " generation=" + frame.Generation + " frame=" + frame.Number +
-                " time=" + frame.DisplayTime + " restored=yes");
+                " time=" + frame.DisplayTime + " camera=" + cameraGeneration + " restored=yes");
             Check(frame.Generation == 1 && frame.Number == (ulong)pairs + 1 &&
                 frame.DisplayTime == pairs * 11111111L, "Prediction identity");
+            if (pairs == 4)
+            {
+                retired = activeDesktop;
+                desktop.enabled = false;
+                desktop.tag = "Untagged";
+                CreateDesktop(Vector3.right);
+                Check(!route.TryReacquire(desktop), "Accepted unpublished camera");
+            }
         }
     }
 
