@@ -62,6 +62,31 @@ both poses or neither. Its frame watermark rejects repeated and older admitted
 frames. The host may continue its ordinary camera route when the mount refuses.
 Apply a successful pair only within the host's usual scoped render path.
 
+## Render with an approved camera
+
+`TryRenderStereo` is an explicit render-only option for controlled hosts that
+own a dedicated disabled camera. Separately resolve and approve the exact
+Camera component through a browser scoped to that camera's approved roots.
+Use a childless camera object with only its Camera and Transform. The camera
+cannot also be the mount anchor. The host owns the eye targets, projection,
+and synchronous draw callback. It must serialize camera work and keep
+gameplay updates outside the draw.
+
+Supply the approved anchor roots, camera browser, camera roots and exact
+camera approval together with the same trusted sample used for
+`TryComposeStereo`. The callback receives the approved camera and eye index
+(zero then one). Both eyes use one sampled mount pose. Each temporary camera
+pose uses the existing guarded local restoration before the next eye or
+return. The mount never writes to the anchor. Restore leaves a conflicting
+camera pose untouched and reports a cleanup failure, preserving a draw
+exception if both fail.
+
+False means no draw ran. Once any draw has run, an invalidated anchor or camera
+throws and the host must discard the incomplete pair. A replaced object needs
+fresh approval. A render or restoration exception clears live mount approval
+and consumes the frame. Review the new live scope before trying again with a
+fresh frame. The saved mount and calibration remain available.
+
 Detach as part of an explicit route transition or whenever the mount should
 stop contributing poses. Detach clears the live approval and needs no cleanup
 writes to the target. Resolve and renew approval after scene replacement,
@@ -76,8 +101,11 @@ a new host only after reviewing the new selection and mount.
 Run `python -B tests/CameraMount/run.py`. This builds into disposable paths,
 exports a browser snapshot against a Unity stand-in, saves and reloads the
 selection through the real controller, and loads the authored mount record.
-The fixture checks independent positions and axes for both eyes as the parent
-moves and turns about two axes. It also checks duplicate and stale tracking,
+The fixture checks independent positions and axes for both composed and
+temporarily applied eye poses as the parent moves and turns about two axes.
+It also checks stale camera and anchor approvals, partial camera setter and
+draw failures, preserved foreign writes, and camera restoration.
+The composition checks cover duplicate and stale tracking,
 invalid eye input, destroyed and ambiguous anchors, scene and target
 replacement, detach, saved removal, and selector and calibration changes.
 
