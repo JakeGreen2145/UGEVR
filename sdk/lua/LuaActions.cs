@@ -16,6 +16,8 @@ namespace UGEVR.Examples
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern IntPtr CreateActionsLua();
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern void ConfigureActionsLua(IntPtr script, int invert, int gain, int offset);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern ActionStatus LoadActionsLua(IntPtr script, byte[] source, uint length, string name);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern ActionStatus InvokeActionsLua(IntPtr script, ref ActionSnapshot snapshot, out double result);
@@ -41,6 +43,7 @@ namespace UGEVR.Examples
             internal ActionClient.StartHost Start;
             internal ActionClient.StopHost Stop;
             internal LocalActionBridge.PublishHost Publish;
+            internal string SettingsRoot;
         }
         Target target;
 
@@ -94,6 +97,25 @@ namespace UGEVR.Examples
                             out registration, out error);
         }
 
+        public static ActionStatus TriggerWithSettings(OpenXRLocalInput input, MonoBehaviour player, ActionOrigin origin,
+            ActionClient.StartHost start, ActionClient.StopHost stop, LocalActionBridge.PublishHost publish,
+            string profile, string file, byte[] source, string approvedActionSha256, string root,
+            Action<Action> runIfCurrent, Action<ActionEvent, double> report,
+            out LuaActions registration, out string error)
+        {
+            if (!LuaSettingsStore.ValidSelection(root, profile, file)) {
+                registration = null;
+                error = "Invalid settings selection.";
+                return ActionStatus.Invalid;
+            }
+            var target = new Target {
+                Input = input, Player = player, Origin = origin, Start = start, Stop = stop,
+                Publish = publish, SettingsRoot = root
+            };
+            return Activate(target, null, profile, file, source, approvedActionSha256, runIfCurrent, report,
+                            out registration, out error);
+        }
+
         static ActionStatus Activate(Target target, Action prepareBinding, string profile, string file,
             byte[] source, string approvedActionSha256, Action<Action> runIfCurrent,
             Action<ActionEvent, double> report, out LuaActions registration, out string error)
@@ -123,8 +145,20 @@ namespace UGEVR.Examples
                                                      target.Start, next.StopHost, target.Publish,
                                                      next.Consume, out next.bridge);
                     if (status != ActionStatus.Ok) return;
+                    LuaSettings settings = null;
+                    if (target.SettingsRoot != null) {
+                        try {
+                            settings = new LuaSettingsStore(target.SettingsRoot, name, digest).Current;
+                        } catch (Exception e) when (LuaSettingsStore.StorageError(e)) {
+                            next.Error = name + " settings: " + e.Message;
+                            status = ActionStatus.Invalid;
+                            return;
+                        }
+                    }
                     next.script = CreateActionsLua();
                     if (next.script == IntPtr.Zero) { status = ActionStatus.Exhausted; return; }
+                    if (settings != null)
+                        ConfigureActionsLua(next.script, settings.Invert ? 1 : 0, settings.GainPercent, settings.OffsetMm);
                     status = LoadActionsLua(next.script, bytes, (uint)bytes.Length, "@" + name);
                     if (status != ActionStatus.Ok) next.ScriptError();
                 })) status = ActionStatus.Expired;
@@ -235,6 +269,11 @@ namespace UGEVR.Examples
                 return ActionStatus.CallbackFailed;
             }
 
+            if (next.SettingsRoot != null &&
+                !String.Equals(approvedActionSha256, Sha256, StringComparison.OrdinalIgnoreCase)) {
+                error = Name + " settings require the original approved source.";
+                return ActionStatus.Invalid;
+            }
             next.Origin.Binding = binding;
             int slash = Name.IndexOf('/');
             return Activate(next, prepareBinding, Name.Substring(0, slash), Name.Substring(slash + 1),

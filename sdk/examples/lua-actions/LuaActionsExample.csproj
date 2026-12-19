@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../actions/UGEVR.Actions.csproj" />
-    <Compile Include="../../local/LocalActionBridge.cs;../../lua/LuaActions.cs" />
+    <Compile Include="../../local/LocalActionBridge.cs;../../lua/LuaActions.cs;../../lua/LuaSettings.cs" />
     <Compile Include="../local-actions/Stubs.cs" />
     <Compile Include="../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalDelivery.cs;../../../src/OpenXRLocalFeedback.cs" />
   </ItemGroup>

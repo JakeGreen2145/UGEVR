@@ -53,19 +53,40 @@ int read(lua_State* L) {
     return 1;
 }
 
+int reject_write(lua_State* L) {
+    return luaL_error(L, "action settings are read-only");
+}
+
 int invoke(lua_State* L) {
     auto* self = static_cast<ActionScript*>(lua_touserdata(L, 1));
     lua_pushlightuserdata(L, self);
     // A retained reader roots its unique token, never the snapshot or next lease.
     self->token = lua_newuserdatauv(L, 1, 0);
     lua_pushcclosure(L, read, 2);
-    lua_call(L, 1, 1);
+    const bool configured = self->script.push_settings(L);
+    if (configured) {
+        // Keep all keys off the exposed table so even an existing field's
+        // assignment goes through __newindex. No raw or metatable library.
+        lua_newtable(L);
+        lua_createtable(L, 0, 2);
+        lua_pushvalue(L, -3);
+        lua_setfield(L, -2, "__index");
+        lua_pushcfunction(L, reject_write);
+        lua_setfield(L, -2, "__newindex");
+        lua_setmetatable(L, -2);
+        lua_remove(L, -2);
+    }
+    lua_call(L, configured ? 2 : 1, 1);
     return 1;
 }
 }
 
 #define EXPORT extern "C" __declspec(dllexport)
 EXPORT ActionScript* UGEVR_CALL CreateActionsLua() noexcept { return new (std::nothrow) ActionScript; }
+
+EXPORT void UGEVR_CALL ConfigureActionsLua(ActionScript* self, int invert, int gain, int offset) noexcept {
+    self->script.settings(invert != 0, gain, offset);
+}
 
 EXPORT int UGEVR_CALL LoadActionsLua(ActionScript* self, const char* bytes, uint32_t length,
                                      const char* name) noexcept {

@@ -12,6 +12,7 @@ $refs=@("$managed\UnityEditor.dll","$unity\UnityEngine.dll","$unity\UnityEngine.
 New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
 $files=@("$root\src\CameraOffset.cs","$root\src\TrackingMath.cs","$root\src\EyeProjection.cs","$root\src\OverlayPanelGeometry.cs",
     "$root\adapters\UguiPointer\PanelHitMap.cs","$root\adapters\UguiPointer\SyntheticUguiPointer.cs",
+    "$root\adapters\UguiPointer\CylindricalPanelHitMap.cs",
     "$root\adapters\UguiPointer\SyntheticUguiNavigation.cs",
     "$root\adapters\UguiPointer\SyntheticUguiText.cs",
     "$PSScriptRoot\PointerGame.cs","$PSScriptRoot\CellTrace.cs","$PSScriptRoot\SentinelModule.cs")
