@@ -59,3 +59,9 @@ The first run stopped before initialization because the server held a log writer
 | Left | 2 ms | 5 ms | 100 Hz | 0.5 |
 
 The hand sequence and both handle pairs matched. Exact pulse duration failed on every event. The verifier prints measured durations alongside expected widths for a structurally complete trace and exits 2 on this mismatch. This single diagnostic run cannot establish a general conversion law, gameplay delivery, actuator timing or physical vibration.
+
+## Replay vibration actions
+
+Use `python -m diagnostics.hand_trace --actions PATH_TO_VRSERVER_LOG` only for the separate action stimulus. This selects a fixed sequence of 100 ms events. The first left event requires 80 Hz at 0.25 amplitude, the right event 160 Hz at 0.75, and the second left event 80 Hz at 0.5. The verifier allows less than half a microsecond of duration error and at most 0.000001 of amplitude error. Frequency must match exactly.
+
+The default verifier still expects the original legacy widths. Neither mode falls back to the other. The offline test uses one C++ recorder process to emit both traces, then checks each against the wrong mode and rejects altered frequency or amplitude. Driver timestamps measure receipt order. A driver log alone cannot prove client spacing, stopping or physical vibration.
