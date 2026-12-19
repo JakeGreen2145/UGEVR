@@ -33,6 +33,10 @@ for pair in range(1, 9):
     TRACE = TRACE.replace(stamp, stamp.replace(" restored", " camera=" + ("1" if pair <= 4 else "2") + " restored"))
 
 
+UNLOAD = "AOT_STEREO scene=unloaded camera=absent old=invalid"
+RESUME = "AOT_STEREO scene=loaded camera=2 late=refused"
+CLOSED = "AOT_STEREO scene=drained late=refused"
+SCENE = TRACE.replace(SWITCH, UNLOAD + "\n" + RESUME).replace("AOT_STEREO submitted=", CLOSED + "\nAOT_STEREO submitted=")
 STEADY = LEGACY.replace(" restored=yes", " camera=1 restored=yes", 8)
 LOCAL = STEADY[:STEADY.index("AOT_STEREO pair=2")] + """AOT_STEREO local=changed generation=2 frame=4 stale=refused
 AOT_STEREO pair=2 generation=2 frame=4 time=33333333 camera=1 restored=yes
@@ -51,6 +55,15 @@ AOT_STEREO restored=yes stopped=yes passes=12
 
 
 class StereoChecks(unittest.TestCase):
+    def test_scene_unload(self):
+        self.assertTrue(stereo.verify(SCENE, stereo.SCENE)["scene_change"])
+        for before, after in [(UNLOAD, ""), (RESUME, ""), (CLOSED, ""), ("old=invalid", "old=valid"),
+                              ("late=refused", "late=accepted"), ("camera=2 restored", "camera=1 restored"),
+                              ("camera=absent", "camera=present"), ("passes=23", "passes=11"),
+                              (UNLOAD, RESUME), ("tick=10", "tick=9")]:
+            with self.subTest(before=before), self.assertRaises(SystemExit):
+                stereo.verify(SCENE.replace(before, after, 1), stereo.SCENE)
+
     def test_local_boundary(self):
         self.assertEqual(stereo.verify(LOCAL, stereo.LOCAL)["tick"], 11)
         for before, after in [
@@ -64,7 +77,7 @@ class StereoChecks(unittest.TestCase):
                 stereo.verify(LOCAL.replace(before, after, 1), stereo.LOCAL)
 
     def test_distinct_scenarios(self):
-        traces = {stereo.LOCAL: LOCAL, stereo.STEADY: STEADY, stereo.SCENARIO: TRACE, None: LEGACY}
+        traces = {stereo.SCENE: SCENE, stereo.LOCAL: LOCAL, stereo.STEADY: STEADY, stereo.SCENARIO: TRACE, None: LEGACY}
         for mode, trace in traces.items():
             self.assertEqual(stereo.verify(trace, mode)["local_change"], mode == stereo.LOCAL)
             for other in traces:
@@ -109,6 +122,7 @@ class StereoChecks(unittest.TestCase):
 
     def test_inspect_without_launch(self):
         for mode, trace, flag in [(stereo.SCENARIO, TRACE, None), (stereo.LOCAL, LOCAL, "-ugevrLocalChange"),
+                                  (stereo.SCENE, SCENE, "-ugevrSceneChange"),
                                   (stereo.STEADY, STEADY, "-ugevrSteady")]:
             with self.subTest(mode=mode):
                 self.check_manifest(mode, trace, flag)
@@ -140,17 +154,31 @@ class StereoChecks(unittest.TestCase):
                 dest.write_bytes((player / data / name).read_bytes())
             for name in ("StereoMarker.mat", "Stereo.unity"):
                 (root / "Assets" / name).write_text(name)
+            if mode == stereo.SCENE:
+                (root / "Assets/Next.unity").write_text("empty scene")
             stereo.save(root / "build.json", dict(inputs=stereo.digest(root / "inputs.json"),
                         module=stereo.digest(root / "module.json"), assets=stereo.inventory(root / "Assets"),
                         arguments=["-force-d3d11"],
                         editor_log=stereo.digest(root / "editor.log"), player=stereo.inventory(player)))
+            if mode == stereo.SCENE:
+                manifest = root / "build.json"
+                saved_manifest = manifest.read_bytes()
+                missing = json.loads(saved_manifest)
+                del missing["assets"]["Next.unity"]
+                manifest.write_text(json.dumps(missing))
+                next_scene = root / "Assets/Next.unity"
+                next_scene.unlink()
+                with self.assertRaisesRegex(SystemExit, "Missing replacement scene"):
+                    stereo.inspect(root)
+                next_scene.write_text("empty scene")
+                manifest.write_bytes(saved_manifest)
             evidence = root / "run"
             evidence.mkdir()
             log = evidence / "player.log"
             log.write_text(trace)
             stereo.save(evidence / "run.json", dict(build=stereo.inspect(root), exit=0,
                         arguments=stereo.command(root, evidence, mode), log=stereo.digest(log)))
-            self.assertEqual(stereo.replay(evidence)["replacement"], mode == stereo.SCENARIO)
+            self.assertEqual(stereo.replay(evidence)["replacement"], mode in (stereo.SCENARIO, stereo.SCENE))
             receipt = evidence / "run.json"
             saved = receipt.read_bytes()
             if flag:

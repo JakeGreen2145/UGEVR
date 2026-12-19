@@ -33,7 +33,7 @@ four, keeps it alive for restoration checks and creates a second camera one
 unit to the right. It rejects the unpublished replacement and the retired
 selector, then moves the marker with the new camera. The remaining four
 pairs must use camera generation 2 while host generation 1 continues through
-frames 2?9. Both desktop states are checked through drain. The owner waits
+frames 2 through 9. Both desktop states are checked through drain. The owner waits
 for tick 10 before requesting cleanup of its private scripted session.
 
 Offline controls exercise the real startup bridge with a simulated render
@@ -43,7 +43,7 @@ Older builds report `replacement=false`. Their steady-state results below
 do not establish replacement, real pixels or drain for the new scenario.
 A fresh authorized player run is still required for those claims.
 
-## Timed LOCAL reference-space change
+## Scenario selection
 
 Choose one scenario when preparing or building the fixture. The verified
 inputs select the player arguments and the exact receipt sequence on replay.
@@ -51,15 +51,46 @@ Run and replay refuse a scenario override.
 
 | `--scenario` | Camera | Expected projection frames | Drain tick |
 | --- | --- | --- | --- |
-| `replacement` (default) | Switch after four pairs | 2?9 | 10 |
-| `steady` | Keep the first camera | 2?9 | 10 |
-| `local` | Keep the first camera | 2, then 4?10 | 11 |
+| `replacement` (default) | Switch after four pairs | 2 through 9 | 10 |
+| `steady` | Keep the first camera | 2 through 9 | 10 |
+| `local` | Keep the first camera | 2, then 4 through 10 | 11 |
+| `scene` | Replace the scene after four pairs | 2 through 9 | 10 |
+
+## Scene unload and delayed callbacks
+
+Schedule a pump with the camera generation from the publication that selected
+its desktop camera. Keep that generation with the callback. Reading the latest
+generation inside an old callback would let it consume the new camera's sample.
+The camera generation is independent of the OpenXR prediction generation.
+
+For a separately authorized proof, append `--scenario scene` to the build
+command only. Verify `scene-unload-v1`, the two serialized scenes and the
+`-ugevrSceneChange` player argument. Keep the same private host and loader.
+The fixture keeps the scenario and marker alive, then loads the empty second
+scene in Single mode. It leaves the old camera in the first scene.
+
+1. After pair four require one matching unload notification, a different
+   loaded scene, Unity's destroyed-object state and an empty native sample.
+   Reject a callback holding the first camera generation.
+2. Create the offset camera only after that gap. Refuse early reacquisition.
+   Require its fresh generation-2 publication, then retry the old callback
+   before pumping the fresh sample. Refusal must yield an empty frame.
+3. Verify the last four moving pairs on camera 2, host generation 1 throughout,
+   desktop restoration and tick 10 drain. Reject the old callback again after
+   drain. Require `scene_change=true` on replay.
+
+Offline controls use the real native snapshot bridge with simulated scene
+lifetime, recycled camera ID and render owner. Actual Unity unload ordering,
+eye recreation, pixel output and render-thread drain need a fresh player run.
+Prior steady, replacement and LOCAL captures cannot establish this result.
+
+## Timed LOCAL reference-space change
 
 The LOCAL case reuses the [Mono scripted change](../../scripts/Read-UnityOpenXRLocal.ps1).
 The private loader issues one event after the first projection. At 22222222 ns
 frame 3 must end without a layer. The next prediction has generation 2 and both
 eyes move 125 mm along X. The fixture checks the calibrated origin and the
-left and right offsets of ?32 and +32 mm before submission. While the host
+left and right offsets of -32 and +32 mm before submission. While the host
 holds frame 4 it tries a skip with the old generation, keeping the live
 frame number and time. Any returned ticket fails the test. The original
 generation-2 frame must still submit and both eyes must pass the moving

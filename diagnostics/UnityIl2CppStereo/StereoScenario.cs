@@ -5,6 +5,7 @@ using Ugevr;
 using Ugevr.Il2Cpp;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 using Host = Ugevr.OpenXRD3D11Host;
 
 #if !STEREO_OFFLINE
@@ -21,7 +22,9 @@ public sealed class StereoScenario : MonoBehaviour
     [DllImport("openxr_loader", CallingConvention = CallingConvention.Cdecl)]
     static extern int ProbeReadLocal(out uint events, out uint empty);
 
-    bool local, steady;
+    bool local, steady, changeScene;
+    SceneHandoff handoff;
+    int unloads;
     public GameObject marker;
     Camera desktop;
     RenderTexture bootstrap;
@@ -86,7 +89,8 @@ public sealed class StereoScenario : MonoBehaviour
             var args = Environment.GetCommandLineArgs();
             local = Array.IndexOf(args, "-ugevrLocalChange") >= 0;
             steady = Array.IndexOf(args, "-ugevrSteady") >= 0;
-            Check(!local || !steady, "Conflicting scenario");
+            changeScene = Array.IndexOf(args, "-ugevrSceneChange") >= 0;
+            Check(!(local && steady) && !(changeScene && (local || steady)), "Conflicting scenario");
             if (local)
             {
                 Check(ProbeEnableLocal(1) == 1, "LOCAL fixture refused");
@@ -133,6 +137,34 @@ public sealed class StereoScenario : MonoBehaviour
         Report("replacement=2 stale=refused retired=restored");
     }
 
+    void Unloaded(Scene removed)
+    {
+        if (removed.handle == handoff.OldScene) ++unloads;
+    }
+
+    void OnDestroy() { SceneManager.sceneUnloaded -= Unloaded; }
+
+    bool AwaitScene()
+    {
+        if (unloads == 0) return false;
+        var next = SceneManager.GetActiveScene();
+        Check(unloads == 1 && next.buildIndex == 1 && next.isLoaded, "Unexpected scene unload");
+        if (ReferenceEquals(desktop, handoff.OldCamera))
+        {
+            handoff.VerifyGap(next.handle);
+            Report("scene=unloaded camera=absent old=invalid");
+            CreateDesktop(Vector3.right);
+            Check(!route.TryReacquire(desktop), "Unpublished scene camera");
+            return false;
+        }
+        handoff.Resume(desktop, next.handle);
+        cameraGeneration = 2;
+        activeDesktop = new DesktopState(desktop, Vector3.right);
+        CheckCamera();
+        Report("scene=loaded camera=2 late=refused");
+        return true;
+    }
+
     void Advance()
     {
         Check(++passes <= 360, "Projection timeout");
@@ -145,6 +177,7 @@ public sealed class StereoScenario : MonoBehaviour
             route = new CooperativeStereo(loader);
             Report("scheduler=IssuePluginEventAndData,ExecuteCommandBuffer");
         }
+        if (handoff != null && cameraGeneration == 1 && !AwaitScene()) return;
         if (retired != null && cameraGeneration == 1) Reacquire();
         if (pairs == 8)
         {
@@ -160,7 +193,8 @@ public sealed class StereoScenario : MonoBehaviour
         marker.transform.position = activeDesktop.Position + new Vector3((pairs * 4 - 14) * .4f / 128, 0, .4f);
         var active = RenderTexture.active;
         OpenXRD3D11Handoff.Frame frame;
-        var pass = route.Pump(out frame);
+        var pass = route.Pump(cameraGeneration, out frame);
+        Check(pass != OpenXRD3D11Scheduler.Pass.Refused, "Current camera refused");
         Check(RenderTexture.active == active, "Active texture restoration");
         CheckCamera();
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
@@ -177,7 +211,15 @@ public sealed class StereoScenario : MonoBehaviour
             int period = shifted ? pairs + 1 : pairs;
             Check(frame.Generation == (shifted ? 2UL : 1UL) && frame.Number == (ulong)period + 1 &&
                 frame.DisplayTime == period * 11111111L, "Prediction identity");
-            if (!local && !steady && pairs == 4)
+            if (changeScene && pairs == 4)
+            {
+                handoff = new SceneHandoff(route, desktop, cameraGeneration);
+                DontDestroyOnLoad(gameObject);
+                DontDestroyOnLoad(marker);
+                SceneManager.sceneUnloaded += Unloaded;
+                SceneManager.LoadScene(1, LoadSceneMode.Single);
+            }
+            else if (!local && !steady && pairs == 4)
             {
                 retired = activeDesktop;
                 desktop.enabled = false;
@@ -222,6 +264,12 @@ public sealed class StereoScenario : MonoBehaviour
                     " session=" + s.DestroySession + " instance=" + s.DestroyInstance);
                 Check(s.State == Host.Phase.Drained && s.Failure == int.MinValue && s.DestroyColor == 0 &&
                     s.DestroySpace == 0 && s.DestroySession == 0 && s.DestroyInstance == 0, "Host teardown");
+                if (changeScene && failure == null)
+                {
+                    Check(unloads == 1 && cameraGeneration == 2, "Scene handoff incomplete");
+                    handoff.RequireRefused();
+                    Report("scene=drained late=refused");
+                }
                 CheckCamera();
                 if (local)
                 {
@@ -238,6 +286,7 @@ public sealed class StereoScenario : MonoBehaviour
             }
         }
         catch (Exception e) { Fail(e); }
+        SceneManager.sceneUnloaded -= Unloaded;
         StartupCamera.Disable();
         Snapshot sample;
         if (StartupCamera.Read(out sample)) Fail(new Exception("Native camera remained readable"));
@@ -248,6 +297,55 @@ public sealed class StereoScenario : MonoBehaviour
     }
 }
 #endif
+
+// Keep the callback identity captured in scene zero even after reacquisition.
+// Also compiled into the desktop controls with the real native snapshot bridge.
+internal sealed class SceneHandoff
+{
+    readonly CooperativeStereo route;
+    readonly int generation;
+    internal readonly Camera OldCamera;
+    internal readonly int OldScene;
+
+    internal SceneHandoff(CooperativeStereo route, Camera camera, int generation)
+    {
+        this.route = route;
+        this.generation = generation;
+        OldCamera = camera;
+        OldScene = camera.gameObject.scene.handle;
+    }
+
+    internal void RequireRefused()
+    {
+        OpenXRD3D11Handoff.Frame frame;
+        if (route.Pump(generation, out frame) != OpenXRD3D11Scheduler.Pass.Refused ||
+            frame.Generation != 0 || frame.Number != 0 || frame.DisplayTime != 0)
+            throw new InvalidOperationException("Late scene callback accepted");
+    }
+
+    internal void VerifyGap(int scene)
+    {
+        Snapshot sample;
+        Camera retained;
+        if (scene == OldScene || OldCamera != null || StartupCamera.ReadSource(out sample, out retained) ||
+            !StartupCamera.Read(out sample) || sample.generation != generation || sample.camera != 0 ||
+            sample.scene != 0 || sample.destroyed != 1 || sample.x != 0 || sample.y != 0 || sample.z != 0 ||
+            sample.qx != 0 || sample.qy != 0 || sample.qz != 0 || sample.qw != 0 || route.TryReacquire(OldCamera))
+            throw new InvalidOperationException("Scene camera still available");
+        RequireRefused();
+    }
+
+    internal void Resume(Camera camera, int scene)
+    {
+        Snapshot sample;
+        Camera retained;
+        if (scene == OldScene || OldCamera != null || !StartupCamera.ReadSource(out sample, out retained) ||
+            !ReferenceEquals(retained, camera) || sample.scene != scene || sample.generation != generation + 1 ||
+            sample.destroyed != 0 || !route.TryReacquire(camera) || route.TryReacquire(OldCamera))
+            throw new InvalidOperationException("Scene camera reacquisition");
+        RequireRefused();
+    }
+}
 
 // The fixture owns one route. Observe the validated pair while the host still
 // holds the taken prediction, before either texture is offered for submission.

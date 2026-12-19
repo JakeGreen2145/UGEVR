@@ -88,11 +88,16 @@ namespace Ugevr.Il2Cpp
             return true;
         }
 
-        internal OpenXRD3D11Scheduler.Pass Pump(out OpenXRD3D11Handoff.Frame frame)
+        // A delayed callback must keep the camera generation it was scheduled
+        // with. Reject it before reading or consuming a newer camera's sample.
+        internal OpenXRD3D11Scheduler.Pass Pump(int cameraGeneration, out OpenXRD3D11Handoff.Frame frame)
         {
             CheckThread();
+            frame = default(OpenXRD3D11Handoff.Frame);
+            if (stopped || cameraGeneration != current.generation || source == null)
+                return OpenXRD3D11Scheduler.Pass.Refused;
             Snapshot sample;
-            if (stopped || pumping || !StartupCamera.Read(out sample) || sample.sequence <= sequence ||
+            if (pumping || !StartupCamera.Read(out sample) || sample.sequence <= sequence ||
                 sample.destroyed != 0 || sample.generation != current.generation ||
                 sample.camera != current.camera || sample.scene != current.scene)
                 throw new InvalidOperationException("Camera identity or native sample stale");
