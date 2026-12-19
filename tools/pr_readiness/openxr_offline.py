@@ -26,13 +26,34 @@ ACTION_CHECKS = (
     ("tests/OpenXRPose/Test.ps1", (), (b"OpenXR pose SDK passed ",)),
 )
 
+REFUSED_HEADSET_CHECKS = (
+    ("scripts/Test-RefusedHeadset.ps1",
+     (b"PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown",)),
+    ("scripts/Test-BootOwnership.ps1",
+     (b"PASS single-use token, pre-quit receipt, durable refusal, secret exclusion and no overwrite",)),
+    ("scripts/Test-SmokeShutdown.ps1",
+     (b"PASS offline smoke shutdown routes",
+      b"PASS profiles badpin: Profile staging pin mismatch, startup calls=0",
+      b"PASS profiles nopin: An independently staged profile input digest is required, startup calls=0",
+      b"PASS opted-in startup and teardown: zero sweeps, no stamp, unchanged capture and settings",
+      b"PASS unrelated opted-in control: simulated sweep wrote stamp and capture sentinel")),
+    ("scripts/Test-SteamVRDriverInventory.ps1", (b"PASS private server inventory and refusal cases",)),
+    ("scripts/Test-BootBitmapIsolation.ps1",
+     (b"PASS 20 scoped boot cases: no startup/teardown lookup, launch or stamp; opted-in sweep positive control passed",
+      b"PASS inherited process environment restored")),
+    ("diagnostics/RecenterPanelValidation/Test-Preflight.ps1",
+     (b"PASS simulator admission controls", b"PASS bounded static simulator pose command",
+      b"PASS durable pose recovery and changed bytes/identity refusal",
+      b"PASS cosmetic persistence, private driver disables and policy change refusals")),
+)
 
-def run_check(script, flags, markers):
+
+def run_check(script, flags, markers, *, shell_flags=()):
     shell = shutil.which("powershell.exe")
     if not shell or not Path(shell).is_absolute() or Path(shell).resolve().is_relative_to(Path.cwd()):
         raise ValueError("missing or checkout-local PowerShell")
     output = subprocess.check_output(
-        [shell, "-NoProfile", "-NonInteractive", "-File", script, *flags],
+        [shell, "-NoProfile", "-NonInteractive", *shell_flags, "-File", script, *flags],
         stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     lines = output.splitlines()
     if not all(any(line.startswith(marker) for line in lines) for marker in markers):
@@ -43,6 +64,9 @@ def run_check(script, flags, markers):
 def run(name):
     if name == "actions-offline":
         return b"\n".join(run_check(*check) for check in ACTION_CHECKS)
+    if name == "refused-headset-offline":
+        return b"\n".join(run_check(script, (), markers, shell_flags=("-ExecutionPolicy", "Bypass"))
+                          for script, markers in REFUSED_HEADSET_CHECKS)
     script, markers = CHECKS[name]
     if name == "probe-loader" and Path("tests/native/OpenXRDepthProbe.h").is_file():
         markers += tuple(b"depth-" + case + b": valid=" for case in
