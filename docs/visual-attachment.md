@@ -124,6 +124,52 @@ Review a new snapshot and create a new host to resume after that refusal.
 Drawing still uses the existing visual-only scope, including its restoration
 and retired-on-error behavior.
 
+## Use a saved HMD rule with the software pose feed
+
+The [profile attachment host](../sdk/examples/ProfileHmdVisualAttachment.cs)
+is an optional Mono consumer of the existing [PoseClient v1 feed](../sdk/README.md).
+Compile it with the existing [registration adapter](../sdk/examples/OpenVrPoseRegistration.cs)
+and references to the injector and managed pose SDK. A new host is disabled.
+It does not load a profile, start the feed, search scenes or register a
+game callback by itself.
+
+1. Explicitly select a build-bound profile with an approved GameObject
+   selector, HMD rule and personal HMD calibration. Review the pinned
+   controller resolve output. Create an `HmdAttachmentProfile` with the running
+   game and build identity, exact revisions, selector, reviewed output and
+   a resolver for the same profile. Serialize writes with this Unity-thread
+   host. A changed record must yield a different snapshot or a refusal.
+2. Call `Enable(profile, poseHost)` on the Unity thread after explicit
+   opt-in. It checks the reviewed profile before registering with the
+   existing pose host. Show the candidate from `InspectTarget` under the full
+   approved roots and confirm that exact handle before rendering.
+3. At the synchronous draw, pass the current roots, exact feed generation
+   and frame, game anchor, initialized origin, world scale and tilt policy to
+   `TryRender`. It uses a matching fresh head pose received after approval.
+   Both eye draws can run in the one callback. The host uses the usual
+   tracking composition with zero eye offset and the saved source-local
+   calibration. The visual scope restores the pose and changed flag.
+4. Supply the new approved roots after a scene change. Inspect and approve
+   again, then wait for a fresh pose. A feed generation change also requires
+   renewed approval. Disable and recreate approval if a pool silently
+   repurposes the same wrappers.
+5. Call `Disable` outside the draw on the Unity thread. Capture stops
+   before unregistration. Keep the host and retry teardown if the feed
+   reports Busy. Revocation or a resolver or draw fault retires approval and
+   makes the subscription inert. Call `Disable` to release it. The saved
+   profile remains available for explicit re-enable and confirmation.
+
+The v1 feed supplies HMD poses in tracking metres before recentering.
+The draw phase must follow the exact callback used. An OpenXR notification
+issued after submission cannot modify the already submitted frame. Hand
+poses, automatic game activation, smoothing and game scheduling are outside
+this host’s scope.
+
+`dotnet run --project tests/VisualAttachment` uses the managed ABI callback
+with synthetic poses. Run `python -B tests/VisualAttachment/run_profile_host.py`
+for the same flow with a disposable controller store, real saves, resolved
+snapshots and removal-based revocation. The fixture is managed-only.
+
 ## Reset one live session adjustment
 
 `SetSessionOffset` accepts an explicitly approved temporary pose for the
