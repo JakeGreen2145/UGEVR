@@ -17,6 +17,9 @@ public:
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT);
     [[nodiscard]] bool Poll();
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
+    [[nodiscard]] d3d12::Result Fence() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
     [[nodiscard]] bool Stop() noexcept;
     // Reap abandoned owners. False while any still have outstanding work.

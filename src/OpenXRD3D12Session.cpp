@@ -256,9 +256,28 @@ bool D3D12Session::Poll() {
     return !status.stopped && !status.draining;
 }
 
+Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+    if (!status.generation) return {{generation, number, 0}};
+    auto report = resources->frame->Predict(generation, number, views);
+    return Observe({report, {}, {}}).protocol;
+}
+
+D3D12StereoReport D3D12Session::Finish(const Frame& frame, D3D12StereoSource* source) noexcept {
+    if (!status.generation) return {{frame}, {}, {}};
+    auto report = resources->frame->Finish(frame, source);
+    return Observe(report);
+}
+
+d3d12::Result D3D12Session::Fence() noexcept {
+    return status.generation ? resources->frame->Poll() : d3d12::Result::InvalidBinding;
+}
+
 D3D12StereoReport D3D12Session::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
     if (!status.generation) return {{{generation, number, 0}}, {}, {}};
-    auto report = resources->frame->Run(generation, number, source);
+    return Observe(resources->frame->Run(generation, number, source));
+}
+
+D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == d3d12::Result::DeviceLost ? D3D12Restart::Device : D3D12Restart::Session;
