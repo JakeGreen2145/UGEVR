@@ -53,6 +53,23 @@ These hashes stay outside the player and admission digests. Verify them
 separately when comparing reports. The manifest section omits private
 names and paths. Keep the full report private.
 
+## Separate dependency failures from wrapper gaps
+
+Add `--capabilities` to include `engine_adapter.il2_cpp.capability_evidence`
+with or without the manifest comparison. It counts each exact signature once
+across the original rows and the hosted groups. The current 42 signatures
+include overlapping scheduler and scene requirements. Missing and unverified
+loader counts remain independent of wrapper inspection.
+
+* `dependency_unavailable` means the CoreModule input is absent, refused
+  or unusable. Check its artifact state and identity. Unknown signatures
+  supply no evidence of API loss.
+* `wrapper_gap` lists absent signatures, ambiguity, missing IL and throwing
+  stubs separately. Even a stub cannot establish why the API is unavailable.
+* Partial unknowns and observed rows still require review of individual
+  invocation markers and matching producer evidence. Neither report option
+  establishes stripping, native callability or launch eligibility.
+
 ## Check the generated-source reader
 
 The Python supplement reports `source_reader.format=unity_2019_coremodule`.

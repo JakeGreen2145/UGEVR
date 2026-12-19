@@ -149,6 +149,25 @@ class Manifests(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_wrapper_rows_do_not_establish_native_support(self):
+        first = dict(signature="A", body="runtime_invoke_marker")
+        second = dict(signature="B", body="unknown")
+        facts = dict(interop_methods=[first], missing_loader_files=[], unverified_loader_files=["example"],
+                     hosted_capabilities={"group": dict(required_methods=[first.copy(), second])})
+        report = dict(engine_adapter=dict(il2_cpp=facts),
+                      artifacts=[dict(role="interop_wrapper_candidate", state="observed")])
+        partial = audit.capability_evidence(report)
+        self.assertEqual(partial["finding"], "incomplete_wrapper_evidence")
+        self.assertEqual((partial["unknown_signatures"], partial["unique_signatures"]), (1, 2))
+        second["body"] = "other_il"
+        observed = audit.capability_evidence(report)
+        self.assertEqual(observed["finding"], "wrapper_rows_observed")
+        self.assertEqual(observed["unverified_loader_files"], 1)
+        self.assertEqual(observed["native_callability"], "unknown")
+        first["body"] = "ambiguous"
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            audit.capability_evidence(report)
+
     def test_offline_cli(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -199,6 +218,14 @@ class Admission(unittest.TestCase):
             self.assertEqual(methods["FireOnPreRender(UnityEngine.Camera)"]["body"], "other_il")
             self.assertEqual(before, snapshot())
             old = facts["offline_evidence"]["identity_sha256"]
+            detailed = run("--player", original, "--capabilities")
+            summary = detailed.pop("capability_evidence")
+            self.assertEqual(detailed, facts)
+            self.assertEqual(summary["finding"], "wrapper_gap")
+            self.assertEqual(summary["stripping"], "unknown")
+            self.assertIn(methods["Render()"]["signature"], summary["wrapper_gaps"]["throwing_stub"])
+            self.assertIn(methods["CopyFrom(UnityEngine.Camera)"]["signature"], summary["wrapper_gaps"]["not_observed"])
+            self.assertGreater(summary["missing_loader_files"], 0)
             self.assertIsNotNone(old)
             cpp.write_bytes(cpp.read_bytes() + b"\n")
             self.assertNotEqual(old, run("--player", original)["offline_evidence"]["identity_sha256"])
@@ -241,11 +268,23 @@ class Admission(unittest.TestCase):
             bare = run("--player", original)
             write(original / "Sample_Data/RuntimeInitializeOnLoads.json", b'{"root":[]}')
             write(staged / "Sample_Data/ScriptingAssemblies.json", b'{"names":["A.dll"],"types":[1]}')
-            compared = run("--player", original, "--manifests")
+            compared = run("--player", original, "--manifests", "--capabilities")
+            summary = compared.pop("capability_evidence")
+            self.assertEqual(summary["finding"], "dependency_unavailable")
+            self.assertEqual(summary["core_wrapper_state"], "absent")
+            self.assertEqual(summary["unique_signatures"], 42)
+            self.assertEqual(summary["unknown_signatures"], 42)
+            self.assertEqual(summary["wrapper_gaps"], {})
+            self.assertEqual(summary["stripping"], "unknown")
             manifests = compared.pop("shipped_manifests")
             self.assertEqual(manifests["startup"]["state"], "missing")
             self.assertEqual(manifests["assemblies"]["count"], 1)
             self.assertEqual(compared, bare)
+            write(core, b"invalid")
+            invalid = run("--capabilities")["capability_evidence"]
+            self.assertEqual(invalid["finding"], "dependency_unavailable")
+            self.assertNotEqual(invalid["core_wrapper_state"], "absent")
+            self.assertEqual(invalid["wrapper_gaps"], {})
             self.assertTrue(all(m["body"] == m["observation"] == "unknown" and
                                 m["generated_cpp"] == "not_inspected" for m in bare["interop_methods"]))
             write(original / "GameAssembly.dll", native(dll=True))

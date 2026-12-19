@@ -1,4 +1,4 @@
-"""Supplement controller inspect JSON with optional Unity 2019 generated-source evidence."""
+"""Supplement controller inspect JSON with offline source, manifest and capability evidence."""
 import argparse
 import hashlib
 import json
@@ -219,16 +219,54 @@ def enrich(report, exe, player):
     return report
 
 
+def capability_evidence(report):
+    facts = report["engine_adapter"]["il2_cpp"]
+    state = next((a["state"] for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"),
+                 "unknown")
+    # Scheduler and scene requirements also appear in the original method list.
+    methods = {row["signature"]: row["body"] for row in facts["interop_methods"]}
+    for group in facts["hosted_capabilities"].values():
+        for row in group["required_methods"]:
+            if methods.setdefault(row["signature"], row["body"]) != row["body"]:
+                raise ValueError("Conflicting wrapper observations for the same signature.")
+
+    gaps = {}
+    for signature, body in methods.items():
+        if body in ("not_observed", "ambiguous", "no_il_body", "throwing_stub"):
+            gaps.setdefault(body, []).append(signature)
+    unknown = sum(body == "unknown" for body in methods.values())
+    if state != "observed" or unknown == len(methods):
+        finding = "dependency_unavailable"
+        action = "Supply readable CoreModule interop attributable to this exact build."
+    elif gaps:
+        finding = "wrapper_gap"
+        action = "Check the exact wrapper signatures against matching producer retention and body evidence."
+    elif unknown:
+        finding = "incomplete_wrapper_evidence"
+        action = "Resolve unknown wrapper observations before comparing producer evidence."
+    else:
+        finding = "wrapper_rows_observed"
+        action = "Review individual invocation markers and compare matching producer evidence."
+    return dict(core_wrapper_state=state, finding=finding, next_step=action,
+                unique_signatures=len(methods), unknown_signatures=unknown, wrapper_gaps=gaps,
+                missing_loader_files=len(facts["missing_loader_files"]),
+                unverified_loader_files=len(facts["unverified_loader_files"]),
+                stripping="unknown", native_callability="unknown")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-exe", type=Path, required=True, help="Executable in the prepared copy")
     parser.add_argument("--player", type=Path, help="Original build folder with retained il2cppOutput")
     parser.add_argument("--manifests", action="store_true", help="Compare shipped assembly and startup declarations")
+    parser.add_argument("--capabilities", action="store_true", help="Separate dependency and wrapper evidence gaps")
     args = parser.parse_args()
     try:
         report = enrich(inspect(args.game_exe), args.game_exe, args.player)
         if args.manifests:
             report["engine_adapter"]["il2_cpp"]["shipped_manifests"] = shipped_manifests(args.game_exe)
+        if args.capabilities:
+            report["engine_adapter"]["il2_cpp"]["capability_evidence"] = capability_evidence(report)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
