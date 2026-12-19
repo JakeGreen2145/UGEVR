@@ -389,6 +389,9 @@ namespace Ugevr
                 eye.enabled = false;
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
+#if UGEVR_OPENXR_DEPTH
+                scheduler.BindDepth(p.Id, left, right, near, far, scale);
+#endif
                 for (int i = 0; i < 2; ++i)
                 {
                     if (!Draw(i == 0 ? l : r, i == 0 ? left : right) ||
@@ -401,6 +404,9 @@ namespace Ugevr
                     // eye into a replacement or submit a pair from different resources.
                     if (left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
                         return false;
+#if UGEVR_OPENXR_DEPTH
+                    scheduler.CheckDepth(left, right);
+#endif
                 }
                 return true;
             }

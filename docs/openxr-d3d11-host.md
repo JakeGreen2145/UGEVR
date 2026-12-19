@@ -26,6 +26,15 @@ If instance destruction fails, the Unity domain remains reserved until process e
 Inspect the BepInEx log for startup refusal, host failure and independent
 cleanup results. A drain by itself does not prove successful projection.
 
+### Optional matched depth
+
+Add `-ugevrDepth` alongside `-ugevrOpenXR` to request matched depth in
+the packaged Mono Built-in D3D11 route. The default sends color only.
+The host uses `XR_KHR_composition_layer_depth` when the runtime advertises
+it and offers D24 UNORM with S8. The first prediction logs whether the host
+enabled depth or continued with color only. See the
+[depth contract and validation procedure](openxr-d3d11-depth.md).
+
 ### Checking a runtime's color formats
 
 Deploy the managed injector and native DLL from the same build. The Built-in

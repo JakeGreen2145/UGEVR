@@ -1,12 +1,14 @@
 #include "OpenXRD3D11Handoff.h"
+#include <cmath>
 
 namespace ugevr::openxr {
 namespace {
 struct CompletedEyes final : StereoSource {
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right, depthLeft, depthRight;
+    DepthPair depth{};
     EyeEncoding encoding = EyeEncoding::Typed;
     Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
-        return {left.Get(), right.Get(), encoding};
+        return {left.Get(), right.Get(), encoding, depth};
     }
 };
 }
@@ -57,8 +59,18 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     if (state != State::Taken || id.generation != expected.generation ||
         id.number != expected.number || id.displayTime != expected.displayTime ||
         (!eyes.left != !eyes.right) || (eyes.left && eyes.left == eyes.right)) return 0;
+    const auto& z = eyes.depth;
+    if (eyes.left && instance.Session()->depthEnabled) {
+        if (!z.left || !z.right || z.left == z.right ||
+            z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right ||
+            !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
+            z.reversed > 1) return 0;
+    } else if (z.left || z.right) return 0;
     left = eyes.left;
     right = eyes.right;
+    depthLeft = z.left;
+    depthRight = z.right;
+    calibration = z;
     encoding = eyes.encoding;
     state = State::Queued;
     return ++serial;
@@ -74,6 +86,10 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
         if (ticket && (state != State::Queued || ticket != serial)) return false;
         source.left.Swap(left);
         source.right.Swap(right);
+        source.depthLeft.Swap(depthLeft);
+        source.depthRight.Swap(depthRight);
+        source.depth = calibration;
+        calibration = {};
         source.encoding = encoding;
         id = prediction.frame;
         state = State::Empty;

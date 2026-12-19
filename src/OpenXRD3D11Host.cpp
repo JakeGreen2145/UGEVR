@@ -28,6 +28,9 @@ struct Host {
     ComPtr<ID3D11Texture2D> source;
     DXGI_FORMAT format{};
     bool linearScene = false;
+    bool requestDepth = false;
+    bool depthEnabled = false;
+    int destroyDepth = absent;
     DWORD owner = 0;
     std::optional<D3D11Handoff> bridge;
     Snapshot status;
@@ -49,6 +52,8 @@ struct Host {
             if (s->failure) status.failure = *s->failure;
             if (s->failedFrameCall) status.failedCall = s->failedFrameCall;
             if (s->destroyColor) status.color = *s->destroyColor;
+            depthEnabled = s->depthEnabled;
+            if (s->destroyDepth) destroyDepth = *s->destroyDepth;
             if (s->destroySpace) status.space = *s->destroySpace;
             if (s->destroySession) status.session = *s->destroySession;
             if (s->restart != Restart::None) status.phase = Phase::Failed;
@@ -77,7 +82,7 @@ struct Host {
 
         status.tick = -event;
         if (!bridge) {
-            bridge.emplace(counter);
+            bridge.emplace(counter, requestDepth);
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
@@ -142,7 +147,8 @@ void __stdcall Render(int event, void* token) noexcept {
 #define HOST_API extern "C" __declspec(dllexport)
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
-static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format, bool linearScene) noexcept {
+static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,
+                        bool linearScene, bool requestDepth = false) noexcept {
     if (!path || !*path || !source) return nullptr;
     try {
         auto h = std::make_unique<Host>();
@@ -150,6 +156,7 @@ static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMA
         h->source = source;
         h->format = format;
         h->linearScene = linearScene;
+        h->requestDepth = requestDepth;
         std::lock_guard lock(gate);
         if (slot || identity == INTPTR_MAX) return nullptr;
         slot = h.release();
@@ -163,6 +170,18 @@ HOST_API void* UgevrXr11Create(const wchar_t* path, ID3D11Texture2D* source, DXG
 
 HOST_API void* UgevrXr11CreateLinearScene(const wchar_t* path, ID3D11Texture2D* source) noexcept {
     return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, true);
+}
+
+HOST_API void* UgevrXr11CreateWithDepth(const wchar_t* path, ID3D11Texture2D* source, int linearScene) noexcept {
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, linearScene != 0, true);
+}
+
+HOST_API int UgevrXr11DepthState(void* token, int* destroyed) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || !destroyed || !h->requestDepth) return -1;
+    *destroyed = h->destroyDepth;
+    return h->depthEnabled ? 1 : 0;
 }
 
 HOST_API int UgevrXr11Tick(void* token) noexcept {
@@ -195,6 +214,20 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
     if (!id || !left || !right || !h || h->busy || h->stopping || h->status.phase != Phase::Running ||
         h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
     return h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8});
+}
+
+HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!id || !left || !right || !depthLeft || !depthRight || !h || h->busy || h->stopping || !h->depthEnabled ||
+        h->status.phase != Phase::Running) return 0;
+    ComPtr<ID3D11Texture2D> l, r;
+    if (FAILED(depthLeft->QueryInterface(IID_PPV_ARGS(&l))) ||
+        FAILED(depthRight->QueryInterface(IID_PPV_ARGS(&r)))) return 0;
+    return h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
+        {l.Get(), r.Get(), nearMeters, farMeters, reversed}});
 }
 
 HOST_API int UgevrXr11Stop(void* token) noexcept {

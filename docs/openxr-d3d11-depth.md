@@ -1,0 +1,78 @@
+# Matched OpenXR depth on D3D11
+
+The packaged Mono injector accepts `-ugevrDepth` with the
+[standalone OpenXR option](openxr-d3d11-host.md). Use the injector and
+native host from the same distribution built with `-IncludeOpenXRHost`.
+The host negotiates the extension on the existing instance. An absent
+extension or missing D24 format leaves the session on color only.
+Once negotiated, a depth creation or transfer failure stops that generation.
+
+## Ownership and units
+
+Both color targets have their own single-sample D24/S8 attachments.
+The scheduler captures the attachment identities before either draw and
+checks both after each draw and at queue time. The handoff retains all four
+textures on a single ticket tagged with generation, frame and display time.
+The camera frusta and depth calibration use the same near and far planes.
+Divide game-space distances by units per meter. The standalone route uses
+one unit per meter. The offline chart exercises two.
+
+Each swapchain has two array slices and an independent acquisition index.
+Both waits must succeed on their first attempt to permit a projection.
+A timed-out image gets one bounded cleanup wait. Release waited images
+in reverse order when the session remains usable. A failed write or release
+suppresses the entire projection. A missing depth destroy acknowledgement
+blocks managed retirement and replacement.
+
+The host links one depth record to each located projection view with the
+same rect and slice. Device depth spans zero to one. On reversed Z, the
+distance at zero is the far clip and the distance at one is the near clip.
+The copy preserves D24 samples. This assumes an ordinary perspective draw
+whose depth attachment still describes the final color. Transparent objects,
+depth-discarding passes and spatial postprocessing need separate validation.
+
+## Offline checks
+
+Run from the repository root in Windows PowerShell.
+
+```powershell
+./scripts/Test-OpenXRDepth.ps1
+./scripts/Test-OpenXRProbeLoader.ps1
+./scripts/Test-UnityOpenXRProbe.ps1
+./scripts/Test-UnityOpenXRProbeReport.ps1
+```
+
+The first test substitutes the Unity surface and drives the production
+owner, scheduler, host and handoff through a private scripted loader on
+CPU WARP. It intersects rays from asymmetric views with a known plane
+and checks both waited arrays at release. It also covers capability fallback,
+stale resources, skipped frames, timeouts, loss, failed release and drain.
+The second test exercises the controlled player's loader with a moving
+marker and rejects swapped depth, stale depth and wrong reversal.
+The remaining commands compile the player sources and check receipt handling.
+
+## Exclusive controlled player procedure
+
+Only the assigned validator may run the following command after review and
+separate queue admission for the exact commit and package. Use a clean
+disposable checkout, Unity 2019.4.31f1 (bd5abf232a62) with Windows Mono build
+support, the reviewed development ZIP and its recorded SHA-256. Allow 360
+seconds. Use the headless editor and the private scripted loader with
+D3D11 WARP. The worker checks the chosen device before binding the fixture.
+
+```powershell
+./scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer -MatchedDepth -InjectorArchive $archive -ArchiveSha256 $sha256
+```
+
+Require a zero exit and a passing result under `evidence/unity-openxr-*`.
+Retain both engine revisions, the selected Microsoft WARP device 1414:008c,
+package, binary, source and log hashes, distribution manifest and process
+cleanup outcome. The loader must verify eight released color/depth pairs,
+the moving cube at 0.395 m, clear background, reversed Z at 0.05 and 10 m,
+matching projection metadata and destruction of the depth swapchain before
+color. The final prediction drains empty at tick 10. Stop on the first
+discrepancy. This checks the scripted OpenXR route only.
+
+The earlier capture-only attempt at `68127f7` remains a receipt failure.
+Its corrected offline replay in `9c46eba` covered the capture chart.
+External compositor acceptance and physical display behavior remain open.

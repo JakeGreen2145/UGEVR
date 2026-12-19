@@ -7,12 +7,18 @@ param(
     [ValidateSet('Linear','Gamma')][string]$ColorSpace,
     [string]$InjectorArchive,
     [string]$ArchiveSha256,
+    [switch]$MatchedDepth,
     [switch]$FocusCycle,
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion
 )
 $ErrorActionPreference = 'Stop'
+if ($MatchedDepth -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
+    $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $EdgeOcclusion -or
+    $PSBoundParameters['PoseClient'])) {
+    throw 'Matched depth requires the baseline packaged player and its pinned archive.'
+}
 if ($EdgeOcclusion -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
     $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
     throw 'Use EdgeOcclusion with the baseline packaged player and its pinned archive.'
@@ -92,7 +98,7 @@ try {
         Copy-Item -LiteralPath "$source\EdgeOcclusion.shader" -Destination "$assets\Resources"
     }
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
-    & $loaderBuilder -OutputDirectory "$project\loader"
+    & $loaderBuilder -OutputDirectory "$project\loader" -MatchedDepth:$MatchedDepth
     if ($InjectorArchive) {
         Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
         $payload = "$project\package\payload"
@@ -103,6 +109,7 @@ try {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
     }
     $editorArgs = @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildOpenXRProbe.Build')
+    if ($MatchedDepth) { $editorArgs += '-nographics' }
     if ($ColorSpace) { $editorArgs += @('-ugevrBuildColor',$ColorSpace) }
     $editorExit = Invoke-ProbeProcess $Editor $editorArgs "$logs\editor.log" 240
 
@@ -132,7 +139,7 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth) {
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
         if ($LocalSpace) { $options += @('-ugevrLocal',$LocalSpace) }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -144,6 +151,12 @@ try {
         }
         $hashes['observerSource'] = (Get-FileHash -LiteralPath "$assets\OpenXRProbe.cs").Hash
         $hashes['loaderSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRProbeLoader.cpp").Hash
+    }
+    if ($MatchedDepth) {
+        . "$PSScriptRoot\Read-UnityMatchedDepthEvidence.ps1"
+        $editorIdentity = Read-MatchedDepthUnityIdentity "$logs\editor.log"
+        $options += @('-force-driver-type-warp','-ugevrDepth')
+        $hashes['depthSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRDepthProbe.h").Hash
     }
     if ($EdgeOcclusion) {
         $options += '-ugevrEdgeOcclusion'
@@ -209,7 +222,7 @@ try {
             }
         }
     } else {
-        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
+        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth
     }
     if ($EdgeOcclusion) {
         try {
@@ -218,6 +231,17 @@ try {
             if ($report.passed) { $report.failure = $_.Exception.Message }
             $report.passed = $false
         }
+    }
+    if ($MatchedDepth) {
+        try {
+            $report.matchedDepth.editor = $editorIdentity
+            $report.matchedDepth.player = Read-MatchedDepthUnityIdentity $log
+        } catch {
+            if ($report.passed) { $report.failure = $_.Exception.Message }
+            $report.passed = $false
+        }
+    }
+    if ($EdgeOcclusion -or $MatchedDepth) {
         $report.logs = [ordered]@{}
         foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
             if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
@@ -229,7 +253,7 @@ try {
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 5
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion) -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {

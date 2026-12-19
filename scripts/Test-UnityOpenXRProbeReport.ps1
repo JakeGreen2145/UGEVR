@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth
 }
 
 try {
@@ -15,6 +15,20 @@ try {
     $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
     $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
+    $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
+    $matched = @($start,$device,$stop,$route,$depth,$cleanup,$ok)
+    if (!(Read-Fixture $matched -Injected -MatchedDepth).passed) { throw 'Matched depth evidence rejected' }
+    if ((Read-Fixture $matched -Injected).passed) { throw 'Unexpected depth evidence accepted' }
+    foreach ($lines in @(
+        @($start,$device,$stop,$route,$cleanup,$ok),
+        @($start,$device.Replace('008c','0000'),$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$stop,$route,$depth,$depth,$cleanup,$ok),
+        @($start,$device,$stop,$depth,$route,$cleanup,$ok),
+        @($start,$device,$stop,$route,$depth.Replace('near=0.05','near=0.5'),$cleanup,$ok)
+    )) {
+        if ((Read-Fixture $lines -Injected -MatchedDepth).passed) { throw 'Invalid depth evidence accepted' }
+    }
     if ((Read-Fixture @($start,$stop.Replace('Skipped','Submitted'),$route,$cleanup.Replace('Skipped','Submitted'),$ok) -Injected).passed) {
         throw 'Submitted final prediction accepted'
     }

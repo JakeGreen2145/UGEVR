@@ -25,9 +25,21 @@ namespace UnityEngine.Rendering
     public enum GraphicsDeviceType { Direct3D11 }
     public class CommandBuffer : IDisposable
     {
+#if UGEVR_OPENXR_DEPTH
+        [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.StdCall)]
+        delegate void Event(int ticket, IntPtr token);
+        internal readonly System.Collections.Generic.List<Action> work = new System.Collections.Generic.List<Action>();
+        public void IssuePluginEventAndData(IntPtr callback, int ticket, IntPtr data)
+        {
+            var render = (Event)System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer(callback, typeof(Event));
+            work.Add(() => render(ticket, data));
+        }
+        public void Clear() { work.Clear(); }
+#else
         internal string events = "";
         public void IssuePluginEventAndData(IntPtr callback, int ticket, IntPtr data) { events += ticket; }
         public void Clear() { events = ""; }
+#endif
         public void Dispose() {}
     }
 }
@@ -36,13 +48,27 @@ namespace UnityEngine
 {
     enum ColorSpace { Gamma, Linear, Uninitialized }
     static class QualitySettings { internal static ColorSpace activeColorSpace = ColorSpace.Linear; }
-    static class SystemInfo { public static int maxTextureSize = 8192; public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
+    static class SystemInfo
+    {
+        public static int maxTextureSize = 8192;
+        public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } }
+#if UGEVR_OPENXR_DEPTH
+        public static bool usesReversedZBuffer = true;
+#endif
+    }
     static class Graphics
     {
         public static bool interrupt = false;
         public static string trace = "";
-        public static void ExecuteCommandBuffer(CommandBuffer buffer) { trace += buffer.events;
-            if (interrupt) throw new ApplicationException("execute interrupted"); }
+        public static void ExecuteCommandBuffer(CommandBuffer buffer)
+        {
+#if UGEVR_OPENXR_DEPTH
+            foreach (var command in buffer.work) command();
+#else
+            trace += buffer.events;
+#endif
+            if (interrupt) throw new ApplicationException("execute interrupted");
+        }
     }
     public class Object
     {
@@ -72,7 +98,11 @@ namespace UnityEngine
         {
             width = w; height = h; depth = d; format = f;
             created = false;
+#if UGEVR_OPENXR_DEPTH
+            pointer = DepthContract.TextureFor(allocated.Count, out depthPointer);
+#else
             pointer = new IntPtr(allocated.Count == 0 ? 99 : allocated.Count);
+#endif
             allocated.Add(this);
         }
         public bool Create() { return created = allocated.Count != failAt; }
@@ -141,7 +171,9 @@ namespace UnityEngine
         public void Render()
         {
             RenderTexture.active = targetTexture;
+#if !UGEVR_OPENXR_DEPTH
             Graphics.trace += targetTexture.pointer.ToInt32() == 1 ? "L" : "R";
+#endif
             during(this);
             if (onPreRender != null) onPreRender(this);
         }
@@ -152,6 +184,7 @@ namespace Ugevr
 {
     static class ViewmodelPass { internal static bool BuiltIn = true; }
 
+#if !UGEVR_OPENXR_DEPTH
     sealed class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
@@ -213,4 +246,5 @@ namespace Ugevr
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
         internal bool Release() { if (!drained || refuseRelease) return false; --live; return true; }
     }
+#endif
 }

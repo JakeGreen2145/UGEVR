@@ -16,7 +16,8 @@ struct D3D11Graphics {
 // Single-use, serialized owner. The generation counter survives instance replacement.
 class D3D11Instance final {
 public:
-    explicit D3D11Instance(uint64_t& lastGeneration) noexcept : counter(lastGeneration) {}
+    explicit D3D11Instance(uint64_t& lastGeneration, bool requestDepth = false) noexcept
+        : counter(lastGeneration) { core.requestDepth = requestDepth; }
     ~D3D11Instance() { Stop(); }
     D3D11Instance(const D3D11Instance&) = delete;
     D3D11Instance& operator=(const D3D11Instance&) = delete;

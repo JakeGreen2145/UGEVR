@@ -1,4 +1,5 @@
 #include "OpenXRD3D11Frame.h"
+#include <cmath>
 
 namespace ugevr::openxr {
 
@@ -9,13 +10,27 @@ XrResult D3D11Frame::Initialize() {
         !xr.waitImage || !xr.release || !xr.end)
         return XR_ERROR_VALIDATION_FAILURE;
 
+    std::vector<XrSwapchainImageD3D11KHR> colors;
+    auto result = Images(owner.color, colors);
+    if (result != XR_SUCCESS) return result;
+    if (owner.depth) {
+        result = Images(owner.depth, depthImages);
+        if (result != XR_SUCCESS) return result;
+    }
+    if (owner.convert && !conversion.Initialize(owner.device))
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    images.swap(colors);
+    return XR_SUCCESS;
+}
+
+XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11KHR>& output) {
     uint32_t count = 0;
-    auto result = xr.enumerate(owner.color, 0, &count, nullptr);
+    auto result = xr.enumerate(chain, 0, &count, nullptr);
     if (result != XR_SUCCESS) return result;
     if (!count) return XR_ERROR_RUNTIME_FAILURE;
     std::vector<XrSwapchainImageD3D11KHR> table(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
     uint32_t written = 0;
-    result = xr.enumerate(owner.color, count, &written,
+    result = xr.enumerate(chain, count, &written,
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
     if (result != XR_SUCCESS) return result;
     if (written != count) return XR_ERROR_RUNTIME_FAILURE;
@@ -30,12 +45,18 @@ XrResult D3D11Frame::Initialize() {
         if (!matches) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
         D3D11_TEXTURE2D_DESC desc{};
         image.texture->GetDesc(&desc);
-        if (owner.format != DXGI_FORMAT_UNKNOWN && !MatchesStorage(desc.Format, owner.format))
+        if (owner.depth && (desc.Width != owner.width || desc.Height != owner.height ||
+            desc.ArraySize != 2 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
+            desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT))
+            return XR_ERROR_VALIDATION_FAILURE;
+        if (chain == owner.depth) {
+            if ((desc.Format != DXGI_FORMAT_R24G8_TYPELESS && desc.Format != DXGI_FORMAT_D24_UNORM_S8_UINT) ||
+                !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL))
+                return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+        } else if (owner.format != DXGI_FORMAT_UNKNOWN && !MatchesStorage(desc.Format, owner.format))
             return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     }
-    if (owner.convert && !conversion.Initialize(owner.device))
-        return XR_ERROR_FEATURE_UNSUPPORTED;
-    images.swap(table);
+    output.swap(table);
     return XR_SUCCESS;
 }
 
@@ -59,7 +80,10 @@ StereoReport D3D11Frame::Finish(const Frame& frame, StereoSource* producer) noex
     transfer.reset();
     auto report = loop.Finish(frame, producer != nullptr);
     source = nullptr;
-    if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost ||
+    if ((acquired && *acquired >= images.size()) ||
+        (report.depth.acquire && *report.depth.acquire >= 0 && depth.index >= depthImages.size()) ||
+        (owner.depth && report.outcome == Outcome::WriteFailed) ||
+        transfer == TransferResult::DeviceLost ||
         (transfer == TransferResult::ConversionFailed && !conversion.Ready())) {
         report.teardownRequired = true;
         loop.Stop();
@@ -108,10 +132,47 @@ int32_t D3D11Frame::WaitImage(int64_t timeout) noexcept {
     return xr.waitImage(owner.color, &info);
 }
 
+int32_t D3D11Frame::DepthChain::Acquire(uint32_t& acquiredIndex) noexcept {
+    XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    auto result = xr.acquire(handle, &info, &acquiredIndex);
+    index = acquiredIndex;
+    return result;
+}
+
+int32_t D3D11Frame::DepthChain::WaitImage(int64_t timeout) noexcept {
+    XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, timeout};
+    return xr.waitImage(handle, &info);
+}
+
+int32_t D3D11Frame::DepthChain::Release() noexcept {
+    XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    return xr.release(handle, &info);
+}
+
 bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (index >= images.size()) return false;
     auto* target = images[index].texture;
     auto eyes = source->Render(frame, views);
+    if (owner.depth) {
+        const auto& z = eyes.depth;
+        if (depth.index >= depthImages.size() || !z.left || !z.right || z.left == z.right ||
+            !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
+            z.reversed > 1) return false;
+        for (const auto& image : depthImages)
+            if (image.texture == z.left || image.texture == z.right) return false;
+        for (auto* texture : {z.left, z.right}) {
+            Microsoft::WRL::ComPtr<ID3D11Device> device;
+            texture->GetDevice(&device);
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            if (device.Get() != owner.device || desc.Width != owner.width || desc.Height != owner.height ||
+                desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
+                desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT ||
+                !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) ||
+                (desc.Format != DXGI_FORMAT_R24G8_TYPELESS && desc.Format != DXGI_FORMAT_D24_UNORM_S8_UINT))
+                return false;
+        }
+    }
     // Reject even an unselected runtime image before inspecting either eye.
     for (const auto& image : images) {
         if (eyes.left == image.texture || eyes.right == image.texture) {
@@ -122,6 +183,21 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding,
         owner.format, owner.convert ? &conversion : nullptr);
     if (transfer != TransferResult::CopiesIssued) return false;
+    if (owner.depth) {
+        const auto& z = eyes.depth;
+        auto* destination = depthImages[depth.index].texture;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+        owner.device->GetImmediateContext(&context);
+        context->CopySubresourceRegion(destination, 0, 0, 0, 0, z.left, 0, nullptr);
+        context->CopySubresourceRegion(destination, 1, 0, 0, 0, z.right, 0, nullptr);
+        if (FAILED(owner.device->GetDeviceRemovedReason())) {
+            transfer = TransferResult::DeviceLost;
+            return false;
+        }
+        // nearZ/farZ are distances at minDepth/maxDepth respectively.
+        nearZ = z.reversed ? z.farMeters : z.nearMeters;
+        farZ = z.reversed ? z.nearMeters : z.farMeters;
+    }
     D3D11_TEXTURE2D_DESC desc{};
     target->GetDesc(&desc);
     extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
@@ -138,9 +214,15 @@ int32_t D3D11Frame::EndFrame(const Frame& frame, bool project) noexcept {
     if (!project) return xr.end(owner.session, &info);
 
     XrCompositionLayerProjectionView pair[2]{};
+    XrCompositionLayerDepthInfoKHR depths[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
         pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
             views[i].fov, {owner.color, {{0, 0}, extent}, i}};
+        if (owner.depth) {
+            depths[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
+                {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
+            pair[i].next = &depths[i];
+        }
     }
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
         0, owner.space, 2, pair};

@@ -10,6 +10,8 @@ $oldLib = $env:LIB
 try {
     & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostDir
     & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $loaderDir @PSBoundParameters
+    $depthDir = Join-Path $root.FullName 'depth'
+    & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $depthDir -MatchedDepth @PSBoundParameters
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
@@ -18,6 +20,10 @@ try {
         & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeProbe.exe d3d11.lib UGEVR.OpenXR.lib `
             (Join-Path $repo 'tests\native\OpenXRProbeContract.cpp')
         if ($LASTEXITCODE) { throw 'Probe contract compilation failed.' }
+        foreach ($case in 'depth-valid','depth-swapped','depth-forward','depth-expired') {
+            & .\Probe.exe (Join-Path $depthDir 'openxr_loader.dll') $case
+            if ($LASTEXITCODE) { throw "WARP probe failed for $case." }
+        }
         foreach ($case in 'valid','swapped','blank','duplicate','stale','focus','focus-stop','focus-stale','restart','restart-stop','resize','session-loss',
             'color-28','color-29','color-91','color-87','color-28-gamma','color-29-gamma','color-91-gamma','color-87-gamma',
             'color-29-alpha','color-91-eye','local-change','local-overlap') {

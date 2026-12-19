@@ -183,6 +183,13 @@ public sealed class OpenXRProbe : MonoBehaviour
             GetModuleHandle("openvr_api.dll") != IntPtr.Zero || GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
             throw new InvalidOperationException("Missing disable drain or mixed runtime");
         Debug.Log("OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable");
+        if (Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevrDepth") >= 0)
+        {
+            var verified = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
+                GetProcAddress(module, "ProbeDepthVerified"), typeof(EnableCycle));
+            if (verified() != 1) throw new InvalidOperationException("Missing matched depth projection or drain");
+            Debug.Log("OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes");
+        }
         stopping = true;
     }
 
@@ -229,6 +236,15 @@ public sealed class OpenXRProbe : MonoBehaviour
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(args, "-ugevrDepth") >= 0 &&
+                (!injected || SystemInfo.graphicsDeviceVendorID != 0x1414 || SystemInfo.graphicsDeviceID != 0x008c ||
+                 SystemInfo.graphicsDeviceName != "Microsoft Basic Render Driver" ||
+                 SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11))
+                throw new InvalidOperationException("Matched depth observation requires packaged D3D11 WARP");
+            if (Array.IndexOf(args, "-ugevrDepth") >= 0)
+                Debug.Log(String.Format("OPENXR_PROBE_DEPTH_DEVICE api={0} vendor={1:x4} device={2:x4} renderer={3}",
+                    SystemInfo.graphicsDeviceType, SystemInfo.graphicsDeviceVendorID, SystemInfo.graphicsDeviceID,
+                    SystemInfo.graphicsDeviceName));
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;

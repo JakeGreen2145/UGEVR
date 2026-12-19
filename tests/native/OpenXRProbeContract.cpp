@@ -7,6 +7,9 @@ extern "C" {
 __declspec(dllimport) Event UgevrXr11Event();
 __declspec(dllimport) void* UgevrXr11Create(const wchar_t*, Texture*, DXGI_FORMAT);
 __declspec(dllimport) void* UgevrXr11CreateLinearScene(const wchar_t*, Texture*);
+__declspec(dllimport) void* UgevrXr11CreateWithDepth(const wchar_t*, Texture*, int);
+__declspec(dllimport) int UgevrXr11QueueWithDepth(void*, const Frame*, Texture*, Texture*,
+    Texture*, Texture*, float, float, uint32_t);
 __declspec(dllimport) int UgevrXr11QueueLinearRGBA8(void*, const Frame*, Texture*, Texture*);
 __declspec(dllimport) int UgevrXr11Tick(void*);
 __declspec(dllimport) int UgevrXr11Take(void*, Prediction*);
@@ -50,6 +53,21 @@ ComPtr<Texture> Square(Warp& warp, int center, int height = 256, uint32_t marker
     return texture;
 }
 
+ComPtr<Texture> DepthSquare(Warp& warp, int center) {
+    auto desc = Color(1, DXGI_FORMAT_R24G8_TYPELESS);
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    desc.Width = desc.Height = 256;
+    std::vector<uint32_t> pixels(256 * 256);
+    const auto raw = static_cast<uint32_t>(.05 * (10 - .395) / (.395 * (10 - .05)) * 16777215 + .5);
+    for (int y = 115; y < 141; ++y)
+        for (int x = center - 12; x <= center + 13; ++x)
+            pixels[y * 256 + x] = raw;
+    ComPtr<Texture> texture;
+    D3D11_SUBRESOURCE_DATA data{pixels.data(), 256 * 4, 0};
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&desc, &data, &texture)), "depth marker");
+    return texture;
+}
+
 int wmain(int argc, wchar_t** argv) {
     Check(argc == 3, "absolute loader path and case");
     auto dll = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -89,7 +107,9 @@ int wmain(int argc, wchar_t** argv) {
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
-    auto host = color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
+    const bool depth = !wcsncmp(argv[2], L"depth-", 6);
+    auto host = depth ? UgevrXr11CreateWithDepth(argv[1], left.Get(), 0) :
+        color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
         UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     auto render = UgevrXr11Event();
     Check(host && render, "create host");
@@ -115,6 +135,36 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (depth) {
+        auto verified = Load<int (__cdecl *)()>(dll, "ProbeDepthVerified");
+        const bool swapped = !wcscmp(argv[2], L"depth-swapped");
+        const bool forward = !wcscmp(argv[2], L"depth-forward");
+        const bool expired = !wcscmp(argv[2], L"depth-expired");
+        const bool mismatch = swapped || forward || expired;
+        for (int i = 0; i < 8; ++i) {
+            predict();
+            left = Square(warp, 124 + 4*i);
+            right = Square(warp, 103 + 4*i);
+            auto dl = DepthSquare(warp, 124 + 4*i);
+            auto dr = DepthSquare(warp, 103 + 4*i - (expired && i == 1 ? 4 : 0));
+            if (swapped) dl.Swap(dr);
+            int ticket = UgevrXr11QueueWithDepth(host, &p.frame, left.Get(), right.Get(),
+                dl.Get(), dr.Get(), .05f, 10.f, forward ? 0u : 1u);
+            Check(ticket > 0, "depth ticket");
+            render(ticket, host);
+            if (mismatch && i == (expired ? 1 : 0)) break;
+        }
+        Check(!verified() && UgevrXr11Stop(host), "depth stop");
+        render(0, host);
+        uint64_t submitted{}, valid{}, time{};
+        int error{};
+        Check(UgevrXr11Release(host) && read(&submitted, &valid, &time, &error), "depth drain and read");
+        Check(verified() == !mismatch && error == (swapped ? 5 : forward ? 3 : expired ? 6 : 0) &&
+            valid == (expired ? 1u : mismatch ? 0u : 8u), "depth receipt");
+        std::printf("%ls: valid=%llu error=%d\n", argv[2], valid, error);
+        FreeLibrary(dll);
+        return 0;
+    }
     if (local) {
         submit();
         const auto old = p.frame;

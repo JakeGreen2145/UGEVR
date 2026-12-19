@@ -18,7 +18,7 @@ bool Matches(ID3D11Device* device, const XrGraphicsRequirementsD3D11KHR& require
 }
 
 bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* graphics,
-                          uint32_t width, uint32_t height, DXGI_FORMAT format, bool linearScene) {
+                          uint32_t width, uint32_t height, DXGI_FORMAT format, bool linearScene, bool depthEnabled) {
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !width || !height ||
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -68,6 +68,14 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     } else result = detail::RequireFormat(xr.formats, session, format);
     if (result != XR_SUCCESS) return Retire(Stage::Formats, result);
     binding.format = format;
+    binding.width = width;
+    binding.height = height;
+    if (depthEnabled) {
+        result = detail::RequireFormat(xr.formats, session, DXGI_FORMAT_D24_UNORM_S8_UINT);
+        if (result != XR_SUCCESS && result != XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED)
+            return Retire(Stage::Formats, result);
+        depthEnabled = result == XR_SUCCESS;
+    }
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
         XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
@@ -83,6 +91,18 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     result = xr.createColor(session, &color, &swap);
     if (XR_SUCCEEDED(result)) binding.color = swap;
     if (result != XR_SUCCESS) return Retire(Stage::Color, result);
+    if (!swap) return Retire(Stage::Color, XR_ERROR_RUNTIME_FAILURE);
+    if (depthEnabled) {
+        XrSwapchainCreateInfo depth{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
+            XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
+            DXGI_FORMAT_D24_UNORM_S8_UINT, 1, width, height, 1, 2, 1};
+        XrSwapchain handle{};
+        result = xr.createColor(session, &depth, &handle);
+        if (XR_SUCCEEDED(result) && handle != swap) binding.depth = handle;
+        if (result != XR_SUCCESS) return Retire(Stage::Depth, result);
+        if (!binding.depth) return Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
+        status.depthEnabled = true;
+    }
     return true;
 }
 
@@ -94,6 +114,7 @@ void D3D11Session::Invalidate() noexcept {
 
 void D3D11Session::Close() noexcept {
     Invalidate();
+    if (binding.depth) status.destroyDepth = xr.destroyColor(binding.depth);
     if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
     if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
     if (binding.session) status.destroySession = xr.destroy(binding.session);
@@ -226,6 +247,10 @@ StereoReport D3D11Session::Observe(StereoReport report) noexcept {
         observe("xrAcquireSwapchainImage", p.acquire);
         observe("xrWaitSwapchainImage", p.imageWait);
         observe("xrWaitSwapchainImage", p.retry);
+        observe("xrAcquireSwapchainImage(depth)", p.depth.acquire);
+        observe("xrWaitSwapchainImage(depth)", p.depth.imageWait);
+        observe("xrWaitSwapchainImage(depth)", p.depth.retry);
+        observe("xrReleaseSwapchainImage(depth)", p.depth.release);
         observe("xrReleaseSwapchainImage", p.release);
         observe("xrEndFrame", p.end);
         Retire(Stage::Frame, first, restart);

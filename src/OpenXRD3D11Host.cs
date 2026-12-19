@@ -5,7 +5,7 @@ using Handoff = Ugevr.OpenXRD3D11Handoff;
 namespace Ugevr
 {
     // Bind Issue to CommandBuffer.IssuePluginEventAndData. Use a single producer.
-    internal sealed class OpenXRD3D11Host
+    internal sealed partial class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int eventId, IntPtr data);
         internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained }
@@ -58,6 +58,13 @@ namespace Ugevr
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
             callback = UgevrXr11Event();
+#if UGEVR_OPENXR_DEPTH
+            depthRequested = dxgiFormat == 28 && Array.Exists(Environment.GetCommandLineArgs(),
+                arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase));
+            if (depthRequested)
+                token = UgevrXr11CreateWithDepth(trustedLoader, deviceTexture, linearScene ? 1 : 0);
+            else
+#endif
             token = linearScene && dxgiFormat == 28 ? UgevrXr11CreateLinearScene(trustedLoader, deviceTexture)
                                                    : UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
             if (token == IntPtr.Zero) throw new InvalidOperationException("D3D11 host creation refused");

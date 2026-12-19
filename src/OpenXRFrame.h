@@ -11,16 +11,20 @@ struct Frame {
 };
 
 // Serialized calls on the session owner. Return original XrResult values.
-// One acquired image contains both eyes. Retain located views through EndFrame.
-struct Adapter {
-    virtual ~Adapter() = default;
+// Each swapchain image contains both eyes. Depth has its own acquire index and wait.
+struct ImageAdapter {
+    virtual ~ImageAdapter() = default;
+    virtual int32_t Acquire(uint32_t& index) noexcept = 0;
+    virtual int32_t WaitImage(int64_t timeoutNs) noexcept = 0;
+    virtual int32_t Release() noexcept = 0;
+};
+
+struct Adapter : ImageAdapter {
     virtual int32_t WaitFrame(int64_t& displayTime, bool& shouldRender) noexcept = 0;
     virtual int32_t BeginFrame() noexcept = 0;
     virtual int32_t LocateStereo(const Frame&, bool& valid) noexcept = 0;
-    virtual int32_t Acquire(uint32_t& index) noexcept = 0;
-    virtual int32_t WaitImage(int64_t timeoutNs) noexcept = 0;
+    virtual ImageAdapter* Depth() noexcept { return nullptr; }
     virtual bool WriteStereo(const Frame&, uint32_t index) noexcept = 0;
-    virtual int32_t Release() noexcept = 0;
     virtual int32_t EndFrame(const Frame&, bool includeProjection) noexcept = 0;
 };
 
@@ -36,6 +40,10 @@ struct Report {
     std::optional<int32_t> wait, begin, locate, acquire, imageWait, retry, release, end;
     bool imageOutstanding = false;
     bool teardownRequired = false;
+    struct DepthReport {
+        std::optional<int32_t> acquire, imageWait, retry, release;
+        bool imageOutstanding = false;
+    } depth;
 };
 
 // One instance per running session generation, after a successful xrBeginSession.

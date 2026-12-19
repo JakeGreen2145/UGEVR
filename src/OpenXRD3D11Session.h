@@ -21,7 +21,7 @@ struct SessionDispatch {
 
 enum class Restart { None, Session, Device, Instance, Exit };
 enum class Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats };
+                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats, Depth };
 
 struct SessionStatus {
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -30,6 +30,8 @@ struct SessionStatus {
     Restart restart = Restart::None;
     Stage reason = Stage::None;
     std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
+    std::optional<XrResult> destroyDepth;
+    bool depthEnabled = false;
     const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
 };
 
@@ -44,7 +46,7 @@ public:
     D3D11Session& operator=(const D3D11Session&) = delete;
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D11Device*, uint32_t width,
-                              uint32_t height, DXGI_FORMAT, bool linearScene = false);
+                              uint32_t height, DXGI_FORMAT, bool linearScene = false, bool depthEnabled = false);
     // Consume one event. False on empty queue or terminal status.
     [[nodiscard]] bool Poll();
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
