@@ -111,6 +111,19 @@ namespace Ugevr
 
         public void SelectOpenXR(MonoBehaviour player) { Select(player, 0); }
 
+        // Opt in after the pump on each frame with an owned gamepad available.
+        // Never read a second device to decide whether to switch.
+        public bool TryHandBackToGamepad(MonoBehaviour player, int deviceId)
+        {
+            var current = binding;
+            if (current == null || deviceId <= 0)
+                throw new InvalidOperationException("Expected a bound player and a positive device ID");
+            current.Owner.RequireSelection(current); // Check thread before reading Unity time.
+            if (!current.CanHandBack(player as IOpenXRLocalPlayer, Time.frameCount)) return false;
+            Select(player, deviceId);
+            return true;
+        }
+
         void Select(MonoBehaviour player, int deviceId)
         {
             var old = binding;

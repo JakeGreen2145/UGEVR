@@ -285,6 +285,29 @@ display time, profile and epoch identify the scheduling OpenXR pair.
 zero for OpenXR. Cancellation retains the last delivered identity. The
 component ignores the pad's `Current` flag and never reads a global device.
 
+### Opt-in idle handback
+
+A player that wants automatic handback can call
+`input.TryHandBackToGamepad(this, pairedDeviceId)` on the main thread after
+the pump each frame while its own paired gamepad is available. The call
+returns true only when it switches. Configure the new binding before the
+next pump. Without this call, selection stays manual.
+
+One second of continuous neutral OpenXR samples qualifies. The interval uses
+predicted display time, starting at neutral admission or the first rest
+sample after activity. Every mapped axis must be exactly zero and every
+button up, including controls reserved by modifiers. A gap over 200 ms,
+non-increasing time or frame, or changed generation, profile or epoch resets
+the interval. A frame without a fresh submission cannot trigger a switch.
+The method never samples the prospective gamepad.
+
+Use `SelectOpenXR(this)` on a deliberate return request. Both directions
+cancel the previous binding and require fresh neutral admission. Missing
+gamepad input revokes the binding. It never triggers an automatic return.
+The offline Touch and Index contracts cover idle timing, interrupted rest,
+held takeover and loss. Actual game input and Unity callback timing remain
+unverified.
+
 ## Menu capture
 
 The cooperating UI can block local gameplay input for the lifetime of a
