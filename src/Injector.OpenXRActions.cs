@@ -11,7 +11,7 @@ namespace Ugevr
     internal sealed partial class OpenXRBuiltInOwner
     {
         internal OpenXRActionRoute ActionRoute { get; private set; }
-        internal void EnablePairedActions() { ActionRoute = new OpenXRActionRoute(scheduler.ActionToken); }
+        internal void EnablePairedActions(bool local) { ActionRoute = new OpenXRActionRoute(scheduler.ActionToken, local); }
         partial void CheckActionCleanup(OpenXRD3D11Host.Status final)
         {
             if (ActionRoute != null && final.FailedCall != IntPtr.Zero &&
@@ -27,7 +27,7 @@ namespace Ugevr
 
 public partial class Injector
 {
-    bool pairedActions;
+    bool pairedActions, localActions;
     partial void SelectPairedActions(string loader)
     {
         const string flag = "-ugevrPairedActions";
@@ -38,6 +38,8 @@ public partial class Injector
             pairedActions = true;
         }
         if (!pairedActions) return;
+        localActions = Config.Bind("Input","EnableOpenXRLocalPlayer",false,
+            "Deliver scripted paired actions only to an explicitly bound local component.").Value;
         if (Config.Bind("Input","GameplayInputProfile","none","Gameplay route").Value != "none" ||
             Config.Bind("Input","AllowOpenVrGamepadDiagnostic",false,"Gamepad diagnostic").Value ||
             Config.Bind("Input","AllowRewiredInputDiagnostic",false,"Rewired diagnostic").Value ||
@@ -46,13 +48,24 @@ public partial class Injector
     }
     partial void StartPairedActions()
     {
-        if (pairedActions && !stopXR) openXR.EnablePairedActions();
+        if (pairedActions && !stopXR) openXR.EnablePairedActions(localActions);
+    }
+    internal OpenXRLocalDelivery.Binding BindLocalActions(IOpenXRLocalPlayer player, Func<bool> eligible)
+    {
+        if (!localActions || !OwnsOpenXR() || pumpingXR || openXR == null || openXR.ActionRoute == null)
+            throw new InvalidOperationException("No available local OpenXR action owner");
+        return openXR.ActionRoute.Bind(player, eligible);
+    }
+    partial void CheckLocalActionOwner()
+    {
+        if (localActions) openXR.ActionRoute.CheckLocalOwner();
     }
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass)
     {
         if (!pairedActions) return;
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted) openXR.ActionRoute.Commit(openXR.LastScheduled);
-        else if (pass != OpenXRD3D11Scheduler.Pass.Pending) openXR.ActionRoute.Revoke();
+        else if (pass != OpenXRD3D11Scheduler.Pass.Pending)
+            openXR.ActionRoute.Revoke(pass == OpenXRD3D11Scheduler.Pass.Tick);
     }
     partial void ClosePairedActions(bool replacing)
     {

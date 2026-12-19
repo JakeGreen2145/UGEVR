@@ -31,7 +31,9 @@ class ActionHostContract
         Check(ProbeBind(seed) == 1, "bind");
         var host = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll"), seed, 28);
         Marshal.Release(seed);
-        var route = new OpenXRActionRoute(host.ActionToken);
+        bool local = args.Length > 0 && (args[0] == "local" || args[0] == "disable");
+        var recipient = local ? new LocalPlayerContract(host, args[0] == "disable") : null;
+        var route = local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
         Host.Status status;
         Check(host.Tick(Issue) && host.Tick(Issue), "tick");
         bool syncFault = args.Length > 0 && args[0] == "sync";
@@ -55,14 +57,16 @@ class ActionHostContract
             Check(host.Submit(Issue,id,left,right) && host.Tick(Issue), "submit");
             Marshal.Release(left);
             Marshal.Release(right);
-            route.Commit(id);
+            if (local) recipient.Submit(id);
+            else route.Commit(id);
+            if (local) recipient.CheckFrame(i + 1);
         }
         if (syncFault) {
             OpenXRD3D11Handoff.Prediction stale;
             Check(host.Read(out status) && status.State == Host.Phase.Failed && status.Failure == -2 &&
                 !host.Take(out stale), "failed sync published a frame");
         }
-        bool fault = args.Length > 0 && !syncFault;
+        bool fault = args.Length > 0 && !syncFault && !local;
         if (fault) {
             OpenXRD3D11Handoff.Prediction last;
             Check(host.Take(out last) && host.Skip(Issue,last.Id), "skip last prediction");
@@ -74,6 +78,7 @@ class ActionHostContract
         }
         route.Close();
         route.Close();
+        if (local) recipient.CheckClosed();
         Check(host.Stop(Issue), "stop");
         Check(host.Read(out status) && status.State == Host.Phase.Drained && status.DestroyColor == 0 &&
             status.DestroySpace == 0 && status.DestroySession == 0 && status.DestroyInstance == 0 &&

@@ -151,7 +151,9 @@ try {
         & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeActionDevice.dll d3d11.lib "$repo\tests\native\OpenXRActionDevice.cpp"
         if ($LASTEXITCODE) { throw 'Device fixture compilation failed' }
         $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
-            'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute' | ForEach-Object { "$repo\src\$_.cs" }
+            'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
+            'OpenXRLocalInput','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
+        $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
         & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:ActionHostContract /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
         if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
         $oracle = "$PSScriptRoot\Read-UnityOpenXRActions.ps1"
@@ -190,6 +192,10 @@ try {
         if ($LASTEXITCODE) { throw 'Sync failure did not drain safely' }
         & .\Contract.exe fault | Out-Null
         if ($LASTEXITCODE) { throw 'Failed to surface action destruction failure' }
+        foreach ($mode in 'local','disable') {
+            & .\Contract.exe $mode -ugevrPairedActions
+            if ($LASTEXITCODE) { throw "Local action admission, isolation or cancellation failed in $mode" }
+        }
     } finally { Pop-Location }
 } finally {
     $env:INCLUDE = $oldInclude
