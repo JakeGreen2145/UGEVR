@@ -64,6 +64,15 @@ def prepare(root, editor):
     engine = managed / "UnityEngine"
     refs = [engine / ("UnityEngine" + suffix + ".dll") for suffix in ("", ".CoreModule", ".PhysicsModule")]
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    offline = root / "StereoOffline.exe"
+    subprocess.run([csc, "/nologo", "/warnaserror", "/platform:x64", "/main:StereoOffline",
+                    "/define:UNITY_STANDALONE_WIN,ENABLE_IL2CPP", "/out:" + str(offline),
+                    assets / "StartupCamera.cs", assets / "CooperativeStereo.cs",
+                    camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
+                   cwd=root, check=True)
+    for fault in ("before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop"):
+        subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
+    print("Stereo thread, sample, camera replacement, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
         args = [csc, "/nologo", "/warnaserror", "/platform:x64", "/target:library",
                 f"/out:Stereo{mode}.dll", *("/r:" + str(p) for p in refs), *sorted(assets.glob("*.cs"))]
@@ -84,7 +93,7 @@ def prepare(root, editor):
     inputs = json.loads((root / "camera.json").read_bytes())
     inputs.update(assets=inventory(assets), packages=inventory(root / "Packages"),
                   camera=digest(root / "camera.json"))
-    sources = [Path(__file__), *refs, REPO / "tests/native/OpenXRProbeLoader.cpp",
+    sources = [Path(__file__), HERE / "StereoOffline.cs", camera.HERE / "CameraScenario.cs", *refs, REPO / "tests/native/OpenXRProbeLoader.cpp",
                *sorted((REPO / "src").glob("OpenXR*.cpp")), *sorted((REPO / "src").glob("OpenXR*.h")),
                *sorted((REPO / "vendor/openxr").glob("*.h")),
                REPO / "scripts/Build-OpenXRD3D11Host.ps1", REPO / "scripts/Build-OpenXRProbeLoader.ps1"]

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Scripting;
@@ -18,8 +19,11 @@ namespace Ugevr.Il2Cpp
     internal sealed class CooperativeStereo
     {
         readonly OpenXRBuiltInOwner owner;
+        readonly Thread thread = Thread.CurrentThread;
+        Camera source;
+        Snapshot current;
         int sequence;
-        bool stopped;
+        bool stopped, pumping;
 
         // These exact overloads are bound by name by the shared scheduler.
         // Keep static call sites through engine stripping, without issuing test events.
@@ -32,39 +36,71 @@ namespace Ugevr.Il2Cpp
 
         internal CooperativeStereo(string loader)
         {
-            Snapshot sample;
-            if (!StartupCamera.Read(out sample) || sample.camera == 0)
+            // StartupCamera.Read checks its Unity thread before consulting Unity objects.
+            if (!StartupCamera.Read(out current) || current.camera == 0 || current.destroyed != 0)
                 throw new InvalidOperationException("Cooperative camera unavailable");
-            owner = new OpenXRBuiltInOwner(loader, () => !stopped, 1, true);
+            source = Camera.main;
+            if (!OwnsSample()) throw new InvalidOperationException("Cooperative camera changed");
+            owner = new OpenXRBuiltInOwner(loader, OwnsSample, 1, true);
         }
 
-        static bool Matches(Camera camera, Snapshot sample)
+        void CheckThread()
         {
-            return camera && Camera.main == camera && CameraLifetime.DesktopCandidate(camera) &&
-                camera.GetInstanceID() == sample.camera && camera.gameObject.scene.handle == sample.scene &&
-                camera.transform.position.Equals(new Vector3(sample.x, sample.y, sample.z)) &&
-                camera.transform.rotation.Equals(new Quaternion(sample.qx, sample.qy, sample.qz, sample.qw));
+            if (Thread.CurrentThread != thread)
+                throw new InvalidOperationException("Stereo requires the startup camera thread");
+        }
+
+        // The production owner calls this again after rendering, before queueing
+        // the pair. An eye callback may replace the camera or disable startup.
+        bool OwnsSample()
+        {
+            Snapshot latest;
+            if (stopped || !StartupCamera.Read(out latest) || latest.sequence != current.sequence ||
+                latest.generation != current.generation || source == null ||
+                !ReferenceEquals(Camera.main, source) || !CameraLifetime.DesktopCandidate(source) ||
+                source.GetInstanceID() != current.camera || source.gameObject.scene.handle != current.scene)
+                return false;
+            var p = source.transform.position;
+            var q = source.transform.rotation;
+            return p.x == current.x && p.y == current.y && p.z == current.z &&
+                q.x == current.qx && q.y == current.qy && q.z == current.qz && q.w == current.qw;
         }
 
         internal OpenXRD3D11Scheduler.Pass Pump(out OpenXRD3D11Handoff.Frame frame)
         {
+            CheckThread();
             Snapshot sample;
-            var source = Camera.main;
-            if (stopped || !StartupCamera.Read(out sample) || sample.sequence <= sequence ||
-                sample.destroyed != 0 || !Matches(source, sample))
+            if (stopped || pumping || !StartupCamera.Read(out sample) || sample.sequence <= sequence ||
+                sample.destroyed != 0 || sample.generation != current.generation ||
+                sample.camera != current.camera || sample.scene != current.scene)
                 throw new InvalidOperationException("Camera identity or native sample stale");
+            current = sample;
             sequence = sample.sequence;
-            var result = owner.Pump(source);
-            if (!Matches(source, sample)) throw new InvalidOperationException("Desktop camera changed");
-            frame = owner.LastScheduled;
-            return result;
+            pumping = true;
+            try
+            {
+                if (!OwnsSample()) throw new InvalidOperationException("Desktop camera changed");
+                var result = owner.Pump(source);
+                if (!OwnsSample()) throw new InvalidOperationException("Desktop camera changed during rendering");
+                frame = owner.LastScheduled;
+                return result;
+            }
+            finally { pumping = false; }
         }
 
-        internal bool Read(out OpenXRD3D11Host.Status status) { return owner.Read(out status); }
+        internal bool Read(out OpenXRD3D11Host.Status status)
+        {
+            CheckThread();
+            return owner.Read(out status);
+        }
+
         internal bool TryDrain()
         {
+            CheckThread();
             stopped = true;
-            return owner.TryDrain();
+            if (pumping || !owner.TryDrain()) return false;
+            source = null;
+            return true;
         }
     }
 }

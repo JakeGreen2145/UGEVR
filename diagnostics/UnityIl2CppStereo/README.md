@@ -74,3 +74,21 @@ build manifest SHA256
 Coverage is limited to this cooperative AOT build with synthetic input.
 Existing-game loading, runtime families, device recovery, optical output
 and hardware remain separate acceptance work.
+
+## Follow-up lifetime controls
+
+The subsequent adapter revision pins the cooperative camera reference,
+scene and native generation for one owner lifetime. A replacement needs
+a new owner after drain. A new sample can move the same camera. Wrong-thread
+access fails before Unity camera lookup or stop state changes. The route
+predicate rechecks the camera and publication after the eye callbacks
+and before submission. A nested stop cancels submission and defers drain
+until the outer pump returns.
+
+The offline command compiles StereoOffline.cs outside Assets. It uses
+StartupCamera and the native camera DLL with a simulated Unity surface and
+a stand-in for the render owner. The fault cases cover stale publications,
+wrong threads, same-ID replacements, generation changes, destroyed cameras,
+pose mutation, publication during rendering, disable and nested stop.
+The retained 18-pass player above predates this follow-up. Its replay does
+not establish engine behavior for the new lifetime checks.
