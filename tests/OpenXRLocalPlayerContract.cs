@@ -143,6 +143,7 @@ internal sealed class LocalPlayerContract
     readonly OpenXRLocalInput local = new OpenXRLocalInput(), other = new OpenXRLocalInput();
     readonly Injector injector;
     readonly string mode;
+    IDisposable menu;
     internal readonly OpenXRActionRoute Route;
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -167,6 +168,7 @@ internal sealed class LocalPlayerContract
         var recording = new Injector(host);
         recording.Select(false, "none");
         Check(!recording.LocalSelected, "local input must be opt-in");
+        Refuses(() => recording.CaptureLocalInputForMenu());
         Refuses(() => local.Bind(recording, player));
         Refuses(() => new Injector(host).Select(true, "other"));
         Route = injector.Enable();
@@ -185,10 +187,45 @@ internal sealed class LocalPlayerContract
         Refuses(() => local.SelectGamepad(peer, 42));
         Refuses(() => local.SelectGamepad(player, 0));
         Refuses(() => local.SelectOpenXR(player));
-        if (mode == "pad" || mode == "return") {
+        if (mode == "menu-fresh") {
+            var capture = injector.CaptureLocalInputForMenu();
+            bool refused = false;
+            var thread = new System.Threading.Thread(() => {
+                try { capture.Dispose(); }
+                catch (InvalidOperationException) { refused = true; }
+            });
+            thread.Start();
+            thread.Join();
+            Check(refused, "background thread released local input");
+            Refuses(() => other.Bind(injector, peer));
+            capture.Dispose();
+            local.Bind(injector, player);
+        }
+        if (mode == "pad" || mode == "return" || mode == "menu-read") {
             local.SelectGamepad(player, 42);
             Refuses(() => local.SelectGamepad(player, 42));
         }
+    }
+
+    internal void BeforeFrame(int sample)
+    {
+        if (mode == "menu-resume" && sample == 1) {
+            using (injector.CaptureLocalInputForMenu()) {
+                Check(!local.Bound && player.Events.Count == 0, "cancelled before admission");
+                Refuses(() => other.Bind(injector, peer));
+            }
+            local.Bind(injector, player);
+        }
+        if (sample != 4) return;
+        if (mode == "menu-held") {
+            player.During = () => {
+                player.During = null;
+                menu = injector.CaptureLocalInputForMenu();
+                Check(!local.Bound && player.Held, "expected deferred cancellation");
+            };
+        }
+        if (mode == "menu-read")
+            player.DuringRead = () => menu = injector.CaptureLocalInputForMenu();
     }
 
     static LocalGamepadSample Pad(int frame, bool held)
@@ -205,6 +242,8 @@ internal sealed class LocalPlayerContract
     internal void Submit(OpenXRD3D11Handoff.Frame frame)
     {
         player.Cached = Pad(Time.frameCount, Time.frameCount == 4);
+        if (mode == "menu-pending" && Time.frameCount == 4)
+            menu = injector.CaptureLocalInputForMenu();
         injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, frame);
         injector.Pass(OpenXRD3D11Scheduler.Pass.Pending, frame);
     }
@@ -212,6 +251,10 @@ internal sealed class LocalPlayerContract
     internal void CheckFrame(int sample)
     {
         Check(peer.Events.Count == 0 && !other.Bound, "peer received local input");
+        if (mode.StartsWith("menu-") && mode != "menu-fresh") {
+            CheckMenu(sample);
+            return;
+        }
         if (mode == "return") {
             if (sample == 1) local.SelectOpenXR(player);
             Check(player.Reads == 1 && player.Events.Count == 0, "replayed pre-switch neutral or held XR");
@@ -237,9 +280,10 @@ internal sealed class LocalPlayerContract
             Check(local.Bound && player.Reads == 0, "eager device read");
             return;
         }
-        if (mode == "refuse-switch" && sample == 4) {
+        if ((mode == "refuse-switch" || mode == "refuse-menu") && sample == 4) {
             player.RefuseCancel = true;
-            Refuses(() => local.SelectGamepad(player, 42));
+            if (mode == "refuse-menu") Refuses(() => injector.CaptureLocalInputForMenu());
+            else Refuses(() => local.SelectGamepad(player, 42));
             CheckCancelled(player, OpenXRLocalSource.OpenXR);
             return;
         }
@@ -271,6 +315,49 @@ internal sealed class LocalPlayerContract
         }
     }
 
+    void CheckMenu(int sample)
+    {
+        if (mode == "menu-resume") {
+            // Frame one was the release frame. Samples two and three alone
+            // cannot admit a new owner before held input on frame four.
+            Check(player.Events.Count == 0, "reused menu or held input");
+            return;
+        }
+        if (sample < 4) {
+            Check(player.Events.Count == (sample == 3 ? 1 : 0), "unexpected menu admission");
+            return;
+        }
+        if (mode == "menu-switch" && sample == 4) {
+            player.During = () => injector.CaptureLocalInputForMenu().Dispose();
+            Refuses(() => local.SelectGamepad(player, 42));
+            player.During = null;
+        }
+        bool suppressed = mode == "menu-pending" || mode == "menu-read";
+        Check(!local.Bound && player.Events.Count == (suppressed ? 2 : 3) &&
+              !player.Held && player.NormalReleases == 0, "menu forwarded a stale sample or release");
+        var last = player.Events[player.Events.Count-1];
+        Check(last.Phase == OpenXRLocalPhase.Cancelled && Neutral(last) &&
+              last.Frame == (suppressed ? 4UL : 5UL) && last.Generation == 1, "menu identity");
+        if (mode == "menu-read")
+            Check(player.Reads == 4 && last.DeviceId == 42 && last.GamepadSequence == 3, "menu cache read escaped");
+        if (mode == "menu-switch") return;
+        if (sample == 4) {
+            var nested = injector.CaptureLocalInputForMenu();
+            menu.Dispose();
+            menu.Dispose();
+            Refuses(() => local.Bind(injector, player));
+            Refuses(() => other.Bind(injector, peer));
+            menu = nested;
+        }
+        if (sample == 5) {
+            Refuses(() => other.Bind(injector, peer));
+            menu.Dispose();
+            Check(!local.Bound, "menu resumed automatically");
+            other.Bind(injector, peer);
+            other.Unbind();
+        }
+    }
+
     static void CheckCancelled(Player target, OpenXRLocalSource source)
     {
         var e = target.Events[target.Events.Count-1];
@@ -286,7 +373,7 @@ internal sealed class LocalPlayerContract
         Refuses(Route.Close);
         Refuses(Route.Close);
         Check(!local.Bound && player.Reads == 0 && player.Events.Count == 3, "unconfirmed takeover");
-        Console.WriteLine("PASS refused cancellation blocks source change and cleanup confirmation");
+        Console.WriteLine("PASS refused cancellation blocks takeover and cleanup confirmation " + mode);
     }
 
     internal void CheckClosed()
@@ -295,6 +382,7 @@ internal sealed class LocalPlayerContract
         CheckFrame(8);
         Refuses(() => local.Bind(injector, player));
         Check(Route.Receipts.Length == 0, "simultaneous recording route");
+        if (mode.StartsWith("menu-")) Console.WriteLine("PASS local ownership " + mode);
         CheckLifetime();
         if (mode == "pad") CheckGamepad();
         Console.WriteLine("PASS local component admission, accepted native pair, peer isolation and neutral release");

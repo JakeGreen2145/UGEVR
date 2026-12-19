@@ -107,7 +107,7 @@ Call the selection methods only on a deliberate change on the main thread,
 outside the pump and input callbacks. Only the bound receiver may switch.
 Selecting the same source twice is an error. Changing devices requires a
 new selection with the new positive device ID. Call `LoseOwnership` before
-menu capture, device removal or reassignment, even during a pause in stereo
+device removal or reassignment, even during a pause in stereo
 submissions. Never restamp a previous reading or update input in the getter.
 
 The old source loses authority before its cancellation callback. A failed
@@ -126,6 +126,44 @@ display time, profile and epoch identify the scheduling OpenXR pair.
 zero for OpenXR. Cancellation retains the last delivered identity. The
 component ignores the pad's `Current` flag and never reads a global device.
 
+## Menu capture
+
+The cooperating UI can block local gameplay input for the lifetime of a
+menu. Call `CaptureLocalInputForMenu()` on the exact local injector on the
+Unity thread before the menu takes ownership. Keep the returned handle until
+the menu closes. Each overlay needs its own handle. This also works before
+the first player binds.
+
+~~~csharp
+System.IDisposable menu;
+
+void OpenMenu(Injector source)
+{
+    if (menu == null) menu = source.CaptureLocalInputForMenu();
+}
+
+void CloseMenu()
+{
+    if (menu == null) return;
+    menu.Dispose();
+    menu = null;
+}
+~~~
+
+Capture immediately seals the binding for both input sources. An admitted
+player gets one neutral cancellation, deferred until its current callback
+returns if necessary. A pending sample cannot reach the player. A refused
+cancellation blocks reuse. Other players cannot bind during capture, even
+across session replacement on that injector. The recording route refuses
+menu capture.
+
+Release each handle on the Unity thread, including when its menu is destroyed.
+Repeated disposal is harmless. The last release permits a new explicit
+`Bind` and, if desired, gamepad selection. It never restores the old binding.
+The release frame cannot contribute to the three fresh neutral samples.
+Discard the player's cached gamepad state on cancellation. Menu navigation
+and input outside this cooperating injector remain the game's responsibility.
+
 ## Offline evidence
 
 Run `scripts/Test-OpenXRActionHost.ps1` and `scripts/Test-OpenXRActions.ps1`.
@@ -142,6 +180,10 @@ ordinary release versus cancellation and failure to acknowledge cancellation.
 Live handoff in Unity or a shipped game, physical input, automatic takeover
 and Steam Input remain unverified. Existing competing-device restrictions
 in the [gameplay adapters](gameplay-input.md) still apply.
+
+Offline menu checks cover nested holds, wrong-thread release, capture during
+a callback or a pending pair, cancellation refusal and fresh readmission.
+The earlier controlled player result below did not exercise menu capture.
 
 ## Controlled component delivery
 

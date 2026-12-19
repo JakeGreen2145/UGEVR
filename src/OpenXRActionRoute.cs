@@ -58,6 +58,13 @@ namespace Ugevr
             if (local != null && !local.Ready && active != null) ResetMapper();
         }
 
+        internal void CancelLocalForMenu()
+        {
+            if (local == null || closed || cleanupFailed)
+                throw new InvalidOperationException("Local action route unavailable");
+            local.Revoke();
+        }
+
         // Inside the successful eye callback, before the next tick can replace this frame.
         internal void Capture(Frame frame)
         {
