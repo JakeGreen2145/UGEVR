@@ -518,7 +518,8 @@ def authorize_admission(directory, spec, preparation, now):
             canonical_digest(read(root / catalog_path)), "deployed catalog differs from trusted catalog pin")
     routing_path = "tools/pr_readiness/routing.py"
     deployed_routing = (root / routing_path).read_bytes().replace(b"\r\n", b"\n")
-    require(deployed_routing == run_git("show", f'{deployment["base"]}:{routing_path}'),
+    trusted_routing = run_git("cat-file", "blob", f'{deployment["base"]}:{routing_path}').replace(b"\r\n", b"\n")
+    require(deployed_routing == trusted_routing,
             "deployed routing differs from trusted base")
     sys.path.insert(0, str(root))
     try:
