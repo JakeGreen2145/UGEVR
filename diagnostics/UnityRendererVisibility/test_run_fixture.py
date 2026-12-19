@@ -46,6 +46,7 @@ class FixtureReceipt(unittest.TestCase):
                     "I59Visibility.exe": "c" * 64, "UnityPlayer.dll": "d" * 64},
             sources={name: "e" * 64 for name in ("VisibilityPassProbe.cs", "VisibilityPlayerHost.cs",
                                                  "Editor/BuildVisibilityFixture.cs")},
+            sibling_green_pixels={"left": 396, "right": 396, "additional": 396},
             captures=run_fixture.inventory(self.captures),
             evidence={path.name: run_fixture.sha(path) for path in self.root.iterdir() if path.is_file()},
         )
@@ -81,6 +82,12 @@ class FixtureReceipt(unittest.TestCase):
         self.manifest["workspace_removed"] = False
         self.write_receipt()
         with self.assertRaisesRegex(ValueError, "incomplete fixture receipt"):
+            run_fixture.receipts(self.root)
+
+    def test_sibling_measurement_must_match_the_replayed_pixels(self):
+        self.manifest["sibling_green_pixels"]["right"] = 400
+        self.write_receipt()
+        with self.assertRaisesRegex(ValueError, "shared sibling pixel measurement differs"):
             run_fixture.receipts(self.root)
 
     def test_cleanup_only_removes_named_direct_work_child(self):

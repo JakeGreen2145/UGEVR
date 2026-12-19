@@ -10,7 +10,7 @@ public sealed class VisibilityPassProbe
     const int Width = 160, Height = 120, Objects = 8, Receiver = 9;
     readonly string output;
     readonly Shader unlit;
-    readonly Material casterMaterial, receiverMaterial;
+    readonly Material sharedMaterial, secondSlotMaterial, receiverMaterial;
     readonly Camera left, right, shadow, additional;
     readonly Texture2D pixels;
     Light shadowLight;
@@ -25,7 +25,8 @@ public sealed class VisibilityPassProbe
     {
         this.output = output;
         this.unlit = unlit;
-        casterMaterial = new Material(lit) { color = Color.green };
+        sharedMaterial = new Material(lit) { color = Color.green };
+        secondSlotMaterial = new Material(lit) { color = Color.cyan };
         receiverMaterial = new Material(lit) { color = Color.white };
         pixels = new Texture2D(Width, Height, TextureFormat.RGB24, false);
         left = View("left", new Vector3(-.1f, 1, -8), Quaternion.identity, 1.5f, 1 << Objects, Color.black);
@@ -101,15 +102,20 @@ public sealed class VisibilityPassProbe
         Require(RenderEyes(host, roots, delegate
         {
             Require(fresh.Body.forceRenderingOff && !fresh.Sibling.forceRenderingOff, "wrong color scope target");
+            VerifySlots(fresh);
             Require(host.Render(roots, AuthoringVisibilityPass.Shadow, Forbidden) ==
                     AuthoringRendererResult.Overlap &&
                     host.Render(roots, AuthoringVisibilityPass.Additional, Forbidden) ==
                     AuthoringRendererResult.Overlap, "nested pass admitted");
             Capture(left, "hidden_left", true);
+            VerifySlots(fresh);
             Capture(right, "hidden_right", true);
+            VerifySlots(fresh);
+            Mark("slots hidden pair unchanged");
         }) == AuthoringRendererResult.Rendered, "approved pair refused");
         Mark("pair complete");
         OrdinaryCaptures(host, roots, fresh, "after");
+        Mark("slots pair restored");
         ColorCapture(left, "after_left");
 
         var injected = new ApplicationException("intentional incomplete pair");
@@ -117,7 +123,11 @@ public sealed class VisibilityPassProbe
         {
             RenderEyes(host, roots, delegate
             {
+                Require(fresh.Body.forceRenderingOff && !fresh.Sibling.forceRenderingOff, "wrong fault scope target");
+                VerifySlots(fresh);
                 Capture(left, "fault_left", true);
+                VerifySlots(fresh);
+                Mark("slots hidden fault unchanged");
                 throw injected;
             });
             throw new InvalidOperationException("fault did not propagate");
@@ -128,6 +138,7 @@ public sealed class VisibilityPassProbe
         }
         Mark("fault pair discarded");
         OrdinaryCaptures(host, roots, fresh, "fault");
+        Mark("slots fault restored");
         ColorCapture(left, "fault_restored_left");
 
         var revocation = Enable(game, build, load);
@@ -168,21 +179,65 @@ public sealed class VisibilityPassProbe
     void VerifyOrdinary(Rig rig)
     {
         Require(rig.Body.enabled && rig.Sibling.enabled && !rig.Body.forceRenderingOff && !rig.Sibling.forceRenderingOff &&
-                rig.Body.shadowCastingMode == ShadowCastingMode.On && rig.Sibling.shadowCastingMode == ShadowCastingMode.On &&
-                ReferenceEquals(rig.Body.sharedMaterial, casterMaterial) &&
-                ReferenceEquals(rig.Sibling.sharedMaterial, casterMaterial), "renderer restoration");
+                rig.Body.shadowCastingMode == ShadowCastingMode.On && rig.Sibling.shadowCastingMode == ShadowCastingMode.On,
+                "renderer restoration");
+        VerifySlots(rig);
+    }
+
+    void VerifySlots(Rig rig)
+    {
+        var body = rig.Body.sharedMaterials;
+        var sibling = rig.Sibling.sharedMaterials;
+        Require(body.Length == 2 && sibling.Length == 1 &&
+                ReferenceEquals(body[0], sharedMaterial) && ReferenceEquals(body[1], secondSlotMaterial) &&
+                ReferenceEquals(sibling[0], sharedMaterial), "body or shared sibling material slot changed");
     }
 
     Rig CreateRig()
     {
         var root = new GameObject("Rig");
         Require(root.scene.name == "Visibility", "expected disposable Visibility scene");
-        return new Rig
+        var body = Cube("Body/Inner", root, Objects, new Vector3(-1.3f, 1, 0), new Vector3(.5f, .6f, .5f), sharedMaterial);
+        var filter = body.GetComponent<MeshFilter>();
+        filter.sharedMesh = BodyMesh();
+        body.sharedMaterials = new[] { sharedMaterial, secondSlotMaterial };
+        return new Rig { Root = root, Body = body,
+            Sibling = Cube("Accessory", root, Objects, new Vector3(1.6f, 1, 0), new Vector3(.5f, .6f, .5f), sharedMaterial) };
+    }
+
+    static Mesh BodyMesh()
+    {
+        // Split the outer cube at x=0. Both slots have visible front faces, with no overlapping internal face.
+        var vertices = new Vector3[16];
+        var mesh = new Mesh { name = "I59 two-slot body" };
+        var triangles = new int[2][];
+        for (int slot = 0; slot < 2; slot++)
         {
-            Root = root,
-            Body = Cube("Body/Inner", root, Objects, new Vector3(-1.3f, 1, 0), new Vector3(.5f, .6f, .5f), casterMaterial),
-            Sibling = Cube("Accessory", root, Objects, new Vector3(1.6f, 1, 0), new Vector3(.5f, .6f, .5f), casterMaterial)
-        };
+            float x0 = slot == 0 ? -.5f : 0;
+            float x1 = slot == 0 ? 0 : .5f;
+            var half = new[]
+            {
+                new Vector3(x0, -.5f, -.5f), new Vector3(x1, -.5f, -.5f),
+                new Vector3(x1, .5f, -.5f), new Vector3(x0, .5f, -.5f),
+                new Vector3(x0, -.5f, .5f), new Vector3(x1, -.5f, .5f),
+                new Vector3(x1, .5f, .5f), new Vector3(x0, .5f, .5f)
+            };
+            Array.Copy(half, 0, vertices, slot * half.Length, half.Length);
+            var sides = new[] { 0,3,2, 0,2,1, 4,5,6, 4,6,7, 3,7,6, 3,6,2, 0,1,5, 0,5,4 };
+            var outside = slot == 0 ? new[] { 0,4,7, 0,7,3 } : new[] { 1,2,6, 1,6,5 };
+            var indices = new int[sides.Length + outside.Length];
+            Array.Copy(sides, indices, sides.Length);
+            Array.Copy(outside, 0, indices, sides.Length, outside.Length);
+            for (int i = 0; i < indices.Length; i++) indices[i] += slot * half.Length;
+            triangles[slot] = indices;
+        }
+        mesh.vertices = vertices;
+        mesh.subMeshCount = 2;
+        mesh.SetTriangles(triangles[0], 0);
+        mesh.SetTriangles(triangles[1], 1);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
     static MeshRenderer Cube(string name, GameObject parent, int layer, Vector3 position, Vector3 scale, Material material)

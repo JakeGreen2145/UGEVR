@@ -21,7 +21,8 @@ import probe as attachment
 from stored_probe import stage_controller, verify_deployment
 
 GAME = "assigned:c38ef9a1-b179-48a5-b756-78f622713db9"
-SCHEMA = "i59-separate-passes-v1"
+LEGACY_SCHEMA = "i59-separate-passes-v1"
+SCHEMA = "i59-separate-passes-two-slots-v2"
 SOURCES = ("AuthoringBrowser", "AuthoringSelector", "AuthoringReferenceRecord",
            "AuthoringRendererScope", "AuthoringVisibilityRecord", "AuthoringProfileVisibility")
 PLAYER = "I59Visibility"
@@ -150,7 +151,7 @@ def inventory(root):
 
 
 def verify_candidate(folder, manifest):
-    require(manifest["schema"] == SCHEMA and manifest["editor_exit"] == 0 and
+    require(manifest["schema"] in (LEGACY_SCHEMA, SCHEMA) and manifest["editor_exit"] == 0 and
             manifest["player_exit"] == 0, "incomplete fixture receipt")
     require({"I59Visibility.exe", "I59Visibility_Data/Managed/Assembly-CSharp.dll", "UnityPlayer.dll"}
             <= manifest["player"].keys() and
@@ -176,7 +177,10 @@ def verify_candidate(folder, manifest):
     player_lines = (folder / "player.log").read_text(encoding="utf-8", errors="replace").splitlines()
     require(sum(line.rstrip(" ") == "I59 fixture complete" for line in player_lines) == 1,
             "missing or duplicate player completion marker")
-    replay.replay(folder / "captures")
+    legacy = manifest["schema"] == LEGACY_SCHEMA
+    counts = replay.replay(folder / "captures", legacy=legacy)
+    if not legacy:
+        require(manifest.get("sibling_green_pixels") == counts, "shared sibling pixel measurement differs")
 
 
 def receipts(folder):
@@ -240,11 +244,12 @@ def launch(work, project, evidence, run_player, deployment, pins):
     require_idle(work)
     require(inventory(player) == player_before, "player files changed")
     profile.verify_unsaved()
-    replay.replay(captures)
+    counts = replay.replay(captures)
     evidence_names = ("editor.log", "player.log", "selector-proposal.yaml", "context.txt", *PROFILE_FILES)
     return dict(schema=SCHEMA, editor_exit=0, player_exit=code, build_ms=build_ms, player_ms=player_ms,
                 controller=pins, sources=sources, player=player_before, component_type=profile.component,
-                captures=inventory(captures), evidence={name: sha(evidence / name) for name in evidence_names})
+                captures=inventory(captures), sibling_green_pixels=counts,
+                evidence={name: sha(evidence / name) for name in evidence_names})
 
 
 def remove_work(work, parent):
