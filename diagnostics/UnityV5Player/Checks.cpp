@@ -1,5 +1,8 @@
 #include "../../tests/native/D3D12Warp.h"
 #include "Hooks.h"
+#ifdef UGEVR_SCRIPTED_XR
+#include "../UnityV5Scripted/Script.h"
+#endif
 #include <IUnityGraphicsD3D12.h>
 #include <string>
 #include <thread>
@@ -168,18 +171,33 @@ int main(int argc, char** argv) {
     CHECK(registeredOn != GetCurrentThreadId());
     CHECK(notify && ProbeInitialized() == 1 && !ProbeBootstrap());
     auto left = Texture2D(device), right = Texture2D(device);
+#ifdef UGEVR_SCRIPTED_XR
+    scripted::Identity identity{};
+    constexpr int resetStatus = -9;
+    CHECK(ProbePredict(left.Get(), right.Get(), 42, &identity));
+    CHECK(identity.generation == 1 && identity.number == 1 && identity.time == 123456789 &&
+          identity.revision == 42 && identity.epoch == 1);
+#else
+    constexpr int resetStatus = -5;
+#endif
     int eventId{};
     CHECK(!ProbeStage(left.Get(), left.Get(), &eventId));
     auto copy = ProbeStage(left.Get(), right.Get(), &eventId);
     CHECK(copy && eventId == 91 && !ProbeStage(left.Get(), right.Get(), &eventId));
-    CHECK(!ProbePoll() && !work);
+    auto poll = [&] {
+#ifdef UGEVR_SCRIPTED_XR
+        if (!ProbeValidate(&identity, 42)) return -9;
+#endif
+        return ProbePoll();
+    };
+    CHECK(!poll() && !work);
     Prepare(engine.Get(), left.Get(), 0);
     Prepare(engine.Get(), right.Get(), mode == "pixels" ? 2 : 1);
     if (mode == "max") submission = UINT64_MAX;
     if (mode == "thread") {
         std::thread other(copy, eventId);
         other.join();
-        CHECK(!work && ProbePoll() == -5);
+        CHECK(!work && poll() == -5);
         auto marker = ProbeSeal();
         CHECK(marker);
         ownerThread.Issue(marker);
@@ -193,7 +211,12 @@ int main(int argc, char** argv) {
         ownerThread.Issue(copy, mode == "wrongId" ? eventId + 1 : eventId);
         CHECK(!work && ProbePoll() == -4);
         ownerThread.Issue(marker ? marker : ProbeSeal());
+#ifdef UGEVR_SCRIPTED_XR
+        // A wrong ID never delivers the reserved ticket. Keep the lease.
+        CHECK(!notify && ProbeFinished() == (mode == "wrongId" ? 0 : -1));
+#else
         CHECK(!notify && ProbeFinished() == -1);
+#endif
         UnityPluginUnload();
         return 0;
     }
@@ -201,7 +224,7 @@ int main(int argc, char** argv) {
     CHECK(work);
     if (mode == "duplicate") {
         ownerThread.Issue(copy, eventId);
-        CHECK(ProbePoll() == -4);
+        CHECK(poll() == -4);
     }
     ID3D12CommandList* commands[] = {work};
     engine->ExecuteCommandLists(1, commands);
@@ -213,28 +236,58 @@ int main(int argc, char** argv) {
         ownerThread.Issue(ProbeSeal());
         CHECK(!notify && unregistered == 1 && ProbeFinished() == -1);
     } else if (mode == "max" || mode == "pending") {
-        CHECK(ProbePoll() == (mode == "max" ? -5 : 0));
+        CHECK(poll() == (mode == "max" ? resetStatus : 0));
         auto marker = ProbeSeal();
         CHECK(marker && notify && !unregistered);
         ownerThread.Issue(marker);
-        CHECK(!notify && unregistered == 1 && ProbeFinished() == -1);
+        CHECK(!notify && unregistered == 1);
+#ifdef UGEVR_SCRIPTED_XR
+        CHECK(ProbeFinished() == 0);
+        if (mode == "pending") {
+            CHECK(References(left.Get()) > 1 && References(right.Get()) > 1);
+            OK(engine->Signal(completion, submission));
+            Commands(device).Run(engine.Get());
+            CHECK(ProbeFinished() == -1 && References(left.Get()) == 1 && References(right.Get()) == 1);
+            CHECK(std::string(ProbeReport()).find("phase=8 projection=0 closed=1") != std::string::npos);
+            UnityPluginUnload();
+            return 0;
+        }
+#else
+        CHECK(ProbeFinished() == -1);
+#endif
         CHECK(std::string(ProbeReport()).find("drained=0") != std::string::npos);
         std::thread unload(UnityPluginUnload);
         unload.join();
         CHECK(References(left.Get()) > 1 && References(right.Get()) > 1);
     } else {
-        CHECK(!ProbePoll());
+        CHECK(!poll());
         if (mode == "reset") ownerThread.Issue([](int) { notify(kUnityGfxDeviceEventBeforeReset); });
         OK(engine->Signal(completion, submission));
         Commands(device).Run(engine.Get());
         auto deadline = GetTickCount64() + 5000;
-        int status = ProbePoll();
+#ifdef UGEVR_SCRIPTED_XR
+        CHECK(std::string(ProbeReport()).find("phase=3 projection=0") != std::string::npos);
+        if (mode == "generation") ++identity.generation;
+        if (mode == "number") ++identity.number;
+        if (mode == "time") ++identity.time;
+        if (mode == "epoch") ++identity.epoch;
+        if (mode == "revision" || mode == "generation" || mode == "number" || mode == "time" || mode == "epoch") {
+            CHECK(!ProbeValidate(&identity, mode == "revision" ? 43 : 42));
+            auto marker = ProbeSeal();
+            ownerThread.Issue(marker);
+            CHECK(ProbeFinished() == -1 && !notify);
+            CHECK(std::string(ProbeReport()).find("phase=8 projection=0 closed=1") != std::string::npos);
+            UnityPluginUnload();
+            return 0;
+        }
+#endif
+        int status = poll();
         while (!status) {
             CHECK(GetTickCount64() < deadline);
             Sleep(1);
-            status = ProbePoll();
+            status = poll();
         }
-        CHECK(status == (mode == "pixels" ? -3 : mode == "reset" ? -5 : 1));
+        CHECK(status == (mode == "pixels" ? -3 : mode == "reset" ? resetStatus : 1));
         auto marker = ProbeSeal();
         CHECK(marker && !ProbeFinished());
         if (mode == "marker") {

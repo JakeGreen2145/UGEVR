@@ -4,8 +4,11 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Experimental.Rendering;
 
-public sealed class V5PlayerProbe : MonoBehaviour
+public sealed partial class V5PlayerProbe : MonoBehaviour
 {
+    partial void Predict(IntPtr first, IntPtr second);
+    partial void ValidatePrediction();
+    partial void ReportPrediction(ref string report);
     const string Dll = "UgevrV5Player";
     [DllImport(Dll)] static extern IntPtr ProbeBootstrap();
     [DllImport(Dll)] static extern int ProbeInitialized();
@@ -57,7 +60,10 @@ public sealed class V5PlayerProbe : MonoBehaviour
         left = Eye();
         right = Eye();
         int eventId;
-        var callback = ProbeStage(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), out eventId);
+        var first = left.GetNativeTexturePtr();
+        var second = right.GetNativeTexturePtr();
+        Predict(first, second);
+        var callback = ProbeStage(first, second, out eventId);
         if (callback == IntPtr.Zero)
             throw new InvalidOperationException("Stage refused");
         // Use the same immediate graphics stream and event ABI as boot and cleanup.
@@ -113,6 +119,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             }
             else if (phase == Phase.Copy)
             {
+                ValidatePrediction();
                 int status = ProbePoll();
                 if (status < 0) refusal = "Copy refused " + status;
                 if (status != 0) Seal();
@@ -132,6 +139,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         phase = Phase.Done;
         string reason = refusal ?? error;
         string report = loaded ? Marshal.PtrToStringAnsi(ProbeReport()) : "unloaded";
+        ReportPrediction(ref report);
         if (reason == null)
         {
             left.Release();

@@ -3,6 +3,7 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$CheckWarp,
+    [switch]$ScriptedXR,
     [Parameter(Mandatory)][string]$Root
 )
 $ErrorActionPreference = 'Stop'
@@ -35,20 +36,42 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api")
-    & $tools.Compiler @flags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" "$PSScriptRoot\Probe.cpp" /FeUgevrV5Player.dll /link /Brepro
+    $native = @()
+    $managedInputs = @()
+    $extraModes = @()
+    $kind = 'v5-player'
+    if ($ScriptedXR) {
+        $kind = 'v5-scripted'
+        $flags += '/DUGEVR_SCRIPTED_XR'
+        $native = @("$PSScriptRoot\..\UnityV5Scripted\Script.cpp", "$PSScriptRoot\..\UnityV5OpenXR\StagedD3D12OpenXR.cpp")
+        foreach ($source in 'D3D12Transfer','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Session') {
+            $native += "$repo\src\$source.cpp"
+        }
+        Copy-Item -LiteralPath "$PSScriptRoot\..\UnityV5Scripted\Prediction.cs" -Destination "$project\Assets"
+        $managedInputs += 'Assets\Prediction.cs'
+        $extraModes = 'revision','generation','number','time','epoch'
+    }
+    & $tools.Compiler @flags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" "$PSScriptRoot\Probe.cpp" @native /FeUgevrV5Player.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
     if ($CheckWarp) {
         & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" UgevrV5Player.lib d3d12.lib dxgi.lib /FeChecks.exe
         if ($LASTEXITCODE) { throw 'WARP test compilation failed' }
-        foreach ($mode in 'pass','pixels','reset','max','thread','late','boot','pending','marker',
-                          'issuer','wrongId','sealed','duplicate') {
-            $proc = Start-Process -FilePath "$project\Checks.exe" -WindowStyle Hidden -ArgumentList $mode -PassThru `
-                -RedirectStandardOutput "$project\$mode.out" -RedirectStandardError "$project\$mode.err"
+        $modes = 'pass','pixels','reset','max','thread','late','boot','pending','marker',
+                 'issuer','wrongId','sealed','duplicate'
+        foreach ($mode in ($modes + $extraModes)) {
+            $start = [Diagnostics.ProcessStartInfo]::new("$project\Checks.exe", $mode)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $proc = [Diagnostics.Process]::Start($start)
             try {
                 if (!$proc.WaitForExit(15000)) { $proc.Kill(); throw "WARP $mode timeout" }
                 $proc.WaitForExit()
+                $proc.StandardOutput.ReadToEnd() | Set-Content "$project\$mode.out"
+                $proc.StandardError.ReadToEnd() | Set-Content "$project\$mode.err"
                 Get-Content "$project\$mode.out"
-                if ($proc.ExitCode) { throw "WARP $mode failed $(Get-Content "$project\$mode.err")" }
+                if ($proc.ExitCode -ne 0) { throw "WARP $mode exit $($proc.ExitCode) $(Get-Content "$project\$mode.err")" }
                 "PASS WARP $mode"
             } finally { $proc.Dispose() }
         }
@@ -56,7 +79,7 @@ try {
     $managed = "$data\Managed"
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /warnaserror /out:References.dll `
         "/r:$managed\UnityEditor.dll" "/r:$managed\UnityEngine\UnityEngine.CoreModule.dll" "/r:$managed\UnityEngine\UnityEngine.dll" `
-        Assets\V5PlayerProbe.cs Assets\Editor\BuildV5Player.cs
+        Assets\V5PlayerProbe.cs Assets\Editor\BuildV5Player.cs @managedInputs
     if ($LASTEXITCODE) { throw 'Managed references failed' }
     Copy-Item -LiteralPath .\UgevrV5Player.dll -Destination $plugin
     $inputs = [ordered]@{}
@@ -65,7 +88,7 @@ try {
     }
     $receipt = [ordered]@{
         editor=$version; editorPath=(Get-Item -LiteralPath $Editor).FullName
-        headers=$hashes; inputs=$inputs; probe="v5-player"
+        headers=$hashes; inputs=$inputs; probe=$kind
         editorHash=(Get-FileHash -LiteralPath $Editor).Hash
         submitted=$false
     }
