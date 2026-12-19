@@ -3,6 +3,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import re
+from pathlib import Path
 
 from tools.validation_queue.publisher import digest, positive, valid_hash
 
@@ -22,23 +23,45 @@ TRIAL_BASE = "e01a2709953c24d14c7ec106dd47273700bea55e"
 TRIAL_HEAD = "c5942118a8d1641d68d4958a0de84795f9ea84f8"
 TRIAL_FILE = "7e621a40c91c89c4c3542414967e979dcb00b34307c2e8f1bb84929072d41508"
 TRIAL_PATH = "docs/agents/review-trial.md"
-TRIAL_PRS = {288, 299, 306}
-TRIAL_HEADS = {TRIAL_HEAD, "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
-               "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f",
-               "4330f95469209c092518945518ba5c06d79a99db"}
-TRIAL_EVIDENCE = {TRIAL_FILE, "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
-               "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
-               # Scratch portable report, superseded hold report and synthetic fixture.
-               "1e1948f76aaac58c40f6ba9a496069297de76b070ddc535de2deac1ddc71e002",
-               "da0952f413c8805914cff625b619506afde56f46277bae0c7601b63e41fa5969",
-               "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f",
-               "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409"}
 TRIAL_ROLES = {
     "author": "mcp:launch:730a609408cda66ce42dfd22a55a1283cc1ecc7a12f4e2f8b28293eb468452ac",
     "reviewer": "mcp:launch:6dbcc5a8c9380c4e2045cdc8e65c292568873f4278190b66ac3c3c8cdbcc3074",
     "validator": "5b8ab0cc-ad8a-4771-a855-26b9b41a9ed9",
 }
 INVALID = (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError)
+
+
+def _unique_object(items):
+    if len(dict(items)) != len(items):
+        raise ValueError("duplicate trial registry key")
+    return dict(items)
+
+
+def _registry(raw):
+    rows = json.loads(raw, object_pairs_hook=_unique_object)
+    if type(rows) is not list or not rows:
+        raise ValueError("missing trial exclusions")
+    prs, heads, evidence, refs, paths = set(), set(), set(), set(), set()
+    for row in rows:
+        if (type(row) is not dict or row.keys() != {"pr", "heads", "head_ref", "path", "evidence_sha256"}
+                or not positive(row["pr"]) or row["pr"] in prs
+                or not isinstance(row["head_ref"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}", row["head_ref"])
+                or not isinstance(row["path"], str) or policy.category(row["path"]) == "unknown"):
+            raise ValueError("invalid trial identity")
+        prs.add(row["pr"])
+        refs.add(row["head_ref"].lower())
+        paths.add(row["path"].lower())
+        for target, values, size in ((heads, row["heads"], 40), (evidence, row["evidence_sha256"], 64)):
+            if type(values) is not list or not values or not all(valid_hash(v, size) for v in values):
+                raise ValueError("invalid trial digest")
+            target.update(values)
+    return tuple(map(frozenset, (prs, heads, evidence, refs, paths)))
+
+
+# Load once alongside the separately reviewed policy. Never consult the candidate tree.
+TRIAL_PRS, TRIAL_HEADS, TRIAL_EVIDENCE, TRIAL_REFS, TRIAL_PATHS = _registry(
+    Path(__file__).with_name("trial_exclusions.json").read_bytes())
 
 
 def _binding(data):
@@ -97,6 +120,7 @@ def verify_decision(raw, *, operation, current, assignment, pin, revoked, checke
 
 def _ordinary_branch(branch):
     return (type(branch) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}", branch)
+            and branch.lower() not in TRIAL_REFS
             and branch.lower() not in {"main", "coordinate/review-trial-base"}
             and not branch.lower().startswith(("trial/", "refs/"))
             and all(part and not part.startswith(".") and not part.lower().endswith((".", ".lock"))
@@ -152,7 +176,8 @@ def evaluate(subject, paths, results, *, enabled, trial, observed, grants, assig
                       or portable_sha256 != TRIAL_FILE or subject.dependencies or paths != [TRIAL_PATH]
                       or assignment != TRIAL_ROLES or scope != "portable"):
             reasons.append("OUTSIDE_TRIAL")
-        if not trial and any(path.lower().startswith("docs/agents/review-trial") for path in paths):
+        if not trial and any(path.lower() in TRIAL_PATHS or path.lower().startswith("docs/agents/review-trial")
+                             for path in paths):
             reasons.append("TRIAL_ONLY")
         groups, checks = policy.plan(paths)
         if not subject.valid() or not paths or "unknown" in groups:

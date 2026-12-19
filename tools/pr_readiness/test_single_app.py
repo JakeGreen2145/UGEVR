@@ -4,9 +4,10 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 import unittest
+from unittest.mock import patch
 
 from tools.validation_queue.publisher import digest
-from . import policy, single_app as app
+from . import policy, replay, single_app as app
 
 
 def encode(value):
@@ -63,31 +64,43 @@ class SingleApp(unittest.TestCase):
     def blocked(self, kwargs):
         self.assertFalse(app.evaluate(**kwargs)["ready"])
 
-    def test_trial_identifiers_block_individually_after_full_reprojection(self):
-        # Every fixture rebuilds both decisions, issuer observations and pins.
-        # Only one field at a time comes from a trial. All paths and refs are ordinary.
-        self.assertTrue(app.evaluate(**fixture(False))["ready"])
-        for pr in (288, 299, 306):
-            with self.subTest(pr=pr):
-                self.blocked(fixture(False, overrides=dict(pr=pr)))
-        for head in ("c5942118a8d1641d68d4958a0de84795f9ea84f8",
-                     "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
-                     "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f",
-                     "4330f95469209c092518945518ba5c06d79a99db"):
-            with self.subTest(head=head):
-                self.blocked(fixture(False, overrides=dict(head=head)))
-                self.blocked(fixture(False, overrides=dict(base=head)))
-                self.blocked(fixture(False, overrides=dict(dependencies={"gate": head})))
-        for value in ("7e621a40c91c89c4c3542414967e979dcb00b34307c2e8f1bb84929072d41508",
-                      "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
-                      "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
-                      "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409",
-                      "1e1948f76aaac58c40f6ba9a496069297de76b070ddc535de2deac1ddc71e002",
-                      "da0952f413c8805914cff625b619506afde56f46277bae0c7601b63e41fa5969",
-                      "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f"):
-            with self.subTest(value=value):
-                self.blocked(fixture(False, artifact=value))
-                self.blocked(fixture(False, True, nested=value))
+    def test_registry_is_strict_and_additive(self):
+        row = dict(pr=987, head_ref="worker/isolated", path="docs/sandbox.md",
+                   heads=["2"*40], evidence_sha256=["3"*64])
+        sets = app._registry(encode([row]))
+        self.assertEqual(sets, ({987}, {"2"*40}, {"3"*64}, {"worker/isolated"}, {"docs/sandbox.md"}))
+        old = encode([row])
+        new = encode([dict(row, heads=["2"*40, "4"*40])])
+        with patch.object(replay, "git", side_effect=[new, "present", old]):
+            self.assertTrue(replay.retained_exclusions("base", "head"))
+        with patch.object(replay, "git", side_effect=[old, "present", new]):
+            self.assertFalse(replay.retained_exclusions("base", "head"))
+        for raw in (b"[]", b"null", encode([row, row]), encode([dict(row, pr=True)]),
+                    encode([dict(row, heads=[])]), encode([dict(row, evidence_sha256=["xyz"])]),
+                    b'[{"pr":1,' + encode(row)[1:] + b']'):
+            with self.assertRaises(ValueError):
+                app._registry(raw)
+
+    def test_all_registered_identities_block_after_reprojection(self):
+        self.assertTrue({288, 299, 306, 308} <= app.TRIAL_PRS)
+        self.assertIn("d544c50aa300ff013419a88d70bb1ff4db942515", app.TRIAL_HEADS)
+        self.assertIn("7840196a3a33c4866b0fa8442938b79bcf9d7ba0adda2bd17a33eacb4ab0b3a1",
+                      app.TRIAL_EVIDENCE)
+        for pr in app.TRIAL_PRS:
+            self.blocked(fixture(False, overrides=dict(pr=pr)))
+        for head in app.TRIAL_HEADS:
+            self.blocked(fixture(False, overrides=dict(head=head)))
+            self.blocked(fixture(False, overrides=dict(base=head)))
+            self.blocked(fixture(False, overrides=dict(dependencies={"gate": head})))
+        for value in app.TRIAL_EVIDENCE:
+            self.blocked(fixture(False, artifact=value))
+            self.blocked(fixture(False, True, nested=value))
+        for path in app.TRIAL_PATHS:
+            self.blocked(dict(fixture(False), paths=[path]))
+        for branch in app.TRIAL_REFS:
+            args = fixture(False)
+            args["observed"]["head_ref"] = args["head_ref"] = branch
+            self.blocked(args)
 
     def test_production_requires_exact_ordinary_branch_and_no_trial_files(self):
         args = fixture(False)

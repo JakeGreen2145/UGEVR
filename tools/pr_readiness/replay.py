@@ -14,6 +14,18 @@ def unit(*names):
     return [sys.executable, "-m", "unittest", *names]
 
 
+def retained_exclusions(base, head):
+    """Validate inert data only. The candidate registry cannot confer authority."""
+    from .single_app import _registry
+
+    path = "tools/pr_readiness/trial_exclusions.json"
+    new = _registry(git("show", head + ":" + path))
+    if not git("ls-tree", base, "--", path):
+        return True  # Initial introduction of the registry.
+    old = _registry(git("show", base + ":" + path))
+    return all(before <= after for before, after in zip(old, new, strict=True))
+
+
 COMMANDS = {
     "evidence": unit("tests.test_smoke_evidence", "tests.test_release_readiness",
                      "tests.test_compatibility_matrix"),
@@ -83,6 +95,8 @@ def main():
             if git("rev-parse", "HEAD").strip() != args.head or git("status", "--porcelain"):
                 raise ValueError
             results = portable(subject.head, plan(paths)[1])
+            if not retained_exclusions(subject.base, subject.head):
+                results["policy"] = False
         # No authenticated channel in shadow CLI. Never load trust from the PR.
         report = evaluate(subject, paths, results, {}, trusted={}, revoked=set())
         print(json.dumps(report, sort_keys=True))
