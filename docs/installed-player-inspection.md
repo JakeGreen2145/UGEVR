@@ -21,6 +21,17 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations. The current distribution refuses IL2CPP players even if matching generated wrappers exist.
 
+When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from diagnostic loader evidence. `launch_supported` stays false. The [controlled hosted probe](../diagnostics/Il2CppHosted/validation.md) targets only Unity 2019.4.31f1 Windows x64 HostedCamera.exe with BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. Inspection compares eight binary SHA-256 values from that package. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
+
+| Refusal | Next action |
+| --- | --- |
+| `architecture_unsupported` or `architecture_conflict` | Select the native Windows x64 executable with matching runtime modules from one build. |
+| `il2cpp_metadata_unavailable` | Check access to the matching `<game>_Data/il2cpp_data/Metadata/global-metadata.dat` and inspect again. |
+| `il2cpp_exports_unavailable` or `il2cpp_unconfirmed` | Verify the original GameAssembly and metadata together. Filenames alone cannot identify the backend. |
+| `backend_conflict` | Select a clean build. Partial IL2CPP files or a hosted IL2CPP loader also prevent automatic Mono selection. |
+| `loader_conflict` | Review the loader installation. An interop CoreModule or Il2CppInterop dependency without its IL2CPP host blocks Mono deployment. Shared proxy, Harmony, CoreCLR and generic BepInEx files alone do not identify IL2CPP. |
+| `il2cpp_host_unavailable` | Use a separately validated x64 Mono build for launch. Leave existing loaders intact. |
+
 The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 scheduler](openxr-d3d11-scheduler.md) declarations separately. It requires one game-owned CoreModule for attribution. The inspector looks for public instance `void UnityEngine.Rendering.CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr)` and public static `void UnityEngine.Graphics.ExecuteCommandBuffer(CommandBuffer)` using that same local buffer type. Missing or ambiguous evidence leaves the OpenVR route decision unchanged. Both declarations still require runtime verification.
 
 `inputs_sha256` covers the versioned, ordinally sorted inventory of observed relative paths, roles and file hashes excluding configuration files. Incomplete inventories have no fingerprint. This identifies inspected input bytes before deployment. It cannot certify the loaded runtime or dependencies outside the discovery scope. Review `next_step` and the artifact list before using a previously recorded fingerprint with `launch --expected-adapter-sha256 HASH`.
@@ -48,7 +59,7 @@ The fixed root candidates are `UnityPlayer.dll`, `GameAssembly.dll`, the Mono ru
 - `winhttp.dll`, `version.dll`, `dxgi.dll`, `d3d11.dll`, `winmm.dll`, `UnityVRRenderBridge.dll` and `doorstop_config.ini`.
 - `BepInEx/core/BepInEx.dll`, `BepInEx/core/BepInEx.Preloader.dll`, `BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll` and `BepInEx/config/dev.codex.unityvrinjector.cfg`.
 - `MelonLoader/MelonLoader.dll`.
-- `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll` and `0Harmony.dll` under `BepInEx/core`.
+- `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll`, `BepInEx.Core.dll` and `0Harmony.dll` under `BepInEx/core`. These six dependencies, `dotnet/coreclr.dll` and the root `winhttp.dll` are the diagnostic loader comparison set.
 
 Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. It does not inspect plugins or serialized scene/resource files. Inventory completeness refers only to this documented set.
 

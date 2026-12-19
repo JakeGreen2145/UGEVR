@@ -320,8 +320,9 @@ internal sealed class PlayerInspection
                 Inspect("GameAssembly.dll", "il2cpp_native_candidate");
                 Inspect("BepInEx/interop/UnityEngine.CoreModule.dll", "interop_wrapper_candidate");
                 foreach (string dependency in new[] { "Il2CppInterop.Runtime.dll", "Il2CppInterop.Common.dll",
-                    "Il2CppInterop.Generator.dll", "BepInEx.Unity.IL2CPP.dll", "0Harmony.dll" })
+                    "Il2CppInterop.Generator.dll", "BepInEx.Unity.IL2CPP.dll", "BepInEx.Core.dll", "0Harmony.dll" })
                     Inspect("BepInEx/core/" + dependency, "adapter_dependency_candidate");
+                Inspect("dotnet/coreclr.dll", "adapter_dependency_candidate");
                 foreach (string path in new[] { "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll", "MonoBleedingEdge/EmbedRuntime/mono-2.0-sgen.dll", "Mono/EmbedRuntime/mono.dll", "Mono/mono.dll" }) Inspect(path, "mono_runtime_candidate");
                 foreach (string path in new[] { "winhttp.dll", "version.dll", "dxgi.dll", "d3d11.dll", "winmm.dll", "UnityVRRenderBridge.dll", "BepInEx/core/BepInEx.dll", "BepInEx/core/BepInEx.Preloader.dll", "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "MelonLoader/MelonLoader.dll" }) Inspect(path, "loader_or_deployment_inventory");
                 foreach (string path in new[] { "doorstop_config.ini", "BepInEx/config/dev.codex.unityvrinjector.cfg" }) Inspect(path, "loader_or_deployment_inventory", "bytes");
@@ -338,7 +339,8 @@ internal sealed class PlayerInspection
         catch (InspectionRefusal error) {discoveryComplete = false;issues.Add(error.Code);}
         bool engine = artifacts.Any(a => a.State == "observed" && (a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName is "UnityEngine" or "UnityEngine.CoreModule" || a.Role == "unity_player_module" && a.Pe?.RetainedExportNames.Contains("UnityMain") == true));
         bool mono = artifacts.Any(a => a.Role == "mono_runtime_candidate" && a.State == "observed" && a.Pe != null && a.Pe.RetainedExportNames.Contains("mono_get_root_domain") && a.Pe.RetainedExportNames.Contains("mono_runtime_invoke"));
-        bool il2cpp = artifacts.Any(a => a.Role == "il2cpp_native_candidate" && a.State == "observed" && a.Pe != null && a.Pe.RetainedExportNames.Contains("il2cpp_domain_get") && a.Pe.RetainedExportNames.Contains("il2cpp_runtime_invoke")) && artifacts.Any(a => a.Il2CppMetadataVersion.HasValue);
+        var preflight = Il2CppPreflight.Describe(artifacts);
+        bool il2cpp = preflight?.Candidate == true;
         var versions = artifacts.Where(a => a.State == "observed" && (a.Role == "unity_player_module" && a.Pe?.RetainedExportNames.Contains("UnityMain")==true || a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName is "UnityEngine" or "UnityEngine.CoreModule"))
             .SelectMany(a => (a.Pe?.FixedProductVersions ?? []).Select(v => VersionEvidence(a.Path, "pe_fixed_product_version", v)).Concat((a.Pe?.Managed?.VersionAttributes ?? []).Select(v => VersionEvidence(a.Path, "managed_version_attribute", v)))).ToArray();
         var families = versions.Select(v => v.Family).Where(v => v != null).Distinct(StringComparer.Ordinal).ToArray();
@@ -350,7 +352,7 @@ internal sealed class PlayerInspection
         bool conflict = loaders.Any(a => a.ManagedIdentity?.StartsWith("BepInEx", StringComparison.Ordinal) == true) && loaders.Any(a => a.ManagedIdentity == "MelonLoader");
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
-        Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, il2cpp, architectureConflict, versionConflict, conflict);
+        Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict);
         var report = new
         {
             SchemaVersion = 1, Command = "inspect", State = mainOk && discoveryComplete ? "completed" : "refused", InstallationRoot = root,
