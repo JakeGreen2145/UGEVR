@@ -183,6 +183,78 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Preview a private HDRP history reset
+
+`UGEVR eye-history-controls` describes the experimental startup setting
+`[Rendering] ResetHdrpHistoryOnFrameGap`. It defaults to false. This read-only
+command models one private eye on the [HDRP camera route](injector-session-protocol.md)
+using your declarations. It does not inspect a player, change configuration
+or enable temporal anti-aliasing (TAA).
+
+Use the number of Unity frames since the **same eye** last wrote history in
+this camera generation. Use `first` after creation or replacement. This interval
+is independent of the number of submitted pairs and the headset refresh rate.
+
+Suppose the left eye last wrote history on Unity frame 120. The following
+examples show selected lines from the Release controller's offline output.
+
+**Consecutive frames.** Rendering that eye on frame 121 gives a delta of 1.
+The option is enabled, but the eye can reuse its previous write.
+
+```text
+UGEVR eye-history-controls --route openvr --pipeline hdrp --unity-version 2019.4.31f1 --hdrp-major 7 --aa taa --reset-on-frame-gap true --frame-delta 1
+```
+
+```yaml
+operation: "preview"
+runtime_verified: "false"
+pose_prediction_changed: "false"
+reset_on_frame_gap: "true"
+frame_delta: "1"
+reset_requested: "false"
+decision: "consecutive"
+```
+
+**One skipped frame.** If the same eye skips frame 121 and next renders on
+frame 122, the delta is 2. Keep the same settings and change only the interval.
+
+```text
+UGEVR eye-history-controls --route openvr --pipeline hdrp --unity-version 2019.4.31f1 --hdrp-major 7 --aa taa --reset-on-frame-gap true --frame-delta 2
+```
+
+```yaml
+operation: "preview"
+runtime_verified: "false"
+pose_prediction_changed: "false"
+reset_on_frame_gap: "true"
+frame_delta: "2"
+reset_requested: "true"
+decision: "nonconsecutive"
+```
+
+| Prior write | Decision when enabled |
+| --- | --- |
+| `first` | No retained write to reset |
+| `1` | Consecutive frame, no reset request |
+| `2` or more | Request a private post-processing reset before this eye renders |
+| `0` | The same-frame case also satisfies the renderer's nonconsecutive test |
+
+False never requests a reset. The preview reports the request only. The
+desktop camera is untouched. Repeated resets can reduce temporal smoothing
+and affect exposure and motion blur. They do not change pose prediction.
+`EarlyPose` changes request scheduling and cannot guarantee consecutive frames.
+The [controlled HDRP test](simulator-feedback.md#hdrp-temporal-anti-aliasing)
+recorded 732 resets in 764 transitions while meeting the marker position
+limit. It did not qualify exposure, motion blur or general image quality.
+
+The preview requires OpenVR, Unity 2019.4.31f1, HDRP 7 and TAA. The player
+also needs `UseHighDefinitionCameraPass`, a single `CameraViewport`, standard
+HD camera data, the retained reset API and a working TAA pass. The injector
+does not verify a specific HDRP patch. Declare conflicts from the
+`incompatible` list as Boolean switches, for example `--dynamic-resolution true`.
+Unsupported descriptions return a reason. Incompatible or incomplete previews
+exit with code 2. The command never checks live jitter or buffer continuity.
+
 ## Preview the near and far planes together
 
 Run `UGEVR eye-clip-controls` to see the combined Built-in OpenVR controls.
