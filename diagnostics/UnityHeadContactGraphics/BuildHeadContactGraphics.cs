@@ -9,6 +9,10 @@ public static class BuildHeadContactGraphics
 {
     public static void Build()
     {
+        if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+            throw new InvalidOperationException("The fixture requires a D3D11 editor build.");
+        HeadContactGraphicsScenario.CheckModules();
+        Debug.Log("Head-contact editor graphics: " + SystemInfo.graphicsDeviceType + " " + SystemInfo.graphicsDeviceName);
         const string path = "Assets/HeadContactGraphics.unity";
         const BuildTarget target = BuildTarget.StandaloneWindows64;
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -16,8 +20,8 @@ public static class BuildHeadContactGraphics
         fixture.PanelShader = Shader.Find("Unlit/Texture");
         fixture.WorldShader = Shader.Find("Unlit/Color");
         fixture.FadeShader = Shader.Find("Hidden/UGEVR/HeadContactWorldFade");
-        if (!fixture.PanelShader || !fixture.WorldShader || !fixture.FadeShader)
-            throw new InvalidOperationException("Required fixture shaders were not imported.");
+        fixture.CopyShader = Shader.Find("Hidden/BlitCopy");
+        fixture.ValidateShaders();
         if (!EditorSceneManager.SaveScene(scene, path)) throw new InvalidOperationException("Scene save failed.");
         PlayerSettings.productName = "UGEVR Head Contact Graphics Fixture";
         PlayerSettings.colorSpace = ColorSpace.Gamma;

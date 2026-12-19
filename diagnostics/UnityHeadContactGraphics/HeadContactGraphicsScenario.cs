@@ -12,7 +12,7 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
 {
     const int Width = 384, Height = 256;
     const long Source = 7;
-    public Shader PanelShader, WorldShader, FadeShader;
+    public Shader PanelShader, WorldShader, FadeShader, CopyShader;
 
     [Serializable]
     sealed class Receipt
@@ -83,7 +83,7 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
         UnityEngine.XR.XRSettings.enabled || UnityEngine.XR.XRSettings.isDeviceActive
         || Array.IndexOf(args, "-vrmode") >= 0;
 
-    static void CheckModules()
+    internal static void CheckModules()
     {
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
         {
@@ -98,8 +98,9 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
 
     void Run()
     {
-        if (!PanelShader || !WorldShader || !FadeShader || !RecenterPanelStereo.Supported)
-            throw new InvalidOperationException("Required shaders were not included.");
+        ValidateShaders();
+        if (!RecenterPanelStereo.Supported)
+            throw new InvalidOperationException("The panel renderer cannot resolve its supported shader.");
         optics = SyntheticOptics();
         eyeCamera = Keep(new GameObject("Fixture eye")).AddComponent<Camera>();
         eyeCamera.enabled = false;
@@ -151,6 +152,31 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
         owner.Dispose();
         Input("owner-lost", 17, .48, 4, 17, false, false);
         Input("loss-no-late-release", 18, .48, 4, 18, false);
+    }
+
+    internal void ValidateShaders()
+    {
+        RequirePass(PanelShader, "Unlit/Texture");
+        RequirePass(WorldShader, "Unlit/Color");
+        RequirePass(FadeShader, "Hidden/UGEVR/HeadContactWorldFade");
+        RequirePass(CopyShader, "Hidden/BlitCopy");
+    }
+
+    static void RequirePass(Shader shader, string expected)
+    {
+        if (!shader || shader.name != expected || !shader.isSupported)
+            throw new InvalidOperationException("Missing or unsupported shader: " + expected);
+        var material = new Material(shader);
+        try
+        {
+            if (material.passCount < 1) throw new InvalidOperationException("No supported pass: " + expected);
+            Debug.Log("Head-contact shader passes: " + expected + " " + material.passCount);
+        }
+        finally
+        {
+            if (Application.isPlaying) Destroy(material);
+            else DestroyImmediate(material);
+        }
     }
 
     void Open(long generation, long frame)

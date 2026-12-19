@@ -18,7 +18,7 @@ dotnet run --project tests/RecenterPanelStereo -c Release
 
 ## Single graphical validation attempt
 
-Only the exclusive validator may run this at the reviewed exact commit, with explicit authorization for this disposable D3D11 graphical player and the approved adapter. The headless approval used for the earlier opacity-only test does not cover this run. Budget 150 seconds. Build the editor in batchmode with `-nographics`. Start the standalone player in batchmode with D3D11 graphics enabled. Keep SteamVR, OpenXR, headset and input stacks stopped. Preserve the existing graphical and SteamVR holds for all other work.
+Only the exclusive validator may run this at the reviewed exact commit, with explicit authorization for both the disposable D3D11 editor build and standalone player on the approved adapter. The headless approval used for the earlier opacity-only test does not cover either graphics process. Budget 150 seconds. Use batchmode with D3D11 enabled for both processes. Unity's Null-device editor can strip required built-in shader passes. Keep SteamVR, OpenXR, headset and input stacks stopped. Preserve the existing graphical and SteamVR holds for all other work.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ $run = Join-Path $env:TEMP ('ugevr-head-contact-graphics-' + [guid]::NewGuid().T
 & diagnostics/UnityHeadContactGraphics/Stage.ps1 -Destination $run
 $project = Join-Path $run 'Project'
 $buildLog = Join-Path $run 'build.log'
-$build = Start-Process -FilePath $unity -ArgumentList "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildHeadContactGraphics.Build -logFile `"$buildLog`"" -WindowStyle Hidden -PassThru
+$build = Start-Process -FilePath $unity -ArgumentList "-batchmode -force-d3d11 -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildHeadContactGraphics.Build -logFile `"$buildLog`"" -WindowStyle Hidden -PassThru
 if (!$build.WaitForExit(110000)) { throw "Build timed out. Record refusal and recover owned PID $($build.Id)." }
 if ($build.ExitCode -ne 0) { throw "Build failed. See $buildLog." }
 $player = Join-Path $project 'Player/HeadContactGraphics.exe'
@@ -45,4 +45,4 @@ if ($LASTEXITCODE -ne 0) { throw "Paired pixel replay failed. Evidence is in $ru
 Write-Output $run
 ```
 
-The player refuses a wrong graphics API, non-Gamma project, active XR settings or loaded XR modules. Record the actual graphics adapter, exact source manifest and binary hashes, build and player exit codes and timings, logs, all 16 paired observations and 96 raw RGB24 captures, replay outcome, and owned-process cleanup. Raw captures are tightly packed bottom-up images with no headers. On refusal preserve the first failure and release the lease after cleanup.
+The editor requires D3D11. Both processes require supported shaders and at least one pass for `Unlit/Texture`, `Unlit/Color`, `Hidden/UGEVR/HeadContactWorldFade` and `Hidden/BlitCopy`. The player also refuses a non-Gamma project, active XR settings or loaded XR modules. Record the actual graphics adapters, exact source manifest and binary hashes, build and player exit codes and timings, logs, all 16 paired observations and 96 raw RGB24 captures, replay outcome, and owned-process cleanup. Raw captures are tightly packed bottom-up images with no headers. On refusal preserve the first failure and release the lease after cleanup.
