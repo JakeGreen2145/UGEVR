@@ -1,7 +1,9 @@
 """Offline component disclosure and selection using the release controller."""
 import hashlib
+import os
 from pathlib import Path
 import subprocess
+from threading import Timer
 import unittest
 import warnings
 import zipfile
@@ -65,12 +67,13 @@ class Components(unittest.TestCase):
 
         command = ["dotnet", str(FRONTEND), "import-profile", "--storage-root", str(self.root),
                    "--game-id", self.game, *map(str, self.args)]
-        cancelled = subprocess.run(command, input="", capture_output=True, text=True, timeout=20)
+        cancelled = subprocess.run(command, input=f"IMPORT {self.game}\n", capture_output=True, text=True, timeout=20)
         self.assertEqual(cancelled.returncode, 0, cancelled.stdout + cancelled.stderr)
         self.assertIn(plan["lua_sha256"], cancelled.stdout)
         self.assertIn("Publisher trust is unverified", cancelled.stdout)
+        self.assertIn(f"Type IMPORT SETTINGS {self.game}", cancelled.stdout)
         self.assertIn("Import cancelled.", cancelled.stdout)
-        imported = subprocess.run(command, input=f"IMPORT {self.game}\n", capture_output=True, text=True, timeout=20)
+        imported = subprocess.run(command, input=f"IMPORT SETTINGS {self.game}\n", capture_output=True, text=True, timeout=20)
         self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
         self.assertEqual(sorted(p.name for p in self.shared.iterdir()), ["config.txt", "profile.yaml"])
         self.assertEqual(self.personal.read_bytes(), personal)
@@ -78,6 +81,90 @@ class Components(unittest.TestCase):
         self.assertEqual(review["lua_selection"], "unselected")
         self.assertFalse((self.game_dir / "component-selections").exists())
         self.assertEqual(self.archive.read_bytes(), original)
+
+    def frontend(self, action, *args, reply="", expected=0, archive=None):
+        command = self.frontend_args(action, *args, archive=archive)
+        result = subprocess.run(command, input=reply, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def frontend_args(self, action, *args, archive=None):
+        return ["dotnet", str(FRONTEND), action, "--storage-root", str(self.root), "--game-id", self.game,
+                "--archive", str(self.archive if archive is None else archive), *args]
+
+    def test_frontend_displays_selection_alias_scope_and_revocation(self):
+        self.fixture()
+        review = ("--build-sha256", self.build)
+        select = (*review, "--select", "lua")
+        self.assertNotIn("Type SELECT", self.frontend("review-components", *review))
+        preview = self.frontend("review-components", *select, reply="SELECT native\n")
+        self.assertIn(str(self.archive), preview)
+        self.assertIn(hashlib.sha256(self.archive.read_bytes()).hexdigest(), preview)
+        self.assertIn(hashlib.sha256(self.script.read_bytes()).hexdigest(), preview)
+        self.assertIn("selection cancelled", preview)
+        self.assertIn("cannot authorize execution", preview)
+        self.assertFalse((self.game_dir / "component-selections").exists())
+        if os.name == "nt":
+            ambiguous = "\\\\?\\" + str(self.archive)
+            self.assertIn("without device syntax",
+                          self.frontend("revoke-component", "--component", "lua", archive=ambiguous,
+                                        reply="REVOKE lua\n", expected=2))
+            self.assertFalse((self.game_dir / "component-selections").exists())
+        confirmed = self.frontend("review-components", *select, reply="SELECT lua\n")
+        self.assertIn("Offline component selection recorded", confirmed)
+        self.assertIn("selected for these exact bytes", self.frontend("review-components", *review))
+
+        alias = self.root / "hardlink.zip"
+        os.link(self.archive, alias)
+        other = self.frontend("review-components", *review, archive=alias)
+        self.assertIn(str(alias), other)
+        self.assertIn("unselected at this path", other)
+        self.assertNotIn("selected for these exact bytes", other)
+        self.frontend("revoke-component", "--component", "lua", archive=alias, reply="REVOKE lua\n")
+        self.assertIn("selected for these exact bytes", self.frontend("review-components", *review))
+        self.assertIn("revocation cancelled", self.frontend("revoke-component", "--component", "lua"))
+        self.assertIn("selected for these exact bytes", self.frontend("review-components", *review))
+        self.archive.unlink()
+        self.assertIn("Offline component selection revoked",
+                      self.frontend("revoke-component", "--component", "lua", reply="REVOKE lua\n"))
+        os.link(alias, self.archive)
+        self.assertIn("revoked. Review and confirm", self.frontend("review-components", *review))
+
+    def test_frontend_rejects_replaced_bytes_during_selection(self):
+        self.fixture()
+        review = ("--build-sha256", self.build)
+        select = (*review, "--select", "lua")
+        self.frontend("review-components", *select, reply="SELECT lua\n")
+        self.script.write_bytes(b"-- next script version\n")
+        next_version = self.root / "next.zip"
+        self.export(next_version)
+        next_version.replace(self.archive)
+        self.script.write_bytes(b"-- replacement while reviewing\n")
+        replacement = self.root / "replacement.zip"
+        self.export(replacement)
+        before = self.archive.read_bytes()
+        with subprocess.Popen(self.frontend_args("review-components", *select), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            deadline = Timer(20, process.kill)
+            deadline.start()
+            try:
+                lines = []
+                for line in process.stdout:
+                    lines.append(line)
+                    if line.startswith("Type SELECT lua"):
+                        break
+                else:
+                    self.fail("Missing selection prompt: " + "".join(lines))
+                self.assertIn("stale. Review and confirm", "".join(lines))
+                self.assertIn(hashlib.sha256(before).hexdigest(), "".join(lines))
+                replacement.replace(self.archive)
+                output, _ = process.communicate("SELECT lua\n", timeout=10)
+                self.assertEqual(process.returncode, 2, output)
+                self.assertIn("Component review changed", output)
+            finally:
+                deadline.cancel()
+        self.assertIn("stale. Review and confirm", self.frontend("review-components", *review))
+        self.assertIn("selection recorded", self.frontend("review-components", *select, reply="SELECT lua\n"))
 
     def test_selection_exact_version_independent_of_import_and_revocable(self):
         self.fixture()

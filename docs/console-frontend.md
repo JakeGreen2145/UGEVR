@@ -10,6 +10,23 @@ To keep selected installed values in a replacement, pass `--keep-shared KEY[,KEY
 
 Use `convert-uevr-profile` to review a full UEVR config and create a ZIP containing the selected setting. Then use `import-profile` to review that ZIP against the destination store. See [UEVR conversion](uevr-profile-conversion.md).
 
+### Review and select package components
+
+For a v2 ZIP, `import-profile` lists executable component paths, byte counts and digests along with the settings changes. Type the displayed `IMPORT SETTINGS <game-id>` phrase to confirm a settings-only import. V1 ZIPs still use `IMPORT <game-id>`.
+
+In a source checkout set `$ui` to `frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe`.
+
+```powershell
+$scope = @('--storage-root', 'C:\VR\player', '--game-id', 'steam:383870', '--archive', 'C:\VR\components.zip')
+& $ui review-components @scope --build-sha256 $build
+& $ui review-components @scope --build-sha256 $build --select lua
+& $ui revoke-component @scope --component lua
+```
+
+Review without `--select` reads only. To record an offline choice, review the ZIP digest, component digest and displayed scope, then type `SELECT lua` for the example above. If the ZIP changes during confirmation, reopen the review. The console identifies a stale selection separately from an unselected or revoked component. Selection conveys no publisher trust and cannot authorize code execution.
+
+Use `REVOKE lua` to confirm revocation for the displayed path and kind, even if the ZIP is missing. Use the exact normalized archive path spelling shown when you selected it. A different path can have its own selection even when it opens the same file. Store and game also scope the change. Revocation invalidates earlier reviews for that scope. See [the component package format](profile-packages.md#version-2-executable-disclosure).
+
 ## Select an object
 
 Use [select-object](object-authoring.md#select-a-camera-object-from-the-desktop) to filter a private camera hierarchy snapshot and save one build-specific selector after confirmation. This operation does not change live objects.

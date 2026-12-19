@@ -88,10 +88,10 @@ internal static partial class ProfilePackages
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    static string SelectionGeneration(string? record)
+    static string SelectionGeneration(Dictionary<string, string>? record)
     {
         if (record == null) return "initial";
-        var generation = FlatYaml.Parse(record).GetValueOrDefault("generation");
+        var generation = record.GetValueOrDefault("generation");
         return generation == "initial" || Guid.TryParseExact(generation, "N", out _)
             ? generation! : throw new FormatException("Invalid component selection record. Revoke it before selecting again.");
     }
@@ -129,10 +129,13 @@ internal static partial class ProfilePackages
             {
                 var path = SelectionPath(store, archive, entry.Kind);
                 var saved = ReadSelection(path);
-                var data = Selection(store, package, archive, entry, SelectionGeneration(saved));
+                var savedRecord = saved == null ? null : FlatYaml.Parse(saved);
+                var data = Selection(store, package, archive, entry, SelectionGeneration(savedRecord));
                 output[entry.Kind + "_plan_sha256"] = data["plan_sha256"];
-                output[entry.Kind + "_selection"] = saved == null || FlatYaml.Parse(saved).GetValueOrDefault("selection") == "revoked"
+                bool revoked = savedRecord?.GetValueOrDefault("selection") == "revoked";
+                output[entry.Kind + "_selection"] = saved == null || revoked
                     ? "unselected" : saved == FlatYaml.Encode(data) ? "selected" : "stale";
+                if (revoked) output[entry.Kind + "_selection_reason"] = "revoked";
             }
             return;
         }
@@ -162,7 +165,9 @@ internal static partial class ProfilePackages
         var reviewed = Load(store, archive, targetBuild);
         var component = reviewed.Components?.SingleOrDefault(entry => entry.Kind == kind)
             ?? throw new FormatException("Requested component is absent. Inspect the package again.");
-        var selection = Selection(store, reviewed, archive, component, SelectionGeneration(ReadSelection(record)));
+        var savedSelection = ReadSelection(record);
+        var generation = SelectionGeneration(savedSelection == null ? null : FlatYaml.Parse(savedSelection));
+        var selection = Selection(store, reviewed, archive, component, generation);
         if (expected != selection["plan_sha256"])
             throw new FormatException("Component review changed. Inspect the package again.");
         Directory.CreateDirectory(Path.GetDirectoryName(record)!);
