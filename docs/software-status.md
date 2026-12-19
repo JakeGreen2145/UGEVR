@@ -261,6 +261,8 @@ A fresh headless Mono player at `1a5a319` passed all five replay checks. The rea
 
 Reload without renewed approval restored ordinary visibility. Removing the rule left a deletion record. The private controller, project and store were removed. This result covers draws where the host can schedule eye color separately from shadow and additional work.
 
+The [two-slot player](https://github.com/JakeGreen2145/UGEVR/pull/478) at `fb1fece` exercised a green and cyan body with a sibling sharing the green material. Replay checked 17 frames. Suppressing the body in both eyes preserved the sibling pixels. Both material references survived normal and throwing draws, and shadow and additional-camera images matched their baselines. Inseparable rendering passes remain unverified.
+
 The [profile attachment host](visual-attachment.md#use-a-saved-hmd-rule-with-the-software-pose-feed) starts disabled and invalidates approval when the pose feed changes generation. A disposable store reproduced confirmed headset calibration after simulated relaunch and recenter. The [cooperative rig](../sdk/examples/UnityTrackedRig/README.md) pairs a head callback with two grips supplied by the frame owner. Offline tests on both managed runtimes exercised reset, destruction of one target and replacement. Unity scene ordering remains unverified.
 
 [Desktop selection and camera edits](../diagnostics/UnityCameraSelection/README.md), [visual offsets](../diagnostics/UnityAttachment/README.md) and [pose callbacks](../diagnostics/UnityPoseHost/README.md) passed controlled players. [Object and bone mounts](camera-mount.md) passed offline composition tests.
