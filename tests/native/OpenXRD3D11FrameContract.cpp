@@ -170,6 +170,16 @@ int main() {
     auto refsA = References(a.Get()), refsB = References(b.Get());
     D3D11Frame frame(api, binding, 7);
     Check(frame.Run(7, 1, source).protocol.outcome == Outcome::Inactive, "before setup");
+    {
+        Warp other;
+        auto retired = other.Make(Color(2), 30);
+        script.images[1] = retired.Get();
+        auto refs = References(other.device.Get());
+        Check(frame.Initialize() == XR_ERROR_GRAPHICS_DEVICE_INVALID &&
+            References(other.device.Get()) == refs, "foreign second image rejected without retaining its device");
+        script.Expect("CI");
+        script.images[1] = b.Get();
+    }
     Check(frame.Initialize() == XR_SUCCESS, "initialize");
     script.Expect("CI");
     Check(frame.Run(6, 1, source).protocol.outcome == Outcome::Stale, "generation");

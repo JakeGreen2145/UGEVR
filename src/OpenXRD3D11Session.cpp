@@ -116,7 +116,8 @@ void D3D11Session::Transition(XrSessionState next) {
         } catch (const std::bad_alloc&) {
             result = XR_ERROR_OUT_OF_MEMORY;
         }
-        if (result != XR_SUCCESS) Retire(Stage::Images, result);
+        if (result != XR_SUCCESS)
+            Retire(Stage::Images, result, result == XR_ERROR_GRAPHICS_DEVICE_INVALID ? Restart::Device : Restart::Session);
         else status.generation = ++counter;
         return;
     }

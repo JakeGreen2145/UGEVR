@@ -19,8 +19,16 @@ XrResult D3D11Frame::Initialize() {
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
     if (result != XR_SUCCESS) return result;
     if (written != count) return XR_ERROR_RUNTIME_FAILURE;
-    for (const auto& image : table)
+    // A replacement device can share the old adapter LUID. Validate the
+    // whole borrowed image table before publishing a new generation.
+    for (const auto& image : table) {
         if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
+        ID3D11Device* device = nullptr;
+        image.texture->GetDevice(&device);
+        const bool matches = device == owner.device;
+        device->Release();
+        if (!matches) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    }
     images.swap(table);
     return XR_SUCCESS;
 }
