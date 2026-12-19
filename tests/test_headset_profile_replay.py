@@ -101,6 +101,77 @@ class HeadsetReplay(unittest.TestCase):
     def one(self, fixture):
         return replay.replay_run(self.root, fixture.run, self.build, self.rows, self.fingerprint)
 
+    def prepare_single(self):
+        fixture = self.fixtures[0]
+        pose = (self.repo / replay.DRIVER_ROOT / "pose.txt").as_posix().encode("ascii")
+        self.driver.write_bytes(b"fixture " + pose + b"\0")
+        pins = replay.decode(self.manifest.read_bytes())
+        fixture.client["build"] = "/".join(replay.reviewed_build(self.files).values())
+        fixture.sample.update(focusProcess=0, lastRenderer=0)
+        for relative in pins:
+            path = self.repo / relative
+            if relative in replay.PROFILE_DEFINITION:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((ROOT / relative).read_bytes())
+            elif relative == replay.CHAPERONE:
+                write(path, "private chaperone fixture")
+            elif not path.exists():
+                write(path, "stationary fixture input")
+            pins[relative] = replay.digest(path.read_bytes())
+        self.manifest.write_bytes(json.dumps(pins, separators=(",", ":")).encode("ascii"))
+        self.input_hash = replay.digest(self.manifest.read_bytes())
+        fixture.client["inputSha256"] = self.input_hash
+        fixture.shutdown_log = PREFIX + "Process 99: vrmonitor has initiated a quit all\n" + fixture.exit
+        self.seal(fixture)
+        return fixture
+
+    def test_single_profile_uses_audited_run_without_matrix_credit(self):
+        fixture = self.prepare_single()
+        result = replay.replay_single(self.root, fixture.run, fixture.profile, self.files, self.input_hash, self.manifest)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["scope"], "single-profile")
+        self.assertEqual(result["profile"]["probePid"], fixture.pid)
+        self.assertNotIn("profiles", result)
+        with self.assertRaisesRegex(ValueError, "Expected five distinct"):
+            self.audit([fixture.run])
+        with self.assertRaisesRegex(ValueError, "requested headset profile"):
+            replay.replay_single(self.root, fixture.run, "index", self.files, self.input_hash, self.manifest)
+
+    def test_single_profile_refuses_additional_probe_or_nonzero_renderer(self):
+        fixture = self.prepare_single()
+        replay_one = lambda: replay.replay_single(self.root, fixture.run, fixture.profile, self.files, self.input_hash, self.manifest)
+        self.seal(fixture, final_suffix=self.connect(fixture.pid + 20) + fixture.shutdown_log)
+        with self.assertRaisesRegex(ValueError, "entire one-shot log"):
+            replay_one()
+        fixture.sample["lastRenderer"] = 12
+        self.seal(fixture)
+        with self.assertRaisesRegex(ValueError, "not idle"):
+            replay_one()
+
+    def test_single_profile_refuses_changed_stationary_inputs_and_unpinned_evidence(self):
+        fixture = self.prepare_single()
+        replay_one = lambda: replay.replay_single(self.root, fixture.run, fixture.profile, self.files, self.input_hash, self.manifest)
+        with self.assertRaisesRegex(ValueError, "requires the retained staging manifest"):
+            replay.replay_single(self.root, fixture.run, fixture.profile, self.files, None, None)
+        other = self.repo / self.probe.name
+        other.write_bytes(self.probe.read_bytes())
+        with self.assertRaisesRegex(ValueError, "original checkout"):
+            replay.replay_single(self.root, fixture.run, fixture.profile, (self.driver, other, self.files[2]),
+                                 self.input_hash, self.manifest)
+        pose = self.repo / replay.DRIVER_ROOT / "pose.txt"
+        original_inventory = replay.replay_inventory
+
+        def change_after_audit(*args):
+            accepted = original_inventory(*args)
+            pose.write_bytes(b"changed after audit")
+            return accepted
+
+        with patch.object(replay, "replay_inventory", side_effect=change_after_audit):
+            with self.assertRaisesRegex(ValueError, "Changed stationary input: .*pose.txt"):
+                replay_one()
+        with self.assertRaisesRegex(ValueError, "Changed stationary input: .*pose.txt"):
+            replay_one()
+
     def test_five_named_profiles_one_build(self):
         result = self.audit(list(reversed(self.runs)))
         self.assertTrue(result["passed"])

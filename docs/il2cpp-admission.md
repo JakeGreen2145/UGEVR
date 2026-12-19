@@ -18,10 +18,39 @@ scripts/UGEVR.ps1 inspect --game-exe $exe --format json
 python -I scripts/inspect_il2cpp.py --game-exe $exe --player $original > report.json
 if ($LASTEXITCODE -ne 0) { throw 'Inspection failed' }
 $report = Get-Content -Raw report.json | ConvertFrom-Json
+$report.engine_adapter.il2_cpp.offline_evidence.source_reader
 $report.engine_adapter.il2_cpp.interop_methods | Format-Table body, generated_cpp, observation, signature -Wrap
 ```
 
-Omit `--player` when the original build is unavailable. The generated column then reads `not_supplied`. Supplying it requires the same executable name and matching SHA-256 for the executable, UnityPlayer, GameAssembly and global metadata. Use Unity 2019's original `Example_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput` folder alongside the original executable. The reader accepts contiguous CoreModule C++ fragments from the unsuffixed file, up to 32 files, 16 MiB each, 64 MiB total and 4,096 directory entries. Linked paths, mismatched player files and missing source sets fail the command. Use the wrapper-only command if these requirements cannot be met.
+## Check the generated-source reader
+
+The Python supplement reports `source_reader.format=unity_2019_coremodule`.
+Check `eligibility` before interpreting any generated-source observations.
+
+| Eligibility | Meaning |
+| --- | --- |
+| `eligible` | UnityPlayer has a consistent 2019.x fixed product version. The reader can attempt its Unity 2019 text patterns. |
+| `unsupported_unity_version` | A different Unity family, including 2020.3, needs a separately verified reader. |
+| `player_version_unknown` | No usable UnityPlayer version. A wrapper version or metadata header alone cannot select this reader. |
+| `conflicting_versions` | The controller found contradictory version evidence. Check the build inputs. |
+
+Omit `--player` when the original build is unavailable. The reader still reports
+eligibility, but `result` and each `generated_cpp` value are `not_supplied`.
+With `--player`, the executable name and four hashes (executable, UnityPlayer,
+GameAssembly and global metadata) must match even for an unsupported version.
+If either copy is ineligible, `result` and `generated_cpp` are `not_inspected`.
+The command skips the source directory, preserves wrapper observations and
+records no source hashes. A successful command or a matched player pair alone
+does not establish that the reader inspected any source.
+
+For eligible copies, use Unity 2019's original
+`Example_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput` folder
+alongside the original executable. The reader accepts contiguous CoreModule
+C++ fragments from the unsuffixed file, up to 32 files, 16 MiB each, 64 MiB
+total and 4,096 directory entries. Linked paths and missing source sets fail
+this read. A completed read reports `inspected`. Check each method's markers
+separately. Eligibility and inspection do not authenticate the emitter,
+establish native callability or change launch support.
 
 ## Check the hosted wrappers
 

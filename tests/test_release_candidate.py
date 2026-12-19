@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from diagnostics.release_candidate import (BEPINEX, COMMITTED, FRONTEND, LOADER_FILES, PUBLIC, ROOT,
-                                           encoded, loader_payload, pack, verify)
+                                           encoded, loader_payload, pack, toolchain, verify)
 
 
 def digest(data):
@@ -52,6 +53,89 @@ class Candidate(unittest.TestCase):
         self.loader = self.root / "loader.zip"
         self.loader.write_bytes(b"wrong archive")
         self.destination = self.root / "candidate"
+
+    def test_exact_historical_and_full_unity_reference_inventory(self):
+        provenance = json.loads((self.symbols / "provenance.json").read_bytes())
+        historical = provenance["unitySha256"].copy()
+        self.assertEqual(toolchain(provenance)["unitySha256"], historical)
+        module = "UnityEngine.PhysicsModule.dll"
+        full = dict(historical, **{module: "0c1b678ca171accaa7f0c9d2219f4ba073baba2c09f0e4114aaf81c4fdd4df6f"})
+        marker = "unity-2019.4.31f1-full"
+        current = dict(provenance, unityReferenceSet=marker, unitySha256=full)
+        self.assertEqual(toolchain(current)["unitySha256"], full)
+        for invalid in (
+            dict(current, unitySha256=historical),
+            dict(current, unitySha256=dict(full, **{module: "invalid"})),
+            dict(current, unitySha256=dict(full, **{module: None})),
+            dict(current, unitySha256=dict(full, **{"Unknown.dll": "3"*64})),
+            dict(provenance, unitySha256=full),
+            dict(current, unityReferenceSet="unknown"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                toolchain(invalid)
+
+    def test_contributor_physics_gate_with_synthetic_editor_inputs(self):
+        build = ROOT / "scripts/Build-Contributor.ps1"
+        refusal = ROOT / "tests/ContributorBuild/Test-PhysicsReference.ps1"
+        table = build.read_text(encoding="utf-8").split("$references = [ordered]@{", 1)[1].split("}", 1)[0]
+        pins = dict(re.findall(r"'([^']+)'\s*=\s*'([A-F0-9]{64})'", table))
+        provenance = json.loads((self.symbols / "provenance.json").read_bytes())
+        module = "UnityEngine.PhysicsModule.dll"
+        expected = "0C1B678CA171ACCAA7F0C9D2219F4BA073BABA2C09F0E4114AAF81C4FDD4DF6F"
+        self.assertEqual(set(pins), set(provenance["unitySha256"]) | {module})
+        self.assertEqual(pins[module], expected)
+        self.assertIn(f"$expected = '{expected}'", refusal.read_text(encoding="utf-8"))
+
+        editor = self.root / "Unity.exe"
+        editor.write_bytes(b"data-only editor identifier")
+        managed = self.root / "Data/Managed/UnityEngine"
+        managed.mkdir(parents=True)
+        fake_hashes = {}
+        for name, pin in pins.items():
+            (managed / name).write_bytes(name.encode())
+            fake_hashes[digest(name.encode()).upper()] = pin
+        pin_fixture = self.root / "fake-hashes.json"
+        pin_fixture.write_bytes(encoded(fake_hashes))
+        runner = self.root / "test.ps1"
+        runner.write_text(r"""
+param($Build, $Refusal, $Editor, $PinFixture, $Destination)
+$ErrorActionPreference = 'Stop'
+$pins = Get-Content -LiteralPath $PinFixture -Raw | ConvertFrom-Json
+function Get-Item {
+    param([string]$LiteralPath, [switch]$Force)
+    $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force:$Force
+    if ($item.Name -eq 'Unity.exe') {
+        return [pscustomobject]@{Name=$item.Name;FullName=$item.FullName;DirectoryName=$item.DirectoryName;
+            VersionInfo=[pscustomobject]@{ProductVersion='2019.4.31f1_bd5abf232a62'}}
+    }
+    $item
+}
+function Get-FileHash {
+    param([string]$LiteralPath)
+    $result = Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath
+    $known = $pins.PSObject.Properties[$result.Hash]
+    if ($known) { $result.Hash = $known.Value }
+    $result
+}
+$missingLoader = Join-Path $Destination 'missing-loader.zip'
+$loaderRefused = $false
+try { & $Build -Destination $Destination -EditorPath $Editor -BepInExArchive $missingLoader }
+catch {
+    if ($_.TargetObject -ne $missingLoader) { throw }
+    $loaderRefused = $true
+}
+if (!$loaderRefused -or (Test-Path -LiteralPath $Destination)) { throw 'Accepted reference table must stop at the loader guard.' }
+$env:TEMP = Join-Path (Split-Path -Parent $Destination) "refusal-temp"
+New-Item -ItemType Directory -Path $env:TEMP | Out-Null
+& $Refusal -EditorPath $Editor -BepInExArchive $missingLoader
+if (Get-ChildItem -LiteralPath $env:TEMP -Force) { throw "Successful refusal test left its fixture." }
+""", encoding="ascii")
+        run = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(runner),
+             str(build), str(refusal), str(editor), str(pin_fixture), str(self.root / "build-output")],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("missing module refusal and modified private copy refusal", run.stdout)
 
     def test_loader_pin_refused(self):
         with self.assertRaisesRegex(ValueError, "BepInEx archive digest mismatch"):

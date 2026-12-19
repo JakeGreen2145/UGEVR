@@ -1,0 +1,109 @@
+# External OpenXR scene and stereo inventory
+
+**Offline only.** No external runtime is admitted. The [session reader](openxr-steamvr-preflight.md)
+checks retained records. The [collector](../diagnostics/steamxr_collector_evidence.py)
+derives the scene timeline and both sets of samples from separate observer
+events, log bytes and a single presentation. It never opens a device or
+connects to SteamVR. Consistency still leaves `openXRBindingVerified=false`.
+
+## What an independent observer must supply
+
+| Boundary | Available source | Still required before external use |
+| --- | --- | --- |
+| Selection | [Valve static input checker](../scripts/Test-SteamVROpenXRInputs.ps1) | Reviewed origin and hashes, actual manifest read and module load identities, no layers or later substitutions, child-only overrides. No registration changes. |
+| Server | [Completed inventory](../scripts/Assert-SteamVRDriverInventory.ps1) and [driver audit](driver-isolation-audit.md) | Enforced private bootstrap before any client call, original handles, no physical discovery, one server, one approved provider and serial throughout. A Background OpenVR probe cannot stand in for the Scene client. |
+| Connection | SceneCollector checks one ordered connection interval and both PID clears | A separately trusted transport observer must identify the original client and server endpoints and stable channel, signal any gap or reconnect, and retain its raw evidence. PID snapshots alone cannot establish continuity. |
+| D3D11 | [Session reader](../diagnostics/steamxr_evidence.py) proposes SteamXRSession.exe with the absolute loader | A reviewed external scene producing a complete successful frame trace, actual graphics requirements and device LUID, and shutdown through STOPPING. Scripted loader receipts are ineligible. |
+| D3D12 | Private #44 source `9fc96e61e7a15ea3f3dffa3a538813d47b1047e4`, `diagnostics/UnityV5External/README.md` and `receipt.py` | Independently pin the v5 stage, player log and adapter. Supply all 48 retired keys from `submitted` and check the result with `match_witness`. Keep its scripted Mono checks separate. No dependency on unpublished modules here. |
+| Stereo capture | [Diagnostic display](../diagnostics/test-hmd-driver/source/test_hmd.cpp) declares adjacent left and right viewports with identity distortion | The driver exposes IVRDisplayComponent only. The [vendored API](../diagnostics/test-hmd-driver/vendor/openvr_driver.h) describes IVRVirtualDisplay::Present with a final backbuffer and frame ID. A reviewed producer, frame ownership, safe copy synchronization and format calibration are missing. Implementing a virtual display could change presentation timing and requires separate review. |
+| Exit | Original connection closing, scene exit code, server log through graceful exit | Independent reconciliation of owned process identities and descendants. No shutdown or authorization follows from this collector. |
+
+## Offline collection and reconstruction
+
+The [synthetic contract](../tests/test_steamxr_evidence.py) supplies both
+route shapes. Run `python -B -m unittest tests.test_steamxr_evidence -v` on
+Windows. No captures from a real headset or runtime are included.
+
+1. A trusted observer starting before bootstrap retains the original server
+   and compositor identities and the private run name. Feed `SceneCollector`
+   contiguous one-based sequence numbers and increasing UTC ticks in 100 ns
+   units. Preserve the normalized events in `observer.json` under `events`
+   alongside `run`, `server` and `compositor`. Authenticate its raw digest
+   separately from the session pins. The observer must report event loss,
+   competing servers, selection changes and disconnects even if transient.
+2. Supply `before`, `spawn`, `connected`, `attached`, `present`, `submitted`,
+   `disconnected`, `exit`, `after`, `complete` once each. These are observation
+   boundaries. The submitted checkpoint occurs after the selected presentation
+   and before destruction. The successful native end-frame call must precede
+   presentation. For each of the four checkpoints and completion, retain the
+   observed log length and digest as `bytes` and `sha256`. Pass the corresponding
+   original bytes separately to `observe`. Checkpoints include the pinned file
+   identities and private path hash. A failed collector cannot resume.
+3. At the selected present, retain one immutable top-down BGRA8 final surface
+   as `present.bgra` with its raw SHA256, byte pitch, presentation adapter
+   LUID, original compositor identity, ticks and independent compositor frame
+   ID. Only the default flat slot zero layout is considered, 2048 by 1024
+   with two 1024-square eyes. No window capture, source render texture, separate
+   eye acquisitions, guessed scaling or fallback to another presentation.
+4. Call `finish(projections)` with the independently verified complete ordered
+   frame list from one session. The collector derives the key from the grid
+   pixels. Both eye codes must individually be unique across all frames and
+   sides. Compositor frame ID and OpenXR frame number are separate. Preserve
+   the derived lineage and visibility records with the original submission
+   and session files. Never populate missing transport observations from a
+   client's own log.
+5. Replay with `verify_collection(base, pins_sha256, journal_sha256, projections)`
+   from `diagnostics.steamxr_collector_evidence`. The comparison reconstructs
+   exact prefixes from the final log, re-samples the pinned surface, compares
+   the derived records and requires the full session reader. Treat absent
+   evidence or a different log vocabulary as a refusal.
+
+## Retained V5 presentation
+
+For D3D12 use [verify_presentation](../diagnostics/v5_projection_evidence.py)
+instead of supplying a hand-selected list of projections. The caller must
+obtain the exact client image path, SHA-256, PID, UTC creation ticks and
+adapter LUID independently. Pin the complete player log separately from
+the session and observer manifests.
+
+```python
+from diagnostics.v5_projection_evidence import verify_presentation
+
+result = verify_presentation(
+    session_directory, pins_sha256=session_pin, journal_sha256=observer_pin,
+    player_sha256=player_log_pin, client=observed_client, luid=expected_luid,
+)
+```
+
+The reader checks all 48 ordered retirement rows and 96 draws, including
+the request to exit, STOPPING, session end and closure. It joins one
+presentation to those keys using the original surface and checks the
+pinned visibility record again. Keep the returned projection list digest,
+selected key and compositor frame ID distinct. The two frame numbers
+belong to different producers.
+
+The synthetic test uses frame 7 and compositor ID 1200. Passing it proves
+only that the records agree. The reader leaves `openXRBindingVerified`
+false. External acceptance still requires the independent sources in the
+inventory above, trusted capture provenance, verified isolation before
+the first client call and reconciliation of every owned process.
+
+## Second family feasibility
+
+Monado provides a [simulated HMD and controller interface](https://monado.pages.freedesktop.org/monado/simulated__interface_8h.html).
+Its [build guide](https://monado.freedesktop.org/getting-started.html) documents
+disabling the service with `XRT_FEATURE_SERVICE=OFF`. Its [changelog](https://monado.pages.freedesktop.org/monado/_c_h_a_n_g_e_l_o_g.html)
+describes initial Windows D3D clients and a null compositor for software
+Vulkan CI. Those separate capabilities do not establish an interoperable
+software-only Windows graphics stack.
+
+No reviewed Monado build or manifest was found in the repository or the
+local project tool cache. A simulated-only, in-process build is a candidate
+for lifecycle work. Require a pinned source and build manifest excluding
+physical drivers and discovery, plus an independently pinned loader and
+software graphics implementation. A null compositor cannot demonstrate the
+required final stereo image. For M4, first establish D3D texture sharing and
+adapter compatibility with a software compositor that actually produces
+observable stereo frames. Use a separate family-specific lifecycle reader.
+Only the marker pattern and frame matching can be reused without assuming
+Valve-specific process topology.

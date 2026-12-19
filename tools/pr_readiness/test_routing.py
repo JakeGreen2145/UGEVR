@@ -473,6 +473,47 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertEqual(len(commands), 6)
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
+    def test_shipped_interop_builds_release_controller_before_inspection(self):
+        catalog = r.CATALOG["tests"]
+        self.assertEqual(catalog["profile-build"]["argv"][:5],
+                         ["dotnet", "build", "controller/UGEVR.Controller", "-c", "Release"])
+        self.assertEqual(catalog["shipped-interop"]["argv"],
+                         ["python", "-B", "tests/test_il2cpp_admission.py"])
+        for path in ("scripts/inspect_il2cpp.py", "tests/test_il2cpp_admission.py"):
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertLess(route["tests"].index("profile-build"), route["tests"].index("shipped-interop"))
+                self.assertEqual(route["exclusive"], [])
+
+    def test_contributor_reference_checks_preserve_release_and_mixed_routes(self):
+        paths = ["scripts/Build-Contributor.ps1", "tests/ContributorBuild/Test-PhysicsReference.ps1"]
+        for path in paths:
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["tests"], ["release-candidate", "syntax"])
+                self.assertEqual(route["exclusive"], [])
+        mixed = r.plan(subject(*paths, "tests/test_il2cpp_admission.py", GPU))
+        self.assertTrue({"release-candidate", "profile-build", "shipped-interop"} <= set(mixed["tests"]))
+        self.assertIn("v5-mono", mixed["exclusive"])
+
+    def test_profile_replay_runs_offline_without_replacing_live_checks(self):
+        paths = ["diagnostics/replay_headset_profiles.py", "tests/test_headset_profile_replay.py"]
+        for path in paths:
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["tests"], ["profile-replay", "syntax"])
+                self.assertEqual(route["exclusive"], [])
+        self.assertEqual(r.CATALOG["tests"]["profile-replay"]["argv"],
+                         ["python", "-B", "-m", "unittest", "discover", "-s", "tests",
+                          "-p", "test_headset_profile_replay.py"])
+        mixed = r.plan(subject(*paths, "scripts/Test-HeadsetProfiles.ps1"))
+        self.assertIn("profile-replay", mixed["tests"])
+        self.assertIn("refused-headset-offline", mixed["tests"])
+        self.assertEqual(mixed["exclusive"], ["profile-readback"])
+
     def test_refused_headset_routes_as_repo_only_without_changing_boot_hold(self):
         paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-BootOwnership.ps1", "scripts/Test-RefusedHeadset.ps1"]
         for changed in ([paths[0]], [paths[1]], [paths[2]], paths):
