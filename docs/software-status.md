@@ -28,7 +28,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | [Mono, OpenXR, D3D11](#openxr-on-mono) | The scripted player passed focus, restart and resize. The edge fixture matched both eyes across eight pairs. | Verify sleep recovery and qualify two runtime families. |
 | [IL2CPP, OpenXR, D3D11](#openxr-on-il2cpp) | The cooperative player handled camera replacement, a timed LOCAL reference-space change and scene unload with late callbacks. | Test reference-space changes with an external runtime. |
 | [Hosted IL2CPP, Windows x64](#hosted-il2cpp) | The replacement player rejected stale commands, restored a stereo pair and detached while running. | Use [offline interop inspection](il2cpp-admission.md) to identify missing APIs and stubs before testing existing games. Verify attachment in supported games and external runtime behavior. |
-| [Mono, D3D12, Unity 2019](#d3d12-on-mono) | Scripted players passed baseline rendering, resize, same-size eye target replacement and session reset on a healthy device. | Verify sustained game rendering, device loss and external compositor submission. |
+| [Mono, D3D12, Unity 2019](#d3d12-on-mono) | Scripted players passed baseline rendering, opt-in 4× resolve, resize, same-size eye target replacement and session reset on a healthy device. | Verify sustained game rendering, device loss and external compositor submission. |
 | D3D12, OpenVR and OpenXR | [Unity v7 plugin](unity-d3d12-plugin.md) passed scripted OpenVR and [OpenXR](openxr-d3d12-session.md) submission with CPU WARP. | The direct path needs v7 and exclusive queue access. OpenVR also needs independent compositor and GPU release evidence. |
 
 ## Evidence and next software work
@@ -126,11 +126,13 @@ The [session reset test](https://github.com/JakeGreen2145/UGEVR/pull/369) at `85
 
 The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04` recheck linear RGBA8 while the player owns the eye targets. Offline controls changed the reported format during rendering and while work was pending on each queue. A separate healthy-device player run verified 48 pairs, 96 draws, 8,192 pixels per eye, restoration and drain. Replay matched and all three exits were zero. The validator missed the player PID sample and verified cleanup using the direct child exit and a fresh process inventory. No live format transition or device fault was exercised.
 
-The publisher stopped after posting readiness for #393. The following results cover the tested revision only.
+The publisher stopped after posting readiness for #393. The two #393 results below apply only to its tested revision.
 
-The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged Unity player excludes this export and still requires single-sample eyes.
+The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged player at that revision excluded this export and required single-sample eyes.
 
-A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained. Multisampled Unity rendering and external compositor delivery remain unverified.
+A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained.
+
+The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-resolve-at-66cb621) at `66cb621` passed 48 scripted pairs and 96 draws. Each eye matched all 8,192 pixels per pair, including 256 chart pixels with the expected blend of one red and three blue samples. Replay confirmed stable ownership, desktop restoration, target release and ordered drain. All three exits were zero and no owned processes remained. Single-sample remains the default. External compositor delivery remains unverified.
 
 ## Workflow evidence
 
