@@ -192,7 +192,21 @@ $receipt=if ($gameplay -or $stack) { 'session\receipt.yaml' } else { 'probe.json
 $record=[ordered]@{driverIsolation=$isolation;admission=(Get-SmokeHash $first);check=(Get-SmokeHash $last)
     shutdown=(Get-SmokeHash $shutdown);receipt=(Get-SmokeHash (Join-Path $folder $receipt))}
 if ($profileProbe -and (Test-Path -LiteralPath (Join-Path $folder 'probe-client.json'))) {
-    $record.probeClient=Get-SmokeHash (Join-Path $folder 'probe-client.json')
+    $clientPath=Join-Path $folder 'probe-client.json'
+    $record.probeClient=Get-SmokeHash $clientPath
+    $client=Get-Content -LiteralPath $clientPath -Raw | ConvertFrom-Json
+    if ($client.PSObject.Properties['inputSha256']) {
+        $configFile=Join-Path $config 'steamvr.vrsettings'
+        $record.persistedSettings=Get-SmokeHash $configFile
+        $record.chaperone=Get-SmokeHash (Join-Path $config 'chaperone_info.vrchap')
+        $persisted=Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+        $initial=Get-Content -LiteralPath $bootstrap -Raw | ConvertFrom-Json
+        if ($client.inputSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+            $record.chaperone -cne $client.chaperoneSha256 -or
+            (Get-PanelStableSettings $persisted) -cne (Get-PanelStableSettings $initial)) {
+            throw 'Profile private configuration differs from its pinned inputs'
+        }
+    }
 }
 if ($gameplay) {
     $record.stop=Get-SmokeHash "$folder/session/stop.txt"

@@ -1,5 +1,42 @@
 # Offline diagnostic headset matrix replay
 
+## Acquisition handoff
+
+The exclusive validator needs a fresh passing [boot-only proof](isolated-boot-check.md),
+verified current driver and SteamVR inventory, and a separate exact authorization
+and lease for the five-profile acquisition. A successful boot-only proof grants
+no probe authority. Keep the source checkout clean, build the diagnostic driver
+and VRProbe at the exact reviewed revision, and verify that the driver's generated
+pose path points at the pinned checkout pose. Keep the driver, generated build,
+probe dependency directory, pose and resources immutable during acquisition.
+
+The staging command below reads inputs without starting any process and writes
+their canonical manifest to a new private file. Verify the manifest and its
+digest independently, retain the exact bytes and pass its lowercase digest
+as `$inputSha`. Separately retain the installed SteamVR 2.19.7 executable and
+manifest hashes, registered driver paths, exact provider inventory and app
+manifest preflight for the authorized desktop.
+
+```powershell
+.\scripts\Get-HeadsetProfileInputPins.ps1 -ManifestPath $privateInputManifest | ConvertTo-Json -Depth 5
+# Only the exclusive validator, after all gates and a successful claim.
+powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1 -ExpectedInputSha256 $inputSha
+```
+
+Run the default five profiles in order in one dedicated shell. Each startup
+uses the same-shell no-probe refusal capability until a client is attempted.
+During acquisition, automatic bitmap housekeeping is suppressed for this
+process and its children. The workstation opt-in is untouched. The runner
+rechecks the staged files and private chaperone at profile and probe
+boundaries. It checks the stable persisted policy against the isolated
+bootstrap, while SteamVR's allowed UI and machine observations may change.
+Stop at the first discrepancy and retain any partial evidence. If cleanup
+cannot be verified, keep the lease and escalate. Do not kill a timed-out
+runtime or retry automatically. Budget 900 seconds for the five acquisitions,
+including graceful shutdowns, and 60 seconds for independent offline replay.
+
+## Independent replay
+
 Use the original private evidence directories from five separately completed
 `Test-HeadsetProfiles.ps1` sessions. Supply one run for each of `quest3`,
 `quest2`, `quest3s`, `index`, and `frame`. Retain the exact driver DLL,
@@ -16,10 +53,14 @@ five `openvr-*` directory names and the three path variables to the retained bui
 
 ```powershell
 python -B diagnostics/replay_headset_profiles.py --evidence-root ./evidence `
-    --driver $retainedDriver --probe-exe $retainedProbeExe --probe-dll $retainedProbeDll @runIds
+    --driver $retainedDriver --probe-exe $retainedProbeExe --probe-dll $retainedProbeDll `
+    --input-manifest $privateInputManifest --expected-input-sha256 $inputSha @runIds
 ```
 
-The command reads artifacts only. It recomputes optics, controller roles and
+The command reads artifacts only. It checks the canonical staged manifest
+against the independent expected digest and compares the retained binary
+hashes, replay profile definition, and each private chaperone to its entries.
+It recomputes optics, controller roles and
 diagnostic layout from each raw probe snapshot. It replays the existing server
 inventory audit for the exact log and verifies the successful background
 client's path and PID between the admission and final client checkpoints.

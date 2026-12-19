@@ -24,7 +24,9 @@ try {
         throw "Input System 1.0.2 archive hash mismatch."
     }
     New-Item -ItemType Directory -Path "$projectPath/Packages/com.unity.inputsystem" | Out-Null
-    tar -xf $stagedArchive -C "$projectPath/Packages/com.unity.inputsystem" --strip-components 1
+    # Embedded package test assemblies are imported by the editor even though
+    # this standalone fixture never runs the package's NUnit suite.
+    tar -xf $stagedArchive -C "$projectPath/Packages/com.unity.inputsystem" --strip-components 1 --exclude 'package/Tests' --exclude 'package/Tests/*' --exclude 'package/Tests.meta'
     if ($LASTEXITCODE -ne 0) { throw "Input System archive extraction failed." }
 }
 finally {
@@ -45,7 +47,8 @@ Set-Content -Encoding Ascii -LiteralPath "$projectPath/Packages/manifest.json" -
     "com.unity.inputsystem": "file:com.unity.inputsystem",
     "com.unity.ugui": "1.0.0",
     "com.unity.modules.imgui": "1.0.0",
-    "com.unity.modules.jsonserialize": "1.0.0"
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
   }
 }
 '@

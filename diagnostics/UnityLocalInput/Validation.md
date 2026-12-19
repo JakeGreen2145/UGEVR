@@ -8,7 +8,7 @@ The disposable player uses a supported-layout list that excludes native devices.
 
 ## Offline checks
 
-Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` copies the archive into a new project directory, verifies the staged SHA-256 and extracts from that copy while holding it read-only. Supply `-Package` to use the same archive at a different local path.
+Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` copies the archive into a new project directory, verifies the staged SHA-256 and extracts from that copy while holding it read-only. It omits the embedded package's top-level `Tests/` and `Tests.meta` so Unity imports the original runtime and editor assembly without compiling the package's NUnit suite. Supply `-Package` to use the same archive at a different local path.
 
 ```powershell
 $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToString('N'))"
@@ -18,7 +18,9 @@ $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToStr
 dotnet run --project tests/ManagedBoundary -c Release -- --gamepad
 ```
 
-The compile check uses the real package source and installed Unity references. It excludes package editor and optional UI integrations in the standalone compiler pass. The build step below verifies Unity's actual import and player configuration.
+The compile check uses the real package source, built-in Unity UI sources, and installed Unity references. It compiles the package and fixture with separate Windows player and editor defines, including the package's editor integrations. It supplies the UIElements reference when declared in the staged project manifest. The build step below verifies Unity's actual package import and player configuration.
+
+The first exclusive attempt at `d26b72e` stopped during editor import with CS1069 in `InputSettingsProvider.cs`. The package's settings UI requires `com.unity.modules.uielements`, which the original minimal manifest omitted. With that module pinned, the attempt at `473db55` reached the embedded package's own test assembly and stopped with CS0246 for NUnit in `Tests/TestFixture/InputTestFixture.cs`. Both editor attempts exited 1 before building a player and the validator reported zero remaining processes. Runtime evidence requires a separate exclusive attempt from fresh staging.
 
 ## Exclusive validation runbook
 
@@ -49,3 +51,33 @@ Select-String -LiteralPath $playerLog -Pattern 'LOCAL_INPUT'
 ```
 
 Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 16 local receipts and one peer receipt. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
+
+## Headless editor build refusal
+
+The single queued attempt at `d26b72e09bea0fc5bc5dfc1cd628c9461d650002` exited 1 after 32.375 seconds. Unity reported CS1069 in `InputSettingsProvider.cs:39` for `VisualElement`, forwarded to `UnityEngine.UIElementsModule`, followed by CS0115 for the override. The standalone offline compile passed but excludes package editor integrations. The player never launched and its synthetic input behavior remains unverified.
+
+Postflight confirmed the exact clean source revision and zero remaining owned processes. The disposable project and logs were retained and the queue lease was released with a failed result.
+
+Evidence retained at `X:\local-input-d26b72e`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build.log | `1d3f5bce9f1e1c8a81f65511142c142c8c2126ac5b6fa5e2d21bc4caca013955` |
+| build-exit.json | `9a0d6ea1b1918901f4b9c742e16a935ca910cdfac61c7420a09d388e4cf40559` |
+| cleanup.json | `d38372e846fbccd89aa64dcc833c9b890bb06196bbacd489e23d7450490723a5` |
+| queue-receipt.json | `ea0d9041e3b74d6a28a4a32239f723ada90cd61718c5da81bf75c331f9557392` |
+
+## Corrected fixture editor build refusal
+
+The single headless attempt at `473db551c40689b54690bd752a9332f3bc129957` exited 1 after 29.977 seconds. The first compiler error was CS0246 for `NUnit` in the staged Input System package at `Tests/TestFixture/InputTestFixture.cs:5`. The player never launched, so input behavior and the prerequisite for the separate feedback run remain unverified.
+
+Postflight confirmed the exact clean source revision and zero remaining owned processes. The disposable project and logs were retained. The failed result released the queue lease.
+
+Evidence retained at `X:\local-input-473db55`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build.log | `03a195c769e97df2bf466869c2e18bfeeab16aa271d9abe6696f21bd4c1378b9` |
+| build-exit.json | `e110682d106d378c9745059d2256919c8aab5b11cff7faaf0b765511e4a6141d` |
+| cleanup.json | `10c5e2dc3201220a1f4dedc3d6bb8b7c51b8afda8083dbf92e7d58cad4497612` |
+| queue-receipt.json | `acc85e28e750948d54ad14eaf6130c5e213cb34eaa62494ef2519a43ea0e188f` |
