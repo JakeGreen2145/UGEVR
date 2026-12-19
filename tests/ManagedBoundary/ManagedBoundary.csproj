@@ -23,6 +23,7 @@
     <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
     <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />
     <Compile Include="../../src/EyePositionRefinement.cs" Link="EyePositionRefinement.cs" />
+    <Compile Include="../../src/BaseCameraMotion.cs" />
     <Compile Include="../../src/TrackingMath.cs" Link="TrackingMath.cs" />
     <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../src/CameraShortcuts.cs" Link="CameraShortcuts.cs" />

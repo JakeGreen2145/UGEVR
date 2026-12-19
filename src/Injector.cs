@@ -65,6 +65,7 @@ public class Injector : BaseUnityPlugin
     readonly TrackedDevicePose_t[] gamePoses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
     readonly TrackingOrigin origin=new TrackingOrigin();
     CameraOffset[] cameraSlots;
+    BaseCameraMotion baseMotion;
     readonly TrackingReacquisition tracking=new TrackingReacquisition(5);
     InjectorSession session;
     KeyboardEProbe inputProbe;
@@ -403,6 +404,19 @@ public class Injector : BaseUnityPlugin
             }
             if(preset==null)
             {
+                if(!session.Available)
+                {
+                    const string motionHelp="Manual OpenVR base camera half-life in ms. 0 follows the game, -1 freezes at selection, 1 to 10000 smooths. Head tracking remains live.";
+                    int x=Config.Bind("Tracking","BaseXHalfLifeMs",0,motionHelp).Value;
+                    int y=Config.Bind("Tracking","BaseYHalfLifeMs",0,motionHelp).Value;
+                    int z=Config.Bind("Tracking","BaseZHalfLifeMs",0,motionHelp).Value;
+                    int yaw=Config.Bind("Tracking","BaseYawHalfLifeMs",0,motionHelp).Value;
+                    if(x!=0 || y!=0 || z!=0 || yaw!=0)
+                    {
+                        baseMotion=new BaseCameraMotion(x,y,z,yaw);
+                        Logger.LogInfo("BASE_CAMERA_HALF_LIFE_MS x="+x+" y="+y+" z="+z+" yaw="+yaw);
+                    }
+                }
                 poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
                     "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
                 earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
@@ -1231,7 +1245,8 @@ public class Injector : BaseUnityPlugin
         var taa=outerTaa==null?null:outerTaa.Select(camera,generation,frameId,eyes[0].width,eyes[0].height);
         Vector3 basePosition=camera.transform.position;
         Quaternion baseRotation=camera.transform.rotation;
-        RigidPose anchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
+        RigidPose rawAnchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
+        RigidPose anchor=baseMotion==null?rawAnchor:baseMotion.Sample(rawAnchor,selection,generation,InputClock());
         var actualEyes=new RigidPose[2];
         var beforeRenderProjection=new Matrix4x4[2];
         long pairStartTicks=Stopwatch.GetTimestamp();
@@ -1605,7 +1620,7 @@ public class Injector : BaseUnityPlugin
                 CameraRestorationComparison.Evaluate(camera,basePosition,baseRotation,cameraPoseDetails);
             if(cameraPoseDetails!=null)cameraPoseDetails.ExistingGameCameraRestored=gameCameraRestored;
             if(eyeBodyFilter!=null) Logger.LogInfo("EYE_BODY_FILTER frame="+rendered+" status="+eyeBodyFilter.Status);
-            string receipt=CaptureJson(head,anchor,actualEyes,gameCameraRestored,eyeView,hierarchy,copiedEyes==2 && captureUncroppedUi);
+            string receipt=CaptureJson(head,rawAnchor,anchor,actualEyes,gameCameraRestored,eyeView,hierarchy,copiedEyes==2 && captureUncroppedUi);
             try { CameraDiagnostics.Write(evidenceDir,rendered,system,camera,beforeRenderProjection,overlays==null?null:overlays.DiagnosticJson(),captureNearbyRenderers?(float)unitsPerMeter:0); }
             catch (Exception diagnosticError) { Logger.LogWarning("Capture diagnostics unavailable: "+diagnosticError.Message); }
             long diagnosticEndTicks=Stopwatch.GetTimestamp();
@@ -1651,6 +1666,7 @@ public class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        if(baseMotion!=null) baseMotion.Reset();
         poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;
         renderActivity.Interrupt(); phase=0;
@@ -1826,7 +1842,7 @@ public class Injector : BaseUnityPlugin
         var p=coverage.Runs[0];
         return "["+p.Left+","+p.Bottom+","+p.Width+","+p.Height+"]";
     }
-    string CaptureJson(RigidPose head,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
+    string CaptureJson(RigidPose head,RigidPose rawAnchor,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
     {
         return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
             ",\"correlation\":"+session.CaptureCorrelationJson()+
@@ -1845,6 +1861,7 @@ public class Injector : BaseUnityPlugin
             ",\"originYaw\":"+QuaternionJson(origin.Yaw)+",\"originHorizon\":"+QuaternionJson(origin.Horizon)+
             ",\"cameraOffsetMm\":["+origin.Offset.Millimeters+"],\"cameraSlot\":\""+origin.Offset.Slot+"\""+
             ",\"headPosition\":"+VectorJson(head.Position)+",\"headRotation\":"+QuaternionJson(head.Rotation)+
+            (baseMotion==null?"":",\"rawBasePosition\":"+VectorJson(rawAnchor.Position)+",\"rawBaseRotation\":"+QuaternionJson(rawAnchor.Rotation))+
             ",\"basePosition\":"+VectorJson(anchor.Position)+",\"baseRotation\":"+QuaternionJson(anchor.Rotation)+
             ",\"eye0Position\":"+VectorJson(eye[0].Position)+",\"eye1Position\":"+VectorJson(eye[1].Position)+
             ",\"eye0Rotation\":"+QuaternionJson(eye[0].Rotation)+",\"eye1Rotation\":"+QuaternionJson(eye[1].Rotation)+

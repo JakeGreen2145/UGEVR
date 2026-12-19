@@ -59,6 +59,7 @@ class Program
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);
+            BaseMotionChecks();
             GamepadBindingChecks.Run(Assert);
             Console.WriteLine("Camera lifetime checks passed: " + checks);
             return;
@@ -98,6 +99,7 @@ class Program
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
+        BaseMotionChecks();
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
@@ -381,6 +383,43 @@ class Program
         try { new TrackingReacquisition(Double.NaN); } catch (ArgumentOutOfRangeException) { invalidTimeout=true; }
         Assert(invalidTimeout,"Tracking deadline requires a finite positive interval");
     }
+    static void BaseMotionChecks()
+    {
+        var filter=new BaseCameraMotion(100,-1,0,100);
+        var start=Rigid(new Position(1,2,3),Orientation.Yaw(170*Math.PI/180));
+        var moved=Rigid(new Position(11,12,13),Orientation.Yaw(-170*Math.PI/180)*XRotation(30));
+        filter.Sample(start,1,1,0);
+        var anchor=filter.Sample(moved,1,1,.1);
+        Near(anchor.Position.X,6,"Horizontal half-life");
+        Near(anchor.Position.Y,2,"Vertical freeze");
+        Near(anchor.Position.Z,13,"Unfiltered depth");
+        var forward=anchor.Rotation.Rotate(new Position(0,0,1));
+        Near(forward.Z,-Math.Cos(Math.PI/6),"Shortest heading arc across 180");
+        Near(forward.Y,-.5,"Heading filter retains current game pitch");
+        var origin=new TrackingOrigin();
+        origin.RecenterPosition(new Position(1,0,0));
+        var head=Rigid(new Position(1,1,0),Orientation.Yaw(Math.PI/2));
+        var eye=TrackingMath.ComposeEye(anchor,head,Rigid(new Position(.03,0,0),Orientation.Identity),origin,2,false);
+        Near(eye.Position.Y,4,"Live head height reaches a frozen camera at calibrated scale");
+        Near(eye.Position.Z,13.06,"Live head yaw rotates eye offset before base yaw");
+        Near(eye.Rotation.Rotate(new Position(0,0,1)).X,-1,"Head rotation is not smoothed");
+        var reset=filter.Sample(moved,2,1,.11);
+        Near(reset.Position.Y,12,"New camera discards frozen position");
+        Near(filter.Sample(start,2,2,.12).Position.Y,2,"New generation discards frozen position");
+        filter.Reset();
+        Near(filter.Sample(moved,2,2,.13).Position.Y,12,"Tracking interruption resets filter");
+        var freeze=new BaseCameraMotion(0,0,0,-1);
+        freeze.Sample(Rigid(new Position(),Orientation.Identity),1,1,1);
+        Near(freeze.Sample(moved,1,1,2).Rotation.Rotate(new Position(0,0,1)).Z,Math.Cos(Math.PI/6),
+            "Frozen heading keeps live game pitch");
+        foreach(int bad in new[]{-2,10001})
+        {
+            try { new BaseCameraMotion(0,0,0,bad); }
+            catch(ArgumentOutOfRangeException) { continue; }
+            throw new Exception("Invalid camera half-life accepted");
+        }
+    }
+
     static void MathChecks()
     {
         var identity=Orientation.Identity;
