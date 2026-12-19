@@ -74,6 +74,36 @@ class Shadow(unittest.TestCase):
         self.assertFalse(policy.compatible(DOC, PARENT, self.paths))
         self.assertFalse(policy.compatible(BASE, HEAD, self.paths))
 
+    def test_shadow_base_exception_is_not_manual_parity(self):
+        self.paths = ["docs/another.md"]
+        self.subject = dataclasses.replace(self.subject, base=DOC)
+        original = self.proofs["review"]
+        body = dict(original.receipt, base=PARENT)
+        self.proofs["review"] = dataclasses.replace(original, base=PARENT, receipt=body)
+        self.trusted = {digest(body): (1, 2, 3)}
+        report = self.report()
+        self.assertTrue(report["ready"])
+        self.assertEqual(report["base_comparisons"], {"review": dict(
+            previous_base=PARENT, current_base=DOC, paths={"docs": ["docs/openxr-edge-occlusion.md"]},
+            manual="rebind_required", shadow="base_compatible", parity=False)})
+        self.revoked.add(digest(body))
+        self.assertFalse(self.report()["ready"])
+
+    def test_unsafe_names_block_even_with_good_proof(self):
+        for path in ("docs/C:/absolute.md", "docs/control\n.md", "docs/../escape.md",
+                     "/docs/abs.md", "docs/a\\b.md", "docs//b.md", "docs/./b.md",
+                     "docs/a./b.md", "docs/a /b.md", "docs/nUl.md", "docs/com¹.txt/a.md",
+                     "docs/data:stream.md", "docs/.GiT/a.md", "docs/x\x7f.md", "src/aux.cs",
+                     "tools/pr_readiness/invalid?.py", "tests/a\t.cs", ".github/workflows/a*.yml"):
+            with self.subTest(path=path):
+                self.paths = ["docs/ordinary file.md", path]
+                self.assertEqual(policy.category(path), "unknown")
+                self.assertEqual(self.report()["reasons"], ["UNKNOWN_PATH"])
+        self.assertEqual(policy.category("docs/ordinary file.md"), "docs")
+        self.assertEqual(policy.category("diagnostics/UnityAlternatingEyes/README.md"), "runtime")
+        with patch.object(policy, "changes", return_value=["docs/C:/absolute.md"]):
+            self.assertFalse(policy.compatible(PARENT, DOC, []))
+
     def test_exact_subject(self):
         original = self.subject
         for change in (dict(pr=246), dict(head=DOC), dict(repo="other/fork"),

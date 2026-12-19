@@ -6,6 +6,8 @@ import subprocess
 NAME = "UGEVR readiness"
 REPO = "JakeGreen2145/UGEVR"
 SHA = re.compile("[0-9a-f]{40}")
+UNSAFE = re.compile(r'[\x00-\x1f\x7f-\x9f<>:"\\|?*]')
+DEVICE = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", re.I)
 RUNTIME = {"src", "sdk", "controller", "frontend", "adapters", "scripts",
            "vendor", "diagnostics"}
 EXTENSIONS = set("cs csproj props py ps1 cmd lua json cfg txt shader c cpp h hpp inl "
@@ -29,6 +31,12 @@ def changes(base, head):
 
 
 def category(path):
+    # Reject ambiguous Git names before applying any prefix or suffix rule.
+    if UNSAFE.search(path) or any(
+            not part or part.endswith((" ", ".")) or part.lower() == ".git"
+            or DEVICE.fullmatch(part.partition(".")[0].rstrip(" "))
+            for part in path.split("/")):
+        return "unknown"
     root, _, rest = path.partition("/")
     if path in {"README.md", "GLOSSARY.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md",
                 "vendor/BepInEx-LICENSE", "vendor/Valve-OpenVR-LICENSE", "vendor/openxr/LICENSE"}:
@@ -37,7 +45,7 @@ def category(path):
         return "policy"
     if path in {"NuGet.Config", "scripts/templates/.gitattributes"}:
         return "runtime"
-    if not rest or "\\" in path or any(p in {"", ".", ".."} for p in path.split("/")):
+    if not rest:
         return "unknown"
     if root == "docs":
         if rest.startswith("examples/"):
@@ -96,7 +104,7 @@ class Proof:
     receipt: dict
 
 
-def compatible(old, current, paths):
+def compatible(old, current, paths, comparison=None):
     if old == current:
         return True
     if not SHA.fullmatch(old):
@@ -104,12 +112,18 @@ def compatible(old, current, paths):
     # A forward-only Markdown change outside runtime trees preserves earlier proof.
     if git("merge-base", old, current).strip() != old:
         return False
-    return all(p not in paths and p.startswith("docs/") and p.endswith(".md")
-               and category(p) == "docs" for p in changes(old, current))
+    delta = changes(old, current)
+    if not delta or not all(p not in paths and p.startswith("docs/") and p.endswith(".md")
+                            and category(p) == "docs" for p in delta):
+        return False
+    if comparison is not None:
+        comparison.update(previous_base=old, current_base=current, paths={"docs": sorted(delta)},
+                          manual="rebind_required", shadow="base_compatible", parity=False)
+    return True
 
 
-def verified(subject, paths, kind, proof, trusted, revoked):
-    if not compatible(proof.base, subject.base, paths):
+def verified(subject, paths, kind, proof, trusted, revoked, comparison):
+    if not compatible(proof.base, subject.base, paths, comparison):
         return False
     scopes = {"review"} if kind == "review" else {"controlled", "simulated", "gameplay"}
     if proof.scope not in scopes:
@@ -133,6 +147,7 @@ def evaluate(subject, paths, results, proofs, *, trusted, revoked):
     if failed:
         reasons.append("PORTABLE_FAILED")
     statuses = {"desktop": "not_required"}
+    comparisons = {}
     for kind in ("review", "desktop"):
         if kind == "desktop" and "runtime" not in groups:
             continue
@@ -141,13 +156,17 @@ def evaluate(subject, paths, results, proofs, *, trusted, revoked):
             statuses[kind] = "missing"
             reasons.append(kind.upper() + "_REQUIRED")
             continue
+        comparison = {}
         try:
-            passed = verified(subject, paths, kind, proof, trusted, revoked)
+            passed = verified(subject, paths, kind, proof, trusted, revoked, comparison)
         except Exception:
             # Includes absent publisher, malformed input and incomplete Git history.
             passed = False
         statuses[kind] = "passed" if passed else "invalid"
+        if comparison:
+            comparisons[kind] = comparison
         if not passed:
             reasons.append("INVALID_EVIDENCE")
     return dict(name=NAME, shadow=True, ready=not reasons, reasons=sorted(set(reasons)),
-                groups=sorted(groups), portable=sorted(checks), failed=failed, **statuses)
+                groups=sorted(groups), portable=sorted(checks), failed=failed,
+                base_comparisons=comparisons, **statuses)
