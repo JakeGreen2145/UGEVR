@@ -73,3 +73,26 @@ failure. All five player cases remain unverified.
 The run receipt is `X:\u49panel-a7a98e2-run.json`. The editor log in
 `build/panel-validation-0a79945a615648fc87c1ce0c1e10d326` has SHA-256
 `77f9edbfb076192939f0ca7dd617a32999b4b7e2b749c640b27533fd2d0ef77b`.
+
+## Controlled runtime admission refusal at c388151
+
+The corrected Unity 2019.4.31f1 player built in 16.75 s from a fresh
+project. The first case stopped before player launch because the isolated
+SteamVR settings changed during staging. SteamVR persisted hardware and
+UI fields in its private settings. The server log recorded the expected
+simulated headset serial and showed both `unityvrtest` and `SlimeVR`
+loaded. The case's own serial probe was never reached. The loaded driver
+inventory fails exclusive isolation. Further SteamVR-backed validation
+is on hold pending a reviewed driver allowlist and fresh authorization.
+
+The isolated runtime exited gracefully in 41.44 s with no remaining
+processes. The pose bytes and checkout matched their original state.
+The queue recorded failure after 81.55 s total. All five panel cases
+remain unverified.
+
+The run receipt is `X:\u49panel-c388151-run.json`, SHA-256
+`12d81dcc0113831d8e9236c797754a8f6901a4f667748917eceead2c507c9787`.
+The private registry, config and server log are in
+`evidence/openvr-12bd572dd32e4c7c84439c6232d1d0cb`. The server log
+SHA-256 is
+`77a773f74da0fe3c33e201d0196dbad3c8e6e847b64df5d12221b9945f50e1c0`.
