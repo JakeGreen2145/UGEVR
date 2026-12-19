@@ -517,11 +517,14 @@ def authorize_admission(directory, spec, preparation, now):
     catalog = json.loads(run_git("show", f'{deployment["base"]}:{catalog_path}'))
     require(canonical_digest(catalog) == deployment["catalog_sha256"] ==
             canonical_digest(read(root / catalog_path)), "deployed catalog differs from trusted catalog pin")
-    routing_path = "tools/pr_readiness/routing.py"
-    deployed_routing = (root / routing_path).read_bytes().replace(b"\r\n", b"\n")
-    trusted_routing = run_git("cat-file", "blob", f'{deployment["base"]}:{routing_path}').replace(b"\r\n", b"\n")
-    require(deployed_routing == trusted_routing,
-            "deployed routing differs from trusted base")
+    policy_paths = [f"tools/pr_readiness/{name}" for name in
+                    ("routing.py", "policy.py", "single_app.py", "trial_exclusions.json")]
+    policy_paths.append("tools/validation_queue/publisher/__init__.py")
+    for name in policy_paths:
+        source = root / name
+        trusted = run_git("cat-file", "blob", f'{deployment["base"]}:{name}').replace(b"\r\n", b"\n")
+        require(source.resolve() == source and source.read_bytes().replace(b"\r\n", b"\n") == trusted,
+                f"deployed policy differs from trusted base: {name}")
     sys.path.insert(0, str(root))
     try:
         from tools.pr_readiness import routing

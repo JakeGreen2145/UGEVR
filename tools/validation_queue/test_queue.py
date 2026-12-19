@@ -212,6 +212,73 @@ class QueueTests(unittest.TestCase):
         self.assertIn("symlink, gitlink or unsupported mode", json.loads(result.stdout)["error"])
         self.assertFalse((registry / "queue.json").exists())
 
+    def test_direct_admission_with_integrated_catalog(self):
+        from tools.pr_readiness import routing
+
+        tracked = ROOT.parent / "pr_readiness"
+        policy = self.repo / "tools" / "pr_readiness"
+        policy.mkdir(parents=True)
+        for name in ("routing.py", "policy.py", "single_app.py", "catalog.json", "trial_exclusions.json"):
+            shutil.copyfile(tracked / name, policy / name)
+        cli = policy.parent / "validation_queue" / CLI.name
+        cli.parent.mkdir()
+        shutil.copyfile(CLI, cli)
+        shutil.copytree(ROOT / "publisher", cli.parent / "publisher",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        source = self.repo / "diagnostics" / "UnityAttachment" / "StoredAttachmentProbe.cs"
+        source.parent.mkdir(parents=True)
+        source.write_text("// synthetic base", encoding="ascii")
+        self.git("add", ".")
+        self.commit()
+        base = self.git("rev-parse", "HEAD")
+        source.write_text("// synthetic change", encoding="ascii")
+        self.git("add", source.relative_to(self.repo).as_posix())
+        self.commit()
+        head = self.git("rev-parse", "HEAD")
+
+        local = self.queue.parent / "local"
+        authority = local / "UGEVR" / "validation-queue" / "admission"
+        authority.mkdir(parents=True)
+        subject = {"repo": "JakeGreen2145/UGEVR", "pr": 9999, "head": head, "base": base,
+                   "head_ref": "worker/offline-probe", "paths": [source.relative_to(self.repo).as_posix()],
+                   "dependencies": {}}
+        plan = routing.plan(subject)
+        spec = self.spec("interop", commit=head)
+        preparation = self.preparation(commit=head)
+        submission = self.save({"request": spec, "preparation": preparation})
+        approval = {"subject": subject, "plan_sha256": canonical_digest(plan),
+                    "test_id": "stored-attachment-d3d11", "request_sha256": canonical_digest(spec),
+                    "preparation_sha256": canonical_digest(preparation), "attempt": 1,
+                    "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
+                    "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64}
+        (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": plan["catalog_sha256"]}))
+        record = authority / "interop.json"
+        env = {**os.environ, "LOCALAPPDATA": str(local)}
+
+        def call(*args, code=0):
+            result = subprocess.run([sys.executable, "-B", str(cli), *map(str, args)], env=env,
+                                    check=False, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+            return json.loads(result.stdout)
+
+        self.assertIn("authorization", call("submit", submission, code=1)["error"])
+        record.write_text(json.dumps({**approval, "test_id": "head-contact"}))
+        self.assertIn("catalog test", call("submit", submission, code=1)["error"])
+        record.write_text(json.dumps(approval))
+        exclusions = policy / "trial_exclusions.json"
+        original = exclusions.read_bytes()
+        exclusions.write_bytes(original + b" ")
+        self.assertIn("deployed policy differs", call("submit", submission, code=1)["error"])
+        exclusions.write_bytes(original)
+        self.assertTrue(call("submit", submission)["created"])
+        record.unlink()
+        claim = ("claim", "--id", "interop", "--repo", self.repo, "--worker", "offline", "--jit-confirmed")
+        self.assertIn("authorization", call(*claim, code=1)["error"])
+        self.assertIsNone(call("list")["lease"])
+        record.write_text(json.dumps(approval))
+        self.assertTrue(call(*claim)["claimed"])
+        self.assertEqual(call("list")["lease"]["id"], "interop")
+
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")
         wrong = self.preparation(commit="0" * 40)
