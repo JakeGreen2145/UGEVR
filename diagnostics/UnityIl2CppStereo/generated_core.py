@@ -1,4 +1,4 @@
-"""Read Unity 2019 generated CoreModule definitions as text, one file at a time."""
+"""Read Unity 2019 CoreModule and cooperative camera definitions as text."""
 import re
 
 ISSUE = "UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndData(System.IntPtr,System.Int32,System.IntPtr)"
@@ -16,7 +16,8 @@ CALLBACKS = {
     f"{SCENE}Manager::Internal_SceneUnloaded({SCENE})": ("sceneUnloaded", "UnityAction_1"),
     f"{SCENE}Manager::Internal_ActiveSceneChanged({SCENE},{SCENE})": ("activeSceneChanged", "UnityAction_2"),
 }
-HEADER = re.compile(r"^// (\S+ UnityEngine\.[^\n]{1,512})\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR "
+HEADER = re.compile(r"^// (\S+ (?:UnityEngine\.|Ugevr\.Il2Cpp\.StartupCamera::|CameraScenario::)[^\n]{1,512})\n"
+                    r"IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR "
                     r"(\w+)(?: \*)? {1,2}(\w+_m[0-9A-F]+) \([^\n]*\)\n\{\n", re.M)
 
 
@@ -32,7 +33,7 @@ def definitions(sources, signatures):
             key, result, symbol = match.groups()
             if key not in wanted:
                 continue
-            owner, method = key.split("::")
+            owner, method = key.split(" ", 1)[1].split("::")
             name = owner.split(".")[-1] + "_" + method.split("(")[0].replace(".", "_")
             if symbol.rsplit("_m", 1)[0] != name or (key.startswith("System.Void ") != (result == "void")):
                 continue
