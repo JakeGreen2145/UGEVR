@@ -731,7 +731,26 @@ class Program
         session.Acknowledge(command);
         Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow &&
             Poll(1,"enabled=true\npanel_placement=fixed")==null,"stale revision cannot replace applied placement");
-        session.Acknowledge(Poll(2,"enabled=false"));
+        // Startup HDR selection survives live placement changes between stereo pairs.
+        var hdr = EyeHdrOverride.Requested(new[]{"player","-ugevrDisableEyeHDR"})
+            ? new EyeHdrOverride(false,false,false,false) : null;
+        var scene = new Camera {allowHDR=true};
+        void DrawPair(ControlledPanelPlacement placement)
+        {
+            scene.RenderAction = () => Assert(!scene.allowHDR && session.AppliedPanelPlacement==placement,
+                "scene callback sees temporary HDR suppression and acknowledged placement");
+            for (int eye=0; eye<2; ++eye)
+            {
+                using (hdr?.Begin(scene)) scene.Render();
+                Assert(scene.allowHDR && session.AppliedPanelPlacement==placement,
+                    "HDR restore before panel draw preserves placement");
+            }
+        }
+        DrawPair(ControlledPanelPlacement.HeadFollow);
+        session.Acknowledge(Poll(2,"enabled=true\npanel_placement=fixed"));
+        DrawPair(ControlledPanelPlacement.Fixed);
+        session.Acknowledge(Poll(3,"enabled=true\npanel_placement=head-follow"));
+        session.Acknowledge(Poll(4,"enabled=false"));
         Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,"unrelated command preserves placement");
     }
 
