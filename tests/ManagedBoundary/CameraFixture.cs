@@ -119,6 +119,15 @@ namespace UnityEngine
     {
         public float Marker;
         public float[] Elements;
+        public static Matrix4x4 Frustum(float left,float right,float bottom,float top,float near,float far)
+        {
+            var m=new Matrix4x4();
+            m[0,0]=2*near/(right-left); m[0,2]=(right+left)/(right-left);
+            m[1,1]=2*near/(top-bottom); m[1,2]=(top+bottom)/(top-bottom);
+            m[2,2]=-(far+near)/(far-near); m[2,3]=-2*far*near/(far-near);
+            m[3,2]=-1;
+            return m;
+        }
         public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b)
         {
             var result = new Matrix4x4 { Elements = new float[16] };
@@ -327,7 +336,15 @@ namespace UnityEngine
         public Color backgroundColor;
         public CameraClearFlags clearFlags;
         public int cullingMask=-1,targetDisplay;
-        public float nearClipPlane=1,farClipPlane=2500;
+        public float nearClipPlane=1;
+        float farPlane=2500;
+        public int FarWrites;
+        public System.Action<float> AfterFarWrite;
+        public float farClipPlane
+        {
+            get { return farPlane; }
+            set { ++FarWrites; farPlane=value; AfterFarWrite?.Invoke(value); }
+        }
         public bool enabled;
         public RenderingPath renderingPath;
         public DepthTextureMode depthTextureMode;
