@@ -44,7 +44,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 The [matched depth test](controlled-matched-depth.md) ran on the D3D11 software renderer. The player reported three pairs, but the original reader rejected a trailing space in the device record. The corrected reader accepted the pinned logs offline. The original run remains failed.
 
-**OpenXR depth remains unverified.** The [first packaged WARP attempt](controlled-matched-depth.md#packaged-openxr-depth-refusal-at-4d57148) failed at tick 2 and reported native cleanup errors. At `b86dd8f`, replay confirmed eight D24 pairs, but the runner exit code was missing. A separate attempt recorded exit 1 for the wrapper, runner and player. It stopped at tick 8 before the required tick 10 drain. [#258](https://github.com/JakeGreen2145/UGEVR/pull/258) still needs eight ordered pairs, clean teardown and numeric zero exits in one run.
+**Controlled OpenXR depth.** The [first packaged WARP attempt](controlled-matched-depth.md#packaged-openxr-depth-refusal-at-4d57148) failed at tick 2 and reported native cleanup errors. At `b86dd8f`, replay confirmed eight D24 pairs, but the runner exit code was missing. A separate attempt recorded exit 1 for the wrapper, runner and player. It stopped at tick 8 before the required tick 10 drain. The frozen `71b7ee1` build on base `e645fd6` passed with eight ordered matched D24 pairs on scripted WARP (`1414:008c`) and a `Skipped` drain at tick 10. The wrapper, runner and player each exited zero, and no owned processes remained. The pass is scoped to those pins.
 
 ## Current work
 
