@@ -1,6 +1,6 @@
 # Fixed recenter panel
 
-The #49 panel is a tracking-space input model. It has no automatic activation, renderer or game event adapter. It uses the injector's existing PoseCommands shortcut so a request expires in 250 ms, loses eligibility on focus loss and uses the latest valid head when applied. It refuses to overwrite a pending shortcut.
+The #49 panel is a tracking-space input model. The [Unity texture renderer](../tests/RecenterPanelTexture/README.md) supplies the two buttons and their hover and press states. The model has no automatic activation, stereo presentation or game event adapter. It uses the injector's existing PoseCommands shortcut so a request expires in 250 ms, loses eligibility on focus loss and uses the latest valid head when applied. It refuses to overwrite a pending shortcut.
 
 Open with a trusted head pose in meters, a positive tracking generation and a positive identifier for one owned controller. The panel stays one meter along the opening head's forward direction with its original orientation. Draw the 600 by 200 texture on a 0.6 by 0.2 meter quad. Pixel coordinates start at top left. AtPixel defines both button regions and their inactive margins.
 
