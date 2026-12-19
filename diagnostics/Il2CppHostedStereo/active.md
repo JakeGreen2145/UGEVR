@@ -35,6 +35,7 @@ outside it. Use the generated references from this exact player.
 
 ~~~powershell
 $d = "diagnostics\Il2CppHostedStereo"
+dotnet run --project "$d\Offline" -c Release
 python "$d\test_stereo.py"
 python "$d\build.py" $out --cache "$chart\cache" --interop "$chart\Hosted\BepInEx\interop"
 ~~~
@@ -81,3 +82,10 @@ restoration receipt. The component is retired after drain. Native module
 references remain resident until process exit. If drain is uncertain, retain
 resources and record the failure. Preserve the first divergence and cleanup
 outcome separately.
+
+Normal stop waits for the eighth submission (finished frame 9) and its
+separate trailing prediction (tick 10) within the 320-pass limit. Drain
+then abandons frame 10. After an earlier failure the cleanup line records
+the actual host state and destroy results, even when fewer frames ran.
+An absent destroy result is recorded as -2147483648. No early failure
+qualifies as a successful stereo run.

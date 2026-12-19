@@ -78,7 +78,7 @@ public sealed class Observer : MonoBehaviour
     public void OnApplicationQuit() => StereoPlugin.Run?.Interrupted();
 }
 
-internal sealed class StereoRun
+internal sealed partial class StereoRun
 {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern IntPtr GetModuleHandleW(string name);
@@ -88,7 +88,6 @@ internal sealed class StereoRun
     static extern int ProbeRead(out ulong submitted, out ulong valid, out ulong time, out int failure);
 
     readonly int thread = Environment.CurrentManagedThreadId;
-    readonly Action<string> report;
     OpenXRBuiltInOwner owner;
     Camera desktop;
     Transform square;
@@ -97,9 +96,8 @@ internal sealed class StereoRun
     Matrix4x4 projection, view, culling;
     Rect rect;
     int mask, passes, pairs, drains;
-    bool stopping, failed, busy, blocked;
+    bool busy, blocked;
 
-    internal StereoRun(Action<string> log) => report = log;
     static void Check(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
@@ -175,11 +173,7 @@ internal sealed class StereoRun
         VerifyDesktop();
         if (pairs == 8)
         {
-            if (!owner.Read(out var status)) return;
-            Check(status.State != Host.Phase.Failed, "host " + status);
-            if (status.Finished < 9) return;
-            Check(status.Finished == 9 && status.LastOutcome == Host.Outcome.Submitted, "completion " + status);
-            stopping = true;
+            if (owner.Read(out var status)) ObserveCompletion(status);
             return;
         }
         var active = RenderTexture.active;
@@ -204,10 +198,21 @@ internal sealed class StereoRun
         report($"pair={pairs} generation={frame.Generation} frame={frame.Number} time={frame.DisplayTime} restored=yes");
     }
 
-    void Fail(string message)
+    void ReleaseBootstrap()
     {
-        if (!failed) report("failed=" + message);
-        failed = stopping = true;
+        if (!bootstrap) return;
+        bootstrap.Release();
+        UnityEngine.Object.Destroy(bootstrap);
+        bootstrap = null;
+    }
+
+    void VerifyPairResult()
+    {
+        Check(ProbeRead(out var submitted, out var valid, out var time, out var error) == 1, "ProbeRead");
+        report($"submitted={submitted} valid={valid} time={time} error={error}");
+        Check(submitted == 8 && valid == 8 && time == 88888888 && error == 0, "stereo pixels");
+        VerifyDesktop();
+        Check(GetModuleHandleW("openvr_api.dll") == IntPtr.Zero, "OpenVR conflict");
     }
 
     internal void Interrupted()
@@ -236,17 +241,9 @@ internal sealed class StereoRun
                     return false;
                 }
                 Check(owner.Read(out var s), "missing final status");
-                report($"cleanup {s} color={s.DestroyColor} space={s.DestroySpace} session={s.DestroySession} instance={s.DestroyInstance}");
-                Check(s.State == Host.Phase.Drained && s.Tick == 10 && s.Finished == 10 &&
-                    s.Failure == int.MinValue && s.DestroyColor == 0 && s.DestroySpace == 0 &&
-                    s.DestroySession == 0 && s.DestroyInstance == 0, "teardown");
-                Check(ProbeRead(out var submitted, out var valid, out var time, out var error) == 1, "ProbeRead");
-                report($"submitted={submitted} valid={valid} time={time} error={error}");
-                Check(submitted == 8 && valid == 8 && time == 88888888 && error == 0, "stereo pixels");
-                VerifyDesktop();
-                Check(GetModuleHandleW("openvr_api.dll") == IntPtr.Zero, "OpenVR conflict");
+                Finish(s, ReleaseBootstrap, VerifyPairResult);
             }
-            if (bootstrap) { bootstrap.Release(); UnityEngine.Object.Destroy(bootstrap); }
+            else ReleaseBootstrap();
             if (!failed) report($"restored=yes drained=yes openvr=absent passes={passes}");
             return true;
         }
