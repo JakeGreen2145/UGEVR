@@ -82,7 +82,11 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 ### OpenXR on Mono
 
-The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly. Forwarding saved overrides to the player remains open.
+The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. Nondefault scaling has offline WARP coverage only.
+
+The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly.
+
+The [per-game binding probe](https://github.com/JakeGreen2145/UGEVR/pull/440) at `7987b25` used the packaged controller to select Touch mask 5 and Index mask 10 for `steam:1001`. The private D3D11 loader recorded all 24 expected suggestion paths. Replay confirmed eight stereo pairs, nine syncs, two neutral cancellations and a clean drain. The disposable project was removed. An external OpenXR runtime can choose different bindings.
 
 [Scripted Unity player](openxr-probe-loader.md) passed baseline, focus, restart and resize. The [packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Build a85896f separately rendered before and after one scripted session loss, then drained on a second loss.
 
@@ -119,6 +123,8 @@ It exited naturally after 480 updates. The predecessor remained unchanged. [Save
 The hosted controller rechecks process and session identity while waiting for the first callback. Offline tests verified cancellation and pipe cleanup even when the receiver connected but never sent its challenge.
 
 ### D3D12 on Mono
+
+At [0.75 eye scale](https://github.com/JakeGreen2145/UGEVR/pull/443), the private single-sample player at `ab0b866` rendered 60 pairs at 96 by 48 pixels and three at 192 by 96. Each eye preserved the 2:1 aspect ratio and matched the grid, with 2,448 and 9,792 white pixels respectively. The resize at pair 61 rejected stale serial 60. Replay matched all 126 draws, target release and restoration. The validator confirmed clean exit. The 1.25 scale still needs a player run.
 
 The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The original Unity fixture in #409 used a fixed size.
 
@@ -163,6 +169,8 @@ To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), t
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
 ### Input and feedback
+
+The [pose feedback example](../sdk/examples/pose-feedback/README.md) tested a trusted extension on .NET 3.5 and .NET 10. With explicit permission for one hand, a matching pose callback can request a pulse. The recorder consumes an accepted request once. Revocation drops pending requests. These tests used synthetic input and a software recorder without an actuator.
 
 The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. The [optional right-trigger modifier](gameplay-input.md#opt-in-right-trigger-modifier) reserves trigger pressure on the paired analog profile. It activates at 0.8 and releases below 0.6. The offline checks required fresh neutral input before gameplay resumed. ApplicationMenu remains the default.
 

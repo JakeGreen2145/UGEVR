@@ -6,6 +6,7 @@ namespace ugevr::openxr {
 // the host gate only while idle. Never call managed code from a render event.
 struct ActionMailbox {
     bool enabled{};
+    ActionBindings bindings{};
     uint64_t revocations{};
     Frame taken{};
     ActionPair active{};

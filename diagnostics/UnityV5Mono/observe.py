@@ -26,8 +26,11 @@ RECOVERY = "v5-mono-msaa4x-recovery"
 RECOVERY_SWITCH = "-v5FixtureMSAA4xRecovery"
 MSAA_OPTION = "-ugevrOpenXRV5MSAA4x"
 SHADER = "Project/Assets/Resolve4x.shader"
+GRIDS = {"v5-mono-scale75": (750, "-v5FixtureGrid75", "-ugevrV5EyeScale=0.75"),
+         "v5-mono-scale125": (1250, "-v5FixtureGrid125", "-ugevrV5EyeScale=1.25")}
 PROFILE_ARGS = {"v5-mono": [], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH], SESSION: [SESSION_SWITCH],
                 MSAA: [MSAA_SWITCH], RECOVERY: [RECOVERY_SWITCH]}
+PROFILE_ARGS.update({key: [flag, option] for key, (_, flag, option) in GRIDS.items()})
 
 
 def inventory(folder):
@@ -91,15 +94,18 @@ def check_player(player, info, before=None):
 def commands(root, info):
     project = root / "Work"
     msaa = info["profile"] in (MSAA, RECOVERY)
+    options = PROFILE_ARGS[info["profile"]]
+    scene = options[:1] if msaa or info["profile"] in GRIDS else []
     return dict(editor=[info["editor"], "-batchmode", "-quit", "-projectPath", str(project), "-buildTarget",
-                        "Win64", "-executeMethod", "BuildV5Player.Build", *(PROFILE_ARGS[info["profile"]] if msaa else [])],
+                        "Win64", "-executeMethod", "BuildV5Player.Build", *scene],
                 player=[str(project / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
                         "-screen-width", "640", "-screen-height", "480",
-                        *PROFILE_ARGS[info["profile"]], MSAA_OPTION if msaa else "-ugevrOpenXRV5", str(root / LOADER)])
+                        *options, MSAA_OPTION if msaa else "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def verify(log, proof, resize=False, loss=False, session=False, msaa=False, recovery=False):
-    require(sum((resize, loss, session, msaa, recovery)) <= 1, "Mixed profiles")
+def verify(log, proof, resize=False, loss=False, session=False, msaa=False, recovery=False, grid=0):
+    require(grid in (0, 750, 1250), "Unexpected grid scale")
+    require(sum((resize, loss, session, msaa, recovery, bool(grid))) <= 1, "Mixed profiles")
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -109,10 +115,9 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
                     for s in lines), "Player error")
     pairs = [s for s in lines if s.startswith("UGEVR_MONO")]
     native = proof.splitlines()
-    boundary = 3 if loss or session else 60 if resize else 0
-    count = boundary + 3 if boundary else 48
-    if recovery:
-        count = 66
+    boundary = 3 if loss or session else 60 if resize or grid else 0
+    count = 66 if recovery else boundary + 3 if boundary else 48
+    if recovery or grid:
         # Positions are expressed in completed pairs, before the next pair.
         def extract(rows, events):
             output = []
@@ -127,6 +132,13 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
             require(index == len(rows), "Unexpected recovery rows")
             return output
 
+    if grid:
+        sizes = ("96x48", "192x96") if grid == 750 else ("160x80", "320x160")
+        native = extract(native, {
+            0: ["session created=1 retired=0"],
+            60: [f"session retired=60 {sizes[0]} CCLS", "session created=2 retired=60"],
+            63: [f"session retired=63 {sizes[1]} CCLSCLS"]})
+    if recovery:
         pairs = extract(pairs, {
             60: ["UGEVR_MONO rebound posted=60 stale=refused oldReset=refused released=1"],
             62: ["UGEVR_MONO reset pending=63 duplicate=refused"],
@@ -171,10 +183,19 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
         generation = 2 if boundary and n > boundary else 1
         if recovery:
             generation = 1 if n <= 60 else 2 if n <= 63 else 3
-        large = (resize or recovery) and n > 60
+        large = (resize or recovery or grid) and n > 60
         pixels, size = (32768, "256x128") if large else (8192, "128x64")
         suffix = f" {size} serial={n}" if boundary else ""
         row = f"pair {n} {time} {pixels} {pixels}"
+        if grid:
+            allocated = sizes[int(large)]
+            suffix = (f" {allocated} serial={n} recommended={size} allocated={allocated}"
+                      f" scaleMilli={grid} aspect=2 frustum=1 owner=1")
+            width, height = map(int, allocated.split("x"))
+            total = width * height
+            # Eight vertical strips occupy 1/4, six horizontal bands 3/8.
+            white = total * 17 // 32
+            row = f"pair {n} {time} {total} {total} grid={allocated} white={white},{white}"
         if msaa or recovery:
             mixed = 1024 if large else 256
             suffix = f" {size} serial={n} view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1"
@@ -193,6 +214,11 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
                       staleRejected=True, oldResetRejected=True, released=True)
     if msaa:
         result.update(profile=MSAA, samples=4, view="R8G8B8A8_UNorm", resolvedPerEye=256, released=True)
+    if grid:
+        result.update(profile="v5-mono-scale75" if grid == 750 else "v5-mono-scale125",
+                      scaleMilli=grid, recommended=["128x64", "256x128"], allocated=list(sizes),
+                      aspect=2, frustum=True, grid=True, replacement=values, firstResizedPair=61,
+                      stalePosted=60, staleRejected=True, released=True)
     if resize:
         result.update(profile=RESIZE, replacement=values, firstResizedPair=61, stalePosted=60, staleRejected=True)
     if loss:
@@ -215,8 +241,10 @@ def outcome(root, stage, identity, args):
     try:
         require((root / PROOF).is_file(), "Missing loader receipt")
         player = args["player"]
+        grid = next((milli for milli, flag, option in GRIDS.values() if flag in player and option in player), 0)
         return verify(log, (root / PROOF).read_text(), resize=SWITCH in player, loss=LOSS_SWITCH in player,
-                      session=SESSION_SWITCH in player, msaa=MSAA_SWITCH in player, recovery=RECOVERY_SWITCH in player)
+                      session=SESSION_SWITCH in player, msaa=MSAA_SWITCH in player, recovery=RECOVERY_SWITCH in player,
+                      grid=grid)
     except ValueError as error:
         return dict(result, reason=str(error))
 

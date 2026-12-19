@@ -1,6 +1,9 @@
 # Independent oracle for the two four-frame phases. The ninth prediction is abandoned on drain.
-param([Parameter(Mandatory)][string]$Log)
+param([Parameter(Mandatory)][string]$Log, [switch]$BindingClient)
 $ErrorActionPreference = 'Stop'
+if ([bool](Select-String -LiteralPath $Log -Pattern 'OPENXR_BINDING' -Quiet) -ne [bool]$BindingClient) {
+    throw 'Wrong recording binding mode'
+}
 $actual = @(Get-Content -LiteralPath $Log | Where-Object { $_ -match 'OPENXR_ACTION' })
 $expected = @(
     foreach ($id in 1,2) {

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="ComponentProbe.cs" />
+    <Compile Include="../../../src/AuthoringBrowser.cs;../../../src/AuthoringSelector.cs;../../../tests/Authoring/Surface.cs" />
+  </ItemGroup>
+</Project>

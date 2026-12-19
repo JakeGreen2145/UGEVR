@@ -26,10 +26,10 @@ public partial class Injector
         internal ulong Revision { get { return eyes == null ? 0 : eyes.Revision; } }
         internal bool Started, Closed;
 
-        internal V5Lease(string path, bool resolve4x)
+        internal V5Lease(string path, bool resolve4x, int scaleMilli)
         {
             loader = path;
-            Transport = new V5RenderTransport(GL.IssuePluginEvent, resolve4x);
+            Transport = new V5RenderTransport(GL.IssuePluginEvent, resolve4x, scaleMilli);
         }
 
         internal void Start()
@@ -115,7 +115,8 @@ public partial class Injector
         try
         {
             bool resolve4x;
-            var path = V5MonoOptions.Loader(Environment.GetCommandLineArgs(), out resolve4x);
+            int scaleMilli;
+            var path = V5MonoOptions.Loader(Environment.GetCommandLineArgs(), out resolve4x, out scaleMilli);
             if (path == null) { stopXR = true; return true; }
             var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
             if (retainedV5 != null || retainedXR != null || !OwnsOpenXR() || !String.IsNullOrEmpty(
@@ -127,7 +128,7 @@ public partial class Injector
                 throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
             RequireV5Ownership();
-            v5 = retainedV5 = new V5Lease(path, resolve4x);
+            v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli);
             v5.Start();
             Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
         }
@@ -155,6 +156,14 @@ public partial class Injector
             });
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
+            if (v5.Revision != previous)
+            {
+                var t = v5.Transport;
+                Logger.LogInfo("UGEVR_V5_MONO extent revision=" + v5.Revision +
+                    " recommended=" + t.RecommendedWidth + "x" + t.RecommendedHeight +
+                    " allocated=" + t.AllocatedWidth + "x" + t.AllocatedHeight +
+                    " scaleMilli=" + t.ScaleMilli);
+            }
             if (retired && (v5.Pairs == 1 || v5.Pairs % 48 == 0))
             {
                 var id = v5.Transport.Current;

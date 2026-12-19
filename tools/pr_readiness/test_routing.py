@@ -68,6 +68,25 @@ class Routing(unittest.TestCase):
                 self.assertEqual(route["exclusive"], ["openxr-actions"] if path.startswith("src/") else [])
                 self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
 
+    def test_renderer_visibility_keeps_launch_out_of_repo_checks(self):
+        root = "diagnostics/UnityRendererVisibility/"
+        offline = "renderer-visibility-offline"
+        live = "renderer-visibility-d3d11"
+        self.assertEqual(r.CATALOG["tests"][offline]["argv"], ["python", "-B", root + "run_fixture.py"])
+        self.assertEqual(r.CATALOG["tests"][live]["argv"], [])
+        for name in ("BuildVisibilityFixture.cs", "VisibilityPassProbe.cs", "VisibilityPlayerHost.cs",
+                     "run_fixture.py", "replay.py", "test_replay.py", "test_run_fixture.py"):
+            with self.subTest(name=name):
+                change = subject(root + name)
+                route = r.plan(change)
+                self.assertIn(offline, route["tests"])
+                reader = name in ("replay.py", "test_replay.py", "test_run_fixture.py")
+                self.assertEqual(route["exclusive"], [] if reader else [live])
+                self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+        docs = r.plan(subject(root + "README.md"))
+        self.assertNotIn(offline, docs["tests"])
+        self.assertEqual(docs["exclusive"], [])
+
     def test_support_render_runs_export_and_reader_controls(self):
         for path in ("diagnostics/support_bundle.py", "tests/test_support_bundle.py",
                      "tests/test_retained_support.py", "diagnostics/render_evidence.py",

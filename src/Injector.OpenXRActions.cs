@@ -12,7 +12,10 @@ namespace Ugevr
     internal sealed partial class OpenXRBuiltInOwner
     {
         internal OpenXRActionRoute ActionRoute { get; private set; }
-        internal void EnablePairedActions(bool local) { ActionRoute = new OpenXRActionRoute(scheduler.ActionToken, local); }
+        internal void EnablePairedActions(bool local, OpenXRActionSelection selection)
+        {
+            ActionRoute = new OpenXRActionRoute(scheduler.ActionToken, local, selection);
+        }
         partial void CheckActionCleanup(OpenXRD3D11Host.Status final)
         {
             if (ActionRoute != null && final.FailedCall != IntPtr.Zero &&
@@ -29,6 +32,9 @@ namespace Ugevr
 public partial class Injector
 {
     bool pairedActions, localActions;
+    OpenXRActionSelection actionSelection;
+    volatile bool bindingRevoked;
+    Action unsubscribeBinding;
     Thread localInputThread;
     int localMenus;
     internal ulong LocalMenuGeneration { get; private set; }
@@ -36,12 +42,21 @@ public partial class Injector
     partial void SelectPairedActions(string loader)
     {
         const string flag = "-ugevrPairedActions";
-        foreach (var arg in Environment.GetCommandLineArgs()) {
+        var args = Environment.GetCommandLineArgs();
+        foreach (var arg in args) {
             if (!arg.StartsWith(flag, StringComparison.OrdinalIgnoreCase)) continue;
             if (pairedActions || arg != flag || loader == null)
                 throw new InvalidOperationException("Expected one scripted paired action flag with the explicit OpenXR loader");
             pairedActions = true;
         }
+        actionSelection = OpenXRActionSelection.Parse(args, pairedActions, () => {
+            var entry = Config.Bind("Input", "OpenXRBindingGameId", "",
+                "Independent game ID for explicit paired action bindings. Changing it requires a player restart.");
+            EventHandler changed = (sender, e) => bindingRevoked = true;
+            entry.SettingChanged += changed;
+            unsubscribeBinding = () => entry.SettingChanged -= changed;
+            return entry.Value;
+        });
         if (!pairedActions) return;
         localActions = Config.Bind("Input","EnableOpenXRLocalPlayer",false,
             "Deliver scripted paired actions only to an explicitly bound local component.").Value;
@@ -54,7 +69,8 @@ public partial class Injector
     partial void StartPairedActions()
     {
         if (!pairedActions || stopXR) return;
-        openXR.EnablePairedActions(localActions);
+        RequireCurrentBindings();
+        openXR.EnablePairedActions(localActions, actionSelection);
         if (localActions) localInputThread = Thread.CurrentThread;
     }
 
@@ -94,7 +110,11 @@ public partial class Injector
             owner = null;
         }
     }
-    internal bool HasLocalActionOwner() { return localActions && localMenus == 0 && OwnsOpenXR(); }
+    void RequireCurrentBindings()
+    {
+        if (bindingRevoked) throw new InvalidOperationException("OpenXR binding identity revoked. Restart the player.");
+    }
+    internal bool HasLocalActionOwner() { return !bindingRevoked && localActions && localMenus == 0 && OwnsOpenXR(); }
     internal OpenXRActionRoute RequireLocalActionRoute()
     {
         if (!HasLocalActionOwner() || pumpingXR || openXR == null || openXR.ActionRoute == null)
@@ -103,17 +123,23 @@ public partial class Injector
     }
     partial void CheckLocalActionOwner()
     {
+        RequireCurrentBindings();
         if (localActions) openXR.ActionRoute.CheckLocalOwner();
     }
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass)
     {
         if (!pairedActions) return;
+        RequireCurrentBindings();
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted) openXR.ActionRoute.Commit(openXR.LastScheduled);
         else if (pass != OpenXRD3D11Scheduler.Pass.Pending)
             openXR.ActionRoute.Revoke(pass == OpenXRD3D11Scheduler.Pass.Tick);
     }
     partial void ClosePairedActions(bool replacing)
     {
+        if (!replacing && unsubscribeBinding != null) {
+            unsubscribeBinding();
+            unsubscribeBinding = null;
+        }
         if (!pairedActions || openXR == null || openXR.ActionRoute == null) return;
         try { openXR.ActionRoute.Close(); }
         catch (Exception failure)

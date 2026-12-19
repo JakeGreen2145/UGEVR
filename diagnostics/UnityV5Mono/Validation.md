@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require nineteen receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require twenty-two receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -60,6 +60,53 @@ Tools. It does not change the 29 preparation modes or add a player profile.
 
 This simulates registry changes on a healthy software device. It provides
 no evidence of physical removal recovery or sustained game performance.
+
+### Eye scale grid
+
+The offline package test runs three independent CPU WARP grid processes with
+asymmetric view recommendations. The first view limits the common width
+and the second limits the height. The loader doubles its recommendation
+after pair 60. Require three more pairs with a new binding and the same
+device epoch.
+
+| Scale | Samples | 128×64 recommendation | 256×128 recommendation |
+|---|---|---|---|
+| 0.75 | 1 | 96×48 | 192×96 |
+| 1.25 | 1 or 4 | 160×80 | 320×160 |
+
+The camera harness projects strips at one metre through the predicted
+asymmetric frustum. The loader independently maps each readback pixel into
+a 128×64 reference grid using known eye centers and head motion. Check all
+edge bands, stereo offsets, 2:1 dimensions and horizontal and vertical
+frustum tangents. Require old eye release before replacement, rejection
+of the old serial and identity, desktop restoration and `close CCLSCLSI`.
+Separate controls check half-pixel rounding, zero and oversized results,
+a tight maximum on one view and invalid launch arguments.
+
+**Controlled scale profiles.** For the proposed single-sample downscale
+observation append `-EyeScale 0.75` to the preparation command above.
+Require `v5-mono-scale75` in the pinned preflight. Only with a separate
+grant, prepare a fresh `-EyeScale 1.25` comparison (`v5-mono-scale125`).
+Never combine profiles or append arguments to an existing observation.
+Use the exclusive procedure below once per authorized profile. Keep the
+20 s scene deadline and 240 s editor / 60 s player capture limits.
+A timeout fails and can terminate the direct child. Retain the lease
+until independent cleanup confirms zero owned processes.
+
+The observer binds the editor and player to the same serialized grid
+profile and adds the corresponding `-ugevrV5EyeScale=` option to the
+player. Require 60 pairs at the first recommendation and three at the
+second, 126 draws, the table's exact extents, 2:1 aspect, unchanged
+asymmetric frusta and matching retired target ownership. Replay checks
+every managed pair against the scripted loader's independent readback.
+Each eye must have 2,448 then 9,792 white pixels at 0.75 or 6,800 then
+27,200 at 1.25. All remaining pixels must be opaque black. The loader
+checks locations as well as counts. Require revision and generation
+1→2 at pair 61, stable nonzero epoch, release of the original pair,
+stale callback posting and identity refusal, restoration, final target
+release and ordered `CCLSCLSI` closure. Only WARP forces late delivery.
+Compare the two replays separately against the same poses and normalized
+grid. No scaled player result is claimed here.
 
 ### Offline 4× controls
 

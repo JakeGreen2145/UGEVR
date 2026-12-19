@@ -63,7 +63,10 @@ internal static class Program
         var profile = new ProfileStore(root, "steam:1001");
         var first = new OpenXRBindingStore(profile);
         var second = new OpenXRBindingStore(new ProfileStore(root, "steam:1002"));
+        Reject(() => first.CreateLaunchArgument("steam:1002"));
         if (phase == "override") {
+            Check(first.CreateLaunchArgument(profile.GameId) == "-ugevrActionBindings=v1/steam:1001/7/f" &&
+                second.CreateLaunchArgument("steam:1002") == "-ugevrActionBindings=v1/steam:1002/8/1", "cross-game launch");
             Verify(inspect, first, 7, 15);
             Verify(inspect, second, 8, 1);
             Check(first.Resolve(Touch).Source == Personal && first.Resolve(OpenXRProfile.Index, Global).Source == Global,
@@ -71,12 +74,14 @@ internal static class Program
             return;
         }
         if (phase == "removed") {
+            Check(first.CreateLaunchArgument(profile.GameId) == "-ugevrActionBindings=v1/steam:1001/8/1", "removed launch");
             Verify(inspect, first, 8, 1);
             Verify(inspect, second, 8, 1);
             Check(first.Resolve(OpenXRProfile.Index).Source == Global, "missing fallback");
             return;
         }
         if (phase == "reset") {
+            Check(first.CreateLaunchArgument(profile.GameId) == "-ugevrActionBindings=v1/steam:1001/0/0", "reset launch");
             Verify(inspect, first, 0, 0);
             Check(first.Resolve(Touch).Source == BuiltIn && second.Resolve(OpenXRProfile.Index).Source == BuiltIn, "not reset");
             return;
@@ -94,6 +99,7 @@ internal static class Program
         Reject(() => first.Save(OpenXRProfile.Index, Personal, Right, new("trigger/value")));
         first.Save(Touch, Global, Left, new("y/click", true));
         first.Save(OpenXRProfile.Index, Global, Right, new("b/click", true));
+        Check(first.CreateLaunchArgument(profile.GameId) == "-ugevrActionBindings=v1/steam:1001/5/a", "host fixture selection");
         Verify(inspect, first, 5, 10);
         first.Save(Touch, Personal, Right, new("b/click"));
         first.Save(OpenXRProfile.Index, Personal, Left, new("b/click", true));
@@ -115,6 +121,7 @@ internal static class Program
         }) {
             File.WriteAllText(path, bad);
             Reject(() => first.Resolve(Touch));
+            Reject(() => first.CreateLaunchArgument(profile.GameId));
             Reject(() => first.Save(Touch, Personal, Left, new("x/click")));
             Reject(() => first.Reset(Touch, Personal));
             Check(File.ReadAllText(path) == bad, "invalid override was replaced");
@@ -143,6 +150,7 @@ internal static class Program
             return;
         }
         Check(args.Length == 1, "expected only the scripted fixture");
+        EditorChecks.Run(store => Verify(inspect, store, 5, 10));
         var root = Directory.CreateTempSubdirectory("ugevr-bindings-");
         try { Run(inspect, args[0], root.FullName, "create"); }
         finally { root.Delete(true); }
