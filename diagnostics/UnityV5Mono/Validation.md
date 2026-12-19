@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require twenty-nine receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require thirty-one receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -385,6 +385,31 @@ The offline package test projects corners from simulated camera matrices
 and draws rectangles on CPU WARP. Only this harness cancels frame 49.
 It cannot establish Unity rasterization or headset presentation. A player
 observation remains separately gated by the limits and cleanup below.
+
+### Vertical orientation profile
+
+Use `-Upright` alone at preparation for a new `v5-mono-upright` observation.
+Both editor and player must receive `-v5FixtureUpright`. This retains the
+four poses and five markers above and moves only the positive-Y marker
+0.1875 m to the right. The negative-Y marker stays centered horizontally
+in world space. Row zero must face positive Y in each submitted array
+slice. A reversed image fails even if both eyes have the same inversion.
+The observer does not correct or select an orientation after capture.
+
+Each retired managed row adds `chart=upper-right`. Each native row adds
+`reverseDiff=L,R`, the number of pixels in each eye that disagree with
+the vertically reflected reference. Require all 8,192 direct matches and
+the exact nonzero reflected difference per eye. Replay calculates these
+counts from the projected white mask and its reflection. The original
+`-Optics` profile and its #491 receipts remain symmetric and cannot
+establish row orientation.
+
+The offline WARP harness also flips only the right eye's rendered spans
+on pair three. Require two accepted pairs, full direct agreement on the
+left, full reflected agreement on the right, rejection of pair three,
+camera restoration and `close CCLSI`. This negative control is confined
+to WARP. A player run requires separate authorization, the usual 48-pair
+proof and the cleanup requirements below.
 
 ## Exclusive validator after separate authorization and lease claim
 

@@ -19,7 +19,8 @@ UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
 UINT gridWidth, white[2];
 UINT sessionWidth, sessionHeight;
-bool optics;
+bool optics, upright;
+UINT reverseDiff[2];
 struct Marker { UINT first, count; };
 Marker markers[2][5];
 
@@ -40,7 +41,7 @@ XrResult XRAPI_CALL LocateMarkers(XrSession s, const XrViewLocateInfo* info, XrV
     return XR_SUCCESS;
 }
 
-bool MatchMarker(const BYTE* pixel, UINT x, UINT y, UINT eye) {
+bool MatchMarker(const BYTE* pixel, UINT x, UINT y, UINT eye, bool record) {
     // Unproject the sample center through the raw OpenXR frustum. Rotate
     // its ray into LOCAL (-Z forward) and intersect both chart planes.
     const auto& v = views[eye];
@@ -56,9 +57,11 @@ bool MatchMarker(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr double chart[][3] = {{0,0,.5}, {-.8125,0,1}, {.8125,0,1}, {0,-.4375,1}, {0,.4375,1}};
     for (UINT k = 0; k < 5; ++k) {
         const double z = chart[k][2];
-        if (fabs(v.pose.position.x + dx * z - chart[k][0]) >= z / 32 ||
+        const double centerX = upright && k == 4 ? .1875 : chart[k][0];
+        if (fabs(v.pose.position.x + dx * z - centerX) >= z / 32 ||
             fabs(dy * z - chart[k][1]) >= z / 32) continue;
         if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 || pixel[3] != 255) return false;
+        if (!record) return true;
         auto& marker = markers[eye][k];
         if (!marker.count) marker.first = y * width + x;
         ++marker.count;
@@ -68,7 +71,10 @@ bool MatchMarker(const BYTE* pixel, UINT x, UINT y, UINT eye) {
 }
 
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
-    if (optics) return MatchMarker(pixel, x, y, eye);
+    // Row zero must face positive Y. The reverse comparison only diagnoses
+    // inversion and can never substitute for the forward pixel check.
+    if (upright && !MatchMarker(pixel, x, height - 1 - y, eye, false)) ++reverseDiff[eye];
+    if (optics) return MatchMarker(pixel, x, y, eye, true);
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
     if (gridWidth) {
         // Inverse map each output pixel into the reference 128 x 64 view.
@@ -121,7 +127,8 @@ unsigned created;
 XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
     const auto result = Create(i, info, out);
     if (result != XR_SUCCESS) return result;
-    optics = Requested(L"-v5FixtureOptics");
+    upright = Requested(L"-v5FixtureUpright");
+    optics = upright || Requested(L"-v5FixtureOptics");
     recovery = Requested(L"-v5FixtureMSAA4xRecovery");
     sampleProof = recovery || Requested(L"-v5FixtureMSAA4x");
     // Views can change the recommendation before the old session closes.
@@ -172,8 +179,15 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
 }
 bool deferred;
 XrResult RecordPair() {
-    if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != width * height || pixels[1] != width * height)
+    if (!proof || negotiation::invalid || privateDone != 1) return XR_ERROR_VALIDATION_FAILURE;
+    if (upright && (pixels[0] != width * height || pixels[1] != width * height ||
+                    !reverseDiff[0] || !reverseDiff[1])) {
+        fprintf(proof, "refused upright pair=%llu matched=%u,%u reverseDiff=%u,%u\n",
+                tag.number + 1, pixels[0], pixels[1], reverseDiff[0], reverseDiff[1]);
+        fflush(proof);
         return XR_ERROR_VALIDATION_FAILURE;
+    }
+    if (pixels[0] != width * height || pixels[1] != width * height) return XR_ERROR_VALIDATION_FAILURE;
     const UINT scale = recovery && tag.number >= 60 ? 2 : 1;
     const UINT mixed = 256 * scale * scale;
     if (sampleProof && (width != 128 * scale || height != 64 * scale ||
@@ -190,6 +204,7 @@ XrResult RecordPair() {
         for (const auto& eye : markers)
             for (auto marker : eye) fprintf(proof, " %u:%u", marker.first, marker.count);
     }
+    if (upright) fprintf(proof, " reverseDiff=%u,%u", reverseDiff[0], reverseDiff[1]);
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
     if (gridWidth) fprintf(proof, " grid=%ux%u white=%u,%u", width, height, white[0], white[1]);
     fputc('\n', proof);
@@ -241,6 +256,7 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     pixels[0] = pixels[1] = 0;
     resolved[0] = resolved[1] = 0;
     white[0] = white[1] = 0;
+    reverseDiff[0] = reverseDiff[1] = 0;
     if (optics) std::memset(markers, 0, sizeof(markers));
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
@@ -255,7 +271,10 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
         result = flight.Check();
         if (!result) Sleep(1);
     } while (!result && GetTickCount64() - start < 3000);
-    if (result <= 0) return false;
+    // -3 means a completed, mapped and unmapped readback with bad pixels.
+    // Release the image, then refuse the pair in RecordPair at frame end.
+    // Never drop flight on a timeout, map failure or uncertain fence.
+    if (result <= 0 && !(upright && result == -3)) return false;
     flight = {};
     return true;
 }

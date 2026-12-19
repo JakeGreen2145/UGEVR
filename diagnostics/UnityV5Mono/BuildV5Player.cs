@@ -34,13 +34,18 @@ public static class BuildV5Player
         observer.chart = chart;
         bool small = Array.IndexOf(args, "-v5FixtureGrid75") >= 0;
         bool large = Array.IndexOf(args, "-v5FixtureGrid125") >= 0;
-        observer.opticsScene = Array.IndexOf(args, "-v5FixtureOptics") >= 0;
+        observer.uprightScene = Array.IndexOf(args, "-v5FixtureUpright") >= 0;
+        bool symmetric = Array.IndexOf(args, "-v5FixtureOptics") >= 0;
+        if (symmetric && observer.uprightScene) throw new Exception("Mixed optics profile");
+        observer.opticsScene = symmetric || observer.uprightScene;
         if (observer.opticsScene)
         {
             if (small || large || msaa) throw new Exception("Mixed optics profile");
             // World-space quads. The nearer center shows twice the IPD disparity.
             var centers = new[] { new Vector3(0, 0, .5f), new Vector3(-.8125f, 0, 1),
                 new Vector3(.8125f, 0, 1), new Vector3(0, -.4375f, 1), new Vector3(0, .4375f, 1) };
+            // Only the upper quad moves. Keep the historical Optics scene symmetric.
+            if (observer.uprightScene) centers[4].x = .1875f;
             for (int i = 0; i < centers.Length; ++i)
             {
                 var marker = i == 0 ? chart : UnityEngine.Object.Instantiate(chart);

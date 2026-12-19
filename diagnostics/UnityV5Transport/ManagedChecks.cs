@@ -49,7 +49,7 @@ class ManagedChecks
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5OpenScaled(string path, int scaleMilli, int msaa, out int w, out int h);
 
-    static void MarkerGrid(Camera eye, uint index, uint draw)
+    static void MarkerGrid(Camera eye, uint index, uint draw, bool upright, bool flip)
     {
         // Simulate the player's five world quads by projecting their corners
         // with the measured camera and interpolating the two horizontal edges.
@@ -59,7 +59,7 @@ class ManagedChecks
         double sin = 2 * q.y * q.w, cos = 1 - 2 * q.y * q.y;
         var rects = new System.Collections.Generic.List<int>();
         foreach (var marker in new[] { new Vector3(0, 0, .5f), new Vector3(-.8125f, 0, 1),
-                 new Vector3(.8125f, 0, 1), new Vector3(0, -.4375f, 1), new Vector3(0, .4375f, 1) })
+                 new Vector3(.8125f, 0, 1), new Vector3(0, -.4375f, 1), new Vector3(upright ? .1875f : 0, .4375f, 1) })
         {
             double z = marker.z - p.z, size = marker.z / 32;
             double a = marker.x - p.x - size, b = marker.x - p.x + size;
@@ -82,6 +82,14 @@ class ManagedChecks
             }
             Check(rects.Count > start);
         }
+        // Flip the rendered spans, not the loader's expected rows.
+        if (flip)
+            for (int i = 0; i < rects.Count; i += 4)
+            {
+                int top = rects[i+1];
+                rects[i+1] = 64 - rects[i+3];
+                rects[i+3] = 64 - top;
+            }
         Check(rects.Count <= 64);
         WarpGrid(draw, index, rects.ToArray(), rects.Count / 4);
     }
@@ -677,7 +685,9 @@ class ManagedChecks
             Check(eye.targetTexture == (index == 0 ? left : right));
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
 #if UGEVR_V5_MONO
-            if (mode == "markers") MarkerGrid(eye, index, draws / 2 + 1);
+            if (mode == "markers" || mode == "upright" || mode == "flip-right")
+                MarkerGrid(eye, index, draws / 2 + 1, mode != "markers",
+                           mode == "flip-right" && draws / 2 == 2 && index == 1);
 #else
             if (optics) DrawOptics(eye, draws / 2 + 1, index, swap && draws / 2 == 3, flat && draws / 2 == 1);
 #endif
@@ -722,6 +732,28 @@ class ManagedChecks
             deliver();
             Check(!owner.Tick());
             WarpComplete();
+#if UGEVR_V5_MONO
+            if (mode == "flip-right" && n == 3)
+            {
+                try
+                {
+                    int polls = 0;
+                    while (!owner.Tick()) { Check(++polls < 2000); Thread.Sleep(1); }
+                    Check(false);
+                }
+                catch (InvalidOperationException error)
+                {
+                    Check(error.Message == "Invalid v5 camera transport state");
+                }
+                Check(draws == 6 && source.enabled && !source.targetTexture && Camera.onPreRender == null);
+                Check(!owner.Stop() && serial == 0 && queued != IntPtr.Zero);
+                deliver();
+                Check(owner.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+                WarpEnd();
+                Console.WriteLine("PASS WARP inverted right eye refused on pair 3 and drained");
+                return;
+            }
+#endif
             while (!owner.Tick()) Thread.Sleep(1);
 #if !UGEVR_V5_MONO
             int result;

@@ -11,7 +11,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
 {
     public GameObject chart;
     public int gridScaleMilli;
-    public bool opticsScene;
+    public bool opticsScene, uprightScene;
     Camera desktop, decoy;
     Matrix4x4 desktopView, desktopProjection, desktopCulling;
     Behaviour injector;
@@ -41,15 +41,17 @@ public sealed class V5PlayerProbe : MonoBehaviour
                   IntPtr.Size == 8 && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
                   Application.unityVersion == "2019.4.31f1" && GraphicsSettings.renderPipelineAsset == null, "player");
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
-            bool optics = false;
+            bool optics = false, upright = false;
             int grid = 0;
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
                     arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x" &&
                     arg != "-v5FixtureMSAA4xRecovery" && arg != "-v5FixtureGrid75" &&
-                    arg != "-v5FixtureGrid125" && arg != "-v5FixtureOptics") continue;
+                    arg != "-v5FixtureGrid125" && arg != "-v5FixtureOptics" &&
+                    arg != "-v5FixtureUpright") continue;
                 Check(boundary == 0 && !msaa && !optics, "mixed fixture profiles");
+                if (arg == "-v5FixtureUpright") { optics = upright = true; continue; }
                 if (arg == "-v5FixtureOptics") { optics = true; continue; }
                 if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
                 recovery = arg == "-v5FixtureMSAA4xRecovery";
@@ -60,7 +62,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 sessionReset = recovery || arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
-            Check(optics == opticsScene, "optics scene profile");
+            Check(optics == opticsScene && upright == uprightScene, "optics scene profile");
             Check(grid == gridScaleMilli, "grid scene profile");
             Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
                   (msaa ? "Hidden/UGEVR/Resolve4x" : "Unlit/Color"), "shader profile");
@@ -306,7 +308,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             {
                 CheckRetiredEyes(transport);
                 receipt = " 128x64 serial=" + pairs + " optics=" + ((pairs - 1) % 4) +
-                    " poses=2 frusta=2 owner=1";
+                    " poses=2 frusta=2 owner=1" + (uprightScene ? " chart=upper-right" : "");
             }
             if (msaa)
             {

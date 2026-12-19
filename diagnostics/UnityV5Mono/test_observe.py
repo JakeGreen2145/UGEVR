@@ -41,13 +41,22 @@ def evidence(resize=False, msaa=False):
             "\n".join(native + ["close CCLSI"]))
 
 
-def optics_evidence():
+def optics_evidence(upright=False):
     lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
     native = []
-    markers = [o.marker_receipt(i) for i in range(4)]
+    # Freeze all four symmetric poses from #491 (33f2fd7) independently
+    # of the replay implementation. They carry no orientation evidence.
+    markers = [o.marker_receipt(i, True) for i in range(4)] if upright else [
+        "3907:16 3854:16 3958:16 7490:16 322:16 3898:16 3847:16 3951:16 7611:16 187:16",
+        "3909:16 3854:16 3958:16 7490:16 322:16 3896:16 3847:16 3951:16 7611:16 187:16",
+        "3910:16 3858:16 3962:16 7492:16 324:16 3895:16 3843:16 3947:16 7609:16 185:16",
+        "3911:16 3858:16 3963:16 7493:16 325:16 3894:16 3842:16 3947:16 7608:16 184:16",
+    ]
     for n in range(1, 49):
         time, pose = 123456789 + (n-1)*11111111, (n-1) % 4
         lines.append(f"UGEVR_MONO pair 1 {n} {time} 1 9 128x64 serial={n} optics={pose} poses=2 frusta=2 owner=1")
+        if upright:
+            lines[-1] += " chart=upper-right"
         native.append(f"pair {n} {time} 8192 8192 optics={pose} {markers[pose]}")
     return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1 released=1"]),
             "\n".join(native + ["close CCLSI"]))
@@ -160,6 +169,8 @@ class Checks(unittest.TestCase):
             small = "-v5FixtureGrid75" in args
             self.assertEqual(args[-5], "-ugevrV5EyeScale=" + ("0.75" if small else "1.25"))
             managed, proof = grid_evidence(750 if small else 1250)
+        elif "-v5FixtureUpright" in args:
+            managed, proof = optics_evidence(True)
         elif "-v5FixtureOptics" in args:
             managed, proof = optics_evidence()
         elif recovery:
@@ -201,6 +212,35 @@ class Checks(unittest.TestCase):
         result = self.capture()
         self.assertEqual((result["pairs"], result["poses"], result["markersPerEye"]), (48, 4, 5))
         self.assertTrue(result["released"])
+
+    def test_upright_profile_and_legacy_replay_are_distinct(self):
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        info["profile"] = "v5-mono-upright"
+        manifest.unlink()
+        self.sha = o.save(manifest, info)
+        for command in o.commands(self.root, info).values():
+            self.assertEqual([s for s in command if s.startswith("-v5Fixture")], ["-v5FixtureUpright"])
+        outcome = self.capture()
+        self.assertEqual((outcome["profile"], outcome["rowZero"]), ("v5-mono-upright", "positiveY"))
+        log, proof = optics_evidence(True)
+        old_log, old_proof = optics_evidence()
+        self.assertNotIn("rowZero", o.verify(old_log, old_proof, optics=True))
+        for args, flags in (((log, proof), dict(optics=True)), ((old_log, old_proof), dict(upright=True)),
+                            ((log, proof), dict(optics=True, upright=True)),
+                            ((old_log, proof), dict(upright=True)), ((log, old_proof), dict(upright=True))):
+            with self.assertRaises(ValueError):
+                o.verify(*args, **flags)
+
+    def test_upright_requires_top_marker_and_reverse_difference_in_each_eye(self):
+        log, proof = optics_evidence(True)
+        # Positive Y at x=.1875 maps to row 2 column 78, row 1 column 71.
+        first = proof.splitlines()[0].split()
+        self.assertEqual((first[10], first[15], first[16]), ("334:16", "199:16", "reverseDiff=64,64"))
+        for before, after in (("334:16", "7502:16"), ("199:16", "7623:16"),
+                              ("64,64", "64,0"), ("64,64", "0,64"), ("64,64", "63,64")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                o.verify(log, proof.replace(before, after, 1), upright=True)
 
     def test_optics_rejects_stale_swapped_or_missing_markers(self):
         log, proof = optics_evidence()
@@ -709,16 +749,26 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), rows)
 
     def check_optics(self, tests):
-        folder = tests / "markers"
-        folder.mkdir()
-        loader = folder / "openxr_loader.dll"
-        loader.write_bytes((tests / loader.name).read_bytes())
-        check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader), "markers", "-v5FixtureOptics"],
-                               cwd=tests, capture_output=True, text=True, timeout=60)
-        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-        expected = optics_evidence()[1].splitlines()
-        expected.insert(-1, "cancel 656790117")  # managed harness alone cancels frame 49
-        self.assertEqual((folder / "loader.receipt").read_text().splitlines(), expected)
+        for mode in ("markers", "upright", "flip-right"):
+            folder = tests / mode
+            folder.mkdir()
+            loader = folder / "openxr_loader.dll"
+            loader.write_bytes((tests / loader.name).read_bytes())
+            upright = mode != "markers"
+            flag = "-v5FixtureUpright" if upright else "-v5FixtureOptics"
+            check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader), mode, flag],
+                                   cwd=tests, capture_output=True, text=True, timeout=60)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            expected = optics_evidence(upright)[1].splitlines()
+            if mode == "flip-right":
+                self.assertIn("PASS WARP inverted right eye refused on pair 3 and drained", check.stdout.splitlines())
+                left, right = map(int, expected[2].split("reverseDiff=")[1].split(","))
+                # Only the right view should agree with the reversed reference.
+                expected = expected[:2] + [
+                    f"refused upright pair=3 matched=8192,{8192-right} reverseDiff={left},0", "close CCLSI"]
+            else:
+                expected.insert(-1, "cancel 656790117")  # managed harness alone cancels frame 49
+            self.assertEqual((folder / "loader.receipt").read_text().splitlines(), expected)
 
     def check_scaled_grid(self, tests):
         # The omitted option and an explicit 1 must produce identical pixels
