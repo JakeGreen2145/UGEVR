@@ -252,9 +252,10 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|import|rollback.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
-        if (action is "export" or "import") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan");
+        else if (action is "export" or "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
@@ -262,9 +263,10 @@ internal static class ProfileCli
         string? build = o.Has("build-sha256") ? o.Required("build-sha256") : null;
         if (build != null && !ProfileStore.ValidHash(build)) throw new ArgumentException("--build-sha256 must contain 64 lowercase hexadecimal characters.");
         var output = new Dictionary<string, string> { ["schema_version"] = "1", ["game_id"] = store.GameId, ["operation"] = action, ["runtime_applied"] = "false" };
-        if (action is "export" or "import")
+        if (action is "export" or "inspect-package" or "import")
         {
-            ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output);
+            ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output,
+                o.Has("expected-plan") ? o.Required("expected-plan") : null);
         }
         else if (action == "rollback")
         {

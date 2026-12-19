@@ -13,6 +13,12 @@ scripts/UGEVR.ps1 profile resolve @identity --storage-root C:\VR\player
 
 The example hash is illustrative. Both commands compare the supplied fingerprint with the profile constraint. Neither reads the game executable nor proves compatibility. Check the returned `shared_profile` and `config_sha256`. A digest detects inconsistency and does not authenticate a publisher. Import changes saved settings only. Resolution shows whether personal settings still take precedence.
 
+## Review before import
+
+Use the [console frontend](console-frontend.md#review-a-shared-package) for interactive confirmation. For automation, run `profile inspect-package` with the same arguments as import. It validates the archive and destination without creating store files. Review `change` (install, replace or unchanged), the shared profile ID and the current and incoming values. An unset incoming value removes that shared setting. A formatting or comment change can replace a file even when its setting values match.
+
+Pass the returned `plan_sha256` to `profile import` as `--expected-plan HASH`. The controller rechecks the destination path, profile identity, incoming settings and exact previous configuration under the import lock before publication. A mismatch requires a fresh review. Existing scripts that omit this option still import directly. The comparison covers the shared layer. Personal overrides remain effective and no running game is updated.
+
 ## Version 1
 
 Only unmodified controller exports are supported. The ZIP is limited to 128 KiB and contains exactly two stored entries in this order.
