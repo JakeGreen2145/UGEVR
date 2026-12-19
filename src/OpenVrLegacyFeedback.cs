@@ -36,7 +36,7 @@ namespace Ugevr
             return result == OpenVrPulseOutput.Result.Requested;
         }
 
-        // No refresh or queued work. The last pulse expires in less than the cooldown.
+        // No refresh or queued work. Runtime translation can change the duration of an in-flight pulse.
         public bool Stop(FeedbackHand hand)
         {
             return hand == FeedbackHand.Left || hand == FeedbackHand.Right;
