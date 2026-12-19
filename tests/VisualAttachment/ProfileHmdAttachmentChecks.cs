@@ -348,6 +348,16 @@ static class ProfileHmdAttachmentChecks
         Check(Render(2, () => Observe(2.5f, 4.125f, 0)), "first approved frame uses raw pose");
         float quarter = (float)Math.Sqrt(.5);
         feed.Send(1, 3, 6, -quarter, -quarter);
+        var rawPose = new RigidPose(new Position(6, 5, 4), Orientation.Yaw(Math.PI / 2));
+        Check(host.PreviewCalibration(roots, 1, 3, anchor, origin, 1, true, rawPose, out var calibration) ==
+              AuthoringStatus.Unique, "moving sample available for persistent calibration");
+        var local = calibration.ProposedOffset;
+        Check(Math.Abs(local.Position.X) < 1e-6 && Math.Abs(local.Position.Y) < 1e-6 &&
+              Math.Abs(local.Position.Z) < 1e-6 && Math.Abs(local.Rotation.X) < 1e-6 &&
+              Math.Abs(local.Rotation.Y) < 1e-6 && Math.Abs(local.Rotation.Z) < 1e-6 &&
+              Math.Abs(Math.Abs(local.Rotation.W) - 1) < 1e-6 &&
+              host.CancelCalibration(calibration) == AuthoringStatus.Complete,
+              "persistent alignment uses raw tracking rather than transient draw lag");
         Check(Render(3, () =>
         {
             Observe(4 + .625f * quarter, 4 - .375f * quarter, Math.PI / 4);

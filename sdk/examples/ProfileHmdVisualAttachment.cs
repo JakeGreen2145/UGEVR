@@ -177,7 +177,7 @@ namespace Ugevr
             ready = false;
             if (sequence == long.MaxValue) { Retire(); targetStatus = AuthoringStatus.Disabled; return false; }
             RigidPose world, head;
-            if (!TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, out world, out head))
+            if (!TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, true, out world, out head))
             {
                 previousDrawHead = null;
                 return false;
@@ -202,19 +202,22 @@ namespace Ugevr
             bool retainGameTilt, out RigidPose world)
         {
             RigidPose head;
-            return TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, out world, out head);
+            // Calibration is persisted in raw source-local space. Filter lag
+            // belongs only to drawing and must never enter the saved offset.
+            return TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, false, out world, out head);
         }
 
         bool TryComposeHead(RigidPose anchor, TrackingOrigin origin, double unitsPerMeter,
-            bool retainGameTilt, out RigidPose world, out RigidPose head)
+            bool retainGameTilt, bool smooth, out RigidPose world, out RigidPose head)
         {
             world = default(RigidPose);
             head = default(RigidPose);
             if (origin == null || !origin.Initialized) return false;
             try
             {
-                head = SmoothHead(new RigidPose(new Position(latest.X, latest.Y, latest.Z),
-                    new Orientation(latest.Qx, latest.Qy, latest.Qz, latest.Qw)));
+                head = new RigidPose(new Position(latest.X, latest.Y, latest.Z),
+                    new Orientation(latest.Qx, latest.Qy, latest.Qz, latest.Qw));
+                if (smooth) head = SmoothHead(head);
                 world = TrackingMath.ComposeEye(anchor, head, NoEyeOffset, origin, unitsPerMeter, retainGameTilt);
                 return true;
             }

@@ -185,6 +185,8 @@ position and use normalized shortest-arc quaternion interpolation before
 applying the current anchor, tracking origin and saved attachment calibration.
 The first draw after approval uses the raw pose. A changed tracking generation,
 invalid sample, renewed approval, or disable clears the smoothing history.
+Calibration preview uses the raw pose for the exact frame so filter lag
+does not become part of the saved source-local offset.
 
 Disable the live host on the Unity thread outside a draw. The synchronous draw
 already restored its borrowed pose before disable can complete. Save a disabled
