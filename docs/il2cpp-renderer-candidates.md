@@ -2,9 +2,9 @@
 
 **Inspect Disco Elysium first for renderer fit.** In this 2026-12-19 sample
 it has both manifests, all startup records match listed assembly names, and
-neither manifest names the selected render pipeline or XR packages. Car
-Mechanic Simulator 2021 has smaller inspection inputs but includes HDRP
-startup declarations.
+neither manifest names the selected render pipeline or XR packages.
+Car Mechanic Simulator 2021 has the [smallest inspection inputs](il2cpp-candidate-inventory.md#build-observations)
+but includes two HDRP startup declarations.
 
 The [controlled hosted renderer](../adapters/Il2CppHostedStereo/Plugin.cs)
 requires Built-in rendering, Linear color, Direct3D 11, an exclusive main
