@@ -77,6 +77,13 @@ On disposable copies replay also rejected a false restoration flag,
 a repeated frame number, a failed shutdown, a swapped eye and a stale final
 Off image.
 
+Coordinator replay matched all 12 RGB24 files. The recorded presenter matched
+the Windows checkout of `ed2bd17`. The two recorded harness source files
+matched the original worker files byte for byte and the integrated files
+after line-ending normalization. The current checkout uses a separate
+settings source. The verifier keeps exact byte comparisons and reports
+this result as historical. The removed player binaries were not rehashed.
+
 The measurement ends at the Unity backbuffer immediately after Present.
 It leaves OS presentation, later overlays, streaming, game UI and pointer
 behavior, profile activation, other color spaces and headset delivery open.

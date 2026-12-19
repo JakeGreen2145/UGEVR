@@ -44,6 +44,8 @@ def profile_hash(receipt):
     for key in ("requested_pose_completion_wait_ms", "pose_completion_wait_ms", "pose_completion_wait_ms_source"):
         if key in receipt:
             profile[key] = receipt[key]
+    if receipt.get("snapshot_camera") == "true":
+        profile["snapshot_camera"] = "true"
     spectator = receipt.get("requested_spectator_mode", "")
     if spectator != receipt.get("spectator_mode", "") or spectator not in (
             "", "off", "left-upright", "right-upright", "left-flipped", "right-flipped"):

@@ -54,6 +54,10 @@ or changing headset submission. BlitIssued only means the Unity call returned.
 A failed draw can already have changed pixels. Restoration covers the active
 render texture and GL.sRGBWrite, not pixels or custom MRT/viewport state.
 
+## Controlled Unity evidence
+
+The [Unity 2019.4.31f1 Built-in readback](../diagnostics/UnitySpectator/README.md) exercised both eyes, both vertical orientations, both crop axes and Off in a Gamma D3D11 player. All twelve pre/post images matched exactly. The probe invoked the presenter directly. It used the earlier presenter layout from `ed2bd17`, before the enum split and launch settings integration. Historical replay reports `currentSources=false` and `checkedBuildFiles=false`. The current source layout passed reference compilation. Game UI usability, later overlays and the OS display remain unverified.
+
 ## Offline evidence
 
 Run `dotnet run --project tests/Spectator -c Release` with .NET 10.

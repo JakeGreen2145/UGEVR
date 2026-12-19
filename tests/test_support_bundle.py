@@ -32,6 +32,7 @@ class SupportBundleTests(unittest.TestCase):
                                            historyFrames="SECRET", eyeSamples=True))))
         self.path.write_text(json.dumps(self.report), encoding="utf-8-sig")
         (folder / "SECRET.png").write_bytes(b"SECRET")
+        (folder / "camera-objects.yaml").write_text('["SECRET"]')
 
     def cli(self, *args):
         output = io.StringIO()
