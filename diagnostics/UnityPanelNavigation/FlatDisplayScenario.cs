@@ -126,15 +126,27 @@ internal sealed class FlatDisplayScenario
         var moved=new RigidPose(new Position(.25,.04,0),Orientation.Yaw(.11));
         var calibratedCenter=origin.Center;
         var calibratedYaw=origin.Yaw;
+        // An overlay on an inactive display can still receive delayed layout
+        // when Unity first renders. Settle the actual camera/eye render path
+        // without borrowing any canvas, then require a second clean pass to
+        // preserve that baseline before introducing the capture scope.
+        var beforeWarmup=new DesktopSnapshot(camera,hud,world,unrelated);
+        Stereo(opening,false);
+        Canvas.ForceUpdateCanvases();
+        beforeWarmup.ReportCanvasChanges("unborrowed warmup");
         var initial=new DesktopSnapshot(camera,hud,world,unrelated);
+        Stereo(opening,false);
+        Canvas.ForceUpdateCanvases();
+        initial.Verify("unborrowed baseline stability");
+        CheckUnrelatedWrite(initial);
         Stereo(opening,mode.CapturesHud(true));
         SavePair("stereo");
-        initial.Verify();
+        initial.Verify("stereo");
 
         mode.ToggleHud();
         Stereo(opening,mode.CapturesHud(true));
         SavePair("hud-hidden");
-        initial.Verify();
+        initial.Verify("hud-hidden");
 
         if (mode.ToggleFlat(false) || mode.Flat) throw new InvalidOperationException("Unsupported flat transition admitted.");
         CheckRefusals(mono,initial);
@@ -147,22 +159,22 @@ internal sealed class FlatDisplayScenario
             Mono(mono,mode.CapturesHud(true));
             Save(mono,"mono.rgb");
             Composite(flat,mono,"flat");
-            initial.Verify();
+            initial.Verify("flat");
 
             // The alternate authored stereo pose affects scene eyes. The mono
             // capture remains at the original desktop camera for the flat view.
             Stereo(moved,mode.CapturesHud(true));
             SavePair("stereo-moved");
-            initial.Verify();
+            initial.Verify("stereo-moved");
             Mono(mono,mode.CapturesHud(true));
             Composite(flat,mono,"flat-moved");
-            initial.Verify();
+            initial.Verify("flat-moved");
         }
 
         if (!mode.ToggleFlat(false) || mode.Flat) throw new InvalidOperationException("Could not exit flat.");
         Stereo(opening,mode.CapturesHud(true));
         SavePair("returned");
-        initial.Verify();
+        initial.Verify("returned");
         if (!origin.Center.Equals(calibratedCenter) || !origin.Yaw.Equals(calibratedYaw))
             throw new InvalidOperationException("Display transition changed calibration.");
         File.WriteAllText(Path.Combine(directory,"display-trace.txt"),
@@ -247,6 +259,19 @@ internal sealed class FlatDisplayScenario
         }
     }
 
+    void CheckUnrelatedWrite(DesktopSnapshot initial)
+    {
+        int original=unrelated.sortingOrder;
+        try
+        {
+            unrelated.sortingOrder=original+1;
+            ExpectRefusal(() => initial.Verify("injected unrelated write"),
+                "Unrelated desktop HUD: sortingOrder expected=");
+        }
+        finally {unrelated.sortingOrder=original;}
+        initial.Verify("unrelated write restored");
+    }
+
     void CheckRefusals(RenderTexture target,DesktopSnapshot initial)
     {
         camera.transform.SetParent(hudRoot,false);
@@ -257,7 +282,7 @@ internal sealed class FlatDisplayScenario
                 throw new InvalidOperationException("Ancestor refusal changed the camera or HUD.");
         }
         finally {camera.transform.SetParent(null,false);}
-        initial.Verify();
+        initial.Verify("ancestor refusal");
 
         Camera.CameraCallback change=rendered =>
         {
@@ -276,7 +301,7 @@ internal sealed class FlatDisplayScenario
             Camera.onPostRender-=change;
             camera.transform.position=Vector3.zero;
         }
-        initial.Verify();
+        initial.Verify("foreign-camera refusal");
     }
 
     static void ExpectRefusal(Action operation,string reason)
@@ -333,12 +358,26 @@ internal sealed class FlatDisplayScenario
             canvases=Array.ConvertAll(surfaces,canvas => new CanvasSnapshot(canvas));
         }
 
-        internal void Verify()
+        internal void ReportCanvasChanges(string phase)
+        {
+            foreach (var canvas in canvases)
+            {
+                string changes=canvas.Changes();
+                if (changes.Length!=0) Debug.Log("DISPLAY_LAYOUT "+phase+" "+changes);
+            }
+        }
+
+        internal void Verify(string phase)
         {
             if (camera.targetTexture!=target || !camera.rect.Equals(rect) || camera.cullingMask!=mask ||
                 !camera.projectionMatrix.Equals(projection) || !camera.worldToCameraMatrix.Equals(view))
-                throw new InvalidOperationException("Desktop camera snapshot changed.");
-            foreach (var canvas in canvases) canvas.Verify();
+                throw new InvalidOperationException("DISPLAY_FIRST_DIVERGENCE "+phase+": desktop camera snapshot changed.");
+            foreach (var canvas in canvases)
+            {
+                string changes=canvas.Changes();
+                if (changes.Length!=0)
+                    throw new InvalidOperationException("DISPLAY_FIRST_DIVERGENCE "+phase+" "+changes);
+            }
         }
     }
 
@@ -347,7 +386,7 @@ internal sealed class FlatDisplayScenario
         readonly Canvas canvas;
         readonly RenderMode mode;
         readonly Camera worldCamera;
-        readonly int display;
+        readonly int display,sortingOrder;
         readonly Vector3 position,scale;
         readonly Quaternion rotation;
         readonly Vector2 size;
@@ -359,6 +398,7 @@ internal sealed class FlatDisplayScenario
             mode=canvas.renderMode;
             worldCamera=canvas.worldCamera;
             display=canvas.targetDisplay;
+            sortingOrder=canvas.sortingOrder;
             position=canvas.transform.position;
             scale=canvas.transform.localScale;
             rotation=canvas.transform.rotation;
@@ -366,13 +406,26 @@ internal sealed class FlatDisplayScenario
             distance=canvas.planeDistance;
         }
 
-        internal void Verify()
+        static void Compare<T>(List<string> changes,string field,T expected,T actual,Func<T,string> format=null)
         {
-            if (canvas.renderMode!=mode || canvas.worldCamera!=worldCamera || canvas.targetDisplay!=display ||
-                !canvas.transform.position.Equals(position) || !canvas.transform.localScale.Equals(scale) ||
-                !canvas.transform.rotation.Equals(rotation) || !((RectTransform)canvas.transform).sizeDelta.Equals(size) ||
-                canvas.planeDistance!=distance)
-                throw new InvalidOperationException("Desktop or unrelated canvas state changed: "+canvas.name);
+            if (!EqualityComparer<T>.Default.Equals(expected,actual))
+                changes.Add(field+" expected="+(format==null ? Convert.ToString(expected) : format(expected))+
+                    " actual="+(format==null ? Convert.ToString(actual) : format(actual)));
+        }
+
+        internal string Changes()
+        {
+            var changes=new List<string>();
+            Compare(changes,"renderMode",mode,canvas.renderMode);
+            Compare(changes,"worldCamera",worldCamera,canvas.worldCamera);
+            Compare(changes,"targetDisplay",display,canvas.targetDisplay);
+            Compare(changes,"position",position,canvas.transform.position,value => value.ToString("F9"));
+            Compare(changes,"localScale",scale,canvas.transform.localScale,value => value.ToString("F9"));
+            Compare(changes,"rotation",rotation,canvas.transform.rotation,value => value.ToString("F9"));
+            Compare(changes,"sizeDelta",size,((RectTransform)canvas.transform).sizeDelta,value => value.ToString("F9"));
+            Compare(changes,"planeDistance",distance,canvas.planeDistance,value => value.ToString("R"));
+            Compare(changes,"sortingOrder",sortingOrder,canvas.sortingOrder);
+            return changes.Count==0 ? "" : canvas.name+": "+string.Join(" | ",changes.ToArray());
         }
     }
 }

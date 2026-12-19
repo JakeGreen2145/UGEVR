@@ -10,6 +10,18 @@ The fixture supplies eligibility and optics locally and starts no game or runtim
 
 ## HUD and flat display case
 
+The first `panel-navigation-379f978` attempt stopped after its first stereo
+pair and before replay. Its player log reported a changed snapshot for the
+display-1 canvas without identifying the field. The original run does not
+establish whether Unity layout or a capture operation caused the change.
+
+The fixture now renders an unborrowed warmup and logs any canvas changes.
+A second unborrowed pass must preserve the resulting baseline before any
+capture. Every later comparison uses that same baseline and reports the
+first failing phase, field, and expected and actual values. An injected
+sorting-order change must trip the unrelated-canvas oracle; its value is
+restored and checked before capture. Display 1 is left inactive.
+
 A separate case keeps the original panel traces. A desktop camera sees a cyan
 world-space canvas, a green captured screen overlay, and a yellow screen
 overlay assigned to a different display. The case drives the production
