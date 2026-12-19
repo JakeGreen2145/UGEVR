@@ -258,6 +258,12 @@ internal sealed class LocalPlayerContract
             local.MapDpad(player, OpenXRLocalStick.Move, OpenXRLocalModifier.West);
             Refuses(() => local.MapDpad(player, OpenXRLocalStick.Look, OpenXRLocalModifier.West));
         }
+        if (mode == "pad") Refuses(() => local.MapStickDeadzones(player, .5f, .25f));
+        if (mode == "disable") {
+            Refuses(() => local.MapStickDeadzones(peer, .5f, .25f));
+            local.MapStickDeadzones(player, .5f, .25f);
+            Refuses(() => local.MapStickDeadzones(player, .3f, .4f));
+        }
         if (mode == "pad" || mode == "disable") {
             Refuses(() => local.MapConfirm(peer, OpenXRLocalConfirmSource.SouthButton));
             Refuses(() => local.MapConfirm(player, OpenXRLocalConfirmSource.None));
@@ -415,8 +421,8 @@ internal sealed class LocalPlayerContract
             var e = player.Events[1];
             Check(player.Held && e.Phase == OpenXRLocalPhase.Sample && e.Frame == 5 &&
                   e.Profile == 1 && e.Epoch == 0 && e.DisplayTime == 44444444 &&
-                  Math.Abs(e.MoveX - .5) < .0001 && e.MoveY == 0 && e.LookX == 0 &&
-                  Math.Abs(e.LookY + .25) < .0001 && e.West && e.East && !e.South &&
+                  Math.Abs(e.MoveX - (mode == "disable" ? .2 : .5)) < .0001 && e.MoveY == 0 && e.LookX == 0 &&
+                  Math.Abs(e.LookY + (mode == "disable" ? .2 : .25)) < .0001 && e.West && e.East && !e.South &&
                   !e.Start && e.Trigger == .75, "accepted mapped controls");
             if (mode == "disable") {
                 Check(!e.Confirm && e.ConfirmSource == OpenXRLocalConfirmSource.RightTrigger, "early trigger confirm");

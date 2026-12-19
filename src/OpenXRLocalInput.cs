@@ -28,6 +28,12 @@ namespace Ugevr
 
         public bool Bound { get { return binding != null && binding.Bound; } }
 
+        public void MapStickDeadzones(MonoBehaviour player, float move, float look)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            binding.MapStickDeadzones(player as IOpenXRLocalPlayer, move, look);
+        }
+
         public void MapPauseSelect(MonoBehaviour player)
         {
             if (binding == null) throw new InvalidOperationException("No selected local player");

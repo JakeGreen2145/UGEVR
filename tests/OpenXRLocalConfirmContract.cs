@@ -265,6 +265,62 @@ static class LocalConfirmContract
         Console.WriteLine("PASS threshold validation, exclusive selection and restored defaults");
     }
 
+    static void StickRadii(uint profile, float move, float look)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        Reject(() => link.MapStickDeadzones(new Player(), move, look));
+        foreach (float invalid in new[] { .099f, .801f, float.NaN, float.PositiveInfinity, float.NegativeInfinity }) {
+            foreach (bool first in new[] { true, false }) {
+                try { link.MapStickDeadzones(player, first ? invalid : move, first ? look : invalid); }
+                catch (ArgumentOutOfRangeException) { continue; }
+                throw new Exception("invalid radius accepted");
+            }
+        }
+        link.MapStickDeadzones(player, move, look);
+        Reject(() => link.MapStickDeadzones(player, .2f, .2f));
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        int frame = 0;
+        Action<float,float,double,double> send = (x,y,expectedX,expectedY) => {
+            ++frame;
+            var pair = new ActionPair {
+                Generation=1, Number=(ulong)frame, DisplayTime=frame*11000000L, Profile=profile,
+                Left=new ActionHand { X=x }, Right=new ActionHand { Y=-y }
+            };
+            Check(slot.UseOpenXR(pair, 0, frame) && !slot.UseOpenXR(pair, 0, frame), "duplicate radius sample");
+            mapper.Consume(pair, slot.MoveDeadzone, slot.LookDeadzone);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "radius mapper");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0,frame-6), "neutral admission used wrong radius");
+            if (frame < 7) return;
+            var e = player.Last;
+            Check(Math.Abs(e.MoveX-expectedX)<.000001 && Math.Abs(e.LookY+expectedY)<.000001 &&
+                  e.LookX==0 && e.MoveY==0 && e.Frame==(ulong)frame, "individual radial response at " + frame);
+        };
+        const float delta = 1f/1024;
+        send(move+delta,0,0,0);
+        send(move,look,0,0);
+        send(0,0,0,0);
+        send(0,look+delta,0,0);
+        for (int i=0;i<3;++i) send(move,look,0,0);
+        send(move-delta,look-delta,0,0);
+        send(move,look,0,0);
+        send(move+delta,look,delta/(1.0-move),0);
+        send(move,look+delta,0,delta/(1.0-look));
+        send((1+move)/2,(1+look)/2,.5,.5);
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed && player.Cancellations==1, "radius cancellation");
+        var fresh = slot.Bind(player, () => true);
+        Check(slot.MoveDeadzone==.2 && slot.LookDeadzone==.2, "inherited stick radii");
+        Check(slot.UseOpenXR(new ActionPair(),0,frame+1), "fresh selection");
+        Reject(() => fresh.MapStickDeadzones(player, move, look));
+        slot.Close();
+        Console.WriteLine("PASS profile={0} Move={1} Look={2} below/at/above and neutral admission", profile, move, look);
+    }
+
     static void Limited()
     {
         var slot = new OpenXRLocalDelivery();
@@ -504,6 +560,8 @@ static class LocalConfirmContract
         Analog(1, true);
         Analog(2, true);
         ThresholdSelection();
+        StickRadii(1, .125f, .5f);
+        StickRadii(2, .8f, .1f);
         PauseSelect(1);
         PauseSelect(2);
         MenuAndVector();
