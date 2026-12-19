@@ -6,9 +6,13 @@ using System.Collections.Generic;
 using System.Text;
 using Ugevr;
 using Valve.VR;
+using Hub=UnityEngine.InputSystem.InputSystem;
+using Pad=UnityEngine.InputSystem.Gamepad;
 
 static class LegacyControllerChecks
 {
+    const ulong A=1UL<<(int)EVRButtonId.k_EButton_A;
+    const ulong Surface=1UL<<(int)EVRButtonId.k_EButton_Axis0;
     sealed class Runtime
     {
         public int AxisKind=2,StateCalls,RoleCalls,AxisCalls,StringCalls;
@@ -17,8 +21,10 @@ static class LegacyControllerChecks
         public bool StringError,IdentityChange,ModelError,ModelChange,NonfinitePose,MissingStringReader,MissingStateReader,MissingAxisReader,ActivateAfterJoint,SerialChangeBetweenReads,ClassChange;
         public ETrackedPropertyError AxisError=ETrackedPropertyError.TrackedProp_Success;
         public bool PoseValid=true,Connected=true,RoleChange,StateSuccess=true,PropertyError;
-        public ulong Pressed=1UL<<7,Touched;
-        public uint StringLength=8;
+        public ulong Pressed=A,Touched,Supported=A|Surface;
+        public uint StringLength=8,Packet=17;
+        public bool SupportedError,SupportedChange,AxisChange;
+        int supportedReads;
         public float X=0.3f,Y=-0.4f;
         public float PoseX,PoseY,PoseZ;
         public VRControllerAxis_t[] ExtraAxes=new VRControllerAxis_t[4];
@@ -31,7 +37,13 @@ static class LegacyControllerChecks
             t.GetControllerRoleForTrackedDeviceIndex=delegate(uint index) {Order.Add("role");return ETrackedControllerRole.RightHand;};
             t.GetTrackedDeviceClass=delegate(uint index) {Order.Add("class");return ClassChange && StateCalls>0?ETrackedDeviceClass.GenericTracker:ETrackedDeviceClass.Controller;};
             t.GetInt32TrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,ref ETrackedPropertyError error)
-            {Order.Add("axis"+((int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32));++AxisCalls;error=ActivateAfterJoint && StateCalls==0?ETrackedPropertyError.TrackedProp_UnknownProperty:AxisPropertyErrors!=null?AxisPropertyErrors[(int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32]:PropertyError?ETrackedPropertyError.TrackedProp_UnknownProperty:AxisError;return AxisKinds==null?AxisKind:AxisKinds[(int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32];};
+            {Order.Add("axis"+((int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32));++AxisCalls;error=ActivateAfterJoint && StateCalls==0?ETrackedPropertyError.TrackedProp_UnknownProperty:AxisPropertyErrors!=null?AxisPropertyErrors[(int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32]:PropertyError?ETrackedPropertyError.TrackedProp_UnknownProperty:AxisError;return AxisChange && AxisCalls>1?2:AxisKinds==null?AxisKind:AxisKinds[(int)property-(int)ETrackedDeviceProperty.Prop_Axis0Type_Int32];};
+            t.GetUint64TrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,ref ETrackedPropertyError error)
+            {
+                if(property!=ETrackedDeviceProperty.Prop_SupportedButtons_Uint64) throw new Exception("Wrong capability property.");
+                error=SupportedError?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;
+                return ++supportedReads>1 && SupportedChange?Surface:Supported;
+            };
             t.GetStringTrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,StringBuilder value,uint capacity,ref ETrackedPropertyError error)
             {
                 Order.Add("serial_or_model");++StringCalls;bool model=property==ETrackedDeviceProperty.Prop_ModelNumber_String;
@@ -42,19 +54,100 @@ static class LegacyControllerChecks
             t.GetControllerStateWithPose=delegate(ETrackingUniverseOrigin origin,uint index,ref VRControllerState_t state,uint size,ref TrackedDevicePose_t pose)
             {
                 Order.Add("state");++StateCalls;if(size!=(uint)Marshal.SizeOf(typeof(VRControllerState_t)) || origin!=ETrackingUniverseOrigin.TrackingUniverseStanding) throw new Exception("Incorrect public ABI arguments.");
-                state=new VRControllerState_t {unPacketNum=17,ulButtonPressed=Pressed,ulButtonTouched=Touched,rAxis0=new VRControllerAxis_t {x=X,y=Y},rAxis1=ExtraAxes[0],rAxis2=ExtraAxes[1],rAxis3=ExtraAxes[2],rAxis4=ExtraAxes[3]};
+                state=new VRControllerState_t {unPacketNum=Packet,ulButtonPressed=Pressed,ulButtonTouched=Touched,rAxis0=new VRControllerAxis_t {x=X,y=Y},rAxis1=ExtraAxes[0],rAxis2=ExtraAxes[1],rAxis3=ExtraAxes[2],rAxis4=ExtraAxes[3]};
                 pose=new TrackedDevicePose_t {bDeviceIsConnected=Connected,bPoseIsValid=PoseValid,mDeviceToAbsoluteTracking=new HmdMatrix34_t {m0=1,m5=1,m10=1,m3=NonfinitePose?float.NaN:PoseX,m7=PoseY,m11=PoseZ}};return StateSuccess;
             };if(MissingStringReader) t.GetStringTrackedDeviceProperty=null;if(MissingStateReader) t.GetControllerStateWithPose=null;if(MissingAxisReader) t.GetInt32TrackedDeviceProperty=null;return t;
         }
     }
-    static LegacyRightSample Read(Runtime runtime,bool buttonOnly=false,bool observedAxis=false,ControllerIdentityCapture capture=null)
+    static LegacyRightSample Read(Runtime runtime,bool buttonOnly=false,bool observedAxis=false,ControllerIdentityCapture capture=null,string profile=null)
     {
         var table=runtime.Table();IntPtr pointer=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(IVRSystem)));
-        try {Marshal.StructureToPtr(table,pointer,false);var system=new CVRSystem(pointer);var sample=OuterGamepadCompatibilityProfile.ReadSafely(system,observedAxis?OuterGamepadCompatibilityProfile.ObservedAxis0Name:buttonOnly?OuterGamepadCompatibilityProfile.ButtonOnlyWakeName:OuterGamepadCompatibilityProfile.WakeName);if(capture!=null) capture.Capture(sample.IdentityDiagnostics,sample.Available,false,system);GC.KeepAlive(table);return sample;}
+        try {Marshal.StructureToPtr(table,pointer,false);var system=new CVRSystem(pointer);var sample=OuterGamepadCompatibilityProfile.ReadSafely(system,profile??(observedAxis?OuterGamepadCompatibilityProfile.ObservedAxis0Name:buttonOnly?OuterGamepadCompatibilityProfile.ButtonOnlyWakeName:OuterGamepadCompatibilityProfile.WakeName));if(capture!=null) capture.Capture(sample.IdentityDiagnostics,sample.Available,false,system);GC.KeepAlive(table);return sample;}
         finally {Marshal.DestroyStructure(pointer,typeof(IVRSystem));Marshal.FreeHGlobal(pointer);}
+    }
+    static void TrackpadChecks(Action<bool,string> check)
+    {
+        const string stick=OuterGamepadCompatibilityProfile.WakeName;
+        const string trackpad=OuterGamepadCompatibilityProfile.TrackpadName;
+        check(OuterGamepadCompatibilityProfile.Supports(trackpad) &&
+            OuterGamepadCompatibilityProfile.ButtonFor(trackpad)==OwnedGamepadButton.West &&
+            GameplayInput.Select(trackpad,true,false,false,false)==GameplayRoute.Refused,
+            "Declared trackpad profile selects West for the bounded diagnostic only");
+        var raw=new Runtime {AxisKind=1,X=.3464567f,Y=.5984252f,Pressed=A,Touched=Surface};
+        var pad=Read(raw,profile:trackpad);
+        var joystick=Read(new Runtime {X=raw.X,Y=raw.Y,Pressed=A},profile:stick);
+        check(pad.Available && pad.AxesAvailable && pad.SurfaceEngaged && pad.AxesSource=="axis0_touched_trackpad" &&
+            pad.X==joystick.X && pad.Y==joystick.Y && pad.A && joystick.A,"Matching declared stick and touched trackpad coordinates deliver the same logical controls");
+        check(!Read(raw,profile:stick).Available && !Read(new Runtime(),profile:trackpad).Available,
+            "Neither axis kind can activate the other profile");
+        raw.Touched=A;
+        raw.Pressed=Surface;
+        pad=Read(raw,profile:trackpad);
+        check(pad.Available && pad.SurfaceEngaged && !pad.A && pad.X==0 && pad.Y==0,
+            "Pad click and A touch are not A or coordinate contact");
+        raw.Pressed=0;
+        pad=Read(raw,profile:trackpad);
+        check(!pad.SurfaceEngaged && pad.X==0 && pad.Y==0,"Untouched cached coordinates are neutral");
+        foreach(var refused in new[]{
+            new Runtime {AxisKind=1,Supported=Surface},new Runtime {AxisKind=1,Supported=A},
+            new Runtime {AxisKind=1,SupportedError=true},new Runtime {AxisKind=1,SupportedChange=true},
+            new Runtime {AxisKind=1,AxisChange=true},new Runtime {AxisKind=1,PropertyError=true},
+            new Runtime {AxisKind=1,PoseValid=false},new Runtime {AxisKind=1,NonfinitePose=true},
+            new Runtime {AxisKind=1,X=float.NaN}})
+        {
+            pad=Read(refused,profile:trackpad);
+            check(!pad.Available && !pad.AxesAvailable && !pad.A,"Unavailable axis, capability or pose cannot publish the trackpad sample or fall back");
+        }
+
+        foreach(string profile in new[]{stick,trackpad})
+        {
+            Hub.Reset();
+            bool surface=profile==trackpad;
+            var runtime=new Runtime {AxisKind=surface?1:2,Pressed=0,X=0,Y=0};
+            Func<OpenVrGamepadDiagnostic> create=()=>new OpenVrGamepadDiagnostic(
+                ()=>new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,
+                    OuterGamepadCompatibilityProfile.ButtonFor(profile)),5,.2,"refuse");
+            var diagnostic=create();
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),0);
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.1);
+            runtime.Connected=false;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.2);
+            runtime.Connected=true;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.3);
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.4);
+            check(Hub.Adds==0,"Loss resets neutral admission for "+profile);
+            runtime.Touched=surface?Surface:0;
+            runtime.Pressed=surface?0:A;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.5);
+            check(Hub.Adds==0 && diagnostic.NeutralReads==0,"Contact at center or held A cannot finish neutral admission for "+profile);
+            runtime.Pressed=runtime.Touched=0;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.6);
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.7);
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.8);
+            var owned=Pad.current;
+            runtime.X=1;runtime.Touched=surface?Surface:0;runtime.Pressed=A;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),.9);
+            Hub.NormalUpdate();
+            check(owned!=null && owned.buttonWest.isPressed && owned.leftStick.Value.x==1 &&
+                diagnostic.Queues==1,"One mapped A and full horizontal axis reach owned controls for "+profile);
+            runtime.PoseValid=false;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),1);
+            Hub.NormalUpdate();
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),1.1);
+            runtime.PoseValid=true;
+            runtime.Serial="reconnected";
+            runtime.Packet=1;
+            diagnostic.Tick(true,true,1,Read(runtime,profile:profile),1.2);
+            check(diagnostic.Complete && diagnostic.ReleaseObserved && !owned.added && Hub.Removes==1 &&
+                diagnostic.Queues==1 && Hub.Adds==1,"Loss drains the bounded diagnostic and reconnect cannot replay "+profile);
+            var fresh=create();
+            fresh.Tick(true,true,2,Read(runtime,profile:profile),1.3);
+            check(Hub.Adds==1 && fresh.NeutralReads==0,"Fresh diagnostic refuses held reconnect for "+profile);
+        }
     }
     public static void Run(Action<bool,string> check)
     {
+        TrackpadChecks(check);
         var r=new Runtime();var s=Read(r);
         check(s.Available && s.A && s.Packet==17 && s.Index==3 && s.Identity=="fixture" && Math.Abs(s.X-0.3)<1e-6 && Math.Abs(s.Y+0.4)<1e-6 && r.StateCalls==1 && r.RoleCalls==2,"Real vendored CVRSystem ABI reader jointly polls fresh state/pose and rechecks the right role without SDK initialization");
         r=new Runtime {Pressed=1UL<<2,Touched=1UL<<7};s=Read(r);
