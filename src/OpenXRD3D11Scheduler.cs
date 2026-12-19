@@ -14,6 +14,17 @@ namespace Ugevr
             out RenderTexture left, out RenderTexture right);
         internal enum Pass { Tick, Submitted, Skipped, Refused, Pending }
 
+        // Only a failed snapshot observed before recording is safe to hand back
+        // for recovery. Never infer the cause of an exception from a later read.
+        internal sealed class HostFailed : InvalidOperationException
+        {
+            internal readonly Host.Status Snapshot;
+            internal HostFailed(Host.Status status) : base("OpenXR host failed. " + status)
+            {
+                Snapshot = status;
+            }
+        }
+
         delegate void RecordEvent(CommandBuffer commands, IntPtr callback, int ticket, IntPtr token);
         readonly RecordEvent record;
         readonly Action<CommandBuffer> execute;
@@ -117,7 +128,7 @@ namespace Ugevr
             {
                 if (!host.Read(out observed)) return Pass.Pending;
                 if (observed.State == Host.Phase.Failed)
-                    throw new InvalidOperationException("OpenXR host failed. " + observed);
+                    throw new HostFailed(observed);
                 if (observed.Tick < issuedTick) return Pass.Pending;
                 if (observed.Tick != issuedTick)
                     throw new InvalidOperationException("OpenXR tick owner changed.");

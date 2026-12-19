@@ -76,16 +76,17 @@ public partial class Injector
             ExistingXr.RequireInactive();
             Host.Status status;
             if (!openXR.Read(out status)) return; // The render callback still owns the host.
-            if (status.State == Host.Phase.Failed)
+            if (status.State != Host.Phase.Failed)
             {
-                if (restartedXR || !SessionLost(status))
-                    throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
-                restartedXR = true;
-                Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
-                openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
-                return;
+                var camera = SelectCamera();
+                try { openXR.Pump(camera); return; }
+                catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
             }
-            openXR.Pump(SelectCamera());
+            if (stopXR || restartedXR || !SessionLost(status))
+                throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
+            restartedXR = true;
+            Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
+            openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
         }
         catch (Exception error)
         {

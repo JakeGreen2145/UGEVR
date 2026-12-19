@@ -133,7 +133,7 @@ namespace Ugevr
                 RequireRoute();
                 Host.Status status;
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
-                    throw new InvalidOperationException("OpenXR host failed. " + status);
+                    throw new Scheduler.HostFailed(status);
                 long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
                 var scheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,
@@ -179,6 +179,7 @@ namespace Ugevr
                     throw new InvalidOperationException("OpenXR completion refused.");
                 return pass;
             }
+            catch (Scheduler.HostFailed) { throw; } // Injector may replace before recording began.
             catch (Exception ex)
             {
                 Stopping = true;
