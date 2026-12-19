@@ -10,7 +10,7 @@ activation. The observation step runs a real editor and D3D12 player.
 
 From the repository root in Windows PowerShell, use Python 3.11+ and a new
 local directory. Keep the preflight hash separately with the checkout SHA.
-The optional CheckWarp switch exercises the freshly built DLL in nine bounded
+The optional CheckWarp switch exercises the freshly built DLL in thirteen bounded
 CPU WARP processes. It never opens Unity.
 
 ~~~powershell
@@ -28,7 +28,10 @@ The script pins the editor revision and three PluginAPI headers, compiles the
 guarded plugin and checks the managed references. The WARP cases exercise
 successful handoff, wrong eye bytes, reset, an invalid returned fence, a copy
 on another thread, cancellation before and during bootstrap, an undrained
-copy and a wrong-thread marker. The scripts leave this directory intact.
+copy and a wrong-thread marker. A persistent simulated render thread is
+distinct from the issuing thread. Additional checks reject bootstrap on
+the issuer, a wrong reserved ID, a copy after seal and duplicate delivery.
+The scripts leave this directory intact.
 
 ## Authorized validation worker only
 
@@ -42,7 +45,7 @@ python -B "$probe\observe.py" observe $root --editor $editor --preflight-sha256 
 if ($LASTEXITCODE) { throw "Preserve refused observation at $root" }
 ~~~
 
-Replay a completed observation offline at the original path using the saved
+Replay a completed or refused observation offline at the original path using the saved
 hash. Both launch and replay require exactly one case-insensitive match for
 the plugin basename in the whole player, at
 `UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll`. Preserve the
@@ -54,14 +57,21 @@ They do not authenticate the machine or replace review of both logs.
 python -B "$probe\observe.py" replay $root --preflight-sha256 $sha
 ~~~
 
+The runner writes the stage outcome in `run.json` even for a nonzero exit
+or timeout. Replay recomputes it from the pinned requests, logs and exits.
+A failure prints JSON with `status=failed` and still exits 1. Preserve the
+whole directory on inventory or hash errors even if no outcome was written.
+
 ## Reading evidence
 
 * The DLL pins itself for this disposable process. Load captures the registry.
-  A render event initializes the ordinary v5 producer. The copy callback must
-  run once on that same thread before it can submit. The probe rejects thread
-  changes conservatively. A matching ID alone cannot prove API permission.
+  Bootstrap, copy and marker all use `GL.IssuePluginEvent`. The initial
+  callback must run off the issuing thread before v5 initialization. The copy
+  must run once on that same render owner before it can submit. Only the
+  reserved event ID can consume the one native ticket and forward the original
+  token. A matching ID alone cannot prove API permission.
 * Two distinct 13 by 7 linear RGBA8 render textures receive opaque red and
-  green clears in the same command buffer as the single ticket event. Keep
+  green `GL.Clear` calls. Restore the active target before issuing the copy. Keep
   their Unity objects alive and unchanged. Descriptor fields are width by
   height, DXGI format (27 typeless or 28 UNORM) and flags (1 render target).
 * Poll once per update for at most 120 updates or five seconds including
@@ -112,3 +122,21 @@ the player exit gate stopped observation before it wrote run.json.
 | UgevrV5Player.dll | `bd0228ea1a75d4315f0c5205408091904da61c26570263389400bef1a39670b0` |
 | build.json | `9ca743e844f1381835034a1e6e67b3839ef0bcded17027b46c5c38348cd5d9fe` |
 | player.log | `719f0368a892bae9c51d78ccb8e075331fdac6dd177a0b8527327b40dceeda2e` |
+| player-exit.json | `fc4eb3b56fa374a174b17ac06b77ada35c39d0479759061402bc77f6dffc1f58` |
+
+The subsequent reader supports read-only recovery of this nonzero exit
+without creating a missing receipt. Both supplemental pins are required.
+An existing run receipt or a successful exit disallows this recovery mode.
+
+~~~powershell
+python -B diagnostics/UnityV5Player/observe.py replay X:\v5-a0b56b6 `
+  --preflight-sha256 634ec868c7110044036362fe88a278fdf2bef628ebff0d688aee9dface381b62 `
+  --failed-build-sha256 9ca743e844f1381835034a1e6e67b3839ef0bcded17027b46c5c38348cd5d9fe `
+  --failed-exit-sha256 fc4eb3b56fa374a174b17ac06b77ada35c39d0479759061402bc77f6dffc1f58
+~~~
+
+The earlier probe used GL events for bootstrap and marker, with a command
+buffer event only for copy. The next controlled decision is whether the
+single GL route yields one owner distinct from the issuer for all three
+events, then a valid original fence, both pixel matches and a clean marker.
+Stop at the first refusal. A pass only supports this one player copy.

@@ -1,3 +1,5 @@
+import json
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,7 +9,7 @@ import observe
 
 LOG = """Initialize engine version: 2019.4.31f1 (bd5abf232a62)
 Version: Direct3D 12.0 [level 12.1]
-UGEVR_V5 pass frames=4 cleanup=1 epoch=1 boot=24 render=24 marker=24 callbacks=1 left=13x7,28,1 right=13x7,28,1 before=2 submitted=8 completed=8 take=3 privateFence=1 matched=91,91 drained=1
+UGEVR_V5 pass frames=4 cleanup=1 route=GL issuer=12 epoch=1 boot=24 render=24 marker=24 callbacks=1 invalid=0 left=13x7,28,1 right=13x7,28,1 before=2 submitted=8 completed=8 take=3 privateFence=1 matched=91,91 drained=1
 """
 
 
@@ -18,6 +20,7 @@ class ProbeTests(unittest.TestCase):
         for old, new in [
                 ("Direct3D 12", "Direct3D 11"), ("bd5abf232a62", "other"), ("frames=4", "frames=121"),
                 ("epoch=1", "epoch=0"), ("render=24", "render=25"), ("marker=24", "marker=0"),
+                ("issuer=12", "issuer=24"), ("invalid=0", "invalid=1"), ("route=GL", "route=other"),
                 ("callbacks=1", "callbacks=2"), ("right=13x7,28", "right=13x7,27"),
                 ("before=2", "before=8"), ("submitted=8", "submitted=0"), ("completed=8", "completed=7"),
                 ("completed=8", "completed=18446744073709551615"), ("take=3", "take=6"),
@@ -126,6 +129,65 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 observe.replay(self.root, self.sha)
             path.write_bytes(original)
+
+    def test_failed_player_is_replayable(self):
+        refusal = "UGEVR_V5 refused=Copy refused -5 boot=43368 render=43608 marker=43368 drained=1"
+
+        def fail(args, cwd, timeout):
+            if args[-1].endswith("editor.log"):
+                return self.fake_run(args, cwd, timeout)
+            Path(args[-1]).write_text(refusal)
+            return subprocess.CompletedProcess(args, 1)
+
+        with patch("subprocess.run", side_effect=fail):
+            observe.observe(self.root, self.sha, self.editor)
+        run = self.root / "run.json"
+        saved = json.loads(run.read_bytes())
+        result = observe.replay(self.root, self.sha)
+        self.assertEqual((result["status"], result["exit"], result["observations"]), ("failed", 1, [refusal]))
+        saved["outcome"]["status"] = "passed"
+        run.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(ValueError, "outcome drift"):
+            observe.replay(self.root, self.sha)
+        run.unlink()
+        self.assertEqual(observe.replay(self.root, self.sha, saved["build"], saved["player"]), result)
+        self.assertFalse(run.exists())
+        with self.assertRaisesRegex(ValueError, "Changed player-exit"):
+            observe.replay(self.root, self.sha, saved["build"], "0" * 64)
+
+    def test_nonzero_overrides_success_line(self):
+        def fail(*args, **kwargs):
+            result = self.fake_run(*args, **kwargs)
+            if args[0][-1].endswith("player.log"):
+                result.returncode = 2
+            return result
+
+        with patch("subprocess.run", side_effect=fail):
+            observe.observe(self.root, self.sha, self.editor)
+        self.assertEqual(observe.replay(self.root, self.sha)["status"], "failed")
+
+    def test_editor_failure_stops_before_player(self):
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 4)) as run:
+            observe.observe(self.root, self.sha, self.editor)
+            self.assertEqual(run.call_count, 1)
+        result = observe.replay(self.root, self.sha)
+        self.assertEqual((result["stage"], result["exit"], result["status"]), ("editor", 4, "failed"))
+
+    def test_timeout_preserves_log(self):
+        def timeout(args, cwd, timeout):
+            if args[-1].endswith("editor.log"):
+                return self.fake_run(args, cwd, timeout)
+            Path(args[-1]).write_text(LOG)
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        with patch("subprocess.run", side_effect=timeout):
+            observe.observe(self.root, self.sha, self.editor)
+        result = observe.replay(self.root, self.sha)
+        self.assertTrue(result["timeout"])
+        self.assertEqual(result["status"], "failed")
+        (self.root / "player.log").write_text("drift")
+        with self.assertRaisesRegex(ValueError, "Changed player.log"):
+            observe.replay(self.root, self.sha)
 
 
 if __name__ == "__main__":

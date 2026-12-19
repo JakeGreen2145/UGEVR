@@ -7,12 +7,9 @@ using UnityEngine.Experimental.Rendering;
 public sealed class V5PlayerProbe : MonoBehaviour
 {
     const string Dll = "UgevrV5Player";
-    [StructLayout(LayoutKind.Sequential)]
-    struct Ticket { public IntPtr Callback; public int Event; public IntPtr Token; }
-
     [DllImport(Dll)] static extern IntPtr ProbeBootstrap();
     [DllImport(Dll)] static extern int ProbeInitialized();
-    [DllImport(Dll)] static extern int ProbeStage(IntPtr left, IntPtr right, out Ticket ticket);
+    [DllImport(Dll)] static extern IntPtr ProbeStage(IntPtr left, IntPtr right, out int eventId);
     [DllImport(Dll)] static extern int ProbePoll();
     [DllImport(Dll)] static extern IntPtr ProbeSeal();
     [DllImport(Dll)] static extern int ProbeFinished();
@@ -59,19 +56,21 @@ public sealed class V5PlayerProbe : MonoBehaviour
     {
         left = Eye();
         right = Eye();
-        Ticket ticket;
-        if (ProbeStage(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), out ticket) != 1)
+        int eventId;
+        var callback = ProbeStage(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), out eventId);
+        if (callback == IntPtr.Zero)
             throw new InvalidOperationException("Stage refused");
-        using (var commands = new CommandBuffer())
+        // Use the same immediate graphics stream and event ABI as boot and cleanup.
+        var previous = RenderTexture.active;
+        try
         {
-            commands.SetRenderTarget(left);
-            commands.ClearRenderTarget(false, true, Color.red);
-            commands.SetRenderTarget(right);
-            commands.ClearRenderTarget(false, true, Color.green);
-            commands.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-            commands.IssuePluginEventAndData(ticket.Callback, ticket.Event, ticket.Token);
-            Graphics.ExecuteCommandBuffer(commands);
+            RenderTexture.active = left;
+            GL.Clear(false, true, Color.red);
+            RenderTexture.active = right;
+            GL.Clear(false, true, Color.green);
         }
+        finally { RenderTexture.active = previous; }
+        GL.IssuePluginEvent(callback, eventId);
         phase = Phase.Copy;
     }
 

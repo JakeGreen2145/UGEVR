@@ -10,11 +10,12 @@ namespace {
 constexpr UINT width = 13, height = 7;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
 std::atomic<IUnityInterfaces*> registry{};
-std::atomic<DWORD> bootstrap{}, render{}, marker{};
+std::atomic<DWORD> issuer{}, bootstrap{}, render{}, marker{};
+std::atomic<bool> armed{}, invalidEvent{};
 std::atomic<unsigned> deliveries{};
 std::atomic<UINT64> before{}, submitted{}, observed{};
 UINT64 epoch;
-void* token;
+Ticket ticket{};
 Result result = Result::Unknown;
 std::atomic<bool> sealed{}, unloaded{}, markerStarted{}, drained{};
 bool verified, sameEpoch;
@@ -104,8 +105,18 @@ struct Readback {
 void UNITY_INTERFACE_API Bootstrap(int) {
     auto* unity = registry.exchange(nullptr);
     if (!unity || sealed || unloaded) return;
-    probe::Initialize(unity);
+    if (GetCurrentThreadId() != issuer.load()) probe::Initialize(unity);
     bootstrap = GetCurrentThreadId();
+}
+
+// GL.IssuePluginEvent has no data parameter. Publish one immutable ticket,
+// then forward the reserved ID and original token exactly once.
+void UNITY_INTERFACE_API Copy(int id) {
+    if (!armed.exchange(false) || id != ticket.eventId) {
+        invalidEvent = true;
+        return;
+    }
+    ticket.callback(id, ticket.token);
 }
 
 void UNITY_INTERFACE_API Marker(int) {
@@ -142,7 +153,11 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
 }
 
 #define EXPORT extern "C" UNITY_INTERFACE_EXPORT
-EXPORT UnityRenderingEvent ProbeBootstrap() { return registry.load() ? Bootstrap : nullptr; }
+EXPORT UnityRenderingEvent ProbeBootstrap() {
+    DWORD initial = 0;
+    if (!registry.load() || !issuer.compare_exchange_strong(initial, GetCurrentThreadId())) return nullptr;
+    return Bootstrap;
+}
 EXPORT int ProbeInitialized() {
     if (sealed || unloaded) return -1;
     if (!bootstrap) return 0;
@@ -150,21 +165,24 @@ EXPORT int ProbeInitialized() {
     return epoch ? 1 : -1;
 }
 
-EXPORT int ProbeStage(ID3D12Resource* left, ID3D12Resource* right, Ticket* ticket) {
-    if (!ticket || !epoch || token || sealed || !left || !right) return 0;
+EXPORT UnityRenderingEvent ProbeStage(ID3D12Resource* left, ID3D12Resource* right, int* eventId) {
+    if (GetCurrentThreadId() != issuer.load()) return nullptr;
+    if (!eventId || !epoch || ticket.token || sealed || unloaded || !left || !right) return nullptr;
     descriptors[0] = left->GetDesc();
     descriptors[1] = right->GetDesc();
-    if (descriptors[0].Width != width || descriptors[0].Height != height) return 0;
-    *ticket = V5Stage(epoch, {left, right}, format);
-    token = ticket->token;
-    return token ? 1 : 0;
+    if (descriptors[0].Width != width || descriptors[0].Height != height) return nullptr;
+    ticket = V5Stage(epoch, {left, right}, format);
+    if (!ticket.token || !ticket.callback) return nullptr;
+    *eventId = ticket.eventId;
+    armed = true;
+    return Copy;
 }
 
 EXPORT int ProbePoll() {
-    if (!token || sealed || verified) return -4;
+    if (!ticket.token || sealed || verified || invalidEvent) return -4;
     if (!flight.started) {
         Eyes eyes{};
-        result = V5Take(token, &eyes);
+        result = V5Take(ticket.token, &eyes);
         if (result == Result::Scheduled || result == Result::Pending) return 0;
         if (result != Result::Ready) return -5;
         if (V5Generation() != epoch || deliveries != 1 || render.load() != bootstrap.load()) {
@@ -191,17 +209,18 @@ EXPORT UnityRenderingEvent ProbeSeal() {
 
 EXPORT int ProbeFinished() {
     if (!marker) return 0;
-    return verified && sameEpoch && drained && deliveries == 1 && marker.load() == bootstrap.load() ? 1 : -1;
+    return verified && sameEpoch && drained && !invalidEvent && deliveries == 1 &&
+           marker.load() == bootstrap.load() ? 1 : -1;
 }
 
 EXPORT const char* ProbeReport() {
     static char text[768];
     const auto& a = descriptors[0];
     const auto& b = descriptors[1];
-    sprintf_s(text, "epoch=%llu boot=%lu render=%lu marker=%lu callbacks=%u "
+    sprintf_s(text, "route=GL issuer=%lu epoch=%llu boot=%lu render=%lu marker=%lu callbacks=%u invalid=%d "
         "left=%llux%u,%u,%u right=%llux%u,%u,%u before=%llu submitted=%llu completed=%llu "
         "take=%d privateFence=%llu matched=%u,%u drained=%d",
-        epoch, bootstrap.load(), render.load(), marker.load(), deliveries.load(),
+        issuer.load(), epoch, bootstrap.load(), render.load(), marker.load(), deliveries.load(), int(invalidEvent.load()),
         a.Width, a.Height, unsigned(a.Format), unsigned(a.Flags),
         b.Width, b.Height, unsigned(b.Format), unsigned(b.Flags),
         before.load(), submitted.load(), observed.load(), int(result), privateDone,
