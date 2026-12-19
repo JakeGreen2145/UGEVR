@@ -13,20 +13,39 @@ function Assert-Scoped([string]$Name) {
 }
 function Test-Path($LiteralPath,$PathType) {
     if ($LiteralPath -eq $log) { return $true }
-    $events.Add('unexpected-path')
-    throw 'Housekeeping reached workstation path checks'
+    $events.Add('lookup')
+    if ($LiteralPath -eq 'X:\UGEVR\RawStereo') { return [IO.Directory]::Exists($store) }
+    if ($LiteralPath -in $config,$stamp) { return [IO.File]::Exists($LiteralPath) }
+    throw 'Unexpected fixture path'
 }
-function Start-Process { $events.Add('unexpected-launch'); throw 'Unexpected process launch' }
+function Get-Command($Name,$CommandType,$ErrorAction) {
+    if ($Name -ne 'python' -or $CommandType -ne 'Application') { throw 'Unexpected fixture lookup' }
+    [pscustomobject]@{Source='fixture-housekeeping.exe'}
+}
+function Start-Process($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru) {
+    $events.Add('launch')
+    if ($FilePath -ne 'fixture-housekeeping.exe' -or $ArgumentList[1] -ne '--apply' -or
+        $ArgumentList[2] -ne '--automatic') { throw 'Unexpected fixture launch' }
+    [IO.File]::WriteAllText($stamp,'fixture sweep')
+    $fake = [pscustomobject]@{Id=123}
+    $fake | Add-Member ScriptMethod Dispose {}
+    $fake
+}
 function Start-Sleep($Seconds) {}
 function Get-Process($Name) {
     if ($Name -ne 'vrserver') { throw 'Unexpected process lookup' }
     [pscustomobject]@{Id=11}
 }
 function Write-Stub($Name,$Body) { [IO.File]::WriteAllText((Join-Path $root $Name),$Body) }
+$store = "$root\store"
+$config = "$root\UGEVR\raw-bmp-root.txt"
+$stamp = "$root\UGEVR\raw-bmp-prune.json"
 try {
     $null = [IO.Directory]::CreateDirectory("$root\UGEVR")
+    $null = [IO.Directory]::CreateDirectory($store)
     $env:LOCALAPPDATA = $root
-    [IO.File]::WriteAllText("$root\UGEVR\raw-bmp-root.txt",'X:\UGEVR\RawStereo')
+    [IO.File]::WriteAllText($config,'X:\UGEVR\RawStereo')
+    [IO.File]::WriteAllText("$store\sentinel.bmp",'unchanged')
     $runner = [IO.File]::ReadAllText("$PSScriptRoot\Invoke-IsolatedBootCheck.ps1")
     if (!$runner.Contains('Local\UGEVR-Smoke')) { throw 'Expected boot mutex' }
     Write-Stub 'Invoke-IsolatedBootCheck.ps1' ($runner.Replace('Local\UGEVR-Smoke','Local\'+$fixtureKey))
@@ -53,6 +72,9 @@ function Invoke-PanelDriverAudit {
 param([hashtable]$Boot)
 Assert-Scoped 'stop'
 if ($Boot.Key -ne $fixtureKey) { throw 'Changed boot token' }
+# Exercise the same guard during simulated teardown even though the current
+# pre-client stop does not itself call housekeeping.
+& "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
 if ($case -eq 'stop') { throw 'fixture-stop' }
 @{ServerPid=11;ServerLog=$log;FinalSha256='fixture'}
 '@
@@ -82,15 +104,32 @@ if ($case -eq 'complete') { throw 'fixture-complete' }
             }
             if (($events -join ' ') -cne $expected -or
                 $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -cne $original -or
-                [IO.File]::Exists("$root\UGEVR\raw-bmp-prune.json")) { throw "Isolation or restoration failed at $case" }
+                $env:LOCALAPPDATA -cne $root -or $env:VR_PATHREG_OVERRIDE -cne "$root\openvrpaths.vrpath" -or
+                [IO.File]::ReadAllText($config) -cne 'X:\UGEVR\RawStereo' -or
+                [IO.File]::ReadAllText("$store\sentinel.bmp") -cne 'unchanged' -or
+                [IO.File]::Exists($stamp)) { throw "Isolation or restoration failed at $case" }
         }
     }
-    'PASS scoped boot suppression and restoration across 20 synthetic startup, audit, stop, completion and success paths'
+    # Prove the opted-in store would sweep without suppression. The launcher
+    # above only writes a disposable stamp and cannot start a process.
+    $events.Clear()
+    $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING = $null
+    & "$root\Invoke-BitmapHousekeeping.ps1"
+    if (($events -join ' ') -cne 'lookup lookup lookup launch' -or
+        [IO.File]::ReadAllText($stamp) -cne 'fixture sweep') { throw 'Missing enabled sweep control' }
+    'PASS 20 scoped boot cases: no startup/teardown lookup, launch or stamp; opted-in sweep positive control passed'
 } finally {
     foreach ($key in $prior.Keys) { [Environment]::SetEnvironmentVariable($key,$prior[$key],'Process') }
     [AppDomain]::CurrentDomain.SetData($fixtureKey,$null)
     foreach ($file in [IO.Directory]::GetFiles($root)) { [IO.File]::Delete($file) }
-    [IO.File]::Delete("$root\UGEVR\raw-bmp-root.txt")
+    [IO.File]::Delete($stamp)
+    [IO.File]::Delete($config)
+    [IO.File]::Delete("$store\sentinel.bmp")
+    [IO.Directory]::Delete($store)
     [IO.Directory]::Delete("$root\UGEVR")
     [IO.Directory]::Delete($root)
 }
+foreach ($key in $prior.Keys) {
+    if ([Environment]::GetEnvironmentVariable($key,'Process') -cne $prior[$key]) { throw "Leaked fixture environment: $key" }
+}
+'PASS inherited process environment restored'
