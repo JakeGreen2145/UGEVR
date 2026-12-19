@@ -29,16 +29,72 @@ internal static partial class Program
         _ => throw new FormatException("Unsupported command. Type help for available commands.")
     };
 
+    static (string Syntax, string Help) Describe(ConsoleAction action) => action switch
+    {
+        ConsoleAction.Status => ("status", "Show session, command state and availability."),
+        ConsoleAction.GetTilt => ("get retain-game-tilt", "Read the selected session's Boolean setting."),
+        ConsoleAction.SetTilt => ("set retain-game-tilt true|false", TiltHelp),
+        ConsoleAction.GetPlacement => ("get panel-placement", "Read the selected session's applied default."),
+        ConsoleAction.SetPlacement => ("set panel-placement fixed|head-follow", PlacementHelp),
+        ConsoleAction.Help => ("help", "List commands."),
+        ConsoleAction.Quit => ("quit", "Exit."),
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
+
     static void ShowConsoleHelp()
     {
-        Console.WriteLine("status   Show session, command state and availability.");
-        Console.WriteLine("get retain-game-tilt   Read the selected session's Boolean setting.");
-        Console.WriteLine("set retain-game-tilt true|false   " + TiltHelp);
-        Console.WriteLine("get panel-placement   Read the selected session's applied default.");
-        Console.WriteLine("set panel-placement fixed|head-follow   " + PlacementHelp);
-        Console.WriteLine("help   List commands.");
-        Console.WriteLine("quit   Exit.");
-        Console.WriteLine("Run command-console with --metadata [panel-placement] to export YAML.");
+        foreach (var action in Enum.GetValues<ConsoleAction>())
+        {
+            var (syntax, help) = Describe(action);
+            Console.WriteLine($"{syntax}   {help}");
+        }
+        Console.WriteLine("Run command-console with --metadata [panel-placement|all] to export YAML.");
+    }
+
+    static bool StartupAllowed(ConsoleAction action, StartupPhase phase) => action switch
+    {
+        ConsoleAction.Help or ConsoleAction.Quit => false,
+        ConsoleAction.SetTilt or ConsoleAction.SetPlacement => phase == StartupPhase.RenderingReady,
+        _ => true
+    };
+
+    static void ExportCommands(Dictionary<string, string> view)
+    {
+        var actions = Enum.GetValues<ConsoleAction>();
+        var fields = new Dictionary<string, string>
+        {
+            ["schema_version"] = "1", ["provider"] = "ugevr-session",
+            ["command_count"] = actions.Length.ToString(CultureInfo.InvariantCulture)
+        };
+        var tilt = CurrentTilt(view);
+        var placement = CurrentPlacement(view);
+        for (int i = 0; i < actions.Length; ++i)
+        {
+            var action = actions[i];
+            var (syntax, help) = Describe(action);
+            var prefix = $"command_{i}_";
+            fields[prefix + "syntax"] = syntax;
+            fields[prefix + "help"] = help;
+            bool write = action is ConsoleAction.SetTilt or ConsoleAction.SetPlacement;
+            bool interactiveOnly = action is ConsoleAction.Help or ConsoleAction.Quit;
+            fields[prefix + "startup_phases"] = StartupAllowed(action, StartupPhase.Selected)
+                ? "session-selected,rendering-ready"
+                : StartupAllowed(action, StartupPhase.RenderingReady) ? "rendering-ready" : "none";
+            if (interactiveOnly || action == ConsoleAction.Status)
+            {
+                fields[prefix + "type"] = "command";
+                fields[prefix + "available"] = "true";
+                continue;
+            }
+            bool panel = action is ConsoleAction.GetPlacement or ConsoleAction.SetPlacement;
+            string? current = panel ? placement : tilt;
+            fields[prefix + "setting"] = panel ? "panel-placement" : "retain-game-tilt";
+            fields[prefix + "type"] = panel ? "enum" : "boolean";
+            fields[prefix + "current_value"] = current ?? "unavailable";
+            bool available = write ? SettingWritable(view, current) : current != null;
+            fields[prefix + "available"] = available ? "true" : "false";
+        }
+        FlatYaml.Print(fields);
     }
 
     static StartupCommand[] ReadConsoleStartup(string path)
@@ -64,8 +120,7 @@ internal static partial class Program
                 else if (phase != null && line.StartsWith("  - ", StringComparison.Ordinal))
                 {
                     var command = ParseConsoleCommand(line[4..]);
-                    if (command.Action is ConsoleAction.Help or ConsoleAction.Quit ||
-                        ((command.Action is ConsoleAction.SetTilt or ConsoleAction.SetPlacement) && phase != StartupPhase.RenderingReady))
+                    if (!StartupAllowed(command.Action, phase.Value))
                         throw new FormatException("Command is unavailable in this startup phase.");
                     if (entries.Count == 16) throw new FormatException("Startup file exceeds 16 commands.");
                     entries.Add(new(phase.Value, number, command));
@@ -185,16 +240,21 @@ internal static partial class Program
     {
         try
         {
-            if (args is not ([_] or [_, "--metadata"] or [_, "--metadata", "panel-placement"] or [_, "--startup", _]) ||
+            if (args is not ([_] or [_, "--metadata"] or [_, "--metadata", "panel-placement" or "all"] or [_, "--startup", _]) ||
                 !Path.IsPathFullyQualified(args[0]) ||
                 (args is [_, "--startup", var path] && !Path.IsPathFullyQualified(path)))
-                throw new ArgumentException("Usage: command-console <absolute session directory> [--metadata [panel-placement] | --startup <absolute YAML file>]");
+                throw new ArgumentException("Usage: command-console <absolute session directory> [--metadata [panel-placement|all] | --startup <absolute YAML file>]");
             var startup = args is [_, "--startup", var script] ? ReadConsoleStartup(script) : [];
             var directory = args[0];
             var initial = await ReadStatus(directory, null);
             var selected = Identify(initial);
             if (args.Length >= 2 && args[1] == "--metadata")
             {
+                if (args is [_, _, "all"])
+                {
+                    ExportCommands(initial);
+                    return 0;
+                }
                 bool placement = args.Length == 3;
                 var setting = placement ? "panel-placement" : "retain-game-tilt";
                 var current = placement ? CurrentPlacement(initial) : CurrentTilt(initial);
@@ -202,8 +262,10 @@ internal static partial class Program
                 {
                     ["schema_version"] = "1", ["provider"] = "ugevr-session",
                     ["setting"] = setting, ["type"] = placement ? "enum" : "boolean", ["help"] = placement ? PlacementHelp : TiltHelp,
-                    ["status_command"] = "status", ["query_command"] = "get " + setting,
-                    ["set_command"] = "set " + setting + (placement ? " fixed|head-follow" : " true|false"), ["set_phase"] = "rendering-ready",
+                    ["status_command"] = Describe(ConsoleAction.Status).Syntax,
+                    ["query_command"] = Describe(placement ? ConsoleAction.GetPlacement : ConsoleAction.GetTilt).Syntax,
+                    ["set_command"] = Describe(placement ? ConsoleAction.SetPlacement : ConsoleAction.SetTilt).Syntax,
+                    ["set_phase"] = "rendering-ready",
                     ["current_value"] = current ?? "unavailable",
                     ["read_available"] = current != null ? "true" : "false",
                     ["set_available"] = SettingWritable(initial, current) ? "true" : "false"
