@@ -80,7 +80,10 @@ if __name__ == "__main__":
     cli = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ugevr-candidate-fixture-") as local:
         root = Path(local)
+        feed = root / "empty-feed"
+        feed.mkdir()
         os.environ.update(DOTNET_PROCESSOR_COUNT="1", NUGET_PACKAGES=str(root / "packages"),
-                          DOTNET_CLI_HOME=str(root / "dotnet-home"),
-                          DOTNET_GENERATE_ASPNET_CERTIFICATE="false", NuGetAudit="false")
+                          DOTNET_CLI_HOME=str(root / "dotnet-home"), RestoreSources=str(feed),
+                          DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_GENERATE_ASPNET_CERTIFICATE="false",
+                          NuGetAudit="false")
         check(cli.archive.resolve(), cli.sha256, cli.symbols.resolve(), cli.pwsh, root)
