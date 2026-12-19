@@ -17,7 +17,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 |---|---|---|
 | Mono, OpenVR, D3D11 | Five-profile gameplay above. Separate [Unity 2019.4.31f1 inventory](compatibility-matrix.md) covers Built-in, URP 7 and HDRP 7, three of 24 combinations. | Revalidate changed builds and extend game coverage. |
 | Mono, OpenXR, D3D11 | [Controlled Unity player](openxr-probe-loader.md) with scripted loader. Eight validated pairs per scenario across baseline, focus, restart and target replacement. | The [opt-in packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Verify real runtimes and games. |
-| D3D12, OpenVR and OpenXR | [Unity callbacks](unity-d3d12-plugin.md), [OpenVR submission](openvr-d3d12-submission.md) and [OpenXR sessions](openxr-d3d12-session.md) exercised separately with software rendering and scripted interfaces. | Connect submission to the Unity queue and establish safe retirement in a player. |
+| D3D12, OpenVR and OpenXR | The [Unity plugin](unity-d3d12-plugin.md) submitted stereo through scripted OpenVR with CPU WARP readback. [OpenXR sessions](openxr-d3d12-session.md) passed separately. | Live submission requires verified Unity queue access and independent compositor and GPU release evidence. |
 | Windows x64 IL2CPP | [Cooperative Unity 2019.4.31f1 AOT player](../diagnostics/UnityIl2Cpp/README.md) passed startup, eight native camera samples, four generations and clean drain. | Verify stereo rendering and retained access in existing games. |
 
 ## Evidence and next software work

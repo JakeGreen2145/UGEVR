@@ -33,10 +33,10 @@ try {
     $env:LIB = $tools.Lib
     $flags = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/I.'
     $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
-    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp')
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
-    if ($IncludeScheduler) { $tests += 'Scheduler' }
+    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown' }
     foreach ($test in $tests) {
         if ($test -eq 'Scheduler') {
             & $tools.Compiler @flags /LD /FeSchedulerFixture.dll d3d12.lib dxgi.lib `
@@ -44,14 +44,16 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'D3D12 scheduler fixture compilation failed.' }
             & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs')
-        } else {
+        } elseif ($test -ne 'SchedulerShutdown') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()
             if ($test -eq 'Adapter') { $sources = $adapter }
             & $tools.Compiler @flags "/Fe$test.exe" d3d12.lib dxgi.lib @sources (Join-Path $repo "tests\native\UnityD3D12${test}Contract.cpp")
         }
         if ($LASTEXITCODE -ne 0) { throw "D3D12 $test compilation failed." }
-        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName "$test.exe"))
+        $exe = if ($test -eq 'SchedulerShutdown') { 'Scheduler' } else { $test }
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName "$exe.exe"))
+        if ($test -eq 'SchedulerShutdown') { $start.Arguments = 'shutdown' }
         $start.WorkingDirectory = $output.FullName
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
