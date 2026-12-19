@@ -12,6 +12,15 @@ The callback runs synchronously before shortcut application for each valid pose.
 
 The one-argument call starts with a fixed placement one meter ahead of the head pose at opening. To select placement for a specific open, call `OpenControlledPanel(reader, placement)` with a `Ugevr.ControlledPanelPlacement` value. `HeadFollow` uses the current head pose at the same distance. `Wrist` uses the freshly supplied nullable `Wrist` pose and places the center 12 cm along its local +Z. The host supplies the desired panel-axis orientation in that pose. A missing or invalid wrist pose hides the wrist panel. The game and injector do not discover or select a controller for this purpose.
 
+For a custom size or offset, call
+`OpenControlledPanel(reader, placement, distanceMeters, scale)`. Distance is
+0.05–5 m along the selected pose's local +Z. Uniform scale is 0.25–4 times
+the standard 0.6 by 0.2 m size. The original overloads keep their default
+distances and scale 1. Both eyes and hit testing use the same size. These
+values apply only to that open, persist through brief moving-placement
+tracking recovery, and do not change either session placement preferences
+or game HUD geometry. Close and reopen explicitly to change them.
+
 ## Preview and apply the default placement
 
 With the same opt-in and exclusive reader, a trusted host can explicitly call
@@ -34,6 +43,27 @@ Loss of tracking or ownership, a rejected camera, stale samples, and
 host or injector teardown close the editor and discard its draft. A
 pressed Apply has no effect without a valid release on Apply. Settings
 editing must be explicitly opened again after loss.
+
+### Navigate the placement editor
+
+An exclusive host can opt into directional navigation using
+`OpenControlledPanelSettings(reader, navigation: true)` or
+`BindControlledPanelMenu(reader, reserved, settings: true, navigation: true)`.
+Return one absolute `ControlledPanelNavigation` level with each valid owned
+sample. Set pointer `Down` to false. Navigation-only mode leaves the ray
+unused, and a mixed pointer press cancels the editor. The host must reserve
+these navigation actions before gameplay, independently of the menu-toggle
+buttons. The injector never writes Unity's selected object or reads a
+keyboard, gamepad or physical controller.
+
+The white outline starts on the currently applied Fixed or Follow option.
+Directions move within the two-by-two Fixed/Follow and Apply/Cancel grid
+without wrapping. Submit previews the focused placement or activates Apply
+or Cancel. Back discards the draft. A fresh neutral sample is required before
+each action, including after opening. A held level does not repeat. Focus,
+tracking, pointer ownership, stale frames and desktop session changes retire
+the editor and discard the draft. The original pointer routes retain their
+ray behavior and focus styling.
 
 Opening requires a neutral sample before a press can start. Fixed placement retires on tracking loss. Moving placements clear the press, hide the panel and release its stereo resources during brief head or wrist tracking loss. Recovery requires a successful scene submission acknowledged for a post-loss frame with a valid HMD pose and running tracking. It also requires a current valid placement, unchanged generation, source and origin epoch, and a neutral pointer within 250 ms of the last accepted sample. A held pointer cannot wake the panel or extend that window. A frame gap outside suspension, origin or source change, invalid aim, lost focus, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call.
 
@@ -71,7 +101,7 @@ outside this route.
 
 ## Stereo presentation
 
-The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
+The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters at scale 1. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
 
 ## Verification
 

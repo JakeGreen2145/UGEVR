@@ -1,3 +1,4 @@
+import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,5 +84,26 @@ class Checks(unittest.TestCase):
                 observe.replay(root, sha)
 
 
+class WarpOptics(unittest.TestCase):
+    def test_predicted_eyes(self):
+        prepare = Path(__file__).resolve().parents[1] / "UnityV5Player/Prepare.ps1"
+        with TemporaryDirectory() as parent:
+            root = Path(parent) / "transport"
+            build = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                    str(prepare), "-Root", str(root), "-Transport", "-CheckWarp"],
+                                   capture_output=True, text=True, timeout=240)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            self.assertIn("PASS host-only DLL imports and exports", build.stdout)
+            self.assertEqual(build.stdout.count("PASS WARP "), 20)
+            for mode, expected in (("optics", "48 pairs, six poses, 8192 pixels per eye"),
+                                   ("optics-flat", "uncanted pair refused and drained"),
+                                   ("optics-swap", "swapped pair refused and drained")):
+                with self.subTest(mode=mode):
+                    run = subprocess.run([str(root / "ManagedChecks.exe"), mode], cwd=root,
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertIn("PASS WARP optics " + expected, run.stdout.splitlines())
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(defaultTest="Checks")

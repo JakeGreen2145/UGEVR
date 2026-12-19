@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from UnityV5Player.observe import capture, read_stage, digest, load, save, require
+from UnityV5Player.observe import capture, read_stage, read_bound, digest, load, save, require
 
 PLUGIN = "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll"
 INJECTOR = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll"
@@ -290,7 +291,93 @@ def replay(root, expected):
     return result
 
 
+def loader_image(data):
+    """Ignore only the two linker timestamps in the x64 scripted loader."""
+    def word(offset):
+        return struct.unpack_from("<I", data, offset)[0]
+
+    pe = word(60)
+    opt = pe + 24
+    require(data[:2] == b"MZ" and data[pe:pe+6] == b"PE\0\0\x64\x86" and
+            data[opt:opt+2] == b"\x0b\x02", "Expected x64 loader")
+    directory = opt + 112 + 6 * 8  # PE32+ debug data directory
+    rva = word(directory)
+    require(rva and word(directory + 4) >= 28, "Missing linker debug entry")
+    sections = opt + struct.unpack_from("<H", data, pe + 20)[0]
+    for i in range(struct.unpack_from("<H", data, pe + 6)[0]):
+        section = sections + i * 40
+        offset = rva - word(section + 12)
+        if 0 <= offset <= word(section + 16) - 28:
+            debug = word(section + 20) + offset
+            require(debug + 28 <= len(data) and word(debug + 4) == word(pe + 8), "Loader timestamp drift")
+            normalized = bytearray(data)
+            for stamp in (pe + 8, debug + 4):
+                normalized[stamp:stamp+4] = bytes(4)
+            return normalized
+    raise ValueError("Missing linker debug section")
+
+
+def grid_capture(root, preflight_sha, run_sha, milli):
+    root = Path(root).resolve()
+    run = load(root / "run.json", run_sha)
+    info = inputs(root, preflight_sha)
+    require(info["profile"] == f"v5-mono-scale{milli//10}", "Wrong scale profile")
+    result = replay(root, preflight_sha)
+    require(result["status"] == "passed" and result["scaleMilli"] == milli, "Failed scale replay")
+    # Replay checks exact commands, every pose/frustum assertion, target lifetime,
+    # the full pixel oracle and session ordering. Keep the original measured counts.
+    proof = read_bound(root / PROOF, run["proof"]).decode("ascii")
+    rows = []
+    for line in proof.splitlines():
+        if line.startswith("pair "):
+            _, number, time, left, right, extent, white = line.split()
+            w, h = map(int, extent.removeprefix("grid=").split("x"))
+            counts = list(map(int, white.removeprefix("white=").split(",")))
+            require(int(left) == int(right) == w*h and counts[0] == counts[1], "Eye disagreement")
+            rows.append((int(number), int(time), w, h, counts[0]))
+    require(len(rows) == 63 and run == load(root / "run.json", run_sha), "Scale capture drift")
+    return info, result, rows
+
+
+def compare_scales(small, large):
+    """Compare two externally pinned, independently replayed player captures."""
+    a, low, before = grid_capture(*small, 750)
+    b, high, after = grid_capture(*large, 1250)
+    require(a["editorHash"] == b["editorHash"] and a["files"].keys() == b["files"].keys(),
+            "Different editor or fixture inventory")
+    for key, sha in a["files"].items():
+        if sha == b["files"][key] or key == "Overlay/v5-mono.md":
+            continue
+        require(key == LOADER, "Different fixture input " + key)
+        images = [loader_image(read_bound(Path(args[0]) / key, info["files"][key]))
+                  for args, info in ((small, a), (large, b))]
+        require(images[0] == images[1], "Different grid loader")
+    for key in ("recommended", "aspect", "frustum", "firstResizedPair", "stalePosted",
+                "staleRejected", "restored", "released", "drained"):
+        require(low[key] == high[key], "Scale mismatch " + key)
+    phases = []
+    for (n, time, w, h, white), (m, stamp, x, y, lit) in zip(before, after):
+        rw, rh = map(int, low["recommended"][int(n > 60)].split("x"))
+        require((n, time) == (m, stamp) and 4*w == 3*rw and 4*h == 3*rh and
+                4*x == 5*rw and 4*y == 5*rh and white*x*y == lit*w*h, "Grid mismatch " + str(n))
+        if n in (1, 61):
+            phases.append(dict(firstPair=n, recommended=[rw, rh], allocated=[[w, h], [x, y]],
+                               whitePerEye=[white, lit], blackPerEye=[w*h-white, x*y-lit]))
+    return dict(status="passed", profiles=[low["profile"], high["profile"]], phases=phases,
+                runHashes=[small[2], large[2]], framesCompared=len(before), aspect=low["aspect"],
+                frustum=low["frustum"], restored=True, released=True, drained=True, staleRejected=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["compare-scales"]:
+        compare = argparse.ArgumentParser(allow_abbrev=False)
+        compare.add_argument("action", choices=["compare-scales"])
+        for flag in ("--down", "--up"):
+            compare.add_argument(flag, nargs=3, required=True, metavar=("ROOT", "PREFLIGHT_SHA256", "RUN_SHA256"))
+        options = compare.parse_args()
+        print(json.dumps(compare_scales(options.down, options.up)))
+        sys.exit(0)
+
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("observe", "replay", "preflight"))
     parser.add_argument("root", type=Path)

@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require twenty-two receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require twenty-seven receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -83,7 +83,7 @@ of the old serial and identity, desktop restoration and `close CCLSCLSI`.
 Separate controls check half-pixel rounding, zero and oversized results,
 a tight maximum on one view and invalid launch arguments.
 
-**Controlled scale profiles.** For the proposed single-sample downscale
+**Controlled scale profiles.** For a single-sample downscale
 observation append `-EyeScale 0.75` to the preparation command above.
 Require `v5-mono-scale75` in the pinned preflight. Only with a separate
 grant, prepare a fresh `-EyeScale 1.25` comparison (`v5-mono-scale125`).
@@ -105,8 +105,68 @@ checks locations as well as counts. Require revision and generation
 1→2 at pair 61, stable nonzero epoch, release of the original pair,
 stale callback posting and identity refusal, restoration, final target
 release and ordered `CCLSCLSI` closure. Only WARP forces late delivery.
-Compare the two replays separately against the same poses and normalized
-grid. No scaled player result is claimed here.
+### Compare two pinned scale captures offline
+
+Use the original capture roots and independently retained SHA-256 pins
+for each `preflight.json` and `run.json`. Do not rebuild the first player
+or substitute a WARP receipt. The comparison only reads capture files.
+
+```powershell
+python -B diagnostics/UnityV5Mono/observe.py compare-scales `
+    --down $root75 $preflight75 $run75 `
+    --up $root125 $preflight125 $run125
+```
+
+The same editor hash, scene and probe sources, injector, transport,
+configuration and grid loader are required. The overlay guide may differ.
+The loader comparison ignores only the COFF and debug timestamps after
+each original DLL passes its own pinned hash check.
+
+Both replays must independently match every prescribed pose, display
+time, recommendation, retired owner and asymmetric projection check.
+The two processes can have different device epochs. Each epoch must
+remain stable across its own resize. The comparison aligns all 63 rows
+by pair and display time, then checks measured dimensions and normalized
+white coverage. The original loader checks every white and black pixel
+including the edge bands. The captures retain those checks as counts,
+without raw images or individual projection coefficients. Exit and
+process cleanup evidence remains a separate validator requirement.
+
+The package test compares the omitted scale with explicit `1` through
+the same WARP resize. Both must allocate exactly the recommended sizes
+and produce identical stereo receipts through shutdown. No default
+player run is needed for this software control.
+
+### Controlled paired result
+
+On 19 December 2026 the [#451](https://github.com/JakeGreen2145/UGEVR/pull/451)
+observer at `510729fb161c4d706dadfa7607261ad68485c5b5` used the preserved
+1.25 package built at `ab0b866700c2c6352c7bbff05c0d0776e1f0b9d1`.
+Attempt 1 of `v5-mono-scale125-510729f` passed. Offline comparison
+replayed the retained [#443](https://github.com/JakeGreen2145/UGEVR/pull/443)
+0.75 capture without repeating that run. Both used the private scripted
+loader and single-sample Mono D3D12 eyes.
+
+| Pairs | Common recommendation | 0.75 allocation | White / black per eye | 1.25 allocation | White / black per eye |
+|---|---|---|---|---|---|
+| 1–60 | 128×64 | 96×48 | 2,448 / 2,160 | 160×80 | 6,800 / 6,000 |
+| 61–63 | 256×128 | 192×96 | 9,792 / 8,640 | 320×160 | 27,200 / 24,000 |
+
+All 63 pairs aligned by frame and display time. Each run recorded 126
+draws, 2:1 aspect, the same asymmetric frustum checks and the expected
+grid at both sizes. Revision and generation advanced from 1 to 2 at
+pair 61 with epoch 1 unchanged. Both recorded the stale post for serial
+60, refused its retired identity, restored the desktop, released the eyes
+and drained in order (`CCLSCLSI`). Editor, player and observer exited
+zero in each run with no owned processes left. This evidence covers
+scripted scaling only. The omitted versus explicit unit-scale comparison
+remains a WARP control.
+
+| SHA-256 | 0.75 (#443) | 1.25 (#451) |
+|---|---|---|
+| Preflight | `6bf93b0e9dcc8dca3a11ae3bfee0fc6882bf9a5e6a4d26e33e7f8a1b9095a49c` | `0ed378e92b6b9a14738a23215ad22e08560d7fe1c48525c6f4da126453332b20` |
+| Run | `4299dbc24ec58578f57f415d99be31558ee2de6e267c2095bbbe2fd17c5db806` | `88e01d9077c6a31a8ad790c7feb526d11ff62e9ad96f611ffa5d4148753cd06b` |
+| Individual record | `0489b8d5af16b1ae4cf9f38f60dc2ff07296ad8a7ad2ce7f7bcede34d0e43330` | `8c98b3bf124fb13c9f84885331f7af35dbaa6f3d0ffa6e219567b1fee69c448f` |
 
 ### Offline 4× controls
 

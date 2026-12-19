@@ -8,6 +8,7 @@ param(
     [string]$InjectorArchive,
     [string]$ArchiveSha256,
     [switch]$MatchedDepth,
+    [switch]$ScaledDepth,
     [switch]$FocusCycle,
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
@@ -18,6 +19,10 @@ param(
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($ScaledDepth) {
+    if ($MatchedDepth) { throw 'Choose either baseline or scaled depth.' }
+    $MatchedDepth = $true
+}
 if ($BindingClient) {
     if ($ActionClient -or $LocalActionClient) { throw 'Choose either bindings or another action probe.' }
     $ActionClient = $true
@@ -79,7 +84,7 @@ function Get-ActionStartUtc($child) {
 
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
     $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
-    if ($ActionClient) {
+    if ($ActionClient -or $ScaledDepth) {
         # Keep the stage on any uncertainty, including failure to persist ownership.
         if (!$script:canRemove) { throw 'Previous action process unresolved or failed. Keep lease.' }
         $script:canRemove = $false
@@ -151,6 +156,8 @@ if (!$RunPlayer) {
         if ($LASTEXITCODE) { throw 'Probe reference compilation failed' }
         & $out
         if ($LASTEXITCODE) { throw 'Probe refusal observation check failed' }
+        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror "/out:$out" @refs @edgePaths "$source\OpenXRProbe.cs" "$source\OpenXRScaleProbe.cs" "$source\BuildOpenXRProbe.cs" "$repo\tests\OpenXRProbeRefusalContract.cs"
+        if ($LASTEXITCODE) { throw 'Scaled depth probe reference compilation failed' }
         Write-Output 'Editor and player references compiled. No Unity execution.'
     } finally {
         if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out }
@@ -167,6 +174,7 @@ try {
     '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.ui":"1.0.0","com.unity.modules.imageconversion":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
+    if ($ScaledDepth) { Copy-Item -LiteralPath "$source\OpenXRScaleProbe.cs" -Destination $assets }
     foreach ($name in $edgeSources) { Copy-Item -LiteralPath "$source\$name" -Destination $assets }
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
     if ($EdgeOcclusion) {
@@ -174,7 +182,7 @@ try {
         Copy-Item -LiteralPath "$source\EdgeOcclusion.shader" -Destination "$assets\Resources"
     }
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
-    & $loaderBuilder -OutputDirectory "$project\loader" -MatchedDepth:$MatchedDepth -ActionClient:$ActionClient
+    & $loaderBuilder -OutputDirectory "$project\loader" -MatchedDepth:$MatchedDepth -ActionClient:$ActionClient -ScaledDepth:$ScaledDepth
     if ($InjectorArchive) {
         Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
         $payload = "$project\package\payload"
@@ -282,6 +290,10 @@ try {
         $editorIdentity.shader = Read-OpenXRDepthShader "$logs\editor.log" editor
         $hashes['builderSource'] = (Get-FileHash -LiteralPath "$assets\Editor\BuildOpenXRProbe.cs").Hash
         $options += @('-force-driver-type-warp','-ugevrDepth')
+        if ($ScaledDepth) {
+            $options += @('-ugevrDepthCheck=0.05,10,reversed','-ugevrDepthScale=1.25')
+            $hashes['scaleObserver'] = (Get-FileHash -LiteralPath "$assets\OpenXRScaleProbe.cs").Hash
+        }
         $hashes['depthSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRDepthProbe.h").Hash
     }
     if ($EdgeOcclusion) {
@@ -355,7 +367,7 @@ try {
             }
         }
     } else {
-        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth
+        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
     }
     if ($ActionClient -or $EdgeOcclusion) {
         try {
@@ -387,16 +399,16 @@ try {
     if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth) {
         $report.logs = [ordered]@{}
         $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
-        if ($ActionClient) {
+        if ($ActionClient -or $ScaledDepth) {
             foreach ($phase in 'editor','player') {
                 $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
             }
         }
         foreach ($name in $names) {
             if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
-            elseif ($ActionClient -and $report.passed) {
+            elseif (($ActionClient -or $ScaledDepth) -and $report.passed) {
                 $report.passed = $false
-                $report.failure = "Missing action evidence $name"
+                $report.failure = "Missing probe evidence $name"
             }
         }
     }

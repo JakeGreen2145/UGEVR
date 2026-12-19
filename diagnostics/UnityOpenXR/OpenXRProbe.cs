@@ -6,8 +6,12 @@ using UnityEngine;
 
 // In injected mode observe the plugin after its LateUpdate. Never pump or drain it here.
 [DefaultExecutionOrder(1000)]
-public sealed class OpenXRProbe : MonoBehaviour
+public sealed partial class OpenXRProbe : MonoBehaviour
 {
+    // Implemented only in the separate scaled-depth player.
+    partial void StartScaleObservation();
+    partial void ArmClipChange(ref bool deferred);
+    partial void ObserveClipRefusal();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
     [DllImport("kernel32.dll", ExactSpelling = true)]
@@ -208,6 +212,9 @@ public sealed class OpenXRProbe : MonoBehaviour
         if (status == null || (ulong)Field(status, "Finished") != lastFrame ||
             Field(status, "LastOutcome").ToString() != "Submitted")
             throw new InvalidOperationException("Eighth completion missing");
+        bool deferred = false;
+        ArmClipChange(ref deferred);
+        if (deferred) return;
         injector.enabled = false;
         if (!(bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null) ||
             Field(injector, "system") != null || (bool)Field(injector, "runtimeReady") ||
@@ -392,6 +399,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             drain = type.GetMethod("TryDrain", Instance);
             read = type.GetMethod("Read", Instance);
             if (pump == null || drain == null || read == null) throw new MissingMethodException("Owner API");
+            StartScaleObservation();
             if (!injected) CreateOwner();
         }
         catch (Exception ex) { Fail(ex); }
@@ -473,6 +481,8 @@ public sealed class OpenXRProbe : MonoBehaviour
             try
             {
                 if (++passes > 360) throw new TimeoutException("Missing completed projections");
+                if (scheduled == 8) ObserveClipRefusal();
+                if (stopping) return;
                 if (loss != null) { ObserveLoss(); return; }
                 if (refused) { ObserveRefusal(); return; }
                 if (overlap && scheduled == 1) { ObserveRefusal(); return; }

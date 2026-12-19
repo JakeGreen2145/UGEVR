@@ -68,8 +68,9 @@ rewrite that leaves all observed identities and camera properties intact.
 With the check enabled, an unavailable extension or D24 format stops the
 route on the first prediction instead of falling back. OpenVR controller
 sessions and the V5 Mono route reject this option. The hosted IL2CPP
-fixtures do not provide this control. The new check has offline scripted
-CPU WARP coverage only. The earlier #258 pilot used no metric check.
+fixtures do not provide this control. In the #453 scripted player run,
+changing the near plane from 0.05 m to 0.1 m after eight pairs stopped
+the owner before another eye draw. The earlier #258 pilot used no metric check.
 
 ## Adjust the depth distance convention
 
@@ -104,7 +105,15 @@ Invalid or unrepresentable ranges are refused. A change in the bound
 tracking scale, clip calibration, direction, generation or attachments
 requires drain. Restart without `-ugevrDepthScale` to restore identity and
 keep the check. Remove both check and multiplier to restore ordinary depth
-negotiation. This adjustment has offline WARP coverage only.
+negotiation.
+
+The [controlled 1.25× result](openxr-scaled-depth-probe.md#controlled-result-for-453)
+used different clips from the command example above. The camera retained
+0.05 m and 10 m while the submitted range became 0.0625 m to 12.5 m.
+The same reversed D24 sample placed the 0.395 m marker at 0.49375 m
+when decoded from the layer. This verifies the private scripted loader
+on WARP for that setting. Other multipliers and external compositor
+behavior remain outside this player result.
 
 ## Ownership and units
 

@@ -6,6 +6,13 @@ ComPtr<ID3D11Texture2D> depthImage, depthStaging;
 enum class DepthPhase { Idle, Acquired, Writable, Released, Destroyed };
 DepthPhase depthPhase;
 unsigned matchedPairs;
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+constexpr float depthNear = .0625f, depthFar = 12.5f;
+unsigned emptyAfterScale, sampleCount, lastSample;
+float observedNear, observedFar;
+#else
+constexpr float depthNear = .05f, depthFar = 10.f;
+#endif
 
 XrResult XRAPI_CALL DepthExtensions(const char* layer, uint32_t n, uint32_t* count, XrExtensionProperties* out) {
     if (n && n < 2) return XR_ERROR_SIZE_INSUFFICIENT;
@@ -104,6 +111,16 @@ bool DepthPixels(unsigned eye) {
                 double z = bits / 16777215.0;
                 double distance = 1 / (z / .05 + (1 - z) / 10);
                 if (distance < .3949 || distance > .3951) valid = false;
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+                // Decode the actual reversed layer. A synthetic 16 mm lateral
+                // view change at f=128 px moves this plane by 4.148 pixels.
+                double submittedZ = 1 / (z / observedNear + (1 - z) / observedFar);
+                double shift = 128 * .016 / submittedZ;
+                if (submittedZ < .493625 || submittedZ > .493875 ||
+                    shift < 4.146 || shift > 4.150) valid = false;
+                lastSample = bits;
+                ++sampleCount;
+#endif
             } else if ((abs(x - center) > 15 || abs(y - 128) > 15) && bits != 0) valid = false;
         }
     }
@@ -114,7 +131,15 @@ bool DepthPixels(unsigned eye) {
 XrResult XRAPI_CALL DepthEnd(XrSession s, const XrFrameEndInfo* info) {
     if (!info || s != session || info->type != XR_TYPE_FRAME_END_INFO || info->next ||
         info->displayTime != predicted || info->environmentBlendMode != opaque) return Fail(Order);
-    if (!info->layerCount && depthPhase == DepthPhase::Idle) return xrEndFrame(s, info);
+    if (!info->layerCount && depthPhase == DepthPhase::Idle) {
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+        // First the rejected prediction, then abandonment of the next prediction.
+        if (submitted != 8 || emptyAfterScale >= 2 ||
+            predicted != (9 + emptyAfterScale) * 11111111LL) return Fail(Order);
+        ++emptyAfterScale;
+#endif
+        return xrEndFrame(s, info);
+    }
     if (phase != Phase::Released || depthPhase != DepthPhase::Released) return Fail(Order);
     // Both releases are complete. A refused write still owes an empty end.
     // Reject the observation but leave the session destroyable, including
@@ -137,7 +162,12 @@ XrResult XRAPI_CALL DepthEnd(XrSession s, const XrFrameEndInfo* info) {
         if (!z || z->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR || z->next ||
             z->subImage.swapchain != depthChain || z->subImage.imageArrayIndex != eye ||
             memcmp(&z->subImage.imageRect, &pair[eye].subImage.imageRect, sizeof(XrRect2Di)) ||
-            z->minDepth != 0 || z->maxDepth != 1 || z->nearZ != 10 || z->farZ != .05f) return Fail(Projection);
+            z->minDepth != 0 || z->maxDepth != 1 || z->nearZ != depthFar || z->farZ != depthNear) return Fail(Projection);
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+        if (pair[eye].pose.position.x != (eye ? .032f : -.032f)) return Fail(Projection);
+        observedNear = z->farZ;
+        observedFar = z->nearZ;
+#endif
         if (!DepthPixels(eye)) return Fail(eye ? RightPixels : LeftPixels);
         pair[eye].next = nullptr;
     }
@@ -165,3 +195,15 @@ EXPORT int __cdecl ProbeDepthVerified() {
     return destroyed && !failure && !device && !image && !depthImage && !depthStaging &&
         depthPhase == DepthPhase::Destroyed && matchedPairs == 8 && validPairs == 8 && submitted == 8;
 }
+
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+EXPORT int __cdecl ProbeScaledDepth(float* nearMeters, float* farMeters, unsigned* raw, unsigned* samplesRead) {
+    if (!ProbeDepthVerified() || emptyAfterScale != 2 || sampleCount != 8 * 2 * 21 * 21 ||
+        !nearMeters || !farMeters || !raw || !samplesRead) return 0;
+    *nearMeters = observedNear;
+    *farMeters = observedFar;
+    *raw = lastSample;
+    *samplesRead = sampleCount;
+    return 1;
+}
+#endif

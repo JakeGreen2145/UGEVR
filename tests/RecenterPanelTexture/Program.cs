@@ -129,6 +129,12 @@ using (var settings = new RecenterPanelTexture())
     Check(Pixel(fixedPreview,20,20)==Pixel(followPreview,310,20) &&
         Pixel(fixedPreview,310,20)==Pixel(followPreview,20,20) &&
         Pixel(fixedPreview,20,20)!=Pixel(followPreview,20,20),"selected preview indication");
+    var navigation = settings.Render(PanelAction.PreviewFollow,
+        None,true,ControlledPanelPlacement.Fixed,true).visible;
+    Check(Pixel(navigation,310,20)==white && Pixel(navigation,20,20)==Pixel(fixedPreview,20,20),
+        "navigation focus stays distinct from staged selection");
+    var pointer = settings.Render(PanelAction.PreviewFollow,None,true,ControlledPanelPlacement.Fixed).visible;
+    Check(Pixel(pointer,310,20)!=white,"navigation style does not persist in pointer mode");
     Check(settings.Render(None,None).visible.AsSpan().SequenceEqual(idle), "settings texture bleeds into normal panel");
 }
 

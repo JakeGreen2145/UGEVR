@@ -7,10 +7,11 @@ namespace Ugevr
     // and zero controls; it is never an ordinary release edge.
     public enum OpenXRLocalPhase { Admitted, Sample, Cancelled }
     public enum OpenXRLocalSource { OpenXR, Gamepad }
-    public enum OpenXRLocalConfirmSource { None, RightTrigger, SouthButton }
+    public enum OpenXRLocalConfirmSource { None, RightTrigger, SouthButton, StickDirection }
     public enum OpenXRLocalStick { None, Move, Look }
     public enum OpenXRLocalModifier { None, West, South }
     public enum OpenXRLocalDirection { None, Up, Right, Down, Left }
+    public enum OpenXRLocalVectorOutput { None, Confirm, DpadUp, DpadRight, DpadDown, DpadLeft }
 
     public struct OpenXRLocalEvent
     {
@@ -111,6 +112,7 @@ namespace Ugevr
             OpenXRLocalStick dpadStick;
             OpenXRLocalModifier dpadModifier;
             OpenXRLocalDirection direction;
+            OpenXRLocalDirection target, mappedDirection;
             bool shifting, waitForCenter;
 
             internal void MapConfirm(IOpenXRLocalPlayer player, OpenXRLocalConfirmSource source)
@@ -133,6 +135,32 @@ namespace Ugevr
                     throw new InvalidOperationException("Select one local stick and an unused modifier before admission");
                 dpadStick = stick;
                 dpadModifier = modifier;
+            }
+
+            internal void MapVector(IOpenXRLocalPlayer player, OpenXRLocalStick stick, OpenXRLocalModifier modifier,
+                                    OpenXRLocalDirection match, OpenXRLocalVectorOutput output)
+            {
+                if (match == OpenXRLocalDirection.None || !Enum.IsDefined(typeof(OpenXRLocalDirection), match))
+                    throw new InvalidOperationException("Select a cardinal direction");
+                OpenXRLocalDirection mapped;
+                switch (output) {
+                    case OpenXRLocalVectorOutput.Confirm:
+                        if (ConfirmSource != OpenXRLocalConfirmSource.None)
+                            throw new InvalidOperationException("Confirm already mapped");
+                        mapped = OpenXRLocalDirection.None;
+                        break;
+                    case OpenXRLocalVectorOutput.DpadUp: mapped = OpenXRLocalDirection.Up; break;
+                    case OpenXRLocalVectorOutput.DpadRight: mapped = OpenXRLocalDirection.Right; break;
+                    case OpenXRLocalVectorOutput.DpadDown: mapped = OpenXRLocalDirection.Down; break;
+                    case OpenXRLocalVectorOutput.DpadLeft: mapped = OpenXRLocalDirection.Left; break;
+                    default: throw new InvalidOperationException("Select a supported vector output");
+                }
+
+                // Reserve the same exclusive shift only after validating the whole association.
+                MapDpad(player, stick, modifier);
+                target = match;
+                mappedDirection = mapped;
+                if (output == OpenXRLocalVectorOutput.Confirm) ConfirmSource = OpenXRLocalConfirmSource.StickDirection;
             }
 
             static OpenXRLocalDirection Cardinal(double x, double y, double threshold)
@@ -174,7 +202,11 @@ namespace Ugevr
                 } else if (!waitForCenter && direction == OpenXRLocalDirection.None) {
                     direction = Cardinal(x, y, .8);
                 }
-                input.Dpad = direction;
+                if (target == OpenXRLocalDirection.None) input.Dpad = direction;
+                else if (direction == target) {
+                    if (ConfirmSource == OpenXRLocalConfirmSource.StickDirection) input.Confirm = true;
+                    else input.Dpad = mappedDirection;
+                }
             }
 
             internal bool Confirm(OwnedDualPadState pad)

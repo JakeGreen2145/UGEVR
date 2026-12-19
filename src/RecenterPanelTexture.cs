@@ -16,10 +16,10 @@ namespace Ugevr
         Texture2D texture;
         PanelAction lastHover, lastPressed;
         ControlledPanelPlacement lastPreview;
-        bool uploaded, disposed, lastEditingPlacement;
+        bool uploaded, disposed, lastEditingPlacement, lastNavigation;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
-            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, bool navigation = false)
         {
             if (disposed) throw new ObjectDisposedException("RecenterPanelTexture");
             if (editingPlacement)
@@ -30,10 +30,11 @@ namespace Ugevr
             {
                 if (hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
                 preview = ControlledPanelPlacement.Fixed;
+                navigation = false;
             }
             if (pressed != hover) pressed = PanelAction.None;
             if (texture && uploaded && hover == lastHover && pressed == lastPressed &&
-                editingPlacement == lastEditingPlacement && preview == lastPreview) return texture;
+                editingPlacement == lastEditingPlacement && preview == lastPreview && navigation == lastNavigation) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -47,10 +48,10 @@ namespace Ugevr
             Rect(0, 0, Width, Height, Background);
             if (editingPlacement)
             {
-                PlacementButton(PanelAction.PreviewFixed, "FIXED", preview == ControlledPanelPlacement.Fixed, hover, pressed);
-                PlacementButton(PanelAction.PreviewFollow, "FOLLOW", preview == ControlledPanelPlacement.HeadFollow, hover, pressed);
-                PlacementButton(PanelAction.Apply, "APPLY", false, hover, pressed);
-                PlacementButton(PanelAction.Cancel, "CANCEL", false, hover, pressed);
+                PlacementButton(PanelAction.PreviewFixed, "FIXED", preview == ControlledPanelPlacement.Fixed, hover, pressed, navigation);
+                PlacementButton(PanelAction.PreviewFollow, "FOLLOW", preview == ControlledPanelPlacement.HeadFollow, hover, pressed, navigation);
+                PlacementButton(PanelAction.Apply, "APPLY", false, hover, pressed, navigation);
+                PlacementButton(PanelAction.Cancel, "CANCEL", false, hover, pressed, navigation);
             }
             else
             {
@@ -63,18 +64,19 @@ namespace Ugevr
             lastPressed = pressed;
             lastEditingPlacement = editingPlacement;
             lastPreview = preview;
+            lastNavigation = navigation;
             uploaded = true;
             return texture;
         }
 
-        void PlacementButton(PanelAction action, string text, bool selected, PanelAction hover, PanelAction pressed)
+        void PlacementButton(PanelAction action, string text, bool selected, PanelAction hover, PanelAction pressed, bool navigation)
         {
             int left, top;
             RecenterPanel.PlacementButtonBounds(action, out left, out top);
             const int width = RecenterPanel.PlacementButtonWidth, height = RecenterPanel.PlacementButtonHeight;
             bool down = pressed == action, hot = hover == action;
             int edge = selected || hot ? 5 : 2;
-            Rect(left, top, width, height, selected || hot ? Accent : new Color32(84, 110, 134, 255));
+            Rect(left, top, width, height, hot && navigation ? Ink : selected || hot ? Accent : new Color32(84, 110, 134, 255));
             Rect(left + edge, top + edge, width - 2 * edge, height - 2 * edge,
                 down ? Down : selected || hot ? new Color32(14, 77, 87, 255) : new Color32(24, 43, 63, 255));
             Label(text, left + width / 2, top + (height - 35) / 2, 5, down ? Background : Ink);
