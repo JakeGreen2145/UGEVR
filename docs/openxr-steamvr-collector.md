@@ -58,6 +58,36 @@ Windows. No captures from a real headset or runtime are included.
    the derived records and requires the full session reader. Treat absent
    evidence or a different log vocabulary as a refusal.
 
+## Retained V5 presentation
+
+For D3D12 use [verify_presentation](../diagnostics/v5_projection_evidence.py)
+instead of supplying a hand-selected list of projections. The caller must
+obtain the exact client image path, SHA-256, PID, UTC creation ticks and
+adapter LUID independently. Pin the complete player log separately from
+the session and observer manifests.
+
+```python
+from diagnostics.v5_projection_evidence import verify_presentation
+
+result = verify_presentation(
+    session_directory, pins_sha256=session_pin, journal_sha256=observer_pin,
+    player_sha256=player_log_pin, client=observed_client, luid=expected_luid,
+)
+```
+
+The reader checks all 48 ordered retirement rows and 96 draws, including
+the request to exit, STOPPING, session end and closure. It joins one
+presentation to those keys using the original surface and checks the
+pinned visibility record again. Keep the returned projection list digest,
+selected key and compositor frame ID distinct. The two frame numbers
+belong to different producers.
+
+The synthetic test uses frame 7 and compositor ID 1200. Passing it proves
+only that the records agree. The reader leaves `openXRBindingVerified`
+false. External acceptance still requires the independent sources in the
+inventory above, trusted capture provenance, verified isolation before
+the first client call and reconciliation of every owned process.
+
 ## Second family feasibility
 
 Monado provides a [simulated HMD and controller interface](https://monado.pages.freedesktop.org/monado/simulated__interface_8h.html).
