@@ -24,6 +24,9 @@ const auto chain = reinterpret_cast<XrSwapchain>(uintptr_t{4});
 LUID luid{};
 bool bound, running, destroyed;
 unsigned eventIndex;
+bool focusProbe, cycling;
+XrSessionState currentState = XR_SESSION_STATE_UNKNOWN;
+unsigned visiblePairs, emptyFrames, resumedPairs;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 ComPtr<ID3D11Texture2D> image, staging;
@@ -145,9 +148,18 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     constexpr XrSessionState states[]{XR_SESSION_STATE_IDLE, XR_SESSION_STATE_READY,
         XR_SESSION_STATE_SYNCHRONIZED, XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
     if (i != instance || phase != Phase::Idle) return Fail(Order);
-    if (eventIndex == _countof(states) || (eventIndex >= 2 && !running)) return XR_EVENT_UNAVAILABLE;
+    constexpr XrSessionState cycle[]{XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_SYNCHRONIZED,
+        XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
+    if (eventIndex >= 2 && !running) return XR_EVENT_UNAVAILABLE;
+    if (eventIndex < _countof(states)) currentState = states[eventIndex];
+    else {
+        const auto step = eventIndex - _countof(states);
+        if (!focusProbe || submitted < 4 || step >= _countof(cycle)) return XR_EVENT_UNAVAILABLE;
+        cycling = true;
+        currentState = cycle[step];
+    }
     XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
-        session, states[eventIndex], predicted + 1 + eventIndex};
+        session, currentState, predicted + 1 + eventIndex};
     ++eventIndex;
     memcpy(out, &event, sizeof(event));
     return XR_SUCCESS;
@@ -170,7 +182,9 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession s, const XrFrameWaitInfo*, XrFrameStat
     predicted += period;
     out->predictedDisplayTime = predicted;
     out->predictedDisplayPeriod = period;
-    out->shouldRender = XR_TRUE;
+    // Visible without input focus still renders. Only the synchronized
+    // interval inside the requested cycle suppresses rendering.
+    out->shouldRender = cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED ? XR_FALSE : XR_TRUE;
     return XR_SUCCESS;
 }
 
@@ -182,6 +196,7 @@ XrResult XRAPI_CALL xrBeginFrame(XrSession s, const XrFrameBeginInfo*) {
 
 XrResult XRAPI_CALL xrLocateViews(XrSession s, const XrViewLocateInfo* info, XrViewState* state,
         uint32_t n, uint32_t* count, XrView* out) {
+    if (cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED) return Fail(Order);
     if (s != session || phase != Phase::Begun || info->space != space || info->displayTime != predicted ||
         info->viewConfigurationType != stereo || n != 2) return Fail(Order);
     phase = Phase::Located;
@@ -262,12 +277,21 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
     if (s != session || info->type != XR_TYPE_FRAME_END_INFO || info->next ||
         info->displayTime != predicted || info->environmentBlendMode != opaque) return Fail(Order);
     if (!info->layerCount) {
-        if (phase != Phase::Located || info->layers) return Fail(Order);
+        if (info->layers) return Fail(Order);
+        if (cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED) {
+            if (phase != Phase::Begun || submitted != 5 || emptyFrames) return Fail(Order);
+            ++emptyFrames;
+        } else if (phase != Phase::Located) return Fail(Order);
         phase = Phase::Idle;
         return XR_SUCCESS;
     }
     if (phase != Phase::Released) return Fail(Order);
     phase = Phase::Idle;
+    if (cycling) {
+        if (currentState == XR_SESSION_STATE_VISIBLE) ++visiblePairs;
+        else if (currentState == XR_SESSION_STATE_FOCUSED) ++resumedPairs;
+        else return Fail(Order);
+    }
     ++submitted;
     lastDisplayTime = predicted;
     if (!ProjectionMatches(*info)) return Fail(Projection);
@@ -332,6 +356,20 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
     ENTRY(xrDestroySession)
 #undef ENTRY
     return XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+
+EXPORT int __cdecl ProbeEnableFocusCycle() {
+    if (bound || focusProbe) return 0;
+    focusProbe = true;
+    return 1;
+}
+
+EXPORT int __cdecl ProbeReadFocus(unsigned* visible, unsigned* empty, unsigned* resumed) {
+    if (!focusProbe || !destroyed || !visible || !empty || !resumed) return 0;
+    *visible = visiblePairs;
+    *empty = emptyFrames;
+    *resumed = resumedPairs;
+    return 1;
 }
 
 EXPORT void __cdecl ProbeDescribe(ID3D11Texture2D* source, D3D11_TEXTURE2D_DESC* desc) {

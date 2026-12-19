@@ -5,12 +5,26 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle
 }
 
 try {
+    $end = $cleanup.Replace('tick=10','tick=11').Replace('finished=10','finished=11')
+    $cycle = 'OPENXR_PROBE_FOCUS visible=2 empty=1 resumed=2 generation=1'
+    $recovered = $ok.Replace('88888888','99999999')
+    $report = Read-Fixture @($end,$cycle,$recovered) -FocusCycle
+    if (!$report.passed -or $report.focusCycle.resumed -ne 2) { throw 'Focus cycle rejected' }
+    if ((Read-Fixture @($end,$cycle,$recovered)).passed) { throw 'Unexpected focus cycle' }
+    foreach ($lines in @(
+        @($end,$recovered), @($end,$cycle,$cycle,$recovered), @($end,$cycle,$ok),
+        @($end,$cycle.Replace('resumed=2','resumed=0'),$recovered),
+        @($end,$cycle.Replace('empty=1','empty=0'),$recovered),
+        @($end,$cycle.Replace('generation=1','generation=0'),$recovered)
+    )) {
+        if ((Read-Fixture $lines -FocusCycle).passed) { throw "Invalid recovery accepted $lines" }
+    }
     $report = Read-Fixture @($cleanup, $ok)
     if (!$report.passed -or !$report.drained -or $report.pairs -ne 8 -or
         $report.lastDisplayTime -ne 88888888 -or $report.passes -ne 35) { throw 'Valid projection rejected' }
