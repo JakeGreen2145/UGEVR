@@ -30,6 +30,7 @@ namespace Ugevr
         readonly TrackingOrigin origin;
         readonly double scale;
         readonly ulong revision;
+        readonly int width, height;
         Camera eye;
         Prediction frame;
         bool busy, pending, stopping, stopped;
@@ -46,6 +47,8 @@ namespace Ugevr
             targets = new[] { left, right };
             pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
             revision = textureRevision;
+            width = left.width;
+            height = left.height;
             origin = tracking;
             scale = unitsPerMeter;
             CheckLease();
@@ -57,14 +60,20 @@ namespace Ugevr
                 (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
                 GraphicsSettings.renderPipelineAsset != null || pointers[0] == pointers[1])
                 throw new InvalidOperationException("Desktop camera or eye binding changed");
+            if (!TargetsCurrent()) throw new InvalidOperationException("Eye resource changed");
+        }
+
+        internal bool TargetsCurrent()
+        {
             for (int i = 0; i < 2; ++i)
             {
                 var t = targets[i];
-                if (!t || !t.IsCreated() || t.depth <= 0 || t.sRGB || t.dimension != TextureDimension.Tex2D ||
+                if (!t || !t.IsCreated() || t.width != width || t.height != height ||
+                    t.depth <= 0 || t.sRGB || t.dimension != TextureDimension.Tex2D ||
                     t.antiAliasing != 1 || t.useMipMap || pointers[i] == IntPtr.Zero ||
-                    t.GetNativeTexturePtr() != pointers[i])
-                    throw new InvalidOperationException("Eye resource changed");
+                    t.GetNativeTexturePtr() != pointers[i]) return false;
             }
+            return true;
         }
 
         void Enter()
@@ -186,6 +195,19 @@ namespace Ugevr
                 try { if (eye) { eye.enabled = false; eye.targetTexture = null; } }
                 finally { RenderTexture.active = active; }
             }
+        }
+
+        // Only after native detachment has retired both queues. This leaves
+        // the transport alive for a new session, without reusing the old pose.
+        internal void Detached()
+        {
+            Enter();
+            try
+            {
+                stopping = stopped = true;
+                if (eye) UnityEngine.Object.Destroy(eye.gameObject);
+            }
+            finally { busy = false; }
         }
 
         internal bool Stop()

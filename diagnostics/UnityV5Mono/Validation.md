@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require five receipt tests, six WARP passes, the exact plugin and managed
+Require nine receipt tests, thirteen WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -31,6 +31,30 @@ adapter, verify ordered WARP pixels for 48 pairs, and confirm the loader is
 still held during cancellation until the final render marker. Two callback
 controls activate Unity XR during the first draw or lose D3D12 during the
 second. Both require zero staged pairs, a canceled prediction and full drain.
+
+### Offline recovery controls
+
+Run `python -B -m unittest diagnostics.UnityV5Mono.test_observe` from the
+repository root for a temporary build with package and receipt assertions.
+The offline checks require the same pinned dependencies as preparation.
+They use the shipping transport DLL, a scripted loader and CPU WARP.
+Never disable a graphics adapter or trigger removal on a running device.
+
+| Control | Required observation |
+|---|---|
+| `resize` | After 60 pairs at 128×64, pair 61 at 256×128 matches all 32,768 pixels per eye. |
+| `reset` | Inject Unity before/after reset while a copy waits. A replacement fence at 1,000 cannot release the old pair. Signal the original fence before resuming with a new epoch. |
+| `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
+| `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
+| `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |
+| `limit` | Repeated target loss permits three replacements. The fourth request stops without a fifth allocation pair. |
+| `invalid` | A zero-width recommendation for the second view during replacement must stop stereo without a new allocation. |
+
+Check the per-mode loader receipts in `Tests` when retaining a prepared
+root. Replacements must reject stale identities and callbacks and leave
+the desktop camera and active target restored. These injected controls
+do not establish physical adapter recovery. The separately authorized
+48-pair observation below does not exercise resize or device loss.
 
 ## Exclusive validator after separate authorization and lease claim
 

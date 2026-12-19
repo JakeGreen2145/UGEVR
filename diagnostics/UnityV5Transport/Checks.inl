@@ -4,12 +4,12 @@ Resource targets[2];
 struct EyesLifetime : WarpLifetime {
     ~EyesLifetime() { for (auto& target : targets) target.Reset(); }
 };
-static void CreateEyes() {
+static void CreateEyes(UINT eyeWidth = 128, UINT eyeHeight = 64) {
     for (auto& target : targets) {
         D3D12_RESOURCE_DESC desc{};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        desc.Width = 128;
-        desc.Height = 64;
+        desc.Width = eyeWidth;
+        desc.Height = eyeHeight;
         desc.DepthOrArraySize = desc.MipLevels = 1;
         desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.SampleDesc.Count = 1;
@@ -32,7 +32,8 @@ static void Draw(unsigned n, unsigned i, int center) {
     transition.Transition = {targets[i].Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, rt};
     if (n > 1) draw.list->ResourceBarrier(1, &transition);
     const float black[] = {0,0,0,1}, white[] = {1,1,1,1};
-    D3D12_RECT rect{center-8,24,center+8,40};
+    const LONG scale = static_cast<LONG>(targets[i]->GetDesc().Width / 128);
+    D3D12_RECT rect{(center-8)*scale,24*scale,(center+8)*scale,40*scale};
     draw.list->ClearRenderTargetView(handle, black, 0, nullptr);
     draw.list->ClearRenderTargetView(handle, white, 1, &rect);
     transition.Transition = {targets[i].Get(), 0, rt, D3D12_RESOURCE_STATE_COPY_SOURCE};
@@ -63,11 +64,56 @@ HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
     *b = targets[1].Get();
 }
 #ifdef UGEVR_V5_MONO
-HOST int WarpPrivate(ID3D12CommandQueue* candidate) { return candidate && candidate != engine.Get(); }
+static ID3D12CommandQueue* privateQueue;
+static ComPtr<ID3D12Fence> gate;
+HOST int WarpPrivate(ID3D12CommandQueue* candidate) {
+    privateQueue = candidate;
+    return candidate && candidate != engine.Get();
+}
+HOST void WarpBlock(int delay) {
+    if (delay) {
+        OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+        OK(privateQueue->Wait(gate.Get(), 1));
+    } else {
+        OK(gate->Signal(1));
+        Commands(device).Run(privateQueue);
+        gate.Reset();
+    }
+}
+static ComPtr<ID3D12Fence> previous;
+static void UNITY_INTERFACE_API ResetEvent(int after) {
+    CHECK(notify);
+    notify(after ? kUnityGfxDeviceEventAfterReset : kUnityGfxDeviceEventBeforeReset);
+}
+HOST void WarpReset(int after) {
+    if (after) {
+        previous = fence;
+        // Deliberately ahead of any old submission. It cannot prove retirement.
+        OK(device->CreateFence(1000, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+        completion = fence.Get();
+    }
+    renderer->Issue(ResetEvent, after);
+}
+HOST void WarpOriginalComplete() {
+    CHECK(previous && work);
+    Execute();
+    OK(engine->Signal(previous.Get(), submission));
+    Commands(device).Run(engine.Get());
+    previous.Reset();
+}
+HOST void WarpReplace(UINT eyeWidth, UINT eyeHeight, ID3D12Resource** a, ID3D12Resource** b) {
+    CHECK(!work && References(targets[0].Get()) == 1 && References(targets[1].Get()) == 1);
+    previous.Reset();
+    for (auto& target : targets) target.Reset();
+    CreateEyes(eyeWidth, eyeHeight);
+    *a = targets[0].Get();
+    *b = targets[1].Get();
+}
+HOST int WarpLeased() { return References(targets[0].Get()) > 1 && References(targets[1].Get()) > 1; }
 #endif
 HOST void WarpIssue(UnityRenderingEvent callback, int id) { renderer->Issue(callback, id); }
 HOST void WarpDraw(unsigned n, unsigned i, int center) {
-    submission = n + 7;
+    submission = completion->GetCompletedValue() + 1;
     Draw(n, i, center);
 }
 HOST void WarpComplete() {

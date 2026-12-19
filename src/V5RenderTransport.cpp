@@ -17,7 +17,7 @@ std::atomic<DWORD> issuer{}, renderer{}, marker{};
 std::atomic<bool> unloaded{}, stopping{}, markerArmed{}, drained{};
 std::atomic<int> armed{};
 v5copy::Ticket ticket{};
-enum class State { Empty, Idle, Predicted, Scheduled, Submitted, Failed };
+enum class State { Empty, Idle, Predicted, Scheduled, Submitted, Recovering, Failed };
 State state{};
 bool busy, markerIssued, canceledBoot;
 int serial;
@@ -39,6 +39,20 @@ bool Same(const Identity* id) {
     return id && id->epoch == epoch && id->revision == current.revision &&
         id->frame.generation == current.frame.generation && id->frame.number == current.frame.number &&
         id->frame.displayTime == current.frame.displayTime;
+}
+
+// Never discard the route while either the producer ticket or the private
+// transfer can still reference its resources. A reset does not signal a fence.
+int DrainRoute() {
+    if (!route) return 1;
+    if (!route->Stop()) return 0;
+    const auto& status = route->Status();
+    if (status.destroySession.value_or(XR_SUCCESS) != XR_SUCCESS ||
+        status.destroyColor.value_or(XR_SUCCESS) != XR_SUCCESS ||
+        status.destroySpace.value_or(XR_SUCCESS) != XR_SUCCESS) return -1;
+    delete route;
+    route = nullptr;
+    return 1;
 }
 
 void UNITY_INTERFACE_API Boot(int) {
@@ -135,7 +149,9 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
     height = desc.Height;
     left = a;
     right = b;
-    current = {{}, revision, epoch};
+    // A replacement session has a fresh generation, but uses the same
+    // instance clock. Never accept a prediction older than the canceled one.
+    current = {{0, 0, current.frame.displayTime}, revision, epoch};
     route = new (std::nothrow) v5xr::StagedD3D12OpenXR({V5Generation, V5Stage, V5Take, V5Cancel}, *dispatch, counter);
     if (!route || !route->Create(instance, system, device.Get(), width, height, format) || !Valid()) {
         state = State::Failed;
@@ -216,13 +232,8 @@ int V5Close(UnityRenderingEvent* event) {
     // Cancel before any marker may unregister or collect the captured job.
     // Even canceled tickets need delivery, then their original completion.
     if (route) {
-        if (!route->Stop()) return 0;
-        const auto& status = route->Status();
-        if (status.destroySession.value_or(XR_SUCCESS) != XR_SUCCESS ||
-            status.destroyColor.value_or(XR_SUCCESS) != XR_SUCCESS ||
-            status.destroySpace.value_or(XR_SUCCESS) != XR_SUCCESS) return -1;
-        delete route;
-        route = nullptr;
+        const int result = DrainRoute();
+        if (result != 1) return result;
         state = State::Failed;
     }
     if (!markerIssued) {

@@ -16,6 +16,153 @@ class ManagedChecks
     static extern int V5Open(string path, out int width, out int height);
     [DllImport("UgevrV5Transport")] static extern int V5Connect(IntPtr a, IntPtr b, ulong revision);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("WarpHost")] static extern void WarpReset(int after);
+    [DllImport("WarpHost")] static extern void WarpBlock(int delay);
+    [DllImport("WarpHost")] static extern void WarpOriginalComplete();
+    [DllImport("WarpHost")] static extern void WarpReplace(int w, int h, out IntPtr a, out IntPtr b);
+    [DllImport("WarpHost")] static extern int WarpLeased();
+    [DllImport("UgevrV5Transport")] static extern int V5Retired(ref V5RenderTransport.Identity frame);
+
+    static void Recovery(string mode, V5RenderTransport transport, Action deliver, Func<IntPtr> callback,
+                         Func<int> serial, IntPtr a, IntPtr b)
+    {
+        var desktop = new Camera();
+        var active = RenderTexture.active = new RenderTexture();
+        var targets = new RenderTexture[2];
+        int allocations = 0, releases = 0, draws = 0;
+        var binding = new V5CameraBinding(transport, desktop, delegate { return true; },
+            delegate(int w, int h) {
+                int index = allocations++ % 2;
+                if (index == 0 && allocations > 1)
+                {
+                    Check(releases == allocations - 1);
+                    WarpReplace(w, h, out a, out b);
+                    draws = 0;
+                }
+                return targets[index] = new RenderTexture { pointer = index == 0 ? a : b, width = w, height = h };
+            }, delegate(RenderTexture target) {
+                Check(WarpLeased() == 0 && target == targets[releases++ % 2]);
+                if (target.IsCreated()) target.Release();
+            });
+        binding.Bind(128, 64);
+        Camera.during = delegate(Camera eye) {
+            uint index = (uint)(draws % 2);
+            Check(eye.targetTexture == targets[index]);
+            int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
+            WarpDraw((uint)draws / 2 + 1, index, center);
+            ++draws;
+        };
+        Action restored = delegate {
+            Check(desktop.enabled && !desktop.targetTexture && Camera.onPreRender == null &&
+                RenderTexture.active == active && desktop.transform.position.Equals(new Vector3()));
+        };
+        Action finish = delegate {
+            deliver();
+            Check(!binding.Tick());
+            WarpComplete();
+            int polls = 0;
+            while (!binding.Tick()) { Check(++polls < 2000); Thread.Sleep(1); }
+            restored();
+        };
+        if (mode == "limit")
+        {
+            for (ulong n = 1; n <= 4; ++n)
+            {
+                targets[1].Release();
+                if (n < 4) Check(!binding.Tick() && binding.Revision == n + 1);
+                else
+                {
+                    try { binding.Tick(); Check(false); }
+                    catch (InvalidOperationException e) { Check(e.Message.Contains("recovery limit")); }
+                }
+            }
+            Check(releases == 8 && allocations == 8 && draws == 0 && !binding.Stop());
+            deliver();
+            Check(binding.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+            restored();
+            WarpEnd();
+            return;
+        }
+        Check(!binding.Tick() && draws == 0); // wait for READY
+        Check(!binding.Tick() && serial() == 1 && draws == 2);
+        var stale = transport.Current;
+        var oldCallback = callback();
+        bool resize = mode == "resize";
+        bool timeout = mode == "timeout";
+        if (resize)
+        {
+            finish();
+            for (int n = 2; n <= 60; ++n) { Check(!binding.Tick() && serial() == n); finish(); }
+        }
+        else if (mode == "private")
+        {
+            deliver();
+            WarpBlock(1);
+            WarpComplete();
+            Check(!binding.Tick()); // submitted but blocked on the private queue
+            WarpReset(0);
+            WarpReset(1);
+            Check(!binding.Tick() && !binding.Tick() && releases == 0 && WarpLeased() == 1);
+            WarpBlock(0);
+        }
+        else if (mode == "texture" || mode == "invalid")
+        {
+            targets[0].Release();
+            Check(!binding.Tick() && releases == 0);
+            deliver(); // old callback must retire without executing a copy
+        }
+        else
+        {
+            deliver();
+            WarpReset(0);
+            Check(!binding.Tick() && releases == 0 && WarpLeased() == 1);
+            WarpReset(1); // replacement fence is already ahead of the captured value
+            Check(!binding.Tick() && releases == 0 && WarpLeased() == 1);
+            if (timeout)
+            {
+                for (int n = 2; n < 119; ++n) Check(!binding.Tick());
+                try { binding.Tick(); Check(false); }
+                catch (TimeoutException) {}
+                Check(!binding.Stop() && releases == 0 && WarpLeased() == 1);
+            }
+            WarpOriginalComplete();
+        }
+        restored();
+        if (mode == "invalid")
+        {
+            try { binding.Tick(); Check(false); }
+            catch (InvalidOperationException e) { Check(e.Message.Contains("stereo extent")); }
+            Check(allocations == 2 && releases == 0 && !binding.Stop());
+            deliver();
+            Check(binding.Stop() && releases == 2 && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+            restored();
+            WarpEnd();
+            return;
+        }
+        if (!timeout)
+        {
+            Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
+            Check(targets[0].width == (resize ? 256 : 128) && targets[1].height == (resize ? 128 : 64));
+        }
+        if (!timeout && mode != "private")
+        {
+            Check(!binding.Tick() && draws == 0);
+            Check(!binding.Tick() && draws == 2 && serial() == (resize ? 61 : 2));
+            var fresh = transport.Current;
+            Check(fresh.Revision == 2 && fresh.Frame.Generation > stale.Frame.Generation &&
+                  fresh.Frame.Number > stale.Frame.Number && fresh.Frame.DisplayTime > stale.Frame.DisplayTime &&
+                  (fresh.Epoch != stale.Epoch) == (mode == "reset"));
+            WarpIssue(oldCallback, 1);
+            Check(V5Retired(ref stale) < 0 && !binding.Tick());
+            finish();
+        }
+        Check(!binding.Stop() && serial() == 0 && releases == (timeout ? 0 : 2));
+        deliver();
+        Check(binding.Stop() && binding.Stop() && releases == allocations);
+        restored();
+        Check(GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+        WarpEnd();
+    }
 #else
     [DllImport("UgevrV5Transport")] static extern int FixtureBind(IntPtr a, IntPtr b, ulong revision);
     [DllImport("UgevrV5Transport")] static extern int FixtureRead(ref V5RenderTransport.Identity id);
@@ -74,6 +221,12 @@ class ManagedChecks
         {
             Check(resultOpen == 1 && w == 128 && h == 64);
             Check(V5Open(path, out w, out h) == 0);
+            if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
+                args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid")
+            {
+                Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
+                return;
+            }
             Check(V5Connect(a, b, 42) == (args[1] == "bad-luid" ? 0 : 1));
         }
         if (unavailable || args[1] == "missing" || args[1] == "bad-luid")

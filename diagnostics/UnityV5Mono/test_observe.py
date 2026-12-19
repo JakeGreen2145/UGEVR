@@ -192,7 +192,8 @@ class Package(unittest.TestCase):
                  str(o.HERE / "Prepare.ps1"), "-Root", str(root)],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass")
+            modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass",
+                     "reset", "texture", "timeout", "resize", "private", "limit", "invalid")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
@@ -236,8 +237,19 @@ class Package(unittest.TestCase):
                     self.assertFalse(proof.exists())
                 elif mode == "bad-luid":
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
-                elif mode in ("xr-loss", "graphics-loss"):
+                elif mode in ("xr-loss", "graphics-loss", "timeout", "invalid"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
+                elif mode in ("reset", "texture"):
+                    self.assertEqual(proof.read_text().splitlines(), [
+                        "cancel 123456789", "pair 1 134567900 8192 8192", "close CCLSCLSI"])
+                elif mode == "resize":
+                    rows = [f"pair {n+1} {123456789+n*11111111} 8192 8192" for n in range(60)]
+                    self.assertEqual(proof.read_text().splitlines(), rows + [
+                        "pair 61 790123449 32768 32768", "close CCLSCLSI"])
+                elif mode == "private":
+                    self.assertEqual(proof.read_text().splitlines(), ["pair 1 123456789 8192 8192", "close CCLSCLSI"])
+                elif mode == "limit":
+                    self.assertEqual(proof.read_text().splitlines(), ["close C" + "CLS" * 4 + "I"])
                 else:
                     rows = evidence()[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
