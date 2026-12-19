@@ -140,3 +140,25 @@ buffer event only for copy. The next controlled decision is whether the
 single GL route yields one owner distinct from the issuer for all three
 events, then a valid original fence, both pixel matches and a clean marker.
 Stop at the first refusal. A pass only supports this one player copy.
+
+## Controlled GL result at 3459ff8
+
+Ten receipt tests and thirteen WARP cases passed. Preflight took 5.84 s.
+One claimed observation took 30.07 s and both processes exited zero.
+Bootstrap, copy and cleanup marker ran on thread 65260, distinct from
+issuer 45312. One callback arrived with zero invalid deliveries. Both
+13 by 7 eyes matched all 91 pixels. The original fence advanced from
+536 to the returned value 537 and the private readback fence reached 1.
+The marker drained successfully and the player exited. The log has no
+independent native unload receipt.
+
+Pinned replay passed from `X:\v5-gl-3459ff8`. That directory retains the
+preflight, build inventory, exit receipts, logs, run receipt and replay.
+The preflight SHA-256 is
+`d8cdefbe183cc1a4b074959c83f2a5d58ef97edc12b52512f6728c3988060a34`.
+The plugin SHA-256 is
+`eeca6a345c58aec067d170f5ed8c68660a8aaa72e0c2d9354885bac2a4299d2e`.
+The build inventory SHA-256 is
+`0c0e8360f6eeae2e9d2b852f0de55b89c9d635171ef437a998a64898662cf4ad`.
+This qualifies a single copy in the controlled Unity 2019.4.31f1
+threaded D3D12 player.
