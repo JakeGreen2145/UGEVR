@@ -36,7 +36,7 @@ try {
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($mode in 'copy-bgra','resolve-bgra','resolve','zero','max','removed') {
+    foreach ($mode in 'srgb-rgba','srgb-bgra','copy-bgra','resolve-bgra','resolve','zero','max','removed') {
         $start.Arguments = $mode
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -47,7 +47,10 @@ try {
             }
             if ($process.ExitCode) { throw "WARP contract failed $($process.StandardError.ReadToEnd())" }
             $result = $process.StandardOutput.ReadToEnd().Trim()
-            if ($mode -like '*-bgra' -and $result -cne "Verified BGRA8 $mode stereo bytes, guards, retirement and reset") {
+            if ($mode -like 'srgb-*' -and $result -cne "Verified $mode midtones, alpha, exact format and retirement") {
+                throw "Missing sRGB evidence for $mode"
+            }
+            if ($mode -in 'copy-bgra','resolve-bgra' -and $result -cne "Verified BGRA8 $mode stereo bytes, guards, retirement and reset") {
                 throw "Missing BGRA8 evidence for $mode"
             }
             $result
