@@ -6,5 +6,6 @@
   <ItemGroup>
     <Compile Include="../../src/Authoring*.cs" />
     <Compile Include="../Authoring/Surface.cs" />
+    <Compile Include="../../adapters/UguiPointer/AuthoringButtonTrace.cs" />
   </ItemGroup>
 </Project>
