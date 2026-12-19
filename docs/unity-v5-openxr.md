@@ -10,7 +10,7 @@ This builds the v5 producer DLL and a separate consumer executable in a temporar
 
 ## Ownership and ordering
 
-Use one serialized, non-reentrant owner and coordinate device notifications with handoff. The [producer contract](../UnityV5Copy/README.md) still applies. Pin the DLL, original dispatch, instance and monotonic session counter through cleanup.
+Use one serialized, non-reentrant owner and coordinate device notifications with handoff. The [producer contract](../diagnostics/UnityV5Copy/README.md) still applies. Pin the DLL, original dispatch, instance and monotonic session counter through cleanup.
 
 1. Resolve Producer from one module. Create binds its current generation and creates a private DIRECT queue on the supplied device. D3D12Session checks runtime graphics requirements and owns the session. Poll between frames for session events. Replace the owner after producer reset.
 2. Predict takes the session generation, monotonic frame number and texture revision. Use the returned views and exact frame for Stage with the original revision and corresponding Unity inputs. Keep their backing objects, contents and residency leased. Deliver the returned callback once, ordered after both writes. Only the simulated engine worker touches its queue.
