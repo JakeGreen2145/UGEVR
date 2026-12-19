@@ -25,6 +25,7 @@
     <Compile Include="../../src/EyeShadowDistance.cs" Link="EyeShadowDistance.cs" />
     <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
     <Compile Include="../../src/EyeHdrOverride.cs" Link="EyeHdrOverride.cs" />
+    <Compile Include="../../src/RuntimePacing.cs" Link="RuntimePacing.cs" />
     <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
     <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />
     <Compile Include="../../src/EyePositionRefinement.cs" Link="EyePositionRefinement.cs" />
