@@ -1,5 +1,9 @@
 #include "Hooks.h"
+#ifdef UGEVR_SCRIPTED_XR
+#include "../UnityV5Scripted/Script.h"
+#endif
 #include <atomic>
+#include <utility>
 #include <cstdio>
 #include <wrl/client.h>
 
@@ -35,14 +39,20 @@ struct Readback {
     UINT pitch[2]{};
     bool started = false;
 
-    bool Start(Eyes pair) {
-        eyes[0].Attach(pair.left);
-        eyes[1].Attach(pair.right);
-        if (!eyes[0] || !eyes[1] || eyes[0].Get() == eyes[1].Get() ||
+    bool Start(Eyes pair, ID3D12CommandQueue* binding = nullptr) {
+        if (binding) {
+            queue = binding;
+            eyes[0] = pair.left;
+            eyes[1] = pair.right;
+        } else {
+            eyes[0].Attach(pair.left);
+            eyes[1].Attach(pair.right);
+        }
+        if (!eyes[0] || !eyes[1] || (!binding && eyes[0].Get() == eyes[1].Get()) ||
             FAILED(eyes[0]->GetDevice(IID_PPV_ARGS(&device)))) return false;
         D3D12_COMMAND_QUEUE_DESC desc{};
         desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if (FAILED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))) ||
+        if ((!binding && FAILED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)))) ||
             FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) ||
             FAILED(device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&allocator))) ||
             FAILED(device->CreateCommandList(0, desc.Type, allocator.Get(), nullptr, IID_PPV_ARGS(&list))))
@@ -50,11 +60,13 @@ struct Readback {
         for (int i = 0; i < 2; ++i) {
             auto eye = eyes[i]->GetDesc();
             if (eye.Width != width || eye.Height != height || eye.Format != format ||
-                eye.Flags != D3D12_RESOURCE_FLAG_NONE) return false;
+                eye.DepthOrArraySize != (binding ? 2 : 1) ||
+                eye.Flags != (binding ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE)) return false;
             D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
             dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
             D3D12_RESOURCE_DESC buffer{};
-            device->GetCopyableFootprints(&eye, 0, 1, 0, &dst.PlacedFootprint, nullptr, nullptr, &buffer.Width);
+            src.SubresourceIndex = binding ? i : 0;
+            device->GetCopyableFootprints(&eye, src.SubresourceIndex, 1, 0, &dst.PlacedFootprint, nullptr, nullptr, &buffer.Width);
             pitch[i] = dst.PlacedFootprint.Footprint.RowPitch;
             buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
             buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -70,7 +82,13 @@ struct Readback {
             dst.pResource = buffers[i].Get();
             src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             src.pResource = eyes[i].Get();
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Transition = {src.pResource, src.SubresourceIndex, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                  D3D12_RESOURCE_STATE_COPY_SOURCE};
+            if (binding) list->ResourceBarrier(1, &barrier);
             list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+            if (binding) list->ResourceBarrier(1, &barrier);
         }
         if (FAILED(list->Close())) return false;
         ID3D12CommandList* work[] = {list.Get()};
@@ -132,6 +150,12 @@ void UNITY_INTERFACE_API Marker(int) {
 }
 }
 
+#ifdef UGEVR_SCRIPTED_XR
+bool scripted::Read(ID3D12CommandQueue* queue, ID3D12Resource* image) {
+    return !flight.started && flight.Start({image, image}, queue);
+}
+#endif
+
 bool probe::Delivered() {
     render = GetCurrentThreadId();
     return ++deliveries == 1 && !sealed && !unloaded && render.load() == bootstrap.load();
@@ -171,7 +195,11 @@ EXPORT UnityRenderingEvent ProbeStage(ID3D12Resource* left, ID3D12Resource* righ
     descriptors[0] = left->GetDesc();
     descriptors[1] = right->GetDesc();
     if (descriptors[0].Width != width || descriptors[0].Height != height) return nullptr;
+#ifdef UGEVR_SCRIPTED_XR
+    ticket = scripted::Stage(epoch, {left, right});
+#else
     ticket = V5Stage(epoch, {left, right}, format);
+#endif
     if (!ticket.token || !ticket.callback) return nullptr;
     *eventId = ticket.eventId;
     armed = true;
@@ -181,6 +209,10 @@ EXPORT UnityRenderingEvent ProbeStage(ID3D12Resource* left, ID3D12Resource* righ
 EXPORT int ProbePoll() {
     if (!ticket.token || sealed || verified || invalidEvent) return -4;
     if (!flight.started) {
+#ifdef UGEVR_SCRIPTED_XR
+        const int status = scripted::Finish(result);
+        if (status <= 0) return status;
+#else
         Eyes eyes{};
         result = V5Take(ticket.token, &eyes);
         if (result == Result::Scheduled || result == Result::Pending) return 0;
@@ -191,6 +223,7 @@ EXPORT int ProbePoll() {
             return -6;
         }
         if (!flight.Start(eyes)) return -7;
+#endif
     }
     if (V5Generation() != epoch) return -8;
     const int status = flight.Check();
@@ -203,12 +236,29 @@ EXPORT UnityRenderingEvent ProbeSeal() {
     // Do not drain or unregister here, even when no generation is visible.
     if (sealed.exchange(true)) return nullptr;
     registry = nullptr;
+#ifdef UGEVR_SCRIPTED_XR
+    (void)scripted::Stop();
+#endif
     if (verified) flight = {};
     return Marker;
 }
 
 EXPORT int ProbeFinished() {
     if (!marker) return 0;
+#ifdef UGEVR_SCRIPTED_XR
+    if (!scripted::Stop()) return 0;
+    if (marker.load() == bootstrap.load() && !unloaded && !drained) {
+        // The matching marker has unregistered and canceled staging. Only
+        // collect the captured fence here, under the managed cleanup deadline.
+        drained = V5Drain(false);
+        if (!drained) return 0;
+    }
+    if (flight.started) {
+        privateDone = flight.fence->GetCompletedValue();
+        if (!privateDone || privateDone == UINT64_MAX) return 0;
+        flight = {};
+    }
+#endif
     return verified && sameEpoch && drained && !invalidEvent && deliveries == 1 &&
            marker.load() == bootstrap.load() ? 1 : -1;
 }
@@ -225,5 +275,8 @@ EXPORT const char* ProbeReport() {
         b.Width, b.Height, unsigned(b.Format), unsigned(b.Flags),
         before.load(), submitted.load(), observed.load(), int(result), privateDone,
         pixels[0], pixels[1], int(drained.load()));
+#ifdef UGEVR_SCRIPTED_XR
+    strcat_s(text, scripted::Evidence());
+#endif
     return text;
 }
