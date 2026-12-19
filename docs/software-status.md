@@ -33,7 +33,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 ## Evidence and next software work
 
-The [feature evidence table](software-coverage.md) maps all 149 targets to available evidence and the next test or implementation gap at `08d86ab1`. The later updates below cover additional software changes.
+The [feature evidence table](software-coverage.md) maps all 149 targets to available evidence and the next test or implementation gap. It links to the original audit for comparison.
 
 | Workflow | Current evidence | Remaining work |
 |---|---|---|
@@ -53,6 +53,8 @@ The [OpenXR depth path](openxr-d3d11-depth.md) rejects a stereo pair when a priv
 The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) compares physical clip distances and depth direction before submission. CPU WARP tests covered mismatched units, stale predictions and swapped attachments. The [controller preview](openxr-d3d11-depth.md#discover-and-preview-the-check) shows which routes support the check and prints startup arguments without launching a player. The earlier D24 player pass did not exercise this check.
 
 ## Current work
+
+An [embedded Windows PowerShell example](../sdk/examples/powershell/README.md) subscribed to an existing synthetic pose session. The script observed three frames across two generations and stopped receiving frames after detachment. A separate client received the next frame. A managed client still received updates after the script runspace closed.
 
 An approved support ZIP can include a [per-eye report](support-bundle.md#diagnose-rendering-from-the-zip). It separates timing, projection and submitted pixel comparisons. Offline tests read the ZIP after removing the original session files and distinguished invalid timing values from missing observations.
 
@@ -162,7 +164,7 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
-The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. This is an offline trace of the existing modifier.
+The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. The [optional right-trigger modifier](gameplay-input.md#opt-in-right-trigger-modifier) reserves trigger pressure on the paired analog profile. It activates at 0.8 and releases below 0.6. The offline checks required fresh neutral input before gameplay resumed. ApplicationMenu remains the default.
 
 A cooperative player can [shift either stick to four directions](openxr-local-player.md#shift-a-stick-to-a-four-way-d-pad). Holding the modifier suppresses its ordinary action and the selected stick. South cannot also serve as Confirm. The [local aim toggle](../diagnostics/UnityLocalGameplay/Validation.md#opt-in-aim-toggle) starts in Game mode and returns there if tracking is lost. Switching back requires neutral input and a fresh press. Both changes have offline coverage.
 
@@ -197,6 +199,8 @@ Offline [pointer checks](ugui-pointer.md#contract) verified cancellation when th
 The [desktop controller](session-controller.md#controlled-panel-placement) shares the fixed and head-follow choices with the panel. It requires a current session and rejects stale or pending commands. Moving panels hide on tracking loss. Recovery requires a successful scene submission after tracking returns and a neutral pointer within 250 ms.
 
 ### Movement and contact
+
+The [managed trajectory test](../tests/ManagedBoundary/TrackingMatrixOracleChecks.cs) follows a moving head from standing to seated and back. It checks which coordinates stay fixed when position, height or yaw is recentered separately. Full recenter at each reference change preserved the expected pitch and roll. A live origin change remains unverified.
 
 Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Validation.md#controlled-result-at-f2693d6) and [20 contact and opacity observations](../diagnostics/UnityHeadContact/Validation.md#controlled-result-at-1abfc85). Opening a door did not reapply blocked motion. The [local gameplay fixture](../diagnostics/UnityLocalGameplay/Validation.md#completed-headless-gameplay-validation) passed after an earlier editor timeout.
 
