@@ -215,12 +215,14 @@ internal static partial class Program
     static long RequireActive(Dictionary<string, string> view, string operation = "Disable")
     {
         var target = Identify(view);
+        var processMatch = MatchProcess(target, view["process_alive"]);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
             view["owned_process"] != "true" ||
             view["state"] != "active" || view["injector_status"] != "fresh" ||
-            MatchProcess(target, view["process_alive"]) != "matched" ||
+            processMatch != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
-            throw new IOException($"{operation} requires an active owned process and a fresh matching injector.");
+            throw new IOException($"{operation} requires an active owned process and a fresh matching injector. " +
+                $"Session {view["state"]}, owned {view["owned_process"]}, process {processMatch}, injector {view["injector_status"]}.");
         return revision;
     }
 
@@ -458,13 +460,14 @@ internal static partial class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
-        bool profile = args.FirstOrDefault() == "review-profile";
+        bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile";
         bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
         if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
+            Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
             Console.WriteLine("UGEVR.Frontend launch --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend retry-launch --retry-session-dir OLD --session-dir NEW --exe PATH <explicit launch options>");
@@ -478,7 +481,7 @@ internal static partial class Program
         {
             try
             {
-                if (profile) return await ReviewProfile(args[1..]);
+                if (profile) return args[0] == "edit-profile" ? EditProfile(args[1..]) : await ReviewProfile(args[1..]);
                 if (launch) return await Launch(args[1..], args[0] == "retry-launch");
                 if (wait)
                 {
