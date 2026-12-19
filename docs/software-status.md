@@ -84,6 +84,8 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. The [scripted D3D11 player](openxr-scaled-depth-probe.md) at `051ca901` exercised 1.25 with a private scripted loader and WARP device. The camera kept its 0.05 and 10 metre clips and 64 mm eye spacing across eight stereo pairs. The color markers stayed aligned. The observer checked 7,056 reversed D24 samples against the expected 0.49375 metres for a surface 0.395 metres away.
 
+The [offline loader check](../tests/native/OpenXRProbeContract.cpp) drained the first host before creating its replacement. A synthetic forward-depth chart with clips at 0.1 and 8 metres produced scaled endpoints of 0.125 and 10 metres. The replacement rejected the old generation even when frame number and display time matched. This test used CPU WARP. The Unity player used reversed depth.
+
 Changing the near plane to 0.1 metres triggered the expected refusal before another draw. Two empty frames followed and the player drained at tick 11. Replay and cleanup passed. The first preparation was withdrawn before launch because source line endings differed. The replacement used a clean checkout. The result covers the tested package only. No external compositor displayed the depth layer.
 
 The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly.
@@ -189,6 +191,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
 
+The [hand pose mapper](openxr-actions.md#independent-hand-pose-checks) received distinct aim and grip poses as the left and right hands moved on alternate ticks. Offline checks covered both handedness modes. Losing right-grip position or left-aim orientation cleared the pair once. Fresh poses with a held button did not restore input until three neutral samples arrived. Public component delivery remains unverified.
+
 A local binding can [set separate Confirm thresholds](openxr-local-player.md#map-a-digital-confirm-action). With a press threshold of 0.625 and a release threshold of 0.375, a held press remains active at 0.375 and releases below it. Pressure must return to 0.02 or less to rearm. Offline checks preserved the analog trigger values. The default thresholds remain 0.8 and 0.6.
 
 A cooperative player can [reserve one modified stick direction](openxr-local-player.md#map-one-modified-stick-direction-to-an-action) before neutral admission. For example, holding West and pushing Move right can produce Confirm. Releasing West clears Confirm immediately. Movement stays suppressed until the stick returns to center. A replacement binding needs its own mapping.
@@ -273,7 +277,9 @@ The [profile attachment host](visual-attachment.md#use-a-saved-hmd-rule-with-the
 
 [Desktop selection and camera edits](../diagnostics/UnityCameraSelection/README.md), [visual offsets](../diagnostics/UnityAttachment/README.md) and [pose callbacks](../diagnostics/UnityPoseHost/README.md) passed controlled players. [Object and bone mounts](camera-mount.md) passed offline composition tests.
 
-A host can [render both eyes with an approved camera](camera-mount.md#render-with-an-approved-camera). Offline tests covered pose restoration on failure. A [material override](material-scope.md) can require the approved slot count and original material. If either changes, the renderer skips the override and its draw.
+A host can [render both eyes with an approved camera](camera-mount.md#render-with-an-approved-camera). The managed fixture switched from a shaken chase pose to first-person views anchored to a bone. Head motion moved both eyes. Changing chase shake alone left them fixed. The original chase pose, including its current shake, returned even after a failed first-eye draw. This has offline coverage.
+
+A [material override](material-scope.md) can require the approved slot count and original material. If either changes, the renderer skips the override and its draw.
 
 [Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check.
 
