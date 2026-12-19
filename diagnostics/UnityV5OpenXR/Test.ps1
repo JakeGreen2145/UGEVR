@@ -36,7 +36,7 @@ try {
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($mode in 'srgb-rgba','srgb-bgra','copy-bgra','resolve-bgra','resolve','zero','max','removed') {
+    foreach ($mode in 'views-rgba','views-bgra','srgb-rgba','srgb-bgra','copy-bgra','resolve-bgra','resolve','zero','max','removed') {
         $start.Arguments = $mode
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -47,6 +47,9 @@ try {
             }
             if ($process.ExitCode) { throw "WARP contract failed $($process.StandardError.ReadToEnd())" }
             $result = $process.StandardOutput.ReadToEnd().Trim()
+            if ($mode -like 'views-*' -and $result -cne "Verified $mode linear-sRGB-linear rebind, stale callback and retirement") {
+                throw "Missing typeless view evidence for $mode"
+            }
             if ($mode -like 'srgb-*' -and $result -cne "Verified $mode midtones, alpha, exact format and retirement") {
                 throw "Missing sRGB evidence for $mode"
             }

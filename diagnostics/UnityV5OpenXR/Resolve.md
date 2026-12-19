@@ -82,3 +82,24 @@ The test requires the matching scripted swapchain. A linear-only runtime
 fails session setup. A linear destination, swapped channel order or mixed
 linear and sRGB inputs must fail before scheduling. This coverage applies
 only to typed standalone copies. Four-sample sRGB resolve remains refused.
+
+## Reusing typeless eyes across sessions
+
+The `views-rgba` and `views-bgra` cases each keep the same two single-sample
+typeless textures on CPU WARP across three private scripted sessions.
+The host explicitly selects matching render-target views and swapchain
+formats in linear, sRGB, then linear order. The producer cannot infer the
+view from typeless storage. It rejects typeless output, a different channel
+family or a mixed typed and typeless pair.
+
+The same clears used above must yield linear RGBA bytes (128, 64, 32, 51)
+and (64, 32, 128, 204) in the first and third sessions. BGRA reverses red
+and blue. The middle session must yield the sRGB table above. Each session
+uses frame number one with a fresh generation and revision. The check
+rejects stale identities and delivers the preceding callback while the
+replacement ticket is armed. Both inputs stay retained behind the producer
+fence and both staged outputs behind the private queue fence. The host
+finishes readback and stops the session before changing views.
+
+This exercises the standalone native copy contract on one healthy device.
+The Mono player still requires a linear RGBA8 view.
