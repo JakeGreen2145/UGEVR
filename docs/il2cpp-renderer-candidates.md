@@ -52,7 +52,9 @@ reports and game-specific initialization methods are omitted.
 | Car Mechanic Simulator 2021 | `86aa8cc9031faef385401058be6c9de2c413ddf0e2bba2dd3c63a4105ed21127` | `9805e94dbb0d270e0a147bb73f2dc01dd8a4e556b9e4e39e463446c4636d1258` |
 | PowerWash Simulator | `3f80dc62091fc3e810b954ad680727d0c7412e36543224e4b123f45d4417a8ea` | `67692b8428580fc9e346a32cc90e3d67fa360aa63a7d2ee74b27548c9cfed8dc` |
 
-The next decisive offline evidence for Disco Elysium would be existing
+The [Disco Elysium admission excerpt](il2cpp-disco-admission.md) maps the
+unresolved signatures to the controlled renderer. The next decisive offline
+evidence for renderer fit would be existing
 producer records identifying the configured pipeline and graphics settings
 for the same build. Method bodies remain unknown across all four titles.
 Assembly names cannot replace matching interop wrappers or producer AOT
