@@ -7,7 +7,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SOURCES = ["AuthoringSelector", "AuthoringBrowser", "CameraMount", "TrackingMath", "CameraOffset",
+SOURCES = ["AuthoringSelector", "AuthoringBrowser", "AuthoringTransformInspection", "CameraMount", "TrackingMath", "CameraOffset",
            "CameraLocalRestoration", "CameraRestorationPoseDiagnostics", "VisualAttachment",
            "StoredVisualAttachment", "RebindingVisualAttachment"]
 
