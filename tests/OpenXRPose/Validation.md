@@ -72,3 +72,25 @@ in the receipt. Replay from the reviewed checkout using the actual exit code.
 
 Record the result through the queue and submit evidence for independent review.
 This is a scripted standalone observation only.
+
+## Controlled result at 10975de
+
+The clean package and harness both came from 10975de. One claimed private
+scripted LOCAL change run exited zero in 40.03 s. Both offline readers
+accepted the same pinned player log. They verified eight stereo pairs
+and eight associated pose callbacks across generations 1 and 2, with no
+delivery in the empty boundary. The final borrow expired, Stop closed the
+client and registration after disable was refused.
+
+All recorded log hashes matched. The checkout remained clean and no
+owned process remained. The queue recorded a pass.
+
+The run is retained in evidence/unity-openxr-9b5d5900081043a9894123f53e726aab.
+The archive and replay are in X:\openxr-pose-10975de.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| package.zip | 5d4df6509b29dfd0cde273678d2e69077f1c3e545281c51766f594cd018a1d57 |
+| result.json | 0f188fecd2592712518043bd86a3db00ce36c6de6c434539f90eeec69c9509af |
+| player.log | 7af9d9cb05c2bab238612298c8af2d2c379757871f1674e51d0e27dcc7bb17b4 |
+| replay.json | 478ef370406a3a2e185f5f456e5f648dbe140ad50f3d0f5ebb1eb76c35af4ec0 |
