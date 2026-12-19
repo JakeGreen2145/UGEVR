@@ -9,11 +9,15 @@ internal static class BindingObservation
     // Elapsed time since SetActionManifestPath returned. Sample zero precedes any update.
     static readonly int[] Targets = [0, 0, 50, 250, 1000, 2000];
 
-    internal static bool Run(CVRInput input, Output.Selection selection, Action validate, TextWriter log,
+    internal static bool Run(CVRInput input, Output.Selection selection, Output.Route[] buttons, Action validate, TextWriter log,
                              Func<long> elapsed, Action<int> sleep)
     {
         var active = new[] { new VRActiveActionSet_t { ulActionSet = selection.Set } };
-        if (selection.Left.Source == selection.Right.Source || selection.Left.Action == selection.Right.Action)
+        Output.Route[] routes = [selection.Left, selection.Right, .. buttons];
+        if (selection.Left.Source == selection.Right.Source ||
+            routes.Select(r => r.Action).Distinct().Count() != routes.Length ||
+            (buttons.Length != 0 && (buttons.Length != 2 || buttons[0].Source != selection.Left.Source ||
+                                     buttons[1].Source != selection.Right.Source)))
             throw new InvalidOperationException("aliased_handles");
         void CheckTime()
         {
@@ -37,8 +41,10 @@ internal static class BindingObservation
             bool legacy = input.IsUsingLegacyInput();
             if (legacy) throw new InvalidOperationException($"update={update} legacy_input_active");
             ready = true;
-            foreach (var route in new[] { selection.Left, selection.Right })
+            for (int i = 0; i < routes.Length; i++)
             {
+                var route = routes[i];
+                bool control = i >= 2;
                 CheckTime();
                 ulong action = 0, source = 0;
                 if (input.GetActionHandle(route.ActionPath, ref action) != Error.None || action != route.Action ||
@@ -57,10 +63,10 @@ internal static class BindingObservation
                     detail = input.GetOriginTrackedDeviceInfo(origins[0], ref info, (uint)Marshal.SizeOf<InputOriginInfo_t>());
                 string device = rows[0].rchDevicePathName, path = rows[0].rchInputPathName;
                 bool empty = count == 1 && device.Length == 0 && path.Length == 0;
-                bool bound = binding == Error.None && count == 1 && device == route.SourcePath && path == "/output/haptic";
+                bool bound = binding == Error.None && count == 1 && device == route.SourcePath && path == (control ? "/input/a" : "/output/haptic");
                 bool identified = detail == Error.None && info.devicePath == source && info.trackedDeviceIndex == route.Index;
                 log.WriteLine(JsonSerializer.Serialize(new {
-                    update, elapsed_ms = elapsed(), legacy, route.ActionPath, action, source, expectedIndex = route.Index,
+                    update, elapsed_ms = elapsed(), legacy, control, route.ActionPath, action, source, expectedIndex = route.Index,
                     binding = binding.ToString(), count, device, path, empty, bound,
                     rows[0].rchModeName, rows[0].rchSlotName, rows[0].rchInputSourceType, query = query.ToString(), populated,
                     origin = origins[0], detail = detail?.ToString(), info.devicePath, info.trackedDeviceIndex, identified

@@ -43,7 +43,7 @@ internal static class ActionChecks
         finally { Marshal.FreeHGlobal(table); }
     }
 
-    static void VerifyManifest(string path, Isolation session)
+    static void VerifyManifest(string path, Isolation session, bool controls = false)
     {
         Check(Path.IsPathFullyQualified(path) &&
               Directory.GetParent(path).Parent.FullName == Path.GetDirectoryName(session.Registry), "private path");
@@ -58,9 +58,20 @@ internal static class ActionChecks
               !json.GetProperty("options").GetProperty("mirror_actions").GetBoolean(), "no mirroring");
         var outputs = json.GetProperty("bindings").GetProperty("/actions/ugevr_probe").GetProperty("haptics");
         var actions = manifest.GetProperty("actions");
-        Check(actions.GetArrayLength() == 2 && outputs.GetArrayLength() == 2, "two outputs");
+        Check(actions.GetArrayLength() == (controls ? 4 : 2) && outputs.GetArrayLength() == 2, "two outputs");
+        var routes = json.GetProperty("bindings").GetProperty("/actions/ugevr_probe");
+        Check(routes.TryGetProperty("sources", out var sources) == controls, "control manifest separation");
         foreach (var (i, hand) in new[] { (0, "left"), (1, "right") })
         {
+            if (controls)
+            {
+                string button = "/actions/ugevr_probe/in/" + hand;
+                Check(sources.GetArrayLength() == 2 && sources[i].GetProperty("mode").GetString() == "button" &&
+                      sources[i].GetProperty("path").GetString() == $"/user/hand/{hand}/input/a" &&
+                      sources[i].GetProperty("inputs").GetProperty("click").GetProperty("output").GetString() == button &&
+                      actions[i+2].GetProperty("name").GetString() == button &&
+                      actions[i+2].GetProperty("type").GetString() == "boolean", hand + " control");
+            }
             string action = "/actions/ugevr_probe/out/" + hand;
             Check(actions[i].GetProperty("type").GetString() == "vibration" &&
                   actions[i].GetProperty("name").GetString() == action &&
@@ -83,6 +94,8 @@ internal static class ActionChecks
                            string fault, Action attempted)
     {
         bool observe = fault.StartsWith("inspect", StringComparison.Ordinal);
+        bool controls = fault.StartsWith("inspectControl", StringComparison.Ordinal);
+        var mode = controls ? ActionStimulus.Mode.Controls : observe ? ActionStimulus.Mode.Inspect : ActionStimulus.Mode.Send;
         long clock = 0;
         var manifests = new List<string>();
         var calls = new List<(ulong action, float start, float duration, float hz, float amplitude, ulong source)>();
@@ -100,7 +113,9 @@ internal static class ActionChecks
         };
         table.GetActionHandle = (IntPtr path, ref ulong handle) => {
             handle = Marshal.PtrToStringUTF8(path) switch {
-                "/actions/ugevr_probe/out/left" => 11, "/actions/ugevr_probe/out/right" => 12, _ => 0
+                "/actions/ugevr_probe/out/left" => 11, "/actions/ugevr_probe/out/right" => 12,
+                "/actions/ugevr_probe/in/left" => fault == "inspectControlAlias" ? 11ul : 13ul,
+                "/actions/ugevr_probe/in/right" => 14, _ => 0
             };
             if (updates > 0 && fault == "changedAction" && handle == 12) handle++;
             return fault == "lookup" ? Error.NameNotFound : Error.None;
@@ -121,21 +136,30 @@ internal static class ActionChecks
             (fault == "legacyAtOutput" && originsRead == 2) || (fault == "legacyLater" && updates == 2);
         table.GetActionBindingInfo = (ulong action, InputBindingInfo_t[] rows, uint size, uint capacity, ref uint count) => {
             if (!observe || capacity != 2 || size != Marshal.SizeOf<InputBindingInfo_t>() ||
-                action is not (11 or 12) || fault == "inspectBindingError") return Error.InvalidParam;
-            if (fault == "inspectEmpty" && updates == 0) return Error.NoData;
+                action is not (11 or 12 or 13 or 14) || fault == "inspectBindingError") return Error.InvalidParam;
+            if (fault is ("inspectEmpty" or "inspectControlMissingOutput") && updates == 0) return Error.NoData;
             count = fault == "inspectMulti" ? 2u : 1u;
             if (fault == "inspectEmpty") return Error.None;
             var bytes = MemoryMarshal.AsBytes(rows.AsSpan());
-            string source = action == 11 && fault != "inspectSwap" ? "/user/hand/left" : "/user/hand/right";
+            if (fault == "inspectControlMissingOutput" && action <= 12)
+            {
+                "haptic"u8.CopyTo(bytes[256..]);
+                "vibration"u8.CopyTo(bytes[384..]);
+                return Error.None;
+            }
+            string source = action is (11 or 13) && fault != "inspectSwap" ? "/user/hand/left" : "/user/hand/right";
             System.Text.Encoding.ASCII.GetBytes(source, bytes);
-            System.Text.Encoding.ASCII.GetBytes("/output/haptic", bytes[128..]);
+            System.Text.Encoding.ASCII.GetBytes(action >= 13 ? "/input/a" : "/output/haptic", bytes[128..]);
             return Error.None;
         };
         table.GetActionOrigins = (set, action, origins, count) => {
             originsRead++;
+            if (fault == "inspectControlMissingOutput" && updates == 0) return Error.NoData;
             if (fault == "inspectEmpty") return updates == 0 ? Error.NoData : Error.None;
             if (observe && (fault == "inspectMissing" || clock < 250 && fault == "inspectDelayed")) return Error.None;
             if (set != 10 || !observe && updates != calls.Count + 1) return Error.InvalidParam;
+            if (fault == "inspectControlMissingOutput" && action <= 12 ||
+                fault == "inspectControlMissingButton" && action >= 13) return Error.None;
             origins[0] = fault == "lost" && calls.Count > 0 ? 0 : action + 20;
             if (fault == "originsError") return Error.InvalidParam;
             if (fault == "missingRight" && action == 12) origins[0] = 0;
@@ -143,6 +167,7 @@ internal static class ActionChecks
             return Error.None;
         };
         table.GetOriginTrackedDeviceInfo = (ulong origin, ref InputOriginInfo_t info, uint size) => {
+            if (origin >= 33) origin = fault == "inspectControlWrong" ? 32 : origin - 2;
             info.devicePath = fault == "wrongHand" ? 21 : origin - 10;
             if (fault == "infoError" && origin == 32) return Error.InvalidParam;
             info.trackedDeviceIndex = fault is "wrongIndex" or "inspectWrong" ? 2u : (uint)(origin - 30);
@@ -160,13 +185,45 @@ internal static class ActionChecks
         try
         {
             Marshal.StructureToPtr(table, pointer, false);
-            bool success = ActionStimulus.Run(system, new CVRInput(pointer), session, isolated, log, observe,
+            bool success = ActionStimulus.Run(system, new CVRInput(pointer), session, isolated, log, mode,
                 () => clock, ms => clock += fault == "inspectTimeout" ? 3500 : ms);
             string trace = log.ToString();
             if (observe)
             {
-                VerifyManifest(manifests.Single(), session);
-                Check(calls.Count == 0 && success == (fault == "inspectDelayed"), fault + trace);
+                VerifyManifest(manifests.Single(), session, controls);
+                Check(calls.Count == 0 && success == (fault is "inspectDelayed" or "inspectControlOk"), fault + trace);
+                if (controls)
+                {
+                    if (fault == "inspectControlAlias") Check(originsRead == 0 && trace.Contains("aliased_handles"), trace);
+                    else if (fault == "inspectControlWrong") Check(originsRead == 3 && trace.Contains("mismatched_route"), trace);
+                    else
+                    {
+                        var samples = trace.Split('\n').Where(s => s.StartsWith('{')).Select(s => JsonElement.Parse(s)).ToArray();
+                        Check(samples.Length == 24 && updates == 5 && clock == 2000, trace);
+                        for (int i = 0; i < samples.Length; i++)
+                        {
+                            bool button = i % 4 >= 2;
+                            bool identified = button ? fault != "inspectControlMissingButton" : fault != "inspectControlMissingOutput";
+                            if (fault == "inspectControlMissingOutput")
+                            {
+                                var row = samples[i];
+                                if (i < 4)
+                                {
+                                    identified = false;
+                                    Check(row.GetProperty("query").GetString() == "NoData" &&
+                                          row.GetProperty("binding").GetString() == "NoData", trace);
+                                }
+                                else if (!button)
+                                    Check(row.GetProperty("empty").GetBoolean() && !row.GetProperty("bound").GetBoolean() &&
+                                          row.GetProperty("rchModeName").GetString() == "haptic" &&
+                                          row.GetProperty("rchSlotName").GetString() == "vibration", trace);
+                            }
+                            Check(samples[i].GetProperty("control").GetBoolean() == button &&
+                                  samples[i].GetProperty("identified").GetBoolean() == identified, trace);
+                        }
+                    }
+                    return;
+                }
                 if (fault is "inspectEmpty" or "inspectDelayed" or "inspectMissing" or "inspectBindingError")
                 {
                     var rows = trace.Split('\n').Where(s => s.StartsWith('{')).Select(s => JsonElement.Parse(s)).ToArray();

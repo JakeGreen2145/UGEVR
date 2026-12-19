@@ -1,11 +1,15 @@
 using System.Diagnostics;
 using Valve.VR;
 
-bool observe = args is ["--inspect-isolated-actions"];
-bool actions = observe || args is ["--send-isolated-finite-actions"];
-if (!OperatingSystem.IsWindows() || !(actions || args is ["--send-isolated-pattern"]))
+ActionStimulus.Mode? mode = args switch {
+    ["--inspect-isolated-actions"] => ActionStimulus.Mode.Inspect,
+    ["--inspect-isolated-controls"] => ActionStimulus.Mode.Controls,
+    ["--send-isolated-finite-actions"] => ActionStimulus.Mode.Send,
+    _ => null
+};
+if (!OperatingSystem.IsWindows() || (mode == null && args is not ["--send-isolated-pattern"]))
 {
-    Console.Error.WriteLine("Requires Windows and --inspect-isolated-actions, --send-isolated-pattern or --send-isolated-finite-actions");
+    Console.Error.WriteLine("Requires Windows and --inspect-isolated-controls, --inspect-isolated-actions, --send-isolated-pattern or --send-isolated-finite-actions");
     return 2;
 }
 
@@ -33,8 +37,8 @@ try
     if (error != EVRInitError.None || system == null) throw new InvalidOperationException($"OpenVR initialization failed ({error})");
     try
     {
-        if (actions)
-            return ActionStimulus.Run(system, OpenVR.Input, session, StillIsolated, Console.Out, observe) ? 0 : 1;
+        if (mode.HasValue)
+            return ActionStimulus.Run(system, OpenVR.Input, session, StillIsolated, Console.Out, mode.Value) ? 0 : 1;
         return Stimulus.Run(system, StillIsolated, Console.Out) ? 0 : 1;
     }
     finally { OpenVR.Shutdown(); }
