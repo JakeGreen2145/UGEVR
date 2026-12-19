@@ -13,7 +13,7 @@ The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Ste
 | Game and Unity version | Simulated gameplay | Evidence |
 | --- | --- | --- |
 | Firewatch · 2017.4.40f1 | **5 of 5** profiles | [Package `795ad9e`](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) passed 25 stereo checkpoints across the five runs. |
-| Outer Wilds · 2019.4.39f1 | **1 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed Index with ordered shutdown enabled. Gameplay on the other four profiles is pending. |
+| Outer Wilds · 2019.4.39f1 | **2 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed Index and [Quest 2](docs/software-status.md#headset-coverage) with ordered shutdown enabled. Quest 3, Quest 3S and Steam Frame are pending. |
 
 The injector combines tracked poses with the selected game camera, applies per-eye offsets and asymmetric projections, and restores the camera after rendering. A [native render bridge](docs/native-frame-contract.md) coordinates pose waits and texture submission with Unity's render thread.
 

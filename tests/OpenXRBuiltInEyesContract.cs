@@ -69,6 +69,7 @@ static class Contract
         Check(route.Pump(replacement) == Pass.Submitted && textures.Count == 3, "camera switch");
         Camera.during = c => UnityEngine.SceneManagement.SceneManager.activeSceneChanged(null, null);
         Check(route.Pump(replacement) == Pass.Skipped && route.Skipped == 3 && route.Submitted == 2 &&
+            route.LastScheduled.Number == 7 && route.LastScheduled.DisplayTime == 32 &&
             route.LastPass == Pass.Skipped && Host.takes == initial + 6 &&
             Graphics.trace == "32323LR13LR13L23", "prediction ownership " + Graphics.trace);
         Host.sample.Width++;

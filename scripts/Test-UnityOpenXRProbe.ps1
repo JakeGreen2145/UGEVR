@@ -77,7 +77,7 @@ try {
     $pairs = [uint64]$fields[1].Value
     $time = [uint64]$fields[2].Value
     $passes = [int]$fields[3].Value
-    if ($pairs -lt 2 -or $pairs -gt $passes -or !$time -or $passes -gt 360) { throw 'Invalid projection counts' }
+    if ($pairs -ne 8 -or $pairs -gt $passes -or !$time -or $passes -gt 360) { throw 'Invalid projection counts' }
     $receipt = [ordered]@{run=$run; evidence='controlled-unity-scripted-openxr'; binaries=$hashes;
         pairs=$pairs; lastDisplayTime=$time; passes=$passes; drained=$true} | ConvertTo-Json -Depth 4
     $receipt | Set-Content -Encoding ASCII "$logs\result.json"

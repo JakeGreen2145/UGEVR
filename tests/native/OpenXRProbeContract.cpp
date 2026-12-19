@@ -43,7 +43,7 @@ int wmain(int argc, wchar_t** argv) {
     auto bind = Load<int (__cdecl *)(Texture*)>(dll, "ProbeBind");
     auto read = Load<int (__cdecl *)(uint64_t*, uint64_t*, uint64_t*, int*)>(dll, "ProbeRead");
     Warp warp;
-    auto left = Square(warp, 138), right = Square(warp, 117);
+    auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
     auto host = UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     auto render = UgevrXr11Event();
@@ -73,13 +73,19 @@ int wmain(int argc, wchar_t** argv) {
     predict(); // abandoned at the next tick
     submit();
     int expected = 0;
-    if (!wcscmp(argv[2], L"swapped")) { left.Swap(right); expected = 5; }
+    const bool stale = !wcscmp(argv[2], L"stale");
+    if (!stale) {
+        left = Square(warp, 128);
+        right = Square(warp, 107);
+    }
+    if (stale) expected = 5;
+    else if (!wcscmp(argv[2], L"swapped")) { left.Swap(right); expected = 5; }
     else if (!wcscmp(argv[2], L"blank")) { right = Square(warp, 0); expected = 6; }
-    else if (!wcscmp(argv[2], L"duplicate")) { right = Square(warp, 138); expected = 6; }
+    else if (!wcscmp(argv[2], L"duplicate")) { right = Square(warp, 128); expected = 6; }
     else Check(!wcscmp(argv[2], L"valid"), "known case");
     submit();
-    left = Square(warp, 138);
-    right = Square(warp, 117);
+    left = Square(warp, 132);
+    right = Square(warp, 111);
     submit(); // a later good frame must not mask the earlier failure
     auto last = static_cast<uint64_t>(previous);
     predict(); // abandoned by drain

@@ -238,7 +238,9 @@ Failure Inspect(UINT slice) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(staging.Get(), slice, D3D11_MAP_READ, 0, &mapped))) return Graphics;
     int white = 0, sumX = 0, sumY = 0;
-    const int center = slice ? 117 : 138;
+    // Only projections advance the moving marker. Abandoned predictions do not.
+    const int shift = 4 * static_cast<int>((submitted - 1) % 8) - 14;
+    const int center = (slice ? 117 : 138) + shift;
     bool matches = true;
     for (int y = 0; y < size; ++y) {
         auto p = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
