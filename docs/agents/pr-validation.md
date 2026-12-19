@@ -12,6 +12,14 @@ JakeGreen2145 is the sole collaborator with admin access. Actions remains read-o
 4. The merge steward re-reads the PR identity, dependencies, current review, certification and required evidence immediately before merging. If a binding changes, stop and obtain fresh review and evidence for the new binding. A dismissed review, revoked receipt or gate, or missing evidence blocks readiness. Keep prior evidence for diagnosis. Notify the coordinator after verifying the merged result.
 5. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
+## Agent assignments and check reuse
+
+- Use standard inference by default. On assignment, verify the provider, model, reasoning effort and service tier. Set Codex `serviceTier` explicitly to `default` and clear any inherited priority setting.
+- Use `gpt-6.2-sol` with low effort for bounded reviews, documentation, summaries and routine work. Use `gpt-6.3-astra` with medium effort for difficult implementation, architecture, safety decisions and uncertain failures. Escalate only for a concrete need and record the reason. Let productive work continue under its current assignment.
+- Combine related work with the same owner and acceptance criteria. Check existing ownership before assigning work, send short handoffs with changes since the last decision and exact evidence references, and cap reads to the relevant items. Use completion events for asynchronous work and avoid polling or duplicating another agent's work.
+- Automate repeatable checks. Reuse trusted exact-source receipts and artifacts when their inputs, scope, dependencies and current gates still match. Rerun impacted checks and refresh required attestations for the current binding. Preserve independent role decisions, save isolation and restoration, runtime authorization, and release checks.
+- At regular assessments, compare measured changes such as actual standard inference usage, rerun counts or elapsed check time over comparable scopes. If direct usage is unavailable, name the proxy, its source and its limits. Report observed changes and omit estimated savings. Leave subscriptions and credits unchanged.
+
 ## Desktop boundary
 
 Send a runtime request directly to the queue operator after independent review. Follow the [queue handoff](../../tools/validation_queue/USAGE.md#review-and-validation-handoffs). Only the operator records authorization and releases work to the sole runtime validator. The validator claims one desktop lease across all runtime kinds. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration can be verified.
