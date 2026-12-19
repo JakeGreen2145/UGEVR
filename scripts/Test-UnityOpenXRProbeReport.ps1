@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth -SleepCycle:$SleepCycle
 }
 
 try {
@@ -15,6 +15,120 @@ try {
     $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
     $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    $frames = 2,3,4,5,6,12,13,14
+    $times = 11111111,22222222,33333333,44444444,55555555,5122222221L,5133333332L,5144444443L
+    $sleepTrace = @($start) + @(0..7 | ForEach-Object {
+        "OPENXR_PROBE_SLEEP_PAIR pair=$($_+1) generation=1 frame=$($frames[$_]) time=$($times[$_]) "
+    }) + @($stop.Replace('=10','=15'),$route,$cleanup.Replace('=10','=15'),
+        'OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 ',
+        $ok.Replace('88888888','5144444443'))
+    $observed = Read-Fixture $sleepTrace -SleepCycle -Injected
+    if (!$observed.passed -or $observed.sleepCycle.gapNs -ne 5000000000L -or $observed.tick -ne 15) {
+        throw "Valid sleep trace rejected $($observed.failure)"
+    }
+    if ((Read-Fixture $sleepTrace -Injected).passed -or (Read-Fixture $sleepTrace 1 -Injected -SleepCycle).passed) {
+        throw 'Unexpected sleep trace or wrong process outcome accepted'
+    }
+    foreach ($mutation in @(
+        @('generation=1','generation=2'), @('frame=12','frame=7'), @('5122222221','122222221'),
+        @('5144444443','5144444444'), @('empty=4','empty=3'), @('invalid=1','invalid=0'),
+        @('begins=1','begins=2'), @('=15 ','=14 '), @('session=0','session=-1')
+    )) {
+        if ((Read-Fixture ($sleepTrace -replace $mutation[0],$mutation[1]) -Injected -SleepCycle).passed) {
+            throw "Invalid wake accepted $mutation"
+        }
+    }
+    foreach ($indices in @((0..5 + 7..13), (0..6 + 6..13), (0..5 + 7,6 + 8..13),
+        (0..10 + 12,11,13), (0..11 + 13), (0..13 + 12))) {
+        if ((Read-Fixture $sleepTrace[$indices] -Injected -SleepCycle).passed) {
+            throw "Invalid wake order accepted $indices"
+        }
+    }
+    Write-Output 'Sleep replay passed same-session timing, invalid wake, stale pair and cleanup controls.'
+    # Build retained evidence entirely from synthetic files. Re-pin mutations
+    # to distinguish semantic checks from byte identity checks.
+    $run = 'unity-openxr-' + [guid]::NewGuid().ToString('N')
+    $dir = Join-Path ([IO.Path]::GetTempPath()) $run
+    $null = New-Item -ItemType Directory -Path $dir
+    try {
+        $archive = 'a' * 64
+        $observed.run = $run
+        $observed.archiveSha256 = $archive
+        $observed.evidence = 'controlled-unity-scripted-openxr'
+        $observed.logs = [ordered]@{}
+        $result = "$dir\result.json"
+        $sleepTrace | Set-Content -LiteralPath "$dir\player.log" -Encoding UTF8
+        foreach ($name in 'editor.log','LogOutput.log','distribution.yaml') {
+            'synthetic' | Set-Content -LiteralPath "$dir\$name" -Encoding UTF8
+        }
+        foreach ($phase in 'editor','player') {
+            $intent = [ordered]@{run=$run; project="C:\fixture\build\$run"; log="C:\fixture\evidence\$run\$phase.log"
+                path='C:\fixture\Unity.exe'; seconds=240}
+            if ($phase -eq 'player') { $intent.path = "$($intent.project)\Player\Probe.exe"; $intent.seconds = 90 }
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.intent.json"
+            $intent.pid = $intent.seconds + 1
+            $intent.startUtc = if ($phase -eq 'editor') {'2026-12-19T00:00:01.0000000Z'} else {'2026-12-19T00:00:03.0000000Z'}
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.owned.json"
+            $intent.exitCode = 0
+            $intent.status = 'exited'
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.outcome.json"
+        }
+        function Pin-Sleep {
+            foreach ($file in Get-ChildItem -LiteralPath $dir -File | Where-Object Name -ne 'result.json') {
+                $observed.logs[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+            }
+            $observed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $result -Encoding UTF8
+            (Get-FileHash -LiteralPath $result).Hash
+        }
+        function Refuse-Sleep($pin, $zip, $reason) {
+            try { & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $zip | Out-Null }
+            catch { if ($_.Exception.Message -like "$reason*") { return }; throw }
+            throw "Accepted invalid sleep evidence $reason"
+        }
+        $pin = Pin-Sleep
+        $replayed = & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $archive
+        if (!$replayed.passed -or $replayed.run -cne $run) { throw 'Missing bound sleep result' }
+        # Model a redirected pathname after the initial result resolution.
+        # A second JSON read or player path resolution would see editor.log.
+        & {
+            function Get-Content([string]$LiteralPath, [switch]$Raw) {
+                [IO.File]::ReadAllText("$dir\editor.log")
+            }
+            function Resolve-Path([string]$LiteralPath) {
+                if ($LiteralPath -ne $result) { $LiteralPath = "$dir\editor.log" }
+                Microsoft.PowerShell.Management\Resolve-Path -LiteralPath $LiteralPath
+            }
+            $bound = & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $archive
+            if (!$bound.passed -or $bound.pairs -ne 8) { throw 'Replay followed a redirected path' }
+        }
+        Refuse-Sleep ('b' * 64) $archive 'Changed sleep evidence'
+        Refuse-Sleep $pin ('b' * 64) 'Missing successful sleep result'
+        Add-Content -LiteralPath "$dir\player.log" -Value 'unrelated line' -Encoding UTF8
+        Refuse-Sleep $pin $archive 'Changed sleep evidence'
+        $observed.tick = 16
+        Refuse-Sleep (Pin-Sleep) $archive 'Disagreeing sleep result tick'
+        $observed.tick = 15
+        foreach ($case in @(
+            @('pid',82,'Expected integer'), @('run','another-run','Wrong player identity'),
+            @('status','timeout','Unconfirmed player'), @('exitCode','0','Expected integer'),
+            @('exitCode',1,'Expected integer'), @('startUtc','2026-12-19T00:00:04.0000000Z','Unconfirmed player'),
+            @('startUtc','invalid','Invalid process UTC')
+        )) {
+            $copy = @{} + $intent
+            $copy[$case[0]] = $case[1]
+            $copy | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.outcome.json"
+            Refuse-Sleep (Pin-Sleep) $archive $case[2]
+        }
+        $intent.startUtc = '2026-12-19T00:00:00.0000000Z'
+        $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.outcome.json"
+        $intent.Remove('status')
+        $intent.Remove('exitCode')
+        $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.owned.json"
+        Refuse-Sleep (Pin-Sleep) $archive 'Unconfirmed player'
+        Write-Output 'Bound sleep replay passed result, archive, log, run, ownership and exit controls.'
+    } finally {
+        Remove-Item -LiteralPath $dir -Recurse -Force
+    }
     $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
     $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
     $source = 'UGEVR OpenXR depth source DXGI left=19 right=19 writeRefusal=none '

@@ -83,12 +83,12 @@ function Test-ActionProcess {
     # Only evaluate the parameter guards, never the archive or launch code.
     $guardEnd = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('if ($InjectorArchive -or $ArchiveSha256)') }
     if (!$guardEnd) { throw 'Missing archive guard' }
-    $guards = [scriptblock]::Create($ast.Extent.Text.Substring(0,$guardEnd.Extent.StartOffset) + 'return [bool]$ActionClient')
-    foreach ($mode in 'LocalActionClient','BindingClient') {
+    $guards = [scriptblock]::Create($ast.Extent.Text.Substring(0,$guardEnd.Extent.StartOffset) + 'return ([bool]$ActionClient -or [bool]$SleepCycle)')
+    foreach ($mode in 'LocalActionClient','BindingClient','SleepCycle') {
         $opt = @{ RunPlayer=$true; InjectorArchive='fixture'; ArchiveSha256='fixture' }
         $opt[$mode] = $true
         if (!(& $guards @opt)) { throw 'Missing scripted action custody' }
-        foreach ($key in 'ActionClient','LocalActionClient','BindingClient','MatchedDepth','SessionLoss','FocusCycle','ResizeCycle','RestartCycle',
+        foreach ($key in 'ActionClient','LocalActionClient','BindingClient','MatchedDepth','SleepCycle','ScaledDepth','SessionLoss','FocusCycle','ResizeCycle','RestartCycle',
             'EdgeOcclusion','PoseClient','ColorSpace','LocalSpace','RunPlayer','InjectorArchive','ArchiveSha256') {
             if ($key -eq $mode) { continue }
             $mixed = $opt.Clone()
@@ -97,7 +97,7 @@ function Test-ActionProcess {
             elseif ($key -eq 'LocalSpace') { $mixed[$key] = 'change' }
             else { $mixed[$key] = $true }
             try { & $guards @mixed | Out-Null } catch {
-                if ($_.Exception.Message -match '^(Choose either|Matched depth requires|Use ActionClient only)') { continue }
+                if ($_.Exception.Message -match '^(Choose either|Matched depth requires|Use ActionClient only|SleepCycle requires)') { continue }
                 throw
             }
             throw "Accepted $mode with altered $key"
@@ -152,15 +152,27 @@ class SyntheticChild {
     [void](Invoke-ProbeProcess $exe @('exit','0') "$logs\player.log" 10)
     'fixture' | Set-Content "$logs\LogOutput.log","$logs\distribution.yaml"
     $pin = $ast.Find({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and
-        $n.Extent.Text.StartsWith('if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth)') }, $false)
+        $n.Extent.Text.StartsWith('if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth -or $SleepCycle)') }, $false)
     $pinEvidence = [scriptblock]::Create($pin.Extent.Text)
     $report = @{ passed = $true }
     . $pinEvidence
     if (!$report.passed -or $report.logs.Count -ne 10) { throw 'Incomplete action evidence' }
+    $ActionClient = $false
+    $SleepCycle = $true
+    $report = @{ passed = $true }
+    . $pinEvidence
+    if (!$report.passed -or $report.logs.Count -ne 10) { throw 'Incomplete sleep evidence' }
     Remove-Item -LiteralPath "$logs\player.log.owned.json"
     . $pinEvidence
     if ($report.passed -or $report.failure -notlike '*player.log.owned.json') { throw 'Accepted missing ownership' }
-    foreach ($phase in 'editor','player') {
+    $ActionClient = $true
+    $SleepCycle = $false
+    $report = @{ passed = $true }
+    . $pinEvidence
+    if ($report.passed -or $report.failure -notlike '*player.log.owned.json') { throw 'Accepted missing action ownership' }
+    foreach ($phase in 'editor','player','sleep') {
+        $SleepCycle = $phase -eq 'sleep'
+        $ActionClient = !$SleepCycle
         $gateName = [guid]::NewGuid().ToString('N')
         $gate = [Threading.EventWaitHandle]::new($false, 'ManualReset', $gateName)
         $log = "$player\$phase.log"
@@ -199,6 +211,8 @@ class SyntheticChild {
             $gate.Dispose()
         }
     }
+    $ActionClient = $true
+    $SleepCycle = $false
     foreach ($fault in 'write','identity') {
         $script:canRemove = $true
         $log = "$logs\$fault.log"

@@ -33,6 +33,9 @@ unsigned eventIndex;
 bool eventDelivered, lossProbe;
 unsigned instances, losses, retired, cleanupStep;
 bool focusProbe, restartProbe, cycling;
+bool sleepProbe;
+unsigned invalidWakeEnds;
+constexpr XrDuration sleepGap = 5'000'000'000LL;
 unsigned begins, ends;
 XrSessionState currentState = XR_SESSION_STATE_UNKNOWN;
 unsigned visiblePairs, emptyFrames, resumedPairs;
@@ -217,6 +220,10 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     else {
         const auto step = eventIndex - _countof(states);
         if (submitted < 4) return XR_EVENT_UNAVAILABLE;
+        // Hold SYNCHRONIZED without repeating events. On return, the first
+        // visible locate is invalid. Stay visible until a fresh pair lands.
+        if (sleepProbe && ((step == 2 && emptyFrames < 4) || (step == 3 && submitted == 5)))
+            return XR_EVENT_UNAVAILABLE;
         if (restartProbe && step < _countof(restart)) currentState = restart[step];
         else if (focusProbe && step < _countof(cycle)) currentState = cycle[step];
         else return XR_EVENT_UNAVAILABLE;
@@ -257,6 +264,10 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession s, const XrFrameWaitInfo*, XrFrameStat
     if (s != session || !running || phase != Phase::Idle) return Fail(Order);
     phase = Phase::Waited;
     constexpr XrDuration period = 11111111;
+    if (sleepProbe && emptyFrames == 4 && !invalidWakeEnds) {
+        if (currentState != XR_SESSION_STATE_VISIBLE || predicted != 9 * period) return Fail(Order);
+        predicted += sleepGap;
+    }
     predicted += period;
     out->predictedDisplayTime = predicted;
     out->predictedDisplayPeriod = period;
@@ -280,6 +291,10 @@ XrResult XRAPI_CALL xrLocateViews(XrSession s, const XrViewLocateInfo* info, XrV
     state->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
     *count = 2;
     memcpy(located, eyes, sizeof(eyes));
+    if (sleepProbe && emptyFrames == 4) {
+        if (!invalidWakeEnds) state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+        else for (auto& view : located) view.pose.position.x += .025f;
+    }
     if (localMode && predicted > localBoundary)
         for (auto& view : located) view.pose.position.x += .125f;
     memcpy(out, located, sizeof(located));
@@ -287,6 +302,7 @@ XrResult XRAPI_CALL xrLocateViews(XrSession s, const XrViewLocateInfo* info, XrV
 }
 
 XrResult XRAPI_CALL xrAcquireSwapchainImage(XrSwapchain c, const XrSwapchainImageAcquireInfo* info, uint32_t* index) {
+    if (sleepProbe && emptyFrames == 4 && !invalidWakeEnds) return Fail(Order);
     if (c != chain || phase != Phase::Located || !info || info->type != XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO ||
         info->next) return Fail(Order);
     phase = Phase::Acquired;
@@ -348,7 +364,8 @@ Failure Inspect(UINT slice) {
     int white = 0, sumX = 0, sumY = 0;
     // Only projections advance the moving marker. Abandoned predictions do not.
     const int shift = 4 * static_cast<int>((submitted - 1) % 8) - 14;
-    const int center = (slice ? 117 : 138) + shift;
+    // A 25 mm head translation at 400 mm depth shifts both eyes by -8 px.
+    const int center = (slice ? 117 : 138) + shift - (sleepProbe && invalidWakeEnds ? 8 : 0);
     const int centerY = static_cast<int>(height) / 2;
     const bool tall = height == 320;
     bool matches = true;
@@ -378,8 +395,13 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
         if (localMode && predicted == localBoundary) {
             if (localMode != 1 || phase != Phase::Begun || localEmpty++) return Fail(Order);
         } else if (SuppressRendering()) {
-            if (phase != Phase::Begun || submitted != 5 || emptyFrames >= (restartProbe ? 3u : 1u)) return Fail(Order);
+            if (phase != Phase::Begun || submitted != 5 ||
+                emptyFrames >= (sleepProbe ? 4u : restartProbe ? 3u : 1u)) return Fail(Order);
             ++emptyFrames;
+        } else if (sleepProbe && emptyFrames == 4 && !invalidWakeEnds) {
+            if (phase != Phase::Located || submitted != 5 || currentState != XR_SESSION_STATE_VISIBLE)
+                return Fail(Order);
+            ++invalidWakeEnds;
         } else if (phase != Phase::Located) return Fail(Order);
         phase = Phase::Idle;
         return XR_SUCCESS;
@@ -590,6 +612,25 @@ EXPORT int __cdecl ProbeReadRestart(unsigned* started, unsigned* stopped) {
 EXPORT int __cdecl ProbeEnableFocusCycle() {
     if (bound || colorProbe || lossProbe || focusProbe || restartProbe) return 0;
     focusProbe = true;
+    return 1;
+}
+
+EXPORT int __cdecl ProbeEnableSleepCycle() {
+#if defined(UGEVR_DEPTH_PROBE) || defined(UGEVR_ACTION_PROBE)
+    return 0;
+#else
+    if (localMode || !ProbeEnableFocusCycle()) return 0;
+    sleepProbe = true;
+    return 1;
+#endif
+}
+
+EXPORT int __cdecl ProbeReadSleep(unsigned* started, unsigned* stopped, unsigned* invalid) {
+    if (!sleepProbe || !destroyed || running || device || context || image || target || staging ||
+        phase != Phase::Idle || !started || !stopped || !invalid) return 0;
+    *started = begins;
+    *stopped = ends;
+    *invalid = invalidWakeEnds;
     return 1;
 }
 

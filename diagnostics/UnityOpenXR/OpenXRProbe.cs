@@ -55,6 +55,7 @@ public sealed partial class OpenXRProbe : MonoBehaviour
     string activeSpace;
     int terminalPasses;
     ReadFocus focus;
+    ReadFocus sleep;
     ReadRestart restart;
     EnableCycle resize;
     bool replacedOwner;
@@ -301,10 +302,20 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                     GetProcAddress(module, "ProbeSuggestedPath"), typeof(ReadBinding));
             }
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
+            bool sleepCycle = Array.IndexOf(args, "-ugevrSleepCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
             int colorArg = Array.IndexOf(args, "-ugevrColor");
             int localArg = Array.IndexOf(args, "-ugevrLocal");
+            if (sleepCycle)
+            {
+                if (!injected || focusCycle || restartCycle || resizeCycle || matchedDepth || actionCounts != null ||
+                    colorArg >= 0 || localArg >= 0 || Array.IndexOf(args, "-ugevrSessionLoss") >= 0 ||
+                    Array.IndexOf(args, "-ugevrEdgeOcclusion") >= 0)
+                    throw new InvalidOperationException("Sleep requires the standalone packaged probe");
+                sleep = (ReadFocus)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadSleep"), typeof(ReadFocus));
+            }
             if (Array.IndexOf(args, "-ugevrEdgeOcclusion") >= 0)
             {
                 if (!injected || focusCycle || restartCycle || resizeCycle || colorArg >= 0 || localArg >= 0 ||
@@ -355,13 +366,14 @@ public sealed partial class OpenXRProbe : MonoBehaviour
             if (resizeCycle)
                 resize = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbePrepareResize"), typeof(EnableCycle));
-            if (focusCycle || restartCycle)
+            if (focusCycle || restartCycle || sleepCycle)
             {
                 if (restartCycle)
                     restart = (ReadRestart)Marshal.GetDelegateForFunctionPointer(
                         GetProcAddress(module, "ProbeReadRestart"), typeof(ReadRestart));
                 var enable = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
-                    GetProcAddress(module, restartCycle ? "ProbeEnableRestartCycle" : "ProbeEnableFocusCycle"),
+                    GetProcAddress(module, sleepCycle ? "ProbeEnableSleepCycle" :
+                        restartCycle ? "ProbeEnableRestartCycle" : "ProbeEnableFocusCycle"),
                     typeof(EnableCycle));
                 focus = (ReadFocus)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadFocus"), typeof(ReadFocus));
@@ -512,7 +524,15 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                             Debug.Log("OPENXR_PROBE_DEPTH_PAIR pair=" + (scheduled + 1) + " frame=" + number +
                                 " time=" + time + " pass=" + passes);
                         }
-                        if (focus != null)
+                        if (sleep != null)
+                        {
+                            ulong current = (ulong)Field(frame, "Generation");
+                            OpenXRSleepProgress.Check(scheduled + 1, current, number, time);
+                            generation = current;
+                            Debug.Log("OPENXR_PROBE_SLEEP_PAIR pair=" + (scheduled + 1) + " generation=" +
+                                current + " frame=" + number + " time=" + time);
+                        }
+                        else if (focus != null)
                         {
                             // Restart adds two no-session ticks and two more empty periods.
                             bool replaced = restart != null && scheduled >= 5;
@@ -674,11 +694,21 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                 {
                     uint visible, empty, resumed;
                     if (focus(out visible, out empty, out resumed) != 1 ||
-                        visible != 2 || empty != (restart == null ? 1 : 3) || resumed != 2)
+                        visible != 2 || empty != (sleep != null ? 4 : restart == null ? 1 : 3) || resumed != 2)
                         throw new InvalidOperationException("Missing focus transition evidence");
                     string summary = " visible=" + visible + " empty=" + empty +
                         " resumed=" + resumed + " generation=" + generation;
-                    if (restart == null) Debug.Log("OPENXR_PROBE_FOCUS" + summary);
+                    if (sleep != null)
+                    {
+                        uint begins, ends, invalid;
+                        if (sleep(out begins, out ends, out invalid) != 1 || begins != 1 || ends != 0 || invalid != 1 ||
+                            (int)Field(status, "Tick") != 15 || (ulong)Field(status, "Finished") != 15 ||
+                            Field(status, "LastOutcome").ToString() != "Skipped")
+                            throw new InvalidOperationException("Unexpected sleep session or wake drain");
+                        Debug.Log("OPENXR_PROBE_SLEEP" + summary + " begins=" + begins + " ends=" + ends +
+                            " invalid=" + invalid);
+                    }
+                    else if (restart == null) Debug.Log("OPENXR_PROBE_FOCUS" + summary);
                     else
                     {
                         uint begins, ends;
@@ -701,6 +731,18 @@ public sealed partial class OpenXRProbe : MonoBehaviour
         done = true;
         if (failure != null) Debug.LogError("OPENXR_PROBE_FAILED " + failure);
         Application.Quit(failure == null ? 0 : 1);
+    }
+}
+
+internal static class OpenXRSleepProgress
+{
+    internal static void Check(ulong pair, ulong generation, ulong frame, ulong time)
+    {
+        // Four non-rendering periods and one invalid wake locate, no session replacement.
+        ulong period = pair <= 5 ? pair : pair + 5;
+        if (pair < 1 || pair > 8 || generation != 1 || frame != period + 1 ||
+            time != period * 11111111UL + (pair <= 5 ? 0UL : 5000000000UL))
+            throw new InvalidOperationException("Sleep pair identity mismatch");
     }
 }
 
