@@ -147,4 +147,5 @@ Check(replacement.transform.Writes == 2, "no dead wrapper writes");
 Restored();
 Console.WriteLine("Visual attachment checks passed");
 ReattachmentChecks.Run();
+VisualAttachmentResetChecks.Run();
 if (args.Length == 1) StoredAttachmentChecks.Run(args[0]);

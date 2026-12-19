@@ -4,12 +4,27 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    public sealed class VisualAttachmentReset
+    {
+        public readonly AuthoringHandle Target;
+        public readonly RigidPose SessionOffset, SavedOffset;
+
+        internal VisualAttachmentReset(AuthoringHandle target, RigidPose sessionOffset, RigidPose savedOffset)
+        {
+            Target = target;
+            SessionOffset = sessionOffset;
+            SavedOffset = savedOffset;
+        }
+    }
+
     // Owns the live approval separately from the exact saved rule and calibration.
     public sealed class RebindingVisualAttachment
     {
         readonly Thread thread;
         readonly StoredVisualAttachment stored;
         AuthoringHandle offered, attached;
+        RigidPose? sessionOffset;
+        VisualAttachmentReset pendingReset;
         bool busy;
 
         public RebindingVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
@@ -28,8 +43,8 @@ namespace Ugevr
             if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
             if (busy) return AuthoringStatus.Disabled;
             var status = stored.ResolveTarget(approvedRoots, out candidate);
+            if (!SameTarget(attached, candidate)) ClearApproval();
             offered = candidate;
-            if (!SameTarget(attached, candidate)) attached = null;
             return status;
         }
 
@@ -42,14 +57,10 @@ namespace Ugevr
                 return AuthoringStatus.Stale;
 
             busy = true;
-            offered = null;
-            attached = null;
+            ClearApproval();
             try
             {
-                var status = CheckTarget(approvedRoots, approvedCandidate);
-                if (status != AuthoringStatus.Unique) return status;
-                if (!stored.CheckReviewedSnapshot()) return AuthoringStatus.Disabled;
-                status = CheckTarget(approvedRoots, approvedCandidate);
+                var status = CheckCurrentApproval(approvedRoots, approvedCandidate);
                 if (status == AuthoringStatus.Unique) attached = approvedCandidate;
                 return status;
             }
@@ -61,6 +72,65 @@ namespace Ugevr
             if (Thread.CurrentThread != thread || busy)
                 throw new InvalidOperationException("Detach on the Unity thread outside the synchronous operation.");
             ClearApproval();
+        }
+
+        // The caller has explicitly approved a temporary, source-local pose for this live target.
+        public AuthoringStatus SetSessionOffset(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
+            RigidPose localOffset)
+        {
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (busy) return AuthoringStatus.Disabled;
+            if (approvedTarget == null || !ReferenceEquals(approvedTarget, attached))
+                return AuthoringStatus.Stale;
+            var p = localOffset.Position;
+            if (!(Math.Abs(p.X) <= float.MaxValue && Math.Abs(p.Y) <= float.MaxValue &&
+                  Math.Abs(p.Z) <= float.MaxValue)) throw new ArgumentException("Invalid session offset.");
+            var normalized = new RigidPose(p, localOffset.Rotation);
+
+            busy = true;
+            try
+            {
+                var status = CheckCurrentApproval(approvedRoots, approvedTarget);
+                if (status != AuthoringStatus.Unique) { ClearApproval(); return status; }
+                sessionOffset = normalized;
+                pendingReset = null;
+                return AuthoringStatus.Complete;
+            }
+            catch { ClearApproval(); throw; }
+            finally { busy = false; }
+        }
+
+        public AuthoringStatus PreviewReset(GameObject[] approvedRoots, out VisualAttachmentReset reset)
+        {
+            reset = null;
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (busy || attached == null) return AuthoringStatus.Disabled;
+            pendingReset = null;
+            var status = CheckTarget(approvedRoots, attached);
+            if (status != AuthoringStatus.Unique) { ClearApproval(); return status; }
+            if (!sessionOffset.HasValue) return AuthoringStatus.Missing;
+            reset = pendingReset = new VisualAttachmentReset(attached, sessionOffset.Value, stored.SavedOffset);
+            return AuthoringStatus.Unique;
+        }
+
+        // Consume the exact reviewed preview once. A successful reset keeps live approval.
+        public AuthoringStatus ConfirmReset(GameObject[] approvedRoots, VisualAttachmentReset approvedReset)
+        {
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (busy) return AuthoringStatus.Disabled;
+            if (approvedReset == null || !ReferenceEquals(approvedReset, pendingReset) ||
+                !ReferenceEquals(approvedReset.Target, attached)) return AuthoringStatus.Stale;
+            busy = true;
+            pendingReset = null;
+            try
+            {
+                var status = CheckCurrentApproval(approvedRoots, approvedReset.Target);
+                if (status != AuthoringStatus.Unique) { ClearApproval(); return status; }
+                sessionOffset = null;
+                return AuthoringStatus.Complete;
+            }
+            catch { ClearApproval(); throw; }
+            finally { busy = false; }
         }
 
         // False means no draw ran. Unique on refusal means the target still matches,
@@ -77,7 +147,7 @@ namespace Ugevr
             busy = true;
             try
             {
-                if (stored.TryRender(approvedRoots, attached, frame, sample, draw))
+                if (stored.TryRender(approvedRoots, attached, frame, sample, sessionOffset, draw))
                 {
                     targetStatus = AuthoringStatus.Unique;
                     return true;
@@ -92,6 +162,14 @@ namespace Ugevr
                 throw;
             }
             finally { busy = false; }
+        }
+
+        AuthoringStatus CheckCurrentApproval(GameObject[] approvedRoots, AuthoringHandle expected)
+        {
+            var status = CheckTarget(approvedRoots, expected);
+            if (status != AuthoringStatus.Unique) return status;
+            if (!stored.CheckReviewedSnapshot()) return AuthoringStatus.Disabled;
+            return CheckTarget(approvedRoots, expected);
         }
 
         AuthoringStatus CheckTarget(GameObject[] approvedRoots, AuthoringHandle expected)
@@ -114,6 +192,8 @@ namespace Ugevr
         {
             offered = null;
             attached = null;
+            sessionOffset = null;
+            pendingReset = null;
         }
     }
 }

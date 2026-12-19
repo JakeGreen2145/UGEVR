@@ -123,3 +123,33 @@ snapshot disables the current host on confirmation or the next eligible draw.
 Review a new snapshot and create a new host to resume after that refusal.
 Drawing still uses the existing visual-only scope, including its restoration
 and retired-on-error behavior.
+
+## Reset one live session adjustment
+
+`SetSessionOffset` accepts an explicitly approved temporary pose for the
+currently confirmed target. The position and quaternion replace the saved
+offset for that live attachment only. Like the saved calibration, the pose
+uses source-local axes and game world units. It is applied only inside the
+usual visual render scope. The host must use the complete current approved
+roots and call on the Unity thread outside a draw.
+
+| Action | Scope |
+| --- | --- |
+| Reset a session adjustment | Use the reviewed saved calibration again and keep the selected target attached. |
+| Detach | Stop applying the live rule and discard its temporary adjustment and approvals. |
+| `attachment remove` | Remove the selected saved rule revision. Keep independent personal calibrations. |
+
+Call `PreviewReset` and show the target, current session offset and saved offset
+from its result. `Missing` means the target has no temporary adjustment.
+On explicit confirmation, pass the exact preview to `ConfirmReset`.
+`Complete` means the temporary offset was cleared. A later adjustment,
+new preview, detach or replacement approval invalidates an older preview.
+Confirmation rechecks both the exact live target and the pinned saved snapshot.
+A changed or removed snapshot ends the current live approval. It remains
+available for separate review through the controller if it was only changed.
+
+Reset writes neither a transform nor the store, and it preserves the frame
+watermark. The next eligible draw uses the saved calibration and restores the
+then-current game pose. Other targets and calibration sources are outside its
+scope. The stand-in checks are included in
+`dotnet run --project tests/VisualAttachment -c Release`.
