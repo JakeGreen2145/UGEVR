@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from diagnostics.compatibility_matrix import inventory, TEARDOWN_WARNING
+from diagnostics.compatibility_matrix import inventory, read_candidate, TEARDOWN_WARNING
 
 
 class StackInventory(unittest.TestCase):
@@ -122,6 +122,18 @@ class StackInventory(unittest.TestCase):
         self.verify.side_effect = ValueError("bad capture")
         with self.assertRaisesRegex(ValueError, "bad capture"):
             inventory([(self.run, self.package)], self.candidate)
+
+    def test_candidate_file_refuses_conflicting_identity_fields(self):
+        path = self.run / "candidate.yaml"
+        valid = json.dumps(self.candidate)
+        path.write_text(valid)
+        self.assertEqual(read_candidate(path), self.candidate)
+        for original, duplicate in [('{"backend"', '{"graphics":"D3D12","backend"'),
+                                    ('{"sourceDirty"', '{"sourceDirty":true,"sourceDirty"')]:
+            with self.subTest(field=original):
+                path.write_text(valid.replace(original, duplicate))
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    read_candidate(path)
 
     def test_mismatched_receipts(self):
         for obj, key, val in [(self.stop,"run_id","other"), (self.status,"process_id",9),

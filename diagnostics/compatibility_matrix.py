@@ -82,6 +82,21 @@ OPTIONS = ("overlay", "temporal", "poseWait")
 HASHES = ("playerSha256", "adapterInputsSha256")
 
 
+class _CandidateLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key, value in self.construct_pairs(node, deep=deep):
+            require(isinstance(key, str) and key not in result, "Duplicate or non-string candidate field")
+            result[key] = value
+        return result
+
+
+def read_candidate(path):
+    candidate = yaml.load(path.read_bytes(), Loader=_CandidateLoader)
+    require(candidate is not None, "Empty stack candidate")
+    return candidate
+
+
 def _validate_candidate(candidate):
     require(isinstance(candidate, dict) and
             set(candidate) == {*CELL, *OPTIONS, *HASHES, "unity", "package"},
@@ -152,10 +167,7 @@ if __name__ == "__main__":
     if not args.stack and not args.candidate:
         parser.error("provide --stack or --candidate")
     try:
-        candidate = None
-        if args.candidate:
-            candidate = yaml.safe_load(args.candidate.read_bytes())
-            require(candidate is not None, "Empty stack candidate")
+        candidate = read_candidate(args.candidate) if args.candidate else None
         print(json.dumps(inventory(args.stack or [], candidate), indent=2))
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
         parser.error(str(exc))

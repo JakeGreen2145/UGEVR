@@ -45,7 +45,7 @@ The profiles exercise synthetic optics and diagnostic controller layouts. Physic
 
 ## Controlled compatibility evidence
 
-The [compatibility inventory](compatibility-matrix.md) replayed six packaged runs across three of the 24 S2 combinations. All three used Unity 2019.4.31f1, Mono, D3D11 and OpenVR. The [combined OpenXR dispatch test](openxr-d3d11-frame.md) exercised scripted entry points and D3D11 software rendering. OpenXR runtime coverage remains unverified.
+The [candidate comparison](compatibility-matrix.md#revalidate-a-controlled-stack-candidate) identifies changes to a supplied build, package, stack or rendering route that prevent reuse of a verified run. The [compatibility inventory](compatibility-matrix.md) replayed six packaged runs across three of the 24 S2 combinations. All three used Unity 2019.4.31f1, Mono, D3D11 and OpenVR. The [combined OpenXR dispatch test](openxr-d3d11-frame.md) exercised scripted entry points and D3D11 software rendering. OpenXR runtime coverage remains unverified.
 
 ## Current work
 

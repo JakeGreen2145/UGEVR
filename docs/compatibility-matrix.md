@@ -17,7 +17,7 @@ The command rechecks the distribution and restored deployment, launch and stop i
 
 ## Revalidate a controlled stack candidate
 
-For [#40](https://github.com/JakeGreen2145/UGEVR/issues/40), add `--candidate candidate.yaml` to the command above or call `inventory(inputs, candidate)` with a dictionary. The original inventory stays intact. The optional `revalidation` section records the supplied candidate, an overall state and a comparison for each verified run. Use current build records for the candidate. Copying a historical row only tests the comparison.
+For [#40](https://github.com/JakeGreen2145/UGEVR/issues/40), add `--candidate candidate.yaml` to the command above or call `inventory(inputs, candidate)` with a dictionary. The original inventory stays intact. The optional `revalidation` section records the supplied candidate, an overall state and a comparison for each verified run. Use current build records for the candidate. Duplicate keys in the candidate or its package identity are rejected. Copying a historical row only tests the comparison.
 
 The following YAML uses synthetic hashes. JSON with the same fields also works.
 
