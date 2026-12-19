@@ -394,6 +394,27 @@ and zero-residual process cleanup evidence. Preserve all available files on
 refusal and report the first divergence. Do not substitute a runtime, force
 plugin registration or weaken the checks. No external compositor claim.
 
+## Controlled single-sample baseline at 139e298
+
+On 19 December 2026, [#466](https://github.com/JakeGreen2145/UGEVR/pull/466)
+tested the shared producer at `139e298` on plan base `722365d4`.
+Despite the job name `v5-mono-bgra-139e298`, attempt 1 used the default
+single-sample linear RGBA8 Mono player. The [standalone BGRA8 copy and
+4× resolve checks](../UnityV5OpenXR/Resolve.md) ran only on CPU WARP.
+
+The private scripted loader verified 8,192 pixels per eye on each of 48
+ordered pairs at 128×64. Replay confirmed 96 draws and stable revision
+and epoch `[1, 1]`. Pair 48 ended at display time `645679006`. The desktop
+camera was restored, the targets released and the loader closed in order
+(`CCLSI`). Observer, editor and player exited zero. Cleanup found no owned
+processes remaining. This observation used no external compositor.
+
+| Retained record | SHA-256 |
+|---|---|
+| Plan | `60745a43980f1062f8a8dd1f06338c3f94f424867dc4b545c12943b29b63ab46` |
+| Preflight | `d72eb7cf50c1c69c01df157bb59ab63b6f67e844c64cdbe5933e427a4685d4f1` |
+| Run | `a1a55e9bd08838d9407ca4af0a1cf973000878dee7d33550ae693cad99e56539` |
+
 ## Controlled 4x recovery at 67647b4
 
 On 19 December 2026, attempt 1 of `v5-mono-msaa4x-recovery-67647b4`
