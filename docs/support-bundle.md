@@ -48,6 +48,48 @@ tracking or the absence of errors between transitions.
 Select [`retained-timeline`](retained-timeline-support.md) to review a separate
 summary with frame and pose-capture associations and independent timing sources.
 
+## Diagnose rendering from the ZIP
+
+If you have only the approved ZIP, open `render-evidence.yaml` as text. This
+section contains all the comparisons below. No session files or game install
+are needed to read it. If the section is absent, the older timing summary and
+submitted pair counters cannot establish projection or pixel agreement.
+
+To include the section at collection time, install the simulator Python
+dependencies (NumPy and Pillow in addition to PyYAML). Use the same preview
+and approval procedure.
+
+```powershell
+python diagnostics/support_bundle.py $run --select render-evidence
+python diagnostics/support_bundle.py $run --select render-evidence --approve '<reviewed SHA-256>'
+```
+
+Read each observation independently. For example, an over-budget GPU P95,
+a right-eye projection difference and a left-eye pixel difference can coexist.
+The report does not attribute one to another.
+
+| Field | Interpretation |
+| --- | --- |
+| `timing` | Compare four positive P95 values against the recorded budget only with a valid window, positive eye and history counts and zero skipped slots. Check `overBudget` for the series involved. Missing samples, invalid windows, skipped slots and a contradictory reported verdict are distinct from an overrun. The windows have no per-capture time join. |
+| `captureState` | Only session-correlated capture metadata supplies rows. Missing inputs, legacy capture records or a withheld series leave timing independently readable. Inconsistent session identity or timeline audit fails collection. `poseFieldsPresent` indicates numeric position and rotation availability only. |
+| Each eye's `projection` | Maximum absolute differences compare the pre-callback matrix rows X, Y and W with the perspective matrix from the captured OpenVR tangents. A difference above 0.00002 can include deliberate jitter. Depth and later camera changes are outside this comparison. Missing or wrong-frame diagnostics cannot produce a match. |
+| Each eye's `submission` | Compare the eye PNG with the vertically flipped submitted BMP by RGB pixel. Inspect `differentPixels` and `comparedPixels`, or a size mismatch. Missing or unreadable files leave the comparison unavailable. A match says nothing about compositor acceptance or the displayed image. |
+
+The smoke producer withholds eye and tick-to-submit P95s for zero-duration
+totals and rejects compositor history with zero GPU or client intervals.
+An explicit zero P95 in an otherwise complete, reportedly valid window is
+`invalid-p95`. The report preserves the zero and any other series above budget.
+A missing P95 instead leaves the comparison unavailable.
+
+The collector checks at most 128 captures. Image association uses capture
+filenames. It reads only the session's local images, skips redirected bitmap
+storage, and limits each image to 64 MiB encoded and 16,777,216 pixels.
+Camera diagnostic JSON is limited to 256 KiB per frame. No image, matrix,
+camera name or pose vector is included. Approval binds the exported observations,
+so different source pixels with unchanged summary counts can have the same digest.
+
+## Format and limits
+
 The v1 format is unchanged. A receipt can still quote its decimal process ID.
 The status and snapshot must use integer process IDs and timeline counters,
 including sequence numbers. Boolean and floating-point substitutes are rejected.
