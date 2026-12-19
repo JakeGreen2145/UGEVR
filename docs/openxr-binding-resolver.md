@@ -3,7 +3,8 @@
 `OpenXRBindingStore` resolves the bindings offered to OpenXR before action
 attachment. It uses the controller's `ProfileStore` root and game identity.
 The API does not discover a game, edit runtime settings or change an active
-session. The packaged action host still uses its built-in choices.
+session. The packaged action host uses built-in choices unless the launch
+explicitly forwards a resolved selection.
 
 ## Edit a profile
 
@@ -59,15 +60,50 @@ fields, vector associations, unknown actions, duplicate rows, incomplete
 swaps and unsupported paths are refused. An invalid selected file blocks
 resolution, save and reset. Repair it explicitly before retrying.
 
-An integrating native host supplies `ActionBindings{touchFlags, indexFlags}`
-to the `Actions` constructor using the two resolved `NativeFlags` values.
+## Forward a selection to a cooperating player
+
+Only the private scripted Mono D3D11 paired-action route supports this
+handoff. Use matching controller, injector and host versions. For a fresh
+launch, a trusted caller adds one argument to the existing explicit
+`-ugevrOpenXR` and `-ugevrPairedActions` launch. Use the game selected by
+the caller independently of the store.
+
+~~~csharp
+startInfo.ArgumentList.Add(bindings.CreateLaunchArgument(selectedGameId));
+~~~
+
+The caller must separately provision the player's BepInEx
+`[Input] OpenXRBindingGameId` with its canonical `steam:` or `assigned:`
+identity. The default is empty. This checks agreement between cooperating
+launch and installation settings. It does not authenticate the executable
+or protect against someone who can edit the arguments or configuration.
+Do not copy an old argument into a persistent shortcut.
+
+For example, `-ugevrActionBindings=v1/steam:1001/5/a` selects Touch left Y
+and Index right B, each with trigger and squeeze exchanged. The controller
+locks both profiles while resolving them. The player requires one lowercase
+hex digit per profile and rejects duplicates, mismatched IDs and malformed
+selections before host attachment. No selection leaves the original
+enable call intact and does not read the extra setting.
+
+The host stores both masks under its creation lock and supplies
+`ActionBindings{touchFlags, indexFlags}` to the `Actions` constructor.
 Bits 0 and 1 select alternate left and right clicks. Bits 2 and 3 exchange
 left and right scalar pairs respectively. All other bits are invalid.
-An existing owner keeps its choices. Resolve again and create a new owner
-before attachment to use edits. Suggested bindings do not prove that a
-runtime selected them.
+Session replacement reuses the launch snapshot after closing the previous
+route. Profile edits, override removal and reset take effect on a fresh
+launch with a newly resolved argument. A change notification from the
+player's game ID setting revokes the selection even if restored. The next
+owner or delivery check stops the route and cancels held input. Recovery
+cannot re-enable it. Restart the player to opt in again. The injector does
+not poll files or change bindings on an attached session.
 
 Run `scripts/Test-OpenXRActions.ps1` for disposable storage, fresh test
 processes and a scripted dispatcher that captures all 24 suggested paths.
 The tests also check second-game isolation, reset and malformed files.
-No editor UI, runtime rebind, game or hardware validation is implied.
+`scripts/Test-OpenXRActionHost.ps1` passes the controller's generated
+argument to a managed fixture with a scripted loader and CPU WARP. Its
+independent path table checks the example above, including replacement
+with a fresh host token and cancellation on revocation. The standard
+recording player fixture still expects defaults. No live custom-profile
+player run, editor UI, runtime rebind, game or hardware validation is implied.

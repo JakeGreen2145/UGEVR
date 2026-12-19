@@ -136,6 +136,23 @@ For an independently authorized local component run, replace the final
 Retain the observer DLL, source, builder, reader and initial private config
 hashes in `result.json`. All custody and cleanup requirements below apply.
 
+For the separately authorized per-game recording proof replace only
+`-ActionClient` with `-BindingClient`. The .NET 10 fixture references the
+extracted controller and compares its loaded assembly hash before writing
+disposable profiles. It requires built-in 0/0 before editing, personal
+5/a for steam:1001, unchanged built-in 0/0 for steam:1002, and refusal
+when the first store is asked for the second identity. The player's
+private config supplies the selected ID independently. No profile or
+controller session is installed in the player.
+
+The observer reads the injector's selection and the scripted loader's
+24 recorded suggestion paths after drain. The independent path reader
+expects Touch left Y and Index right B with those hands' scalar pairs
+exchanged. It also checks the unchanged hands, sticks and poses. The
+scripted samples remain fixed to test the same action delivery sequence.
+This checks the submitted suggestions, not runtime remapping of hardware.
+Default recording and local component runs cannot supply this evidence.
+
 Use only the disposable Built-in D3D11 scene. No other cycle, controller
 session, installation, SteamVR, runtime registration or hardware is required.
 Stop on first refusal and retain the evidence directory. Confirm zero residual
@@ -165,14 +182,24 @@ the runner returns. Never infer cleanup from a partial ownership record.
 
 For offline replay set $dir to the retained evidence directory, $pin and
 $resultPin to the respective independent hashes. Set $recipient from the
-approved request to `recording` or `component`.
+approved request to `recording`, `bindings` or `component`.
 
 ~~~powershell
 $ErrorActionPreference = 'Stop'
 if ((Get-FileHash "$dir/result.json").Hash -ne $resultPin) { throw 'Changed result' }
 $r = Get-Content "$dir/result.json" -Raw | ConvertFrom-Json
 if (!$r.passed -or $r.archiveSha256 -ne $pin -or $r.run -ne (Split-Path $dir -Leaf)) { throw 'Wrong run' }
-if ($recipient -ceq 'component') {
+if ($recipient -cne 'bindings' -and $r.bindings) { throw 'Unexpected binding selection' }
+if ($recipient -ceq 'bindings') {
+    if (!$r.actions -or !$r.bindings -or $r.localActions) { throw 'Wrong binding receipt' }
+    foreach ($file in 'Bindings/Program.cs','Bindings/Selection.csproj','ReadBindings.ps1','SelectBindings.ps1') {
+        $name = Split-Path $file -Leaf
+        if ((Get-FileHash "./diagnostics/UnityOpenXR/$file").Hash -ne $r.binaries.$name) { throw "Changed $file" }
+    }
+    foreach ($name in 'UGEVR.Controller.dll','Selection.dll','dev.codex.unityvrinjector.cfg') {
+        if ($r.binaries.$name -notmatch '^[a-f0-9]{64}$') { throw "Missing $name" }
+    }
+} elseif ($recipient -ceq 'component') {
     if (!$r.localActions -or $r.actions) { throw 'Wrong component receipt' }
     foreach ($name in 'LocalActionObserver.dll','dev.codex.unityvrinjector.cfg','LocalActionObserver.cs','BuildLocalActionObserver.ps1','ReadLocalActions.ps1') {
         if ($r.binaries.$name -notmatch '^[a-f0-9]{64}$') { throw "Missing $name" }
@@ -204,7 +231,12 @@ if ($recipient -ceq 'component') {
     foreach ($key in $actual.Keys) { if ($actual[$key] -ne $r.localActions.$key) { throw "Changed $key" } }
     $actual
 } else {
-    & ./scripts/Read-UnityOpenXRActions.ps1 -Log "$dir/player.log"
+    & ./scripts/Read-UnityOpenXRActions.ps1 -Log "$dir/player.log" -BindingClient:($recipient -ceq 'bindings')
+    if ($recipient -ceq 'bindings') {
+        $actual = & ./diagnostics/UnityOpenXR/ReadBindings.ps1 -Log "$dir/player.log"
+        foreach ($key in $actual.Keys) { if ($actual[$key] -cne $r.bindings.$key) { throw "Changed $key" } }
+        $actual
+    }
 }
 ~~~
 

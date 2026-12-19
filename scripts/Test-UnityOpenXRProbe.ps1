@@ -14,9 +14,14 @@ param(
     [switch]$EdgeOcclusion,
     [switch]$ActionClient,
     [switch]$LocalActionClient,
+    [switch]$BindingClient,
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($BindingClient) {
+    if ($ActionClient -or $LocalActionClient) { throw 'Choose either bindings or another action probe.' }
+    $ActionClient = $true
+}
 if ($LocalActionClient) {
     if ($ActionClient) { throw 'Choose either the recording or local component recipient.' }
     # Share the exact scripted loader, isolation checks and passive process custody.
@@ -178,6 +183,11 @@ try {
         if ($ActionClient -and (Get-Content "$project\package\distribution.yaml") -cnotcontains 'openxr_scripted_actions: "paired-v1"') {
             throw 'Missing action host package marker.'
         }
+        if ($BindingClient) {
+            $controller = "$project\package\controller\UGEVR.Controller.dll"
+            $selection = & "$source\SelectBindings.ps1" -Controller $controller -Stage "$project\binding-fixture"
+            if ($selection -cne '-ugevrActionBindings=v1/steam:1001/5/a') { throw 'Unexpected controller argument' }
+        }
         if ($LocalActionClient) {
             # Older recording-only packages have the same marker. Check the actual API before starting Unity.
             & "$source\BuildLocalActionObserver.ps1" -Injector "$payload\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll" `
@@ -204,6 +214,15 @@ try {
         $plugin = "$player\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll"
         $hashes['UnityVRInjector.dll'] = (Get-FileHash -LiteralPath $plugin).Hash
         $hashes['winhttp.dll'] = (Get-FileHash -LiteralPath "$player\winhttp.dll").Hash
+        if ($BindingClient) {
+            $config = "$player\BepInEx\config\dev.codex.unityvrinjector.cfg"
+            if (Test-Path -LiteralPath $config) { throw 'Expected unconfigured binding fixture' }
+            '[Input]','OpenXRBindingGameId = steam:1001' | Set-Content -Encoding ASCII -LiteralPath $config
+            foreach ($path in $controller,$config,"$source\SelectBindings.ps1","$source\ReadBindings.ps1",
+                "$source\Bindings\Program.cs","$source\Bindings\Selection.csproj","$project\binding-fixture\bin\Release\net10.0\Selection.dll") {
+                $hashes[(Split-Path $path -Leaf)] = (Get-FileHash -LiteralPath $path).Hash
+            }
+        }
         if ($LocalActionClient) {
             $binaries += "$project\LocalActionObserver.dll"
             $config = "$player\BepInEx\config\dev.codex.unityvrinjector.cfg"
@@ -241,6 +260,7 @@ try {
     if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) {
         if ($ActionClient) {
             $options += '-ugevrPairedActions'
+            if ($BindingClient) { $options += @('-ugevrProbeBindings',$selection) }
             if ($LocalActionClient) { $options += '-ugevrLocalActionClient' }
             $hashes['actionSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRActionScript.h").Hash
         }
@@ -342,7 +362,10 @@ try {
             if ($LocalActionClient) {
                 $report.localActions = & "$source\ReadLocalActions.ps1" -Log $log
             } elseif ($ActionClient) {
-                $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log
+                $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log -BindingClient:$BindingClient
+                if ($BindingClient) {
+                    $report.bindings = & "$source\ReadBindings.ps1" -Log $log
+                }
             } else {
                 $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
             }

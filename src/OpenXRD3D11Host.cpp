@@ -131,7 +131,7 @@ struct Host {
             }
 #ifdef UGEVR_OPENXR_ACTIONS
             if (actions.enabled && !bridge->AttachInput(std::make_unique<Actions>(
-                    resolve, ActionMailbox::Receive, &actions))) {
+                    resolve, ActionMailbox::Receive, &actions, actions.bindings))) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;

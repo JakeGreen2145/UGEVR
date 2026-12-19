@@ -31,6 +31,11 @@ public sealed class OpenXRProbe : MonoBehaviour
     delegate int ReadLoss(out uint created, out uint lost, out uint retired);
     ReadLoss loss;
     ReadLoss actionCounts;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void ExpectBindings();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate IntPtr ReadBinding(uint row);
+    ReadBinding readBinding;
     Action<ulong, ulong, ulong, ulong, RenderTexture, RenderTexture> localPlayer;
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int EnableColor(uint offer);
@@ -278,6 +283,16 @@ public sealed class OpenXRProbe : MonoBehaviour
             if (Array.IndexOf(args, "-ugevrPairedActions") >= 0)
                 actionCounts = (ReadLoss)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadActions"), typeof(ReadLoss));
+            if (Array.IndexOf(args, "-ugevrProbeBindings") >= 0)
+            {
+                if (!injected || actionCounts == null || Array.IndexOf(args, "-ugevrLocalActionClient") >= 0)
+                    throw new InvalidOperationException("Expected the recording action probe");
+                var expect = (ExpectBindings)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeExpectCustomBindings"), typeof(ExpectBindings));
+                expect();
+                readBinding = (ReadBinding)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeSuggestedPath"), typeof(ReadBinding));
+            }
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
@@ -595,6 +610,18 @@ public sealed class OpenXRProbe : MonoBehaviour
                         syncs != 9 || poses != 36 || spaces != 4)
                         throw new InvalidOperationException("Action lifecycle mismatch");
                     Debug.Log("OPENXR_ACTION native syncs=" + syncs + " poses=" + poses + " spaces=" + spaces);
+                    if (readBinding != null)
+                    {
+                        var selection = Field(injector, "actionSelection");
+                        Debug.Log("OPENXR_BINDING game=" + Field(selection, "GameId") + " touch=" +
+                            Field(selection, "Touch") + " index=" + Field(selection, "Index"));
+                        for (uint row = 0; row < 24; ++row)
+                        {
+                            var path = Marshal.PtrToStringAnsi(readBinding(row));
+                            if (String.IsNullOrEmpty(path)) throw new InvalidOperationException("Missing suggested binding");
+                            Debug.Log("OPENXR_BINDING row=" + row + " path=" + path);
+                        }
+                    }
                 }
                 if (color != null)
                 {
