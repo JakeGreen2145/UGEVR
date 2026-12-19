@@ -67,18 +67,74 @@ static class DelayedStereoChecks
         }
     }
 
-    // Stationary point at (0,0,2) metres, 1000 px focal length and 64 mm IPD.
-    static double Error(int[] eye, Sample pose, double offset)
+    // Point at (targetX,0,2) metres, 1000 px focal length and 64 mm IPD.
+    static double Error(int[] eye, Sample pose, double offset, double targetX = 0)
     {
         int column = Array.IndexOf(eye, Marker, Width) - Width;
         RigidPose At(double x) => new(new Position(x, 0, 0), Orientation.Identity);
         var view = TrackingMath.ComposeEye(At(0), At(pose.HeadX), At(offset),
             new TrackingOrigin(), 1, true);
-        return Math.Abs(column - (128 - 1000 * view.Position.X / 2));
+        return Math.Abs(column - (128 + 1000 * (targetX - view.Position.X) / 2));
+    }
+
+    static void MovingTarget(Action<bool, string> check)
+    {
+        var recorder = new Recorder();
+        // Independently tabulated raster observations. The replacement reuses
+        // all three frame/time keys with different head motion and scene motion.
+        var retired = new[] { Capture(9,41,109,138,106), Capture(9,42,121,141,109), Capture(9,43,131,146,114) };
+        var fresh = new[] { Capture(10,41,109,124,92), Capture(10,42,121,117,85), Capture(10,43,131,112,80) };
+        int[] times = {109,121,131};
+        int[] sceneErrors = {22,10,0};
+        int[] staleErrors = {14,24,34};
+        foreach (int generation in new[] {9,10})
+        {
+            recorder.Reset(generation);
+            bool replacement = generation == 10;
+            var head = replacement ? new[] {.020,.010,0} : new[] {.012,.030,.040};
+            double Target(int ms) => replacement ? -.020 - .002*(ms-109) : .002*(ms-109);
+            for (int i = 0; i < times.Length; i++)
+                check(recorder.Record(new(generation,41+i,times[i],head[i])), "Moving target pose recorded");
+            for (int i = 0; i < times.Length; i++)
+            {
+                int delay = 2-i;
+                var pair = replacement ? fresh[i] : retired[i];
+                if (replacement)
+                {
+                    check(recorder.Associate(retired[i],134,delay) == null &&
+                          recorder.Associate(new(retired[i].Left,pair.Right),134,delay) == null &&
+                          recorder.Associate(new(pair.Left,retired[i].Right),134,delay) == null,
+                          "Reused keys cannot admit a retired pair or either retired eye");
+                    check(!recorder.Record(new(9,44,132,.050)), "Retired pose cannot advance the new generation");
+                }
+                var match = recorder.Associate(pair,134,delay);
+                check(match == new Sample(generation,41+i,times[i],head[i]), "Exact moving geometry source after refusals");
+                var pose = match.Value;
+                void Measure(int[] eye, int[] oldEye, double offset)
+                {
+                    double source = Target(pose.TimeMs);
+                    check(Error(eye,pose,offset,source) < 1e-8, "Matched pose and source-time target align");
+                    check(Math.Abs(Error(eye,pose,offset,Target(131))-sceneErrors[i]) < 1e-8,
+                          "Matching the pose alone cannot remove target motion");
+                    if (!replacement) return;
+                    // A valid new stamp on stale pixels passes association. Score
+                    // the scanline separately so matching cannot conceal this.
+                    var stale = (int[])eye.Clone();
+                    Array.Copy(oldEye,Width,stale,Width,Width);
+                    var mixed = offset < 0 ? new Pair(stale,pair.Right) : new Pair(pair.Left,stale);
+                    check(recorder.Associate(mixed,134,delay) == pose &&
+                          Math.Abs(Error(stale,pose,offset,source)-staleErrors[i]) < 1e-8,
+                          "Detect retired pixels beneath a current stamp");
+                }
+                Measure(pair.Left,retired[i].Left,-.032);
+                Measure(pair.Right,retired[i].Right,.032);
+            }
+        }
     }
 
     public static void Run(Action<bool, string> check)
     {
+        MovingTarget(check);
         var history = new Recorder();
         history.Reset(7);
         var first = new Sample(7, 41, 109, .012);

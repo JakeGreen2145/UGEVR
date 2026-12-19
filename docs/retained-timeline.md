@@ -72,3 +72,22 @@ The correction changes which pose describes the image. It leaves the image
 and its age unchanged. A separate one-pixel marker displacement must remain
 measurable after matching. No live texture stamping, compositor compensation
 or sample-age inference from retained Unity frame labels is enabled.
+
+### Moving target and replacement images
+
+The same command checks a point moving horizontally at 2 mm/ms, at two
+metres depth. Generation 9 starts at x = 0 and moves right. Generation 10
+starts at −20 mm and moves left, with head positions of 20, 10 and 0 mm.
+It reuses the three frame numbers and timestamps. Both eyes must align to
+within 0.00000001 pixels using the sampled pose and scene time.
+
+| Sample | Matched pose with target at 131 ms | Generation 9 pixels under a generation 10 stamp |
+| --- | --- | --- |
+| 109 ms | 22 px | 14 px |
+| 121 ms | 10 px | 24 px |
+| 131 ms | 0 px | 34 px |
+
+These absolute errors apply to either eye. A retired stamp on either eye
+blocks matching after reset. Replacing only a scanline leaves the current
+stamp valid, so the separate geometry check must detect the error. This
+synthetic test has known scene motion and cannot infer it from pose age.
