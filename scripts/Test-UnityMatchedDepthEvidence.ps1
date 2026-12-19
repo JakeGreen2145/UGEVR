@@ -23,6 +23,15 @@ try {
         $result.device.deviceId -cne '008c' -or $result.device.renderer -cne 'Microsoft Basic Render Driver') {
         throw 'Selected engine or device identity was lost'
     }
+    @($engine, ($warp + ' '), ($pass + ' ')) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    $padded = Read-MatchedDepthPlayerEvidence $log.FullName
+    if ($padded.device.renderer -cne $result.device.renderer) {
+        throw 'Unity log padding changed the selected renderer identity'
+    }
+    @($engine, ($warp + ' extra'), $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'device record' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    @($engine, $warp, ($pass + ' extra')) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'fixture result' { Read-MatchedDepthPlayerEvidence $log.FullName }
     @($engine.Replace('31f1', '30f1'), $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
     Assert-Refusal 'engine record' { Read-MatchedDepthUnityIdentity $log.FullName }
     @($engine.Replace('bd5abf232a62', 'aaaaaaaaaaaa'), $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
