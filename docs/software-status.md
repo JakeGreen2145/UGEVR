@@ -170,7 +170,7 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
-A [D3D12 WARP fixture](../diagnostics/UnityV5Shared/README.md) used two queues on one software device. After readback, an acknowledgement with the wrong generation, adapter, frame or fence value left both imported references held. Only the original owner could release them, and late cleanup produced no image. The fixture owned the writer and synchronization protocol. External compositor ownership remains unverified.
+A [D3D12 WARP fixture](../diagnostics/UnityV5Shared/README.md) used two queues on one software device. After readback, an acknowledgement with the wrong generation, adapter, frame or fence value left both imported references held. Only an acknowledgement matching the original key could release them, and late cleanup produced no image. The fixture owned the writer and synchronization protocol. External compositor ownership remains unverified.
 
 [External scene preparation](../diagnostics/UnityV5External/README.md) checked the managed references, overlay exports, shader entry points and synthetic receipts offline. A separate [private Mono run](https://github.com/JakeGreen2145/UGEVR/pull/562) used the default single-sample RGBA8 scene. It produced 48 pairs and 96 draws with all 8,192 pixels correct per eye. Replay confirmed stable bindings, restoration and drain. The external scene and loader were absent from the tested package. Unity shader import for that scene and compositor delivery remain unverified.
 
