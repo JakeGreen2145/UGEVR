@@ -62,7 +62,7 @@ result and archive digests, keeping the original run directory name.
     ./scripts/Read-UnityOpenXRProbe.ps1 -SleepResult $result -ResultSha256 $resultPin -ArchiveSha256 $sha256
 
 The reader locks the result and ten evidence files across hash verification
-and parsing. It checks original project and log paths, deadlines, process
+and reads the JSON and player lines from those same handles. It checks original project and log paths, deadlines, process
 identity, start order and exits before replaying the ordered projection
 records and comparing them with the saved outcome. It cannot establish
 who launched the processes or whether any descendants survived.

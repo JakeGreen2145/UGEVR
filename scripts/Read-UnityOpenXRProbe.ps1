@@ -15,7 +15,8 @@ param(
     [Parameter(Mandatory,ParameterSetName='Replay')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ArchiveSha256
 )
 $ErrorActionPreference = 'Stop'
-if ($PSCmdlet.ParameterSetName -eq 'Replay') {
+$replay = $PSCmdlet.ParameterSetName -eq 'Replay'
+if ($replay) {
     # Retain all files read-only across digest verification and parsing.
     $held = New-Object 'System.Collections.Generic.List[System.IO.FileStream]'
     function Lock-Receipt([string]$path, $expected) {
@@ -24,6 +25,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Replay') {
         if ($expected -isnot [string] -or (Get-FileHash -InputStream $stream).Hash -ne $expected) {
             throw "Changed sleep evidence $path"
         }
+        $stream.Position = 0
+        return $stream
+    }
+    function Read-Record([IO.Stream]$stream) {
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true, 4096, $true)
+        try { $reader.ReadToEnd() | ConvertFrom-Json }
+        finally { $reader.Dispose() }
     }
     function Require-Integer($value, [long]$expected) {
         if (($value -isnot [int] -and $value -isnot [long]) -or $value -ne $expected) {
@@ -46,8 +54,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Replay') {
         if ((Split-Path $file -Leaf) -cne 'result.json' -or $run -cnotmatch '^unity-openxr-[0-9a-f]{32}$') {
             throw 'Expected the original sleep run directory'
         }
-        Lock-Receipt $file $ResultSha256
-        $saved = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+        $saved = Read-Record (Lock-Receipt $file $ResultSha256)
         if ($saved.run -cne $run -or $saved.archiveSha256 -ne $ArchiveSha256 -or
             $saved.evidence -cne 'controlled-unity-scripted-openxr' -or
             $saved.passed -isnot [bool] -or !$saved.passed -or $saved.failure -or !$saved.sleepCycle) {
@@ -60,13 +67,14 @@ if ($PSCmdlet.ParameterSetName -eq 'Replay') {
             if (Test-Path -LiteralPath "$dir\$phase.log.failure.json") { throw 'Contradictory ownership failure' }
         }
         if (@($saved.logs.PSObject.Properties).Count -ne $names.Count) { throw 'Unexpected log inventory' }
-        foreach ($name in $names) { Lock-Receipt "$dir\$name" $saved.logs.$name }
+        $files = @{}
+        foreach ($name in $names) { $files[$name] = Lock-Receipt "$dir\$name" $saved.logs.$name }
         $project = $null
         $lastStart = 0L
         foreach ($phase in 'editor','player') {
-            $intent = Get-Content -Raw -LiteralPath "$dir\$phase.log.intent.json" | ConvertFrom-Json
-            $owned = Get-Content -Raw -LiteralPath "$dir\$phase.log.owned.json" | ConvertFrom-Json
-            $outcome = Get-Content -Raw -LiteralPath "$dir\$phase.log.outcome.json" | ConvertFrom-Json
+            $intent = Read-Record $files["$phase.log.intent.json"]
+            $owned = Read-Record $files["$phase.log.owned.json"]
+            $outcome = Read-Record $files["$phase.log.outcome.json"]
             if ($phase -eq 'editor') {
                 $project = $intent.project
                 if ($project -cnotmatch '^[A-Za-z]:\\.+\\build\\unity-openxr-[a-f0-9]{32}$' -or
@@ -88,16 +96,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Replay') {
             $lastStart = $stamp
             Require-Integer $outcome.exitCode 0
         }
-        $actual = & $PSCommandPath -Log "$dir\player.log" -ExitCode $outcome.exitCode -Injected -SleepCycle
-        if (!$actual.passed) { throw "Sleep replay failed: $($actual.failure)" }
-        foreach ($key in $actual.Keys) {
-            if (($actual[$key] | ConvertTo-Json -Compress) -cne ($saved.$key | ConvertTo-Json -Compress)) {
-                throw "Disagreeing sleep result $key"
-            }
-        }
-        $actual.run = $run
-        $actual.archiveSha256 = $ArchiveSha256
-        return $actual
+        # Never resolve a second pathname after pinning a payload. ReadLine
+        # uses the same BOM detection and line boundaries as File.ReadLines.
+        $lines = [Collections.Generic.List[string]]::new()
+        $reader = [IO.StreamReader]::new($files['player.log'], [Text.Encoding]::UTF8, $true, 4096, $true)
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) { $lines.Add($line) }
+        } finally { $reader.Dispose() }
+        $ExitCode = $outcome.exitCode
+        $Injected = $SleepCycle = $true
     } finally { foreach ($stream in $held) { $stream.Dispose() } }
 }
 $report = [ordered]@{
@@ -149,12 +156,13 @@ if ($SleepCycle) {
 $cleanupPattern = '^OPENXR_PROBE_CLEANUP phase=Drained tick=([1-9][0-9]{0,2}) failedCall=none loaderError=0 ' +
     'failure=-2147483648 restart=None reason=0 outcome=(Skipped|Submitted) finished=\1 ' +
     'color=0 space=0 session=0 instance=0\s*$'
-if (!(Test-Path -LiteralPath $Log -PathType Leaf)) {
+if (!$replay -and !(Test-Path -LiteralPath $Log -PathType Leaf)) {
     $report.failure = 'Missing player log'
     $report.cleanupFailure = 'Missing cleanup'
     return $report
 }
-foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).ProviderPath)) {
+if (!$replay) { $lines = [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).ProviderPath) }
+foreach ($line in $lines) {
     if ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR Built-in D3D11 selected\.') {
         ++$starts
     } elseif ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR cleanup (phase=.+)$') {
@@ -341,4 +349,14 @@ if (!$report.failure) {
     }
 }
 $report.passed = !$report.failure
+if ($replay) {
+    if (!$report.passed) { throw "Sleep replay failed: $($report.failure)" }
+    foreach ($key in $report.Keys) {
+        if (($report[$key] | ConvertTo-Json -Compress) -cne ($saved.$key | ConvertTo-Json -Compress)) {
+            throw "Disagreeing sleep result $key"
+        }
+    }
+    $report.run = $run
+    $report.archiveSha256 = $ArchiveSha256
+}
 $report

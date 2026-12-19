@@ -88,6 +88,19 @@ try {
         $pin = Pin-Sleep
         $replayed = & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $archive
         if (!$replayed.passed -or $replayed.run -cne $run) { throw 'Missing bound sleep result' }
+        # Model a redirected pathname after the initial result resolution.
+        # A second JSON read or player path resolution would see editor.log.
+        & {
+            function Get-Content([string]$LiteralPath, [switch]$Raw) {
+                [IO.File]::ReadAllText("$dir\editor.log")
+            }
+            function Resolve-Path([string]$LiteralPath) {
+                if ($LiteralPath -ne $result) { $LiteralPath = "$dir\editor.log" }
+                Microsoft.PowerShell.Management\Resolve-Path -LiteralPath $LiteralPath
+            }
+            $bound = & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $archive
+            if (!$bound.passed -or $bound.pairs -ne 8) { throw 'Replay followed a redirected path' }
+        }
         Refuse-Sleep ('b' * 64) $archive 'Changed sleep evidence'
         Refuse-Sleep $pin ('b' * 64) 'Missing successful sleep result'
         Add-Content -LiteralPath "$dir\player.log" -Value 'unrelated line' -Encoding UTF8
