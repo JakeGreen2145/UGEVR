@@ -86,6 +86,36 @@ namespace UnityEngine.UI
         public bool IsInteractable() => interactable;
         public T GetComponentInParent<T>() where T : class => gameObject.GetComponentInParent<T>();
     }
+    public sealed class InputField : Object
+    {
+        public enum ContentType { Standard, Password }
+        public enum InputType { Standard, Password }
+        public enum LineType { SingleLine, MultiLineNewline }
+        public enum CharacterValidation { None, Integer }
+        public readonly GameObject gameObject;
+        public InputField(GameObject target) { gameObject=target; }
+        public bool isActiveAndEnabled=true, interactable=true, isFocused, readOnly;
+        public ContentType contentType;
+        public InputType inputType;
+        public LineType lineType;
+        public CharacterValidation characterValidation;
+        public Func<string,int,char,char> onValidateInput;
+        public Action<string> changed;
+        public int characterLimit;
+        string value="";
+        public string text
+        {
+            get => value;
+            set
+            {
+                if (this.value==value) return;
+                this.value=value;
+                changed?.Invoke(value);
+            }
+        }
+        public bool IsInteractable() => interactable;
+        public T GetComponentInParent<T>() where T : class => gameObject.GetComponentInParent<T>();
+    }
 }
 
 namespace UnityEngine.EventSystems
