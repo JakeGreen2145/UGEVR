@@ -15,9 +15,9 @@ Use the .NET 10 SDK, Windows SDK, Visual C++ x64 tools, Python 3 and the
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/LuaHandoff/run.ps1
 ```
 
-The runner builds the existing Lua client and production UnityVRRenderBridge,
-runs the CPU WARP bridge contract and exercises five cases using the real
-release controller CLI. It creates temporary stores under build. The Python
+The runner builds the existing Lua client and production UnityVRRenderBridge
+and exercises the real release controller CLI without a graphics device.
+It creates temporary stores under build. The Python
 driver plays the role of the operator only in this controlled test.
 
 ## What grants an attempt
@@ -37,7 +37,7 @@ driver plays the role of the operator only in this controlled test.
 4. The controller spends a matching request and rechecks selection, revision,
    scope and raw bytes under its lease. Before releasing the lease the host
    checks the raw component digest against its own reviewed LF and CRLF pins
-   and synchronously registers through LuaPose. There is no later path lookup.
+   and synchronously registers through LuaPose. Only those exact bytes run.
    The host never calls another package operation inside the callback.
 5. Each `sample` publishes one synthetic head pose. The first two results
    are 0 and 0.25 metres. Fresh Lua state gives the same pair after reload.
@@ -47,10 +47,34 @@ driver plays the role of the operator only in this controlled test.
 Every attempt and stop rotates the host ID. Outstanding requests for an old
 ID cannot authorize this host again or a later process. Revocation before
 consumption blocks activation even after reselection of the same bytes.
-Revocation does not asynchronously stop an already active client. The owner
-must explicitly stop it. The test also checks replaced requests, changed ZIP
-settings with identical script bytes, independently selected paths, mismatched
-profile and build, and a valid controller approval for an unapproved script.
+
+## Active revocation
+
+The owner guards each `sample` and `save` command with the receipt from
+`ConsumeTracked`. It reopens the package on that thread before publication,
+outside the native pose callback. The controller compares the full original
+plan, including exact ZIP bytes, selection revision and revocation generation.
+Reselecting A after B or after revocation cannot restore the old receipt.
+Issuing a pending request alone does not replace a running selection.
+
+The controller holds the store lease through the synchronous operation.
+The test-only `hold` command pauses an admitted sample until `resume`. A
+concurrent revoke then fails to acquire the lease and must be retried after
+delivery. If revocation committed first, the next command detaches before
+publishing or saving. Missing or malformed archives, changed identity and
+lock contention also retire the client. The host verifies the slot is empty,
+rejects stale reads and writes, and rotates the challenge. Restoring the file
+or releasing the lock cannot restart delivery. Idle clients are checked at
+the next command, with no watcher or asynchronous interruption.
+
+The driver provisions a trusted settings directory under `lua-settings` keyed
+by uppercase SHA-256 of the UTF-8 absolute archive path. The adapter also
+checks profile, script name and source digest. The `save` command toggles
+the example's invert setting to exercise guarded persistence. The pinned
+height script ignores this value. Two simultaneous hosts exercise distinct
+selected paths to the same hard-linked ZIP and separate game scope.
+The lease orders cooperating controller operations only. It cannot prevent
+out-of-band filesystem writes or detect transient edits restored between checks.
 
 Use only a trusted local checkout, store and process channel. The challenge
 binds one attempt in this controlled workflow. It provides no remote
