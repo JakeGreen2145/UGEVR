@@ -157,6 +157,8 @@ The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04
 
 The publisher stopped after posting readiness for #393. The two #393 results below apply only to its tested revision.
 
+The [standalone BGRA8 tests](https://github.com/JakeGreen2145/UGEVR/pull/466) at `139e298` checked single-sample copying and four-sample resolve on CPU WARP. The two eyes used different channel values to catch swaps. An RGBA-only runtime refused BGRA before swapchain creation. The separate Mono player used the default single-sample RGBA8 path. It verified 48 pairs, 96 draws and 8,192 pixels per eye, restored and released the targets, and exited cleanly.
+
 The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged player at that revision excluded this export and required single-sample eyes.
 
 A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained.
@@ -180,6 +182,8 @@ To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), t
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
 ### Input and feedback
+
+A cooperative player can [reserve one modified stick direction](openxr-local-player.md#map-one-modified-stick-direction-to-an-action) before neutral admission. For example, holding West and pushing Move right can produce Confirm. Releasing West clears Confirm immediately. Movement stays suppressed until the stick returns to center. A replacement binding needs its own mapping.
 
 The [binding editor](openxr-binding-resolver.md#edit-bindings-offline) can display, set and remove Touch and Index overrides or reset one hand. Offline checks verified persistence in a fresh process, game isolation and all 24 suggested paths. Apply changes by relaunching with a newly resolved selection.
 
@@ -235,7 +239,9 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 
 ### Object authoring
 
-The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. Player behavior and IL2CPP code retention remain unverified.
+The [headless IL2CPP dial player](../diagnostics/UnityIl2CppDial/README.md) at `7aa96da` retained the `Level` property and `Capture()` method. The approved call captured 37 once. Unloading the scene invalidated an unused approval. A replacement with the same selector rejected the old handle and accepted a fresh approval once. Replay verified nine events. This fixture preserves a known type explicitly. It does not establish access to stripped methods or other applications.
+
+The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. The corresponding Mono player check is still open.
 
 [Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated material slots. The [separate-pass player](../diagnostics/UnityRendererVisibility/README.md) at `e17c7ff` used its own controller build and a disposable profile. Replay checked 17 ordered 160 by 120 RGB frames on Built-in Mono D3D11. Only the selected body disappeared from the two eye images. The sibling stayed visible, and the shadow receiver and additional camera matched their baselines even after a color draw threw. Turning the caster off brightened the shadow region without changing the lit control.
 
