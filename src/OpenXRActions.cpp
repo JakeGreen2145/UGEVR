@@ -51,6 +51,7 @@ XrResult Actions::Close() noexcept {
 
 XrResult Actions::Attach(XrInstance instance, XrSession owner, XrSpace base) noexcept {
     if (!instance || !owner || !base || !get || (!send && !deliver)) return XR_ERROR_VALIDATION_FAILURE;
+    if ((bindings.touch | bindings.index) > 15) return XR_ERROR_VALIDATION_FAILURE;
     if (session || state != InputState::Idle) return XR_ERROR_CALL_ORDER_INVALID;
     session = owner;
     local = base;
@@ -103,17 +104,25 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
     const char* inputs[] = {"thumbstick", "trigger/value", "squeeze/value", "a/click", "aim/pose", "grip/pose"};
     for (int p = 0; p < 2; ++p) {
         XR_INPUT(path(instance, paths[p], &profiles[p]));
-        XrActionSuggestedBinding bindings[2 * Count]{};
+        const auto flags = p == 0 ? bindings.touch : bindings.index;
+        XrActionSuggestedBinding suggested[2 * Count]{};
         for (int h = 0; h < 2; ++h) for (int k = 0; k < Count; ++k) {
-            const char* component = !p && !h && k == Primary ? "x/click" : inputs[k];
+            const char* component = inputs[k];
+            if (k == Primary) {
+                const bool alternate = (flags & (1u << h)) != 0;
+                component = p == 0 && h == 0 ? (alternate ? "y/click" : "x/click")
+                                              : (alternate ? "b/click" : "a/click");
+            } else if ((flags & (4u << h)) && (k == Trigger || k == Squeeze)) {
+                component = inputs[k == Trigger ? Squeeze : Trigger];
+            }
             char full[XR_MAX_PATH_LENGTH]{};
             sprintf_s(full, "%s/input/%s", hands[h], component);
-            auto& binding = bindings[h * Count + k];
+            auto& binding = suggested[h * Count + k];
             binding.action = actions[k];
             XR_INPUT(path(instance, full, &binding.binding));
         }
         XrInteractionProfileSuggestedBinding suggestion{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
-            nullptr, profiles[p], 2 * Count, bindings};
+            nullptr, profiles[p], 2 * Count, suggested};
         const auto result = suggest(instance, &suggestion);
         if (result == XR_ERROR_PATH_UNSUPPORTED) profiles[p] = XR_NULL_PATH;
         else if (result != XR_SUCCESS) return result;
