@@ -21,11 +21,14 @@ public sealed class OpenXRProbe : MonoBehaviour
     delegate int ReadPixels(out ulong submitted, out ulong validPairs, out ulong lastDisplayTime, out int failure);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    delegate int EnableFocus();
+    delegate int EnableCycle();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadFocus(out uint visible, out uint empty, out uint resumed);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int ReadRestart(out uint begins, out uint ends);
     ReadFocus focus;
-    ulong generation;
+    ReadRestart restart;
+    ulong generation, resumedGeneration;
 
     IntPtr module;
     ReadPixels pixels;
@@ -76,10 +79,18 @@ public sealed class OpenXRProbe : MonoBehaviour
             // Restrict dependency lookup to the private fixture directory and System32.
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevrFocusCycle") >= 0)
+            string[] args = Environment.GetCommandLineArgs();
+            bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
+            bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
+            if (focusCycle && restartCycle) throw new InvalidOperationException("Conflicting probe cycles");
+            if (focusCycle || restartCycle)
             {
-                var enable = (EnableFocus)Marshal.GetDelegateForFunctionPointer(
-                    GetProcAddress(module, "ProbeEnableFocusCycle"), typeof(EnableFocus));
+                if (restartCycle)
+                    restart = (ReadRestart)Marshal.GetDelegateForFunctionPointer(
+                        GetProcAddress(module, "ProbeReadRestart"), typeof(ReadRestart));
+                var enable = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, restartCycle ? "ProbeEnableRestartCycle" : "ProbeEnableFocusCycle"),
+                    typeof(EnableCycle));
                 focus = (ReadFocus)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadFocus"), typeof(ReadFocus));
                 if (enable() != 1) throw new InvalidOperationException("Focus fixture refused");
@@ -153,12 +164,14 @@ public sealed class OpenXRProbe : MonoBehaviour
                             throw new InvalidOperationException("Stale prediction");
                         if (focus != null)
                         {
-                            // IDLE has no prediction. The sixth period is non-rendering.
-                            ulong period = scheduled + (scheduled < 5 ? 1UL : 2UL);
+                            // Restart adds two no-session ticks and two more empty periods.
+                            bool replaced = restart != null && scheduled >= 5;
+                            ulong period = scheduled + (replaced ? 4UL : scheduled < 5 ? 1UL : 2UL);
                             ulong current = (ulong)Field(frame, "Generation");
                             if (scheduled == 0) generation = current;
-                            if (current == 0 || current != generation || number != period + 1 ||
-                                time != period * 11111111UL)
+                            if (replaced) resumedGeneration = current;
+                            if (current == 0 || current != (replaced ? generation + 1 : generation) ||
+                                number != period + (replaced ? 3UL : 1UL) || time != period * 11111111UL)
                                 throw new InvalidOperationException("Focus cycle frame identity mismatch");
                         }
                         lastTime = time;
@@ -215,10 +228,19 @@ public sealed class OpenXRProbe : MonoBehaviour
                 {
                     uint visible, empty, resumed;
                     if (focus(out visible, out empty, out resumed) != 1 ||
-                        visible != 2 || empty != 1 || resumed != 2)
+                        visible != 2 || empty != (restart == null ? 1 : 3) || resumed != 2)
                         throw new InvalidOperationException("Missing focus transition evidence");
-                    Debug.Log("OPENXR_PROBE_FOCUS visible=" + visible + " empty=" + empty +
-                        " resumed=" + resumed + " generation=" + generation);
+                    string summary = " visible=" + visible + " empty=" + empty +
+                        " resumed=" + resumed + " generation=" + generation;
+                    if (restart == null) Debug.Log("OPENXR_PROBE_FOCUS" + summary);
+                    else
+                    {
+                        uint begins, ends;
+                        if (restart(out begins, out ends) != 1 || begins != 2 || ends != 1)
+                            throw new InvalidOperationException("Missing session restart evidence");
+                        Debug.Log("OPENXR_PROBE_RESTART" + summary + " next=" + resumedGeneration +
+                            " begins=" + begins + " ends=" + ends);
+                    }
                 }
                 Debug.Log("OPENXR_PROBE_OK pairs=" + valid + " time=" + time + " passes=" + passes);
             }

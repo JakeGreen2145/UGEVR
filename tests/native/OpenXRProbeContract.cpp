@@ -42,12 +42,17 @@ int wmain(int argc, wchar_t** argv) {
     Check(dll != nullptr, "load local probe");
     auto bind = Load<int (__cdecl *)(Texture*)>(dll, "ProbeBind");
     auto read = Load<int (__cdecl *)(uint64_t*, uint64_t*, uint64_t*, int*)>(dll, "ProbeRead");
-    const bool stopEarly = !wcscmp(argv[2], L"focus-stop");
+    const bool cancelRestart = !wcscmp(argv[2], L"restart-stop");
+    const bool restart = cancelRestart || !wcscmp(argv[2], L"restart");
+    const bool stopEarly = cancelRestart || !wcscmp(argv[2], L"focus-stop");
     const bool staleEye = !wcscmp(argv[2], L"focus-stale");
-    const bool focus = stopEarly || staleEye || !wcscmp(argv[2], L"focus");
+    const bool focus = restart || stopEarly || staleEye || !wcscmp(argv[2], L"focus");
     auto enable = Load<int (__cdecl *)()>(dll, "ProbeEnableFocusCycle");
     auto counts = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadFocus");
-    if (focus) Check(enable() && !enable(), "enable cycle once");
+    auto enableRestart = Load<int (__cdecl *)()>(dll, "ProbeEnableRestartCycle");
+    auto sessions = Load<int (__cdecl *)(unsigned*, unsigned*)>(dll, "ProbeReadRestart");
+    if (restart) Check(enableRestart() && !enable() && !enableRestart(), "exclusive restart cycle");
+    else if (focus) Check(enable() && !enable() && !enableRestart(), "enable cycle once");
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
@@ -82,12 +87,32 @@ int wmain(int argc, wchar_t** argv) {
             if (i == 5) {
                 tick();
                 Check(!UgevrXr11Take(host, &p), "no prediction during non-rendering interval");
+                if (restart) {
+                    tick(); // STOPPING
+                    Check(!UgevrXr11Take(host, &p), "no prediction after end session");
+                    tick(); // IDLE
+                    Check(!UgevrXr11Take(host, &p), "no prediction during restart");
+                    if (!cancelRestart) {
+                        tick(); // READY
+                        Check(!UgevrXr11Take(host, &p), "no projection on restart begin");
+                        tick(); // SYNCHRONIZED
+                        Check(!UgevrXr11Take(host, &p), "no projection before visibility");
+                    }
+                }
                 if (stopEarly) break;
             }
             predict();
-            const auto period = i + 1 + (i >= 5 ? 1 : 0);
-            Check(p.frame.number == static_cast<uint64_t>(period + 1) &&
-                p.frame.displayTime == period * 11111111LL && p.frame.generation == 1, "focus identity");
+            const bool replaced = restart && i >= 5;
+            const auto period = i + 1 + (replaced ? 3 : i >= 5 ? 1 : 0);
+            Check(p.frame.number == static_cast<uint64_t>(period + (replaced ? 3 : 1)) &&
+                p.frame.displayTime == period * 11111111LL && p.frame.generation == (replaced ? 2u : 1u),
+                "cycle identity");
+            if (restart && i == 5) {
+                Frame staleGeneration = p.frame;
+                staleGeneration.generation = prior.generation;
+                Check(!UgevrXr11Queue(host, &staleGeneration, left.Get(), right.Get()),
+                    "old generation with current frame number and time");
+            }
             if (i == 5)
                 Check(!UgevrXr11Queue(host, &prior, left.Get(), right.Get()), "expired pre-gap identity");
             if (!(staleEye && i == 5)) {
@@ -109,7 +134,13 @@ int wmain(int argc, wchar_t** argv) {
         Check(read(&total, &valid, &time, &error) && total == (stopEarly ? 5u : 8u) &&
             valid == total - (staleEye ? 1u : 0u) && time == static_cast<uint64_t>(previous) &&
             error == (staleEye ? 5 : 0), "focus pixel evidence");
-        Check(visible == (stopEarly ? 1u : 2u) && empty == 1 && resumed == (stopEarly ? 0u : 2u),
+        if (restart) {
+            unsigned begins{}, ends{};
+            Check(sessions(&begins, &ends) && begins == (stopEarly ? 1u : 2u) && ends == 1,
+                "restart begin and end counts");
+        }
+        Check(visible == (stopEarly ? 1u : 2u) && empty == (restart && !stopEarly ? 3u : 1u) &&
+            resumed == (stopEarly ? 0u : 2u),
             "focus transitions");
         std::printf("%ls: visible=%u empty=%u resumed=%u valid=%llu error=%d\n",
             argv[2], visible, empty, resumed, valid, error);

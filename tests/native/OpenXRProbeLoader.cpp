@@ -24,9 +24,13 @@ const auto chain = reinterpret_cast<XrSwapchain>(uintptr_t{4});
 LUID luid{};
 bool bound, running, destroyed;
 unsigned eventIndex;
-bool focusProbe, cycling;
+bool focusProbe, restartProbe, cycling;
+unsigned begins, ends;
 XrSessionState currentState = XR_SESSION_STATE_UNKNOWN;
 unsigned visiblePairs, emptyFrames, resumedPairs;
+bool SuppressRendering() {
+    return cycling && (currentState == XR_SESSION_STATE_SYNCHRONIZED || currentState == XR_SESSION_STATE_READY);
+}
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 ComPtr<ID3D11Texture2D> image, staging;
@@ -150,13 +154,19 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     if (i != instance || phase != Phase::Idle) return Fail(Order);
     constexpr XrSessionState cycle[]{XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_SYNCHRONIZED,
         XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
-    if (eventIndex >= 2 && !running) return XR_EVENT_UNAVAILABLE;
+    constexpr XrSessionState restart[]{XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_SYNCHRONIZED,
+        XR_SESSION_STATE_STOPPING, XR_SESSION_STATE_IDLE, XR_SESSION_STATE_READY,
+        XR_SESSION_STATE_SYNCHRONIZED, XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
+    if (eventIndex >= 2 && !running && !(restartProbe && ends == 1 && begins == 1))
+        return XR_EVENT_UNAVAILABLE;
     if (eventIndex < _countof(states)) currentState = states[eventIndex];
     else {
         const auto step = eventIndex - _countof(states);
-        if (!focusProbe || submitted < 4 || step >= _countof(cycle)) return XR_EVENT_UNAVAILABLE;
+        if (submitted < 4) return XR_EVENT_UNAVAILABLE;
+        if (restartProbe && step < _countof(restart)) currentState = restart[step];
+        else if (focusProbe && step < _countof(cycle)) currentState = cycle[step];
+        else return XR_EVENT_UNAVAILABLE;
         cycling = true;
-        currentState = cycle[step];
     }
     XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
         session, currentState, predicted + 1 + eventIndex};
@@ -166,14 +176,21 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
 }
 
 XrResult XRAPI_CALL xrBeginSession(XrSession s, const XrSessionBeginInfo* info) {
-    if (s != session || eventIndex != 2 || running || info->primaryViewConfigurationType != stereo)
+    if (s != session || currentState != XR_SESSION_STATE_READY || running ||
+        begins != ends || info->primaryViewConfigurationType != stereo)
         return Fail(Order);
+    ++begins;
     running = true;
     return XR_SUCCESS;
 }
 
-// This script never emits STOPPING. The owner destroys the session on drain.
-XrResult XRAPI_CALL xrEndSession(XrSession) { return Fail(Order); }
+XrResult XRAPI_CALL xrEndSession(XrSession s) {
+    if (!restartProbe || s != session || currentState != XR_SESSION_STATE_STOPPING ||
+        !running || phase != Phase::Idle || ends || emptyFrames != 1) return Fail(Order);
+    ++ends;
+    running = false;
+    return XR_SUCCESS;
+}
 
 XrResult XRAPI_CALL xrWaitFrame(XrSession s, const XrFrameWaitInfo*, XrFrameState* out) {
     if (s != session || !running || phase != Phase::Idle) return Fail(Order);
@@ -182,9 +199,8 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession s, const XrFrameWaitInfo*, XrFrameStat
     predicted += period;
     out->predictedDisplayTime = predicted;
     out->predictedDisplayPeriod = period;
-    // Visible without input focus still renders. Only the synchronized
-    // interval inside the requested cycle suppresses rendering.
-    out->shouldRender = cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED ? XR_FALSE : XR_TRUE;
+    // The restarted session also waits for visibility before resuming projections.
+    out->shouldRender = SuppressRendering() ? XR_FALSE : XR_TRUE;
     return XR_SUCCESS;
 }
 
@@ -196,7 +212,7 @@ XrResult XRAPI_CALL xrBeginFrame(XrSession s, const XrFrameBeginInfo*) {
 
 XrResult XRAPI_CALL xrLocateViews(XrSession s, const XrViewLocateInfo* info, XrViewState* state,
         uint32_t n, uint32_t* count, XrView* out) {
-    if (cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED) return Fail(Order);
+    if (SuppressRendering()) return Fail(Order);
     if (s != session || phase != Phase::Begun || info->space != space || info->displayTime != predicted ||
         info->viewConfigurationType != stereo || n != 2) return Fail(Order);
     phase = Phase::Located;
@@ -278,8 +294,8 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
         info->displayTime != predicted || info->environmentBlendMode != opaque) return Fail(Order);
     if (!info->layerCount) {
         if (info->layers) return Fail(Order);
-        if (cycling && currentState == XR_SESSION_STATE_SYNCHRONIZED) {
-            if (phase != Phase::Begun || submitted != 5 || emptyFrames) return Fail(Order);
+        if (SuppressRendering()) {
+            if (phase != Phase::Begun || submitted != 5 || emptyFrames >= (restartProbe ? 3u : 1u)) return Fail(Order);
             ++emptyFrames;
         } else if (phase != Phase::Located) return Fail(Order);
         phase = Phase::Idle;
@@ -358,14 +374,27 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
+EXPORT int __cdecl ProbeEnableRestartCycle() {
+    if (bound || focusProbe || restartProbe) return 0;
+    restartProbe = true;
+    return 1;
+}
+
+EXPORT int __cdecl ProbeReadRestart(unsigned* started, unsigned* stopped) {
+    if (!restartProbe || !destroyed || !started || !stopped) return 0;
+    *started = begins;
+    *stopped = ends;
+    return 1;
+}
+
 EXPORT int __cdecl ProbeEnableFocusCycle() {
-    if (bound || focusProbe) return 0;
+    if (bound || focusProbe || restartProbe) return 0;
     focusProbe = true;
     return 1;
 }
 
 EXPORT int __cdecl ProbeReadFocus(unsigned* visible, unsigned* empty, unsigned* resumed) {
-    if (!focusProbe || !destroyed || !visible || !empty || !resumed) return 0;
+    if ((!focusProbe && !restartProbe) || !destroyed || !visible || !empty || !resumed) return 0;
     *visible = visiblePairs;
     *empty = emptyFrames;
     *resumed = resumedPairs;
