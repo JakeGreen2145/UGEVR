@@ -42,6 +42,13 @@ namespace Ugevr
             binding.MapDpad(player as IOpenXRLocalPlayer, stick, modifier);
         }
 
+        public void MapVector(MonoBehaviour player, OpenXRLocalStick stick, OpenXRLocalModifier modifier,
+                              OpenXRLocalDirection direction, OpenXRLocalVectorOutput output)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            binding.MapVector(player as IOpenXRLocalPlayer, stick, modifier, direction, output);
+        }
+
         public OpenXRLocalFeedback RecordFeedback(MonoBehaviour player)
         {
             if (binding == null) throw new InvalidOperationException("No selected local player");

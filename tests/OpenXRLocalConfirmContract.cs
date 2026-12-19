@@ -5,6 +5,7 @@ using Phase = Ugevr.OpenXRLocalPhase;
 using Direction = Ugevr.OpenXRLocalDirection;
 using Stick = Ugevr.OpenXRLocalStick;
 using Modifier = Ugevr.OpenXRLocalModifier;
+using Output = Ugevr.OpenXRLocalVectorOutput;
 
 // Independent game-side edge counter. Cancellation never completes a release.
 static class LocalConfirmContract
@@ -182,6 +183,104 @@ static class LocalConfirmContract
         Console.WriteLine("PASS {0} shifted stick, neutral tail and cancellation", move ? "Touch" : "Index");
     }
 
+    static void Reject(Action change)
+    {
+        try { change(); } catch (InvalidOperationException) { return; }
+        throw new Exception("invalid association accepted");
+    }
+
+    static void Association(uint profile)
+    {
+        var player = new Player();
+        var slot = new OpenXRLocalDelivery();
+        var link = slot.Bind(player, () => true);
+        bool touch = profile == 1;
+        var stick = touch ? Stick.Move : Stick.Look;
+        var modifier = touch ? Modifier.West : Modifier.South;
+        var match = touch ? Direction.Right : Direction.Down;
+        var output = touch ? Output.Confirm : Output.DpadLeft;
+        Reject(() => link.MapVector(new Player(), stick, modifier, match, output));
+        Reject(() => link.MapVector(player, stick, modifier, Direction.None, output));
+        Reject(() => link.MapVector(player, stick, modifier, (Direction)99, output));
+        Reject(() => link.MapVector(player, stick, modifier, match, Output.None));
+        Reject(() => link.MapVector(player, stick, modifier, match, (Output)99));
+        Reject(() => link.MapConfirm(player, Mapping.StickDirection));
+        link.MapVector(player, stick, modifier, match, output);
+        Reject(() => link.MapVector(player, stick, modifier, match, Output.DpadUp));
+        Reject(() => link.MapDpad(player, stick, modifier));
+        if (touch) Reject(() => link.MapConfirm(player, Mapping.RightTrigger));
+
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        // Wrong direction, reversal, center, press, hold, modifier release,
+        // bounce, center, free movement, center and a second held press.
+        float[] axis = { 0,0,0, -1,1,0, .841f,.7f,1,1,0, .6f,0,1 };
+        for (int i=0; i<axis.Length; ++i) {
+            uint button = (i>=3 && i<=7) || i==9 || i==13 ? 1u : 0u;
+            var pair = new ActionPair {
+                Generation=1, Number=(ulong)i+1, DisplayTime=(i+1)*11000000L, Profile=profile,
+                Left=new ActionHand { X=touch ? axis[i] : 0, Primary=touch ? 0 : button },
+                Right=new ActionHand { Y=touch ? 0 : -axis[i], Primary=touch ? button : 0 }
+            };
+            Check(slot.UseOpenXR(pair, 0, i) && !slot.UseOpenXR(pair, 0, i), "duplicate vector sample");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "vector source");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0, i-1), "vector admission or duplicate");
+            if (i < 2) continue;
+            var e = player.Last;
+            bool firing = i==6 || i==7 || i==13;
+            Check(e.ConfirmSource == (touch ? Mapping.StickDirection : Mapping.None) &&
+                  e.Confirm == (touch && firing) && e.Dpad == (!touch && firing ? Direction.Left : Direction.None) &&
+                  e.DpadShifted == ((i>=3 && i<=10) || i==13) &&
+                  !e.West && !e.South && !e.East && !e.Start && e.Trigger == 0 &&
+                  e.MoveY == 0 && e.LookX == 0 &&
+                  Math.Abs(e.MoveX - (touch && i==11 ? .5 : 0)) < .00001 &&
+                  Math.Abs(e.LookY - (!touch && i==11 ? -.5 : 0)) < .00001, "vector leakage at " + i);
+        }
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed && player.Cancellations == 1 &&
+              player.Presses == (touch ? 2 : 0) && player.Releases == (touch ? 1 : 0) &&
+              player.DirectionPresses == (touch ? 0 : 2) && player.DirectionReleases == (touch ? 0 : 1),
+              "vector edge count or cancellation");
+
+        var fresh = slot.Bind(player, () => true);
+        fresh.MapConfirm(player, Mapping.RightTrigger);
+        Reject(() => fresh.MapVector(player, stick, modifier, match, Output.Confirm));
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        Reject(() => fresh.MapVector(player, stick, modifier, match, Output.DpadRight));
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState {
+            Pad=new OwnedPadState { X=1, ButtonDown=true }, LookY=-1, SouthDown=true
+        });
+        Check(!player.Last.DpadShifted && player.Last.MoveX==1 && player.Last.LookY==-1 &&
+              player.Last.South && player.Last.West && !player.Last.Confirm, "inherited vector mapping");
+        slot.Close();
+        Console.WriteLine("PASS vector {0} + {1} {2} -> {3}, release tail and cancellation", modifier, stick, match, output);
+    }
+
+    static void VectorOutputs()
+    {
+        var outputs = new[] { Output.DpadUp, Output.DpadRight, Output.DpadDown, Output.DpadLeft };
+        var expected = new[] { Direction.Up, Direction.Right, Direction.Down, Direction.Left };
+        for (int i=0; i<outputs.Length; ++i) {
+            var slot = new OpenXRLocalDelivery();
+            var player = new Player();
+            var link = slot.Bind(player, () => true);
+            link.MapConfirm(player, Mapping.SouthButton);
+            Reject(() => link.MapVector(player, Stick.Move, Modifier.South, Direction.Up, outputs[i]));
+            link.MapVector(player, Stick.Move, Modifier.West, Direction.Up, outputs[i]);
+            slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+            slot.Publish(new ActionPair(), 0, new OwnedDualPadState {
+                Pad=new OwnedPadState { ButtonDown=true, Y=.8 }, LookX=.375, SouthDown=true
+            });
+            var e = player.Last;
+            Check(e.Dpad == expected[i] && !e.West && e.MoveY == 0 && e.LookX == .375 &&
+                  e.Confirm && e.South, "remap changed independent controls");
+            slot.Close();
+        }
+    }
+
     static void CardinalLimits()
     {
         var player = new Player();
@@ -250,6 +349,9 @@ static class LocalConfirmContract
         Limited();
         ShiftedPairs(1);
         ShiftedPairs(2);
+        Association(1);
+        Association(2);
+        VectorOutputs();
         CardinalLimits();
         var unsupported = new OpenXRGameplay(() => { throw new Exception("unexpected admission"); }, false);
         unsupported.Consume(new ActionPair { Generation=1, Number=1, DisplayTime=1, Profile=3 });
