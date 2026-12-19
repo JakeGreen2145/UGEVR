@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Ugevr;
 using Mapping = Ugevr.OpenXRLocalConfirmSource;
 using Menu = Ugevr.OpenXRLocalMenuAction;
@@ -740,6 +741,100 @@ static class LocalConfirmContract
                 ButtonTrace(profile, sources[index], outputs[index]);
     }
 
+    sealed class JitterPlayer : IOpenXRLocalPlayer
+    {
+        internal OpenXRLocalEvent Last;
+        internal int Calls;
+
+        public bool AcceptOpenXR(OpenXRLocalEvent input)
+        {
+            ++Calls;
+            Last = input;
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "WEST_CONFIRM profile={0} generation={1} frame={2} phase={3} source={4} device={5} west={6} confirm={7} trigger={8:F3}",
+                input.Profile, input.Generation, input.Frame, input.Phase, input.Source, input.DeviceId,
+                input.West ? 1 : 0, input.Confirm ? 1 : 0, input.Trigger));
+            return true;
+        }
+    }
+
+    static void WestConfirmJitter(uint profile)
+    {
+        // The independent log oracle also consumes this sequence from a cooperating player.
+        var slot = new OpenXRLocalDelivery();
+        var player = new JitterPlayer();
+        var peer = new JitterPlayer();
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        Action connect = () => {
+            var link = slot.Bind(player, () => true);
+            link.MapButtons(player, new[] { new OpenXRLocalButtonMap(ButtonSource.RightPrimary, Button.West) });
+            link.MapConfirm(player, Mapping.RightTrigger);
+            Reject(() => slot.Bind(peer, () => true));
+        };
+        int frame = 0;
+        ulong generation = 1;
+        Action<bool,float,Phase?,bool> submit = (west, pressure, phase, confirm) => {
+            ++frame;
+            int prior = player.Calls;
+            var pair = new ActionPair {
+                Generation=generation, Number=(ulong)frame, Profile=profile, DisplayTime=frame*11000000L,
+                Right=new ActionHand { Primary=west ? 1u : 0u, Trigger=pressure }
+            };
+            Check(slot.UseOpenXR(pair, generation, frame) && !slot.UseOpenXR(pair, generation, frame),
+                "jitter delivered twice in an eye pair");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "jitter source refused");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, generation, pad.ReadDual());
+            Check(player.Calls == prior + (phase.HasValue ? 1 : 0) && peer.Calls == 0,
+                "jitter sample missed its local phase or reached the peer");
+            if (!phase.HasValue) return;
+            var e = player.Last;
+            Check(e.Generation == generation && e.Frame == (ulong)frame && e.Profile == profile &&
+                e.Phase == phase.Value && e.Source == OpenXRLocalSource.OpenXR && e.DeviceId == 0 &&
+                e.GameButtons == (west ? Button.West : Button.None) && e.West == west && e.Confirm == confirm &&
+                Math.Abs(e.Trigger - (pressure <= .02f ? 0 : pressure)) < .000001 &&
+                !e.Start && e.MenuAction == Menu.None && e.Dpad == Direction.None,
+                "jitter changed a sibling button, crossed the wrong threshold or lost analog pressure");
+        };
+        Action cancel = () => {
+            int prior = player.Calls;
+            slot.Revoke();
+            Check(player.Calls == prior + 1 && player.Last.Phase == Phase.Cancelled &&
+                player.Last.Generation == generation && player.Last.Frame == (ulong)frame &&
+                player.Last.GameButtons == Button.None && !player.Last.Confirm && player.Last.Trigger == 0,
+                "jitter cancellation leaked held state or changed identity");
+            mapper.Cancel();
+            Check(mapper.Drain(1) && pad.CleanupConfirmed, "jitter backend cleanup failed");
+        };
+
+        connect();
+        submit(true, .9f, null, false);
+        submit(false, 0, null, false); submit(false, 0, null, false);
+        submit(false, 0, Phase.Admitted, false);
+        submit(true, .79f, Phase.Sample, false);
+        submit(true, .81f, Phase.Sample, true);
+        submit(true, .799f, Phase.Sample, true);
+        submit(true, .601f, Phase.Sample, true);
+        submit(true, .599f, Phase.Sample, false);
+        submit(false, .81f, Phase.Sample, false);
+        submit(false, .021f, Phase.Sample, false);
+        submit(false, .8f, Phase.Sample, false);
+        submit(false, .019f, Phase.Sample, false);
+        submit(true, .8f, Phase.Sample, true);
+        submit(true, .75f, Phase.Sample, true);
+        cancel();
+
+        ++generation;
+        connect();
+        submit(true, .9f, null, false);
+        submit(false, 0, null, false); submit(false, 0, null, false);
+        submit(false, 0, Phase.Admitted, false);
+        submit(true, .81f, Phase.Sample, true);
+        submit(false, .599f, Phase.Sample, false);
+        cancel();
+    }
+
     static void Association(uint profile)
     {
         var player = new Player();
@@ -978,6 +1073,8 @@ static class LocalConfirmContract
         StickTrace(2, true);
         ButtonMapLimits();
         ButtonTraces();
+        WestConfirmJitter(1);
+        WestConfirmJitter(2);
         var unsupported = new OpenXRGameplay(() => { throw new Exception("unexpected admission"); }, false);
         unsupported.Consume(new ActionPair { Generation=1, Number=1, DisplayTime=1, Profile=3 });
         Check(unsupported.Refusal == "unsupported_profile", "invented XR fallback");
