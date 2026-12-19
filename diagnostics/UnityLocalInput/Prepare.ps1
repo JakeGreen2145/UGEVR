@@ -45,7 +45,8 @@ Set-Content -Encoding Ascii -LiteralPath "$projectPath/Packages/manifest.json" -
     "com.unity.inputsystem": "file:com.unity.inputsystem",
     "com.unity.ugui": "1.0.0",
     "com.unity.modules.imgui": "1.0.0",
-    "com.unity.modules.jsonserialize": "1.0.0"
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
   }
 }
 '@

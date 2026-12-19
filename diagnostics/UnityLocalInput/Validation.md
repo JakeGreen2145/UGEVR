@@ -18,7 +18,9 @@ $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToStr
 dotnet run --project tests/ManagedBoundary -c Release -- --gamepad
 ```
 
-The compile check uses the real package source and installed Unity references. It excludes package editor and optional UI integrations in the standalone compiler pass. The build step below verifies Unity's actual import and player configuration.
+The compile check uses the real package source, built-in Unity UI sources, and installed Unity references. It compiles the package and fixture with separate Windows player and editor defines, including the package's editor integrations. It supplies the UIElements reference when declared in the staged project manifest. The build step below verifies Unity's actual package import and player configuration.
+
+The first exclusive attempt at `d26b72e` stopped during editor import with CS1069 in `InputSettingsProvider.cs`. The package's settings UI requires `com.unity.modules.uielements`, which the original minimal manifest omitted. The editor exited 1 before producing a player and the validator reported zero remaining processes. The corrected manifest includes the built-in module. A separate exclusive attempt is required for runtime evidence.
 
 ## Exclusive validation runbook
 

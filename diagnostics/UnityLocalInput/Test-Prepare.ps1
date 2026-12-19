@@ -28,6 +28,10 @@ $manifest = Get-Content -Raw -LiteralPath "$goodProject/Packages/com.unity.input
 if ($manifest.version -ne '1.0.2' -or (Get-Content -Raw -LiteralPath $source) -ne 'replacement') {
     throw 'Cache replacement test did not extract the pinned archive.'
 }
+$dependencies = (Get-Content -Raw -LiteralPath "$goodProject/Packages/manifest.json" | ConvertFrom-Json).dependencies
+if ($dependencies.'com.unity.modules.uielements' -ne '1.0.0') {
+    throw 'Prepared project must enable the editor UIElements module.'
+}
 
 try {
     & "$PSScriptRoot/Prepare.ps1" -Project $badProject -Package $source | Out-Null
@@ -40,4 +44,4 @@ if (Test-Path -LiteralPath "$badProject/Packages") { throw 'Unpinned archive was
 foreach ($project in @($goodProject, $badProject)) {
     if (Get-ChildItem -LiteralPath $project -Filter '*.tgz') { throw 'Staged archive was retained.' }
 }
-Write-Output 'Preparation checks passed: cache replacement isolated, unpinned archive refused.'
+Write-Output 'Preparation checks passed: cache replacement isolated, unpinned archive refused, UIElements pinned.'
