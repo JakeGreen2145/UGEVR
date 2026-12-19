@@ -95,6 +95,7 @@
     <Compile Include="../../src/UiLayoutDiagnostics.cs" Link="UiLayoutDiagnostics.cs" />
     <Compile Include="../../src/DesktopLayoutFlush.cs" Link="DesktopLayoutFlush.cs" />
     <Compile Include="../../src/OverlayPanelGeometry.cs" Link="OverlayPanelGeometry.cs" />
+    <Compile Include="../../src/OverlayPanelPresentation.cs" Link="OverlayPanelPresentation.cs" />
     <Compile Include="../../src/OverlayLayerLease.cs" Link="OverlayLayerLease.cs" />
     <Compile Include="../../src/OverlayLayerInventory.cs" Link="OverlayLayerInventory.cs" />
     <Compile Include="../../src/OverlayWallTiming.cs" Link="OverlayWallTiming.cs" />

@@ -727,6 +727,7 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters="+eyeFarClip.Meters.ToString("R",CultureInfo.InvariantCulture)+
                     " Built-in OpenVR scene eyes only. Distant geometry and effects may disappear.");
             }
+            BindOverlayPresentation();
             if(disableEyeHdr)
             {
                 eyeHdr=new EyeHdrOverride(game!=null || preset!=null,viewport!=null && viewport.Stacked,
@@ -1461,7 +1462,7 @@ public partial class Injector : BaseUnityPlugin
         if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
         if(measurePair && overlays!=null) pairTiming.Overlay=overlays.WallTiming;
         if(overlays!=null) overlays.SetDesktopLayoutFlush(desktopFlush);
-        if (overlays!=null) overlays.SetCommonHead(TrackingMath.ComposeEye(anchor,head,new RigidPose(new Position(0,0,0),Orientation.Identity),origin,unitsPerMeter,retainGameTilt));
+        SetOverlayPresentation(overlays,anchor,head,selection);
         if (overlays!=null && overlays.SelectedCount>0 && overlayAfterImageEffects)
         {
             if(overlayCamera==null)
