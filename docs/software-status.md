@@ -86,6 +86,8 @@ A fresh qualification of the same source verified the required role name before 
 
 **Unity 6 host.** The validation desktop now has Unity 6000.0.64f1 alongside 2019.4.31f1. The Windows x64 IL2CPP playback engine and compiler are installed. The new PluginAPI header declares `IUnityGraphicsD3D12v7`. The [first private queue test](https://github.com/JakeGreen2145/UGEVR/pull/593) at `f3ca34d` built a Windows x64 Mono player. Its log confirmed Direct3D 12 and split graphics jobs. The startup guard reported `V7_QUEUE incompatible host` before the first queue request. The player and observer exited 1 without timing out. Replay did not run. Two process checks found no remaining owned processes. The log does not distinguish the failed condition. Runtime v7 access, stereo transfer and retirement on the original queue remain unverified.
 
+The second build at `53350d5` logged `graphicsJobs=False MTRendering=True` and exited successfully. The generated `boot.config` still contained `gfx-threading-mode=6`. The observer rejected that value before launching the player. This run provides no evidence of the effective player threading mode. Cleanup found no remaining owned processes.
+
 The [OpenVR pacing option](injector-session-protocol.md#optional-openvr-frame-pacing) removes desktop limits only after a valid pose. Tracking interruption restores them. If the game changes a setting, the injector preserves that edit and releases the other override. Simulated schedules tested ownership and game time. Player cadence remains unmeasured.
 
 The [profile attachment host](visual-attachment.md#save-startup-activation-and-smoothing) can remember an opt-in startup preference across launches. A saved rule still requires approval for the current target. In the moving-head regression, smoothing affected the rendered pose while calibration used the raw sample, so filter lag did not become a saved offset.
@@ -121,6 +123,8 @@ The reader still requires an unchanged log prefix and stable process identities.
 Five-profile gameplay above. [Optional HDR suppression](session-controller.md#disable-hdr-for-scene-eyes) applies only during Built-in OpenVR scene draws. The [controller preview](https://github.com/JakeGreen2145/UGEVR/pull/368) prints the player argument only when suppression is selected on a supported route. It leaves the profile and running session unchanged. Offline tests covered restoration and panel placement. Separate [Unity 2019.4.31f1 inventory](compatibility-matrix.md) covers Built-in, URP 7 and HDRP 7, three of 24 combinations.
 
 ### OpenXR on Mono
+
+**Same-session recovery.** The [sleep and wake diagnostic](openxr-sleep.md) exercised four empty frames, a five-second jump in predicted time and an invalid first wake pose on CPU WARP. It recovered eight stereo pairs in one session and rejected stale images and a new marker rendered from the old pose. A packaged Unity player still needs to reproduce this sequence.
 
 **Validation order.** Finish sleep and wake recovery for [the frame lifecycle](https://github.com/JakeGreen2145/UGEVR/issues/43) first. Then verify [input delivery](https://github.com/JakeGreen2145/UGEVR/issues/45) through a Unity Input System fixture and Steam Input. Player checks still need to cover CLI-edited bindings, public aim and grip components, and West and Confirm behavior near their thresholds. External compositor validation follows these checks. The Unity 6 D3D12 queue work and IL2CPP admission work proceed independently.
 
