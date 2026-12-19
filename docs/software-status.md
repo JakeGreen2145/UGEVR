@@ -104,6 +104,8 @@ The [restart test](https://github.com/JakeGreen2145/UGEVR/pull/286) at `9f559b0`
 
 It exited naturally after 480 updates. The predecessor remained unchanged. [Saved invitation selection](../diagnostics/Il2CppHostedStereo/restart.md) and cooperative stop have offline coverage. The hosted wrapper report distinguishes missing API groups from present markers. Markers alone cannot establish native callability.
 
+The hosted controller rechecks process and session identity while waiting for the first callback. Offline tests verified cancellation and pipe cleanup even when the receiver connected but never sent its challenge.
+
 ### D3D12 on Mono
 
 The [v5 player](../diagnostics/UnityV5Camera/Validation.md) rendered three scripted OpenXR pairs in six draws. Pose and fence identities matched, all 8,192 pixels per eye matched on every pair, and the session drained. The [48-pair test](../diagnostics/UnityV5Transport/Validation.md#controlled-transport-refusal-at-ff4e978) at `ff4e978` exited before the first pair and supplied no native drain receipt.
@@ -118,11 +120,15 @@ Six pairs matched all 8,192 pixels per eye across 12 draws. Replay confirmed res
 
 The [session reset test](https://github.com/JakeGreen2145/UGEVR/pull/369) at `85d81ff` recreated the session on a healthy device. The player rendered three pairs before the reset and three after it. The session generation and target revision advanced while the graphics epoch stayed fixed. The player rejected the old reset and stale frame. Independent replay confirmed 12 draws, 8,192 matching pixels per eye, desktop restoration and complete drain. All three processes exited zero and cleanup found no owned processes.
 
+The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04` recheck linear RGBA8 while the player owns the eye targets. Offline controls changed the reported format during rendering and while work was pending on each queue. A separate healthy-device player run verified 48 pairs, 96 draws, 8,192 pixels per eye, restoration and drain. Replay matched and all three exits were zero. The validator missed the player PID sample and verified cleanup using the direct child exit and a fresh process inventory. No live format transition or device fault was exercised.
+
 ## Workflow evidence
 
 ### Installation and recovery
 
 Integrated [desktop controls](console-frontend.md), [profiles](profiles.md), [rollback](profile-packages.md), [reversible installation](persistent-installation.md) and [support export](support-bundle.md). Import can preserve selected shared settings and roll back the result. V2 packages disclose executable components.
+
+The [session view](console-frontend.md#check-unity-callback-progress) shows Unity callback state, epoch and thread from a fresh heartbeat. Refreshing compares update and end-of-frame counts within the same running epoch and thread. A repeated heartbeat alone cannot establish a stall.
 
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
@@ -134,9 +140,15 @@ The editor and player exited zero, the runner exited 1 and cleanup found no owne
 
 The [controlled player](openxr-local-player.md#controlled-component-delivery) at `3ba5921` delivered the mapped sample to that component alone. Restart cancelled the binding once and left the next generation unbound. [Action haptics](../diagnostics/HandPulseProbe/README.md) refused missing vibration origins.   The [input fixture](../diagnostics/UnityLocalInput/Validation.md#editor-dynamicmethod-compilation-refusal) stopped during DynamicMethod compilation after earlier dependency failures.
 
+Offline tests covered [switching one player between OpenXR and cached gamepad input](openxr-local-player.md#explicit-local-source-handoff). [Menu capture](openxr-local-player.md#menu-capture) cancels local delivery and blocks new bindings until the last menu closes. The player must bind again and supply three fresh neutral samples. Live handoff and menu capture still need player verification.
+
 ### Panel interaction
 
-The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pass) passed 151 handler checks, including both replacement events. [Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
+The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pass) passed 151 handler checks, including both replacement events.
+
+Offline [pointer checks](ugui-pointer.md#contract) verified cancellation when the host replaces a capture. A host can opt into drops within the selected canvas. Changing the target during pointer release suppresses the drop.
+
+[Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
 
 The [desktop controller](session-controller.md#controlled-panel-placement) shares the fixed and head-follow choices with the panel. It requires a current session and rejects stale or pending commands. Moving panels hide on tracking loss. Recovery requires a successful scene submission after tracking returns and a neutral pointer within 250 ms.
 
@@ -149,6 +161,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 ### Object authoring
 
 [Desktop selection and camera edits](../diagnostics/UnityCameraSelection/README.md), [visual offsets](../diagnostics/UnityAttachment/README.md) and [pose callbacks](../diagnostics/UnityPoseHost/README.md) passed controlled players. [Object and bone mounts](camera-mount.md) passed offline composition tests.
+
+A host can [render both eyes with an approved camera](camera-mount.md#render-with-an-approved-camera). Offline tests covered pose restoration on failure. A [material override](material-scope.md) can require the approved slot count and original material. If either changes, the renderer skips the override and its draw.
 
 [Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
@@ -163,6 +177,8 @@ The [reset fixture](https://github.com/JakeGreen2145/UGEVR/pull/366) at `4a67075
 ### Desktop output
 
 [OpenVR eye controls](session-controller.md#eye-projection-and-near-clipping) report per-eye frusta and support a restart-only near clip limit. The profile CLI passed offline tests. [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
+
+The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only. Visual quality and performance still need game evidence.
 
 The [alternating-eye comparison](../diagnostics/UnityAlternatingEyes/README.md) stopped at the sequential baseline on `70c6a97`. Unity reported no supported shader passes and the first geometry check failed. The [D3D11 follow-up](../diagnostics/UnityAlternatingEyes/Result-e8f5f08.md) passed at `e8f5f08`.
 
