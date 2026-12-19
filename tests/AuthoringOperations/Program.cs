@@ -12,7 +12,14 @@ namespace UnityEngine
         public int ViewResets;
         public bool CustomView = true;
         public bool enabled = true, orthographic;
-        public float depth;
+        public float DepthValue;
+        public int DepthGets, DepthSets;
+        public bool IgnoreDepthWrite;
+        public float depth
+        {
+            get { ++DepthGets; return DepthValue; }
+            set { ++DepthSets; if (!IgnoreDepthWrite) DepthValue = value; }
+        }
         public bool FailRead, FailEffect;
         public Action Callback;
         public int cullingMask
@@ -172,6 +179,7 @@ class Program
         root.scene = new("Map", 1);
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
         CameraViewChecks.Run();
+        CameraDepthChecks.Run();
         CameraInspectionChecks.Run();
         ComponentMetadataChecks.Run();
         ButtonTraceChecks.Run();

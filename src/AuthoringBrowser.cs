@@ -18,6 +18,7 @@ namespace Ugevr
     public sealed class AuthoringHandle
     {
         public readonly AuthoringSelector Selector;
+        internal readonly object InspectionIdentity = new object();
         internal readonly AuthoringBrowser Owner;
         internal readonly GameObject Root;
         internal readonly Object Target;
@@ -137,8 +138,8 @@ namespace Ugevr
         }
 
         // Call after validating the typed handle. A unique component type cannot disambiguate its owner.
-        AuthoringStatus ValidateComponentOwner(GameObject[] roots, AuthoringHandle selected, Component component,
-                                               out GameObject owner)
+        internal AuthoringStatus ValidateComponentOwner(GameObject[] roots, AuthoringHandle selected, Component component,
+                                                        out GameObject owner)
         {
             owner = null;
             var selector = selected.Selector;

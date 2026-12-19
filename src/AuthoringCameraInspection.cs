@@ -11,10 +11,12 @@ namespace Ugevr
         public readonly bool Orthographic;
         public readonly float Depth;
         public readonly int CullingMask;
+        internal readonly object InspectionIdentity;
 
-        internal AuthoringCameraInfo(AuthoringSelector selector, GameObject owner, Camera camera)
+        internal AuthoringCameraInfo(AuthoringHandle handle, GameObject owner, Camera camera)
         {
-            Selector = selector;
+            Selector = handle.Selector;
+            InspectionIdentity = handle.InspectionIdentity;
             ActiveInHierarchy = owner.activeInHierarchy;
             Enabled = camera.enabled;
             Orthographic = camera.orthographic;
@@ -40,7 +42,7 @@ namespace Ugevr
             if (status != AuthoringStatus.Unique) return status;
             try
             {
-                info = new AuthoringCameraInfo(selected.Selector, owner, camera);
+                info = new AuthoringCameraInfo(selected, owner, camera);
                 return AuthoringStatus.Complete;
             }
             catch (Exception) { return AuthoringStatus.Unavailable; }
