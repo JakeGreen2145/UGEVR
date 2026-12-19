@@ -20,7 +20,7 @@ internal sealed class CalibrationScenario : IDisposable
     Camera ownedCamera;
     int cameraCount;
     double units = 1;
-    bool tilt, enabled = true;
+    bool tilt, enabled = true, cameraWaitRecorded;
     ulong pairs;
 
     internal CalibrationScenario(Func<Camera> create, Action<Camera> destroy, string unityVersion)
@@ -42,9 +42,6 @@ internal sealed class CalibrationScenario : IDisposable
         session.EyeTarget = new EyeTargetSize(1200, 1000, Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE"), 4096);
         pose.Origin.Offset = session.AppliedCamera;
         pose.InitializeCalibration(session, initial);
-        SelectCamera();
-        RecordPair("startup");
-        Publish(DateTime.UtcNow);
     }
 
     static RigidPose Sample(string operation)
@@ -59,14 +56,21 @@ internal sealed class CalibrationScenario : IDisposable
         }
     }
 
-    void SelectCamera()
+    void SelectOwnedCamera()
     {
-        ReleaseCamera();
-        ownedCamera = create();
         ++cameraCount;
         ownedCamera.transform.position = cameraCount == 1 ? new Vector3(1, 2, 3) : new Vector3(11, -2, 5);
         ownedCamera.transform.rotation = new Quaternion(.70710678f, 0, 0, .70710678f);
-        if (cameras.Select(ownedCamera) == 0) throw new InvalidOperationException("Fixture camera selection failed.");
+        if (cameras.Select(ownedCamera) == 0)
+            throw new InvalidOperationException("Fixture camera selection failed: " + CameraAdmission());
+    }
+
+    string CameraAdmission()
+    {
+        if (ownedCamera == null) return "camera unavailable";
+        var owner = ownedCamera.gameObject;
+        return "enabled=" + ownedCamera.enabled + " active=" + owner.activeInHierarchy +
+            " sceneValid=" + owner.scene.IsValid() + " sceneLoaded=" + owner.scene.isLoaded;
     }
 
     void ReleaseCamera()
@@ -90,6 +94,25 @@ internal sealed class CalibrationScenario : IDisposable
         if (Marker("fixture-exit")) return false;
         var now = DateTime.UtcNow;
         if (now >= deadline) throw new TimeoutException("Calibration fixture deadline expired.");
+        if (cameraCount == 0)
+        {
+            if (ownedCamera == null) ownedCamera = create();
+            // Unity can allocate the camera component before its scene is available.
+            // Hold the first pair and all readiness until normal selection accepts it.
+            if (!CameraLifetime.DesktopCandidate(ownedCamera))
+            {
+                if (!cameraWaitRecorded)
+                {
+                    File.WriteAllText(Path.Combine(directory, "first-camera-wait.txt"), CameraAdmission());
+                    cameraWaitRecorded = true;
+                }
+                return true;
+            }
+            SelectOwnedCamera();
+            RecordPair("startup");
+            Publish(now);
+            return true;
+        }
         var command = session.Poll(now);
         if (command != null)
         {
@@ -100,7 +123,9 @@ internal sealed class CalibrationScenario : IDisposable
         }
         if (TakeMarker("replace-camera"))
         {
-            SelectCamera();
+            ReleaseCamera();
+            ownedCamera = create();
+            SelectOwnedCamera();
             pose.InitializeCalibration(session, initial);
             RecordPair("replacement");
         }
@@ -155,6 +180,7 @@ internal sealed class CalibrationScenario : IDisposable
     internal void Complete()
     {
         Dispose();
+        if (cameraCount == 0) throw new InvalidOperationException("Fixture quit before camera admission.");
         using (var process = Process.GetCurrentProcess())
         using (var stream = new FileStream(Path.Combine(directory, "fixture-completion.yaml"), FileMode.CreateNew, FileAccess.Write))
         using (var writer = new StreamWriter(stream))
