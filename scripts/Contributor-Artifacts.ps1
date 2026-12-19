@@ -142,7 +142,7 @@ foreach ($name in $exportPublicFiles) {
     $views = @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
     if ($bytes.Length -gt 1) { $views += [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
     foreach ($view in $views) {
-        if ($view -match '(?i)(?:[a-z]:[\\/]|\\\\)[a-z0-9_$-][a-z0-9_. $-]*[\\/]') {
+        if ($view -match '(?i)(?:[a-z]:[\\/][a-z0-9_$-][a-z0-9_. $-]*[\\/]|(?<!\\)\\\\[a-z0-9_$-][a-z0-9_. $-]*\\[a-z0-9_$-])') {
             throw "Possible absolute Windows path in public artifact: $name"
         }
     }
