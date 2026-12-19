@@ -3,7 +3,27 @@
 This follow-up to the [cooperative lookup example](../../sdk/examples/component-lookup/README.md)
 adds a disposable Windows x64 player driver and a read-only log check.
 It does not enable IL2CPP operations in the general authoring browser.
-There are no player results in this directory.
+
+## Controlled player result
+
+On 2026-12-19 the independent validator ran `il2cpp-dial-7aa96da` once
+at [7aa96da](https://github.com/JakeGreen2145/UGEVR/commit/7aa96da75501ab50ce6529e2440496be1f997d74).
+The private Windows x64 Unity 2019.4.31f1 IL2CPP build and player ran in
+batch mode without graphics. Staging, build, player and independent replay
+all exited zero. Replay matched the ordered trace and all four prelaunch
+file hashes. Cleanup found no remaining owned processes.
+
+The player found the retained `Level` accessors and `Capture()` method,
+set the dial to 37 and captured 37 once. It refused replay, revoked handles
+and an ambiguous lookup. One matching scene unload destroyed the target
+of an unused approval. A replacement with the same selector rejected the
+old handle. Fresh approval produced one capture of 37 before the second
+scene unloaded.
+
+This result covers the explicitly retained component in this cooperative
+player only. It establishes no Mono player result, graphics behavior,
+general game support or recovery of stripped members. The validator
+retained the raw logs and process records outside the repository.
 
 ## Offline checks
 
