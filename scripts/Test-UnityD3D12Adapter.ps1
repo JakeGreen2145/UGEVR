@@ -38,7 +38,7 @@ try {
     & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
-    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR' }
+    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy' }
     foreach ($test in $tests) {
         if ($test -eq 'Scheduler') {
             & $tools.Compiler @flags /LD /FeSchedulerFixture.dll d3d12.lib dxgi.lib `
@@ -59,6 +59,7 @@ try {
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $output.FullName "$exe.exe"))
         if ($test -eq 'SchedulerShutdown') { $start.Arguments = 'shutdown' }
         if ($test -eq 'SchedulerXR') { $start.Arguments = 'xr' }
+        if ($test -eq 'SchedulerXRDestroy') { $start.Arguments = 'xr destroy' }
         $start.WorkingDirectory = $output.FullName
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true

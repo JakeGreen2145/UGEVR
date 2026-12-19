@@ -302,7 +302,7 @@ static partial class Contract
 
     static int Main(string[] args)
     {
-        try { if (args.Length != 0 && args[0] == "xr") OpenXR(); else Run(args.Length != 0); return 0; }
+        try { if (args.Length != 0 && args[0] == "xr") OpenXR(args.Length > 1); else Run(args.Length != 0); return 0; }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
 }

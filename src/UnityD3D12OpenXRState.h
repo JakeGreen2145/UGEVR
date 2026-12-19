@@ -1,4 +1,5 @@
 #pragma once
+#include <wrl/client.h>
 #include "UnityD3D12OpenXR.h"
 #include "UnityD3D12Adapter.h"
 
@@ -18,6 +19,7 @@ private:
     DWORD thread = 0;
     uint64_t number = 0;
     XRStep step = XRStep::Start;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> sessionQueue;
     std::optional<openxr::D3D12Instance> instance;
 };
 }

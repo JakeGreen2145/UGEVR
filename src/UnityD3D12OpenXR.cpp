@@ -46,6 +46,10 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
 void XRState::Stop() noexcept {
     Close();
     if (instance) {
+        // A failed destroy can leave live dispatch. Never retry it or release its lease.
+        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) return;
+        // Fence retirement can retry Signal even after a Unity reset.
+        if (!host.access(host.context, sessionQueue.Get(), report.frame, nullptr)) return;
         if (report.outcome == openxr::Outcome::Predicted) {
             const auto skipped = instance->Finish(report.frame, nullptr);
             report.outcome = skipped.protocol.outcome;
@@ -60,8 +64,10 @@ void XRState::Stop() noexcept {
             report.destroySession = s->destroySession.value_or(static_cast<XrResult>(absent));
         }
         report.destroyInstance = instance->Status().destroyInstance.value_or(static_cast<XrResult>(absent));
+        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) return;
         instance.reset();
     }
+    sessionQueue.Reset();
     report.phase = XRPhase::Closed;
 }
 
@@ -83,6 +89,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
 
     if (step == XRStep::Start) {
         try {
+            sessionQueue = queue;
             instance.emplace(counter);
             if (!instance->Open(host.get, host.destroy) ||
                 !instance->CreateSession(adapter->Device(), queue, DXGI_FORMAT_R8G8B8A8_UNORM))
@@ -93,7 +100,10 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.phase = XRPhase::Waiting;
     }
     if (step == XRStep::Start || step == XRStep::Predict) {
-        (void)instance->Poll();
+        // Never predict across an unobserved LOCAL change or loss event.
+        unsigned budget = 16;
+        while (budget && instance->Poll()) --budget;
+        if (!budget) return;
         const auto* session = instance->Session();
         if (session->stopped || session->draining ||
             (report.frame.generation && report.frame.generation != session->generation)) return Stop();

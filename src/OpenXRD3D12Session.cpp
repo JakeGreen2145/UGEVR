@@ -281,9 +281,21 @@ D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == d3d12::Result::DeviceLost ? D3D12Restart::Device : D3D12Restart::Session;
-        for (auto result : {p.wait, p.begin, p.locate, p.acquire, p.imageWait, p.retry, p.release, p.end})
-            if (result == XR_ERROR_INSTANCE_LOST) restart = D3D12Restart::Instance;
-        Retire(D3D12Stage::Frame, {}, restart);
+        std::optional<XrResult> first;
+        auto observe = [&](std::optional<int32_t> result) {
+            if (!result || *result == XR_SUCCESS) return;
+            if (!first) first = static_cast<XrResult>(*result);
+            if (*result == XR_ERROR_INSTANCE_LOST) restart = D3D12Restart::Instance;
+        };
+        observe(p.wait);
+        if (p.begin != XR_FRAME_DISCARDED) observe(p.begin);
+        observe(p.locate);
+        observe(p.acquire);
+        if (p.imageWait != XR_TIMEOUT_EXPIRED || p.retry != XR_SUCCESS) observe(p.imageWait);
+        observe(p.retry);
+        observe(p.release);
+        observe(p.end);
+        Retire(D3D12Stage::Frame, first, restart);
     }
     return report;
 }

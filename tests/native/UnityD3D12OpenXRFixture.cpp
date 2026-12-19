@@ -8,10 +8,11 @@ namespace {
 Resource images[2];
 ID3D12Resource *leftEye, *rightEye;
 void* joined;
+bool denyQueue;
 
 bool Access(void*, ID3D12CommandQueue* queue, const Frame& frame, const Texture* pair) {
     CHECK(queue == expectedQueue);
-    if (!pair) return true;
+    if (!pair) return !denyQueue;
     CHECK(frame.displayTime == script.time && frame.number && frame.generation);
     return pair[0].resource == leftEye && pair[1].resource == rightEye &&
         pair[0].state == rt && pair[1].state == rt;
@@ -36,6 +37,8 @@ FIXTURE XROwner* PrepareXR() {
     return &owner;
 }
 
+FIXTURE void FailDestroyXR() { fault = "cleanup"; }
+FIXTURE void DenyQueueXR(int deny) { denyQueue = deny != 0; }
 FIXTURE void FailReleaseXR() { script.release = XR_ERROR_RUNTIME_FAILURE; }
 
 FIXTURE void DrawXR(int delayed) {

@@ -58,7 +58,10 @@ static partial class Contract
         Check(Scheduler.TryDrain(false) && lease.Released);
     }
 
-    static void OpenXR()
+    [DllImport(Fixture)] static extern void FailDestroyXR();
+    [DllImport(Fixture)] static extern void DenyQueueXR(int deny);
+
+    static void OpenXR(bool failDestroy)
     {
         SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D12;
         var resources = new IntPtr[5];
@@ -66,6 +69,20 @@ static partial class Contract
         var left = new Texture(resources[0], Scheduler.State.RenderTarget);
         var right = new Texture(resources[1], Scheduler.State.RenderTarget);
         var lease = BeginXR();
+        if (failDestroy)
+        {
+            FailDestroyXR();
+            Check(Scheduler.AdvanceXR(Step.Stop));
+            Deliver();
+            TraceXR("khs", Scheduler.LastToken);
+            Check(XR(Phase.Closing).DestroyInstance == -13 && !Scheduler.TryDrain(false) && !lease.Released);
+            Check(Scheduler.AdvanceXR(Step.Stop));
+            Deliver();
+            TraceXR("", Scheduler.LastToken);
+            Check(XR(Phase.Closing).DestroyInstance == -13 && !Scheduler.TryDrain(false) && !lease.Released);
+            Console.WriteLine("Failed XR destruction retained dispatch through repeated stop and join.");
+            return;
+        }
         var frame = Predict(1);
         var stale = frame;
         stale.DisplayTime++;
@@ -124,6 +141,11 @@ static partial class Contract
         current = Predict(1);
         Check(Scheduler.AdvanceXR(Step.Finish, current, left, right));
         ResetDevice();
+        DenyQueueXR(1);
+        Deliver();
+        Check(XR(Phase.Closing).Outcome == Scheduler.XROutcome.Predicted && !Scheduler.TryDrain(false) && !lease.Released);
+        DenyQueueXR(0);
+        Check(Scheduler.AdvanceXR(Step.Stop));
         Deliver();
         Check(XR(Phase.Closed).Outcome == Scheduler.XROutcome.Skipped);
         RetireXR(lease, "WBLEkhs");
@@ -135,7 +157,7 @@ static partial class Contract
         Check(Scheduler.AdvanceXR(Step.Finish, current, left, right));
         Deliver();
         report = XR(Phase.Closed);
-        Check(report.Outcome == Scheduler.XROutcome.ReleaseFailed && report.Release == -2 && report.End == 0);
+        Check(report.Outcome == Scheduler.XROutcome.ReleaseFailed && report.Failure == -2 && report.Release == -2 && report.End == 0);
         RetireXR(lease, "WBLATREkhs");
 
         lease = BeginXR();
