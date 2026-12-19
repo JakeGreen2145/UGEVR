@@ -183,6 +183,43 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Shorten the scene far plane
+
+For a Built-in OpenVR scene with an excessively distant far plane, add
+`--game-arg -ugevrEyeFarClipMeters=20` to the controller's `launch` command,
+or pass `-ugevrEyeFarClipMeters=20` directly to the player. Supply one decimal
+distance from 1 through 10000 meters, using a period and at most 12 characters
+for the number. Remove the argument and restart to restore the default.
+There is no live edit. **Distant geometry and effects may disappear.**
+The cap does not change the tracking scale or request runtime depth submission.
+
+The injector samples the selected camera's far plane and the tracking scale
+for each pair. With 0.875 world units per meter, a 20-meter cap shortens an
+80-unit range to 17.5 units. A 10-unit range stays at 10. Both eyes use the
+same far distance with their own asymmetric view bounds. The existing near
+limit applies first. The resulting near plane must stay below the far plane,
+and the projection must still represent a finite far plane at single precision.
+
+Use a single scene camera without game or render presets, camera stacks,
+overlay canvas capture, desktop jitter or the Outer Wilds TAA adapter. OpenXR,
+URP and HDRP are unsupported. A malformed or incompatible request stops
+injector initialization. Look for `EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters`
+at selection. The first pair to pass both eye checks logs `EYE_FAR_CLIP`
+with generation, frame, original and effective distances in game units, and
+scale. This records the draw checks only. It does not confirm submission.
+
+Each eye needs exactly one scene pre-render callback. A missing callback,
+a duplicate or an observed clip or projection mismatch rejects the pair.
+The injector restores its far-plane write when the pair scope ends, including
+on render failure. If the game takes over the far plane, the injector preserves
+the observed edit and refuses further overrides until restart. Same-value
+writes and changes between observations cannot be distinguished.
+
+Offline coverage runs the production clip scope and projection builder against
+camera and matrix stand-ins with
+`dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls`.
+Actual player visibility and depth precision have not been measured.
+
 ## Preview scene visibility settings
 
 Use `UGEVR eye-culling-controls` to discover two independent Built-in OpenVR

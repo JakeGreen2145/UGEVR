@@ -199,6 +199,7 @@ class Program
     }
     static void ProjectionChecks()
     {
+        EyeFarClipChecks.Run(Assert);
         EyeShadowChecks.Run(Assert);
         EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};

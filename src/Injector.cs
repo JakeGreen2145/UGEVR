@@ -218,6 +218,8 @@ public partial class Injector : BaseUnityPlugin
     EyeBodyFilter eyeBodyFilter;
     bool refineEyePosition, refineEyeView;
     float eyeNearClipLimitMeters;
+    EyeFarClipLimit eyeFarClip;
+    bool farClipReported;
     EyeShadowDistance eyeShadows;
     EyeHdrOverride eyeHdr;
     RootEyeCamera rootEye;
@@ -264,7 +266,12 @@ public partial class Injector : BaseUnityPlugin
     void Awake()
     {
         bool disableEyeHdr;
-        try { disableEyeHdr=EyeHdrOverride.Requested(Environment.GetCommandLineArgs()); }
+        try
+        {
+            var args=Environment.GetCommandLineArgs();
+            disableEyeHdr=EyeHdrOverride.Requested(args);
+            eyeFarClip=EyeFarClipLimit.Parse(args);
+        }
         catch(Exception error) { Logger.LogError(error); return; }
         if(TryOpenXR()) return;
         if(!callbacks.StartInjector())
@@ -687,6 +694,13 @@ public partial class Injector : BaseUnityPlugin
                 highDefinition=new HighDefinitionCameraPass();
                 highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
+            }
+            if(eyeFarClip!=null)
+            {
+                eyeFarClip.RequireRoute(game!=null || preset!=null,viewport!=null && viewport.Stacked,
+                    captureOverlayCanvases,universal!=null || highDefinition!=null,useDesktopJitter || outerTaa!=null);
+                Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters="+eyeFarClip.Meters.ToString("R",CultureInfo.InvariantCulture)+
+                    " Built-in OpenVR scene eyes only. Distant geometry and effects may disappear.");
             }
             if(disableEyeHdr)
             {
@@ -1443,6 +1457,7 @@ public partial class Injector : BaseUnityPlugin
         using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
         using (var body=eyeBodyFilter==null?null:eyeBodyFilter.Begin(camera,unitsPerMeter))
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
+        using (var farClip=eyeFarClip==null ? null : eyeFarClip.Begin(camera,unitsPerMeter))
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             optics=new StereoOptics(system);
@@ -1492,7 +1507,8 @@ public partial class Injector : BaseUnityPlugin
                 if(rootScope!=null) atTranslationLimit=false;
                 camera.ResetWorldToCameraMatrix();
                 if(eyeClip!=null) eyeClip.Apply();
-                camera.projectionMatrix=EyeCameraProjection.Projection(eye,camera.nearClipPlane,camera.farClipPlane,eyeFov);
+                if(farClip!=null) farClip.Project(eye);
+                else camera.projectionMatrix=EyeCameraProjection.Projection(eye,camera.nearClipPlane,camera.farClipPlane,eyeFov);
                 if (disableOcclusionCulling) camera.useOcclusionCulling=false;
                 camera.rect=new Rect(0,0,1,1);
                 camera.targetTexture=eyes[i];
@@ -1572,6 +1588,17 @@ public partial class Injector : BaseUnityPlugin
                     else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
+                    if(farClip!=null)
+                    {
+                        farClip.Verify();
+                        if(i==1 && !farClipReported)
+                        {
+                            farClipReported=true;
+                            Logger.LogInfo("EYE_FAR_CLIP generation="+pairGeneration+" frame="+pairFrame+
+                                " beforeUnits="+Number(farClip.Original)+" eyeUnits="+Number(farClip.Effective)+
+                                " unitsPerMeter="+Number(unitsPerMeter));
+                        }
+                    }
                     if(taa!=null) taa.VerifyEye();
                     if(outerTaa!=null && captureAdmission.CaptureBeforeUi) outerTaa.Observe(i);
                 }
