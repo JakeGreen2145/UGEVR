@@ -4,6 +4,10 @@ Use a local, stationary copy of a Windows build you control. The [controller ins
 
 ## Collect a report
 
+For a separate comparison of shipped assembly and startup declarations, see
+[renderer candidate selection](il2cpp-renderer-candidates.md). Those files
+do not supply wrapper or native body evidence.
+
 Run from the repository on Windows x64 with the .NET 10 SDK and Python 3.11 or later. Keep the destination outside the inspected folders. Use the executable in the prepared copy with its existing BepInEx files and generated `BepInEx/interop/UnityEngine.CoreModule.dll`. Missing dependencies remain visible. Do not run a player to fill gaps.
 
 ```powershell
