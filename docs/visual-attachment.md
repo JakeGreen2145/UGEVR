@@ -129,7 +129,8 @@ and retired-on-error behavior.
 The [profile attachment host](../sdk/examples/ProfileHmdVisualAttachment.cs)
 is an optional Mono consumer of the existing [PoseClient v1 feed](../sdk/README.md).
 Compile it with the existing [registration adapter](../sdk/examples/OpenVrPoseRegistration.cs)
-and references to the injector and managed pose SDK. A new host is disabled.
+and [calibration consumer](../sdk/examples/ProfileHmdCalibration.cs), with
+references to the injector and managed pose SDK. A new host is disabled.
 It does not load a profile, start the feed, search scenes or register a
 game callback by itself.
 
@@ -171,6 +172,43 @@ this host’s scope.
 with synthetic poses. Run `python -B tests/VisualAttachment/run_profile_host.py`
 for the same flow with a disposable controller store, real saves, resolved
 snapshots and removal-based revocation. The fixture is managed-only.
+
+## Preview and save a new HMD calibration
+
+After live target approval, let the author position a separate alignment
+guide and supply its desired world pose to `PreviewCalibration` with the exact
+pending feed frame and the same tracking origin and camera anchor as the
+draw. The method computes the source-local offset from the composed head
+pose. Display the selected target, saved and proposed offsets, and the desired
+world pose. Preview only describes the proposed alignment. It does not move
+the attachment, consume the frame or touch the store.
+
+Call `CancelCalibration` to discard the preview, or pass the exact latest
+preview to `ConfirmCalibration` after explicit confirmation. If the target,
+scene, feed generation or saved profile changed, discard the preview and
+renew approval. A confirmation consumes the token before calling the
+trusted writer. Use the pins on its `Profile` and submit the command below
+against the same isolated or approved profile store. Pass arguments as
+individual values.
+
+```text
+UGEVR attachment save-calibration --storage-root STORE --game-id GAME --build-sha256 BUILD --selector-revision SELECTOR_REVISION --source Hmd --rule-revision RULE_REVISION --expected-revision CALIBRATION_REVISION --offset-world OFFSET_WORLD --rotation-xyzw ROTATION_XYZW
+```
+
+`OffsetWorld` and `RotationXyzw` on the preview supply invariant decimal
+values for the last two arguments. The controller checks the selector, active
+rule and expected calibration revision together under its writer lock.
+Only report success to the host when the command succeeds. The save keeps the
+rule and writes the next HMD calibration revision. If the writer's result
+is uncertain, reread the store before another attempt.
+
+Stop the retired host with `Disable`, resolve the new revision, and use a
+fresh binding and live confirmation. The same procedure after relaunch
+restores the saved alignment. Recenter changes the tracking origin. The
+next draw composes the unchanged source-local calibration under that new
+origin, with no store write. The disposable profile fixture checks both
+relaunch and recenter with independent expected transforms. The trusted host
+owns alignment-guide input, preview presentation, and draw scheduling.
 
 ## Reset one live session adjustment
 
