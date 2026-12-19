@@ -44,8 +44,12 @@ and requires a separately staged digest. Use a dedicated shell.
 powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1 -Profile quest3 -OneShot -ExpectedInputSha256 $inputSha
 ```
 
-One-shot mode starts one background VRProbe with no arguments. The wait
-observes that original process for at most 12 seconds. Timeout is terminal
+After the independent inventory check, one-shot mode watches the private
+server log for both simulator hand activation completions and waits for five
+seconds after the later completion. This passive readiness phase has a
+10-second deadline and opens no OpenVR client. After a fresh strict ownership
+and readiness check, it starts one background VRProbe with no arguments.
+The process wait observes that original probe for at most 12 seconds. Timeout is terminal
 even if the process exits later. On timeout or unproven client ownership,
 preserve the private session and evidence for the authorized operator. The
 runner does not kill, retry, start a second client, or switch shutdown routes.
@@ -53,7 +57,8 @@ runner does not kill, retry, start a second client, or switch shutdown routes.
 To request graceful shutdown through the original monitor, the runner must
 prove that the probe exited, reported the simulator serial with zero scene
 focus and renderer, and completed its exact background connection and
-disconnect in the same private server log. The monitor shutdown still needs
+disconnect in the same private server log. The probe app assignment and both
+app clearing records must name the exact probe PID. The monitor shutdown still needs
 the independent before-stop inventory, strict process ownership and final log
 checks, and zero residual runtime or diagnostic processes. Capture
 housekeeping stays suppressed during startup and teardown without modifying
@@ -82,12 +87,29 @@ Before admission, independently verify and retain each of these inputs.
   snapshot and client record, ownership or refusal record, shutdown receipt
   if available, and final server log.
 
-Offline fixtures cover the candidate VRProbe lifecycle, including the
-`system.generated.vrprobe.exe` app key. The retained repo replay evidence
-asserts the background connection but does not establish the exact app-key
-and disconnect sequence required here. Until that routing evidence is
-independently established, this remains an offline candidate. A renderer app
-assignment cleared by a different PID remains a strict refusal.
+The five diagnostic logs listed in the [driver isolation audit](driver-isolation-audit.md)
+contain three no-argument background VRProbe connections each. The saved
+sample falls inside the second connection in all five. The historical runner
+at `5375f8e` could repeat acquisition if a probe exited nonzero or lacked a
+valid HMD sample or both hands. Its ordinary shutdown also started an extra
+probe. That flow accounts for the observed sequence. The first probe's
+original output was overwritten, so its reason for retry is unknown.
+
+To verify the retained lifecycle offline, point the command at the original
+read-only evidence root. It rehashes each log against the audit, checks the
+saved sample's position and replays the original second probe line bodies
+and intervals against synthetic process ownership. Repeat and wrong-PID
+controls must refuse.
+
+```powershell
+powershell.exe -NoProfile -File scripts/Test-RefusedHeadset.ps1 -RetainedEvidenceRoot $retainedEvidenceRoot
+```
+
+This establishes the historical app key and disconnect format. It does not
+establish present-day clean isolation, startup readiness, successful one-shot
+shutdown or the identity of the binaries for a new run. The historical mixed
+driver inventories receive no simulator-only admission credit. A renderer
+app assignment cleared by a different PID remains a strict refusal.
 
 ## Independent replay
 

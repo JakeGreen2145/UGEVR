@@ -1,4 +1,5 @@
 # Offline only. No OS process discovery, SteamVR or installed runtime required.
+param([string]$RetainedEvidenceRoot)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/RefusedHeadset.ps1"
 $stamp = 'Fri Dec 18 2026 22:09:47.001'
@@ -337,9 +338,12 @@ $probeImage='C:\fixture\diagnostics\VRProbe.exe'
 $oneShot=@(
     $prefix+"New Connect message from $probeImage (VRApplication_Background) (Args: ) 904 "
     $prefix+"AppInfoManager.ProcessConnected BEGIN 904 $probeImage 3 system.generated.vrprobe.exe"
+    $prefix+'SetApplicationPid appkey=system.generated.vrprobe.exe pid=904, external transition'
+    $prefix+'SetApplicationPid: Setting app system.generated.vrprobe.exe PID to 904'
     $prefix+'AppInfoManager.ProcessConnected END'
     $prefix+'AppInfoManager.ProcessDisconnected processid=904 eLaunchingApp=LaunchingApp_None'
     $prefix+'AppInfoManager.ProcessDisconnected: Clearing application system.generated.vrprobe.exe PID was 904'
+    $prefix+'AppInfoManager.ProcessDisconnected: Clearing application system.generated.vrprobe.exe PID because 904 has exited'
 ) -join "`n"
 $oneShot+="`n"
 Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot) -ObservedTicks $observed }
@@ -367,4 +371,63 @@ $boot.ProfileReadback.BeforeLog.Text=$normal
 $boot.ProfileReadback.Ticks=$ticks+1
 Assert-Refused { Assert-BootClients $boot $items ($normal+$oneShot) -ObservedTicks $observed }
 $null=$boot.Remove('ProfileReadback')
+$left=$prefix+"Driver 'unityvrtest' finished adding tracked device with serial number 'unityvr-diagnostic-left'"
+$right=$left.Replace('-left','-right')
+$hands="$left`n$right"
+if ((Test-ProfileDeviceReadiness $left $boot.MonitorTicks $observed) -or
+    (Test-ProfileDeviceReadiness $hands $boot.MonitorTicks ($ticks+49999999)) -or
+    !(Test-ProfileDeviceReadiness $hands $boot.MonitorTicks ($ticks+50000000))) { throw 'Wrong passive readiness decision.' }
+Assert-Refused { Test-ProfileDeviceReadiness "$hands`n$left" $boot.MonitorTicks $observed }
+
+if ($RetainedEvidenceRoot) {
+    $audit=Get-Content "$PSScriptRoot/../docs/driver-isolation-audit.md"
+    $eastern=[TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
+    $format='ddd MMM dd yyyy HH:mm:ss.fff'
+    $culture=[cultureinfo]::InvariantCulture
+    $fixtureTime=[datetime]::ParseExact($stamp,$format,$culture)
+    $count=0
+    foreach ($row in $audit) {
+        if ($row -notmatch '^\| Diagnostic \| `(\w+)` \| `(openvr-[a-f0-9]+)` \| `([a-f0-9]{64})`') { continue }
+        $profile=$Matches[1]
+        $folder=Join-Path $RetainedEvidenceRoot $Matches[2]
+        $expected=$Matches[3]
+        $bytes=[IO.File]::ReadAllBytes((Join-Path $folder 'logs/vrserver.txt'))
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') } finally { $sha.Dispose() }
+        if ($actual -ne $expected) { throw "Changed retained server log for $profile." }
+        $records=([Text.UTF8Encoding]::new($false,$true).GetString($bytes)) -split '\r?\n'
+        $starts=@(for ($i=0;$i -lt $records.Count;$i++) {
+            if ($records[$i] -cmatch '^.{28} \[Info\] - New Connect message from (.+\\VRProbe\.exe) \(VRApplication_Background\) \(Args: \) (\d+)\s*$') {
+                @{Index=$i;Path=$Matches[1];Id=[int]$Matches[2]}
+            }
+        })
+        if ($starts.Count -ne 3) { throw "Unexpected retained probe count for $profile." }
+        $selected=$starts[1]
+        $at=$selected.Index
+        $last=$at
+        while ($last -lt $starts[2].Index -and $records[$last] -cnotmatch "Clearing application system\.generated\.vrprobe\.exe PID because $($selected.Id) has exited$") { $last++ }
+        if ($last -eq $starts[2].Index) { throw "Missing retained app cleanup for $profile." }
+        $firstTime=[datetime]::ParseExact($records[$at].Substring(0,28),$format,$culture)
+        $sample=[DateTimeOffset]::Parse((Get-Content (Join-Path $folder 'probe.json') -Raw | ConvertFrom-Json).timestamp,$culture).UtcDateTime
+        $sampleAge=$sample - [TimeZoneInfo]::ConvertTimeToUtc($firstTime,$eastern)
+        $lastTime=[datetime]::ParseExact($records[$last].Substring(0,28),$format,$culture)
+        $disconnectAge=$lastTime-$firstTime
+        if ($sampleAge.Ticks -le 0 -or $sampleAge -ge $disconnectAge) { throw "Retained sample outside second lifecycle for $profile." }
+        # Replay the real line bodies and intervals inside synthetic ownership.
+        # Historical logs provide no original live handles or start/exit ticks.
+        $projected=foreach ($line in $records[$at..$last]) {
+            $age=[datetime]::ParseExact($line.Substring(0,28),$format,$culture)-$firstTime
+            $fixtureTime.Add($age).ToString($format,$culture)+$line.Substring(28)
+        }
+        $boot.ProfileReadback=@{Id=$selected.Id;Path=$selected.Path;Ticks=$ticks-10000;SampleTicks=$ticks+$sampleAge.Ticks
+            ExitTicks=$ticks+$disconnectAge.Ticks;BeforeLog=@{Text=$normal}}
+        $content=$normal+($projected -join "`n")+"`n"
+        if ((Assert-BootClients $boot $items $content -ObservedTicks $observed) -ne 11) { throw "Retained lifecycle refused for $profile." }
+        Assert-Refused { Assert-BootClients $boot $items ($content+$projected[0]+"`n") -ObservedTicks $observed }
+        Assert-Refused { Assert-BootClients $boot $items ($content.Replace("PID was $($selected.Id)","PID was $($starts[2].Id)")) -ObservedTicks $observed }
+        $count++
+        "PASS audit-pinned $profile second probe PID $($selected.Id), with repeat and wrong-PID refusal"
+    }
+    if ($count -ne 5) { throw 'Expected five audit-pinned diagnostic logs.' }
+}
 'PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown'

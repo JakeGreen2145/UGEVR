@@ -2,7 +2,7 @@
 # passively and returns no shutdown proof.
 param(
     [Parameter(Mandatory)][string]$Probe,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedImageSha256,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInputSha256,
     [Parameter(Mandatory)][string]$Snapshot,
     [Parameter(Mandatory)][hashtable]$Boot
 )
@@ -10,9 +10,23 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/RefusedHeadset.ps1"
 $owned=[AppDomain]::CurrentDomain.GetData($Boot.Key)
 if (!$owned -or $owned.ReadbackAttempted) { throw 'Missing or spent one-shot boot capability' }
+$readyDeadline=[Diagnostics.Stopwatch]::StartNew()
+do {
+    $log=Read-BootLog $owned
+    if (Test-ProfileDeviceReadiness $log.Text $owned.MonitorTicks ([DateTime]::UtcNow.Ticks)) { break }
+    if ($readyDeadline.Elapsed.TotalSeconds -ge 10) { throw 'Simulator hands did not settle before the one-shot readback deadline.' }
+    Start-Sleep -Milliseconds 200
+} while ($true)
 $before=Get-BootSnapshot $owned
+if (!(Test-ProfileDeviceReadiness $before.Log.Text $owned.MonitorTicks ([DateTime]::UtcNow.Ticks))) {
+    throw 'Simulator readiness changed before readback.'
+}
+$inputPins=& "$PSScriptRoot/Get-HeadsetProfileInputPins.ps1"
+if ($inputPins.inputSha256 -ne $ExpectedInputSha256) { throw 'Pinned profile inputs changed before start' }
 $imageHash=(Get-FileHash -LiteralPath $Probe -Algorithm SHA256).Hash
-if ($imageHash -ne $ExpectedImageSha256) { throw 'Pinned readback image changed before start' }
+if ($imageHash -ne $inputPins.files['diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe']) {
+    throw 'Pinned readback image changed before start'
+}
 $owned.ReadbackAttempted=$true
 $child=Start-Process -FilePath $Probe -WindowStyle Hidden -RedirectStandardOutput $Snapshot -PassThru
 try {

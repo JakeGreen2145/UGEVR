@@ -28,7 +28,7 @@ function Set-Content($LiteralPath,$Encoding) {
     if ($case -eq 'write' -and $LiteralPath -like '*start.log') { throw 'No startup receipt' }
     $input | Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Encoding $Encoding
 }
-function Start-Sleep($Seconds) {
+function Start-Sleep($Seconds,$Milliseconds) {
     if ($case -eq 'pose') { [IO.File]::WriteAllText("$sandbox/diagnostics/test-hmd-driver/pose.txt",'changed') }
 }
 function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOutput,[switch]$PassThru) {
@@ -40,6 +40,7 @@ function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOut
         $null=[IO.Directory]::CreateDirectory($root)
         [IO.File]::WriteAllText("$root/Firewatch.exe",'fake')
     } elseif ($FilePath -like '*VRProbe.exe') {
+        if ($Case -like 'oneshot-*' -and $ArgumentList) { throw 'One-shot probe had arguments' }
         $events.Add('probe')
         $renderer=[int]($case -eq 'oneshot-renderer')
         [IO.File]::WriteAllText($RedirectStandardOutput,(@{valid=$true;hands=@($true,$true)
@@ -160,6 +161,8 @@ if ($case -eq 'partial') { throw 'Failed after token' }
 'startup'
 '@
     Write-Fixture 'scripts/RefusedHeadset.ps1' @'
+function Read-BootLog($Boot) { @{Text="test`n"} }
+function Test-ProfileDeviceReadiness($Content,$MonitorTicks,$ObservedTicks) { return $true }
 function Get-BootSnapshot($Boot) {
     if ($Boot.ProfileReadback) {
         $events.Add('lifecycle')

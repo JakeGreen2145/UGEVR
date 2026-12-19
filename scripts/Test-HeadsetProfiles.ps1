@@ -52,7 +52,7 @@ try {
                 $checking=$false
                 $attempted=$true
                 $readback=& "$PSScriptRoot/Invoke-OneShotProfileReadback.ps1" -Probe $probe -Snapshot $snapshot -Boot $boot `
-                    -ExpectedImageSha256 $pins.files['diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe']
+                    -ExpectedInputSha256 $pins.inputSha256
                 $client=[ordered]@{pid=$readback.Id;startedUtc=$readback.StartedUtc;exitedUtc=$readback.ExitedUtc
                     build=$build;inputSha256=$pins.inputSha256;chaperoneSha256=$pins.chaperoneSha256
                     snapshotSha256=(Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()}

@@ -158,6 +158,18 @@ function Get-BootRecordTicks([string]$Stamp,[long]$Previous,[long]$Observed) {
     return $at
 }
 
+function Test-ProfileDeviceReadiness([string]$Content,[long]$MonitorTicks,[long]$ObservedTicks) {
+    $added=@{}
+    foreach ($line in $Content -split '\r?\n') {
+        if ($line -cmatch "^(?<stamp>.{28}) \[Info\] - Driver 'unityvrtest' finished adding tracked device with serial number 'unityvr-diagnostic-(?<hand>left|right)'$") {
+            $hand=$Matches.hand
+            if ($added.ContainsKey($hand)) { throw 'Repeated simulator hand activation.' }
+            $added[$hand]=Get-BootRecordTicks $Matches.stamp $MonitorTicks $ObservedTicks
+        }
+    }
+    return $added.Count -eq 2 -and $ObservedTicks - [Math]::Max($added.left,$added.right) -ge 5*[TimeSpan]::TicksPerSecond
+}
+
 function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{},
     [long]$ObservedTicks=[DateTime]::UtcNow.Ticks,[hashtable]$Aliases=@{}) {
     $byId = @{}
@@ -192,6 +204,9 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
         vrwebhelper='openvr.component.vrwebhelper';steam='steam.client';steamwebhelper='system.generated.steamwebhelper.exe'}
     $readback=$Boot.ProfileReadback
     $probeDisconnected=$false
+    $probeAssigned=$false
+    $probePidSet=$false
+    $probeClears=@{}
     $lineNumber=0
     if ($readback) {
         if ($byId.ContainsKey($readback.Id) -or $readback.Id -le 0 -or
@@ -236,6 +251,16 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
             }
             $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
             $Aliases[$alias] = $id
+        } elseif ($line -match 'SetApplicationPid.*\bsystem\.generated\.vrprobe\.exe\b') {
+            if (!$readback -or $pending -ne $readback.Id) {
+                throw 'Unmatched one-shot application assignment.'
+            }
+            if (!$probeAssigned -and $line -cmatch ($prefix + "SetApplicationPid appkey=system\.generated\.vrprobe\.exe pid=$($readback.Id), external transition$")) {
+                $probeAssigned=$true
+            } elseif ($probeAssigned -and !$probePidSet -and $line -cmatch ($prefix + "SetApplicationPid: Setting app system\.generated\.vrprobe\.exe PID to $($readback.Id)$")) {
+                $probePidSet=$true
+            } else { throw 'Unmatched one-shot application assignment.' }
+            $recordTicks=Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
         } elseif ($line -match 'Process\s*(?:Dis)?Connect') {
             if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected BEGIN ([1-9]\d*) (.+\.exe) (\d+) (\S+)$')) {
                 $id = [int]$Matches[1]
@@ -250,8 +275,8 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
                 $pending = $id
             } elseif ($pending -and $line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected END$')) {
                 $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
-                if ($readback -and $pending -eq $readback.Id -and $recordTicks -gt $readback.SampleTicks) {
-                    throw 'Probe connect completion was after its sample.'
+                if ($readback -and $pending -eq $readback.Id -and (!$probePidSet -or $recordTicks -gt $readback.SampleTicks)) {
+                    throw 'Unproven probe connection at its sample.'
                 }
                 $Connected[$pending] = $apps[$byId[$pending].Name]
                 $pending = $null
@@ -263,8 +288,14 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
                 if ($recordTicks -lt $readback.SampleTicks) { throw 'Probe disconnected before its sample.' }
                 $probeDisconnected=$true
             } elseif ($readback -and $probeDisconnected -and
-                $line -cmatch ($prefix + "AppInfoManager\.ProcessDisconnected: Clearing application system\.generated\.vrprobe\.exe PID (?:was $($readback.Id)|because $($readback.Id) has exited)$")) {
+                $line -cmatch ($prefix + "AppInfoManager\.ProcessDisconnected: Clearing application system\.generated\.vrprobe\.exe PID (?<clear>was|because) $($readback.Id)(?: has exited)?$")) {
+                $clear=$Matches.clear
+                if ($probeClears[$clear] -or ($clear -eq 'because' -and !$probeClears.was) -or
+                    ($clear -eq 'because') -ne $line.EndsWith(' has exited',[StringComparison]::Ordinal)) {
+                    throw 'Unmatched one-shot application clear.'
+                }
                 $recordTicks=Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+                $probeClears[$clear]=$true
             } else { throw 'Malformed or interrupted client lifecycle.' }
         } elseif ($line -match 'new\s+connect|connect\s+message') {
             if (!$started -or $line -notmatch ($prefix + 'New Connect message from (.+?\.exe) \(VRApplication_(\w+)\) \(Args: .*\) ([1-9]\d*)\s*$')) {
@@ -300,7 +331,7 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
     }
     if ($pending -or $Connected.Count -ne $seen.Count) { throw 'Incomplete client lifecycle.' }
     if ($readback) {
-        if (!$probeDisconnected) { throw 'Missing proven one-shot disconnect.' }
+        if (!$probeDisconnected -or $probeClears.Count -ne 2) { throw 'Missing proven one-shot disconnect or application cleanup.' }
         $null=$Connected.Remove($readback.Id)
     }
     foreach ($p in $Processes) {
