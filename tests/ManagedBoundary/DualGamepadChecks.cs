@@ -100,10 +100,31 @@ static class DualGamepadChecks
             check(Send(right, 11) == PulseResult.PairChanged && trace == "1/0/1 2/0/3999 1/0/20 ",
                 "wrong serial and all refused commands leave output unchanged");
             trace = "";
-            bool owned = true;
-            var route = new OpenVrLegacyFeedback(output, OpenVrLegacyPairReader.ReadSafely(system), () => owned);
-            check(route.Pulse(FeedbackHand.Right, 1, 160, 100) && route.Pulse(FeedbackHand.Left, .5f, 80, 100)
-                && trace == "2/0/3999 1/0/2000 ", "explicit legacy conversion by hand and level");
+            FeedbackChecks(check, system, output, ref now, ref trace);
+        }
+        finally { GC.KeepAlive(table); Marshal.FreeHGlobal(pointer); }
+    }
+
+    static void FeedbackChecks(Action<bool,string> check, CVRSystem system, OpenVrPulseOutput output,
+        ref long now, ref string trace)
+    {
+        Hub.Reset();
+        var owner = Backend();
+        owner.Add(true);
+        try
+        {
+            var pad = Pad.current;
+            var context = new GamepadFeedbackContext {
+                Enabled = true, Focused = true, DeviceId = owner.FeedbackDeviceId, Session = 1, Source = 1
+            };
+            ulong admittedSource = context.Source;
+            var route = new OpenVrLegacyFeedback(output, OpenVrLegacyPairReader.ReadSafely(system),
+                () => context.Source == admittedSource && owner.FeedbackDeviceId == context.DeviceId);
+            using var observer = owner.ObserveFeedback(context, route);
+            Hub.Send(pad, .5f, 1);
+            const string expected = "1/0/2000 2/0/3999 ";
+            check(trace == expected && observer.OutputStatus == "pulse_requested",
+                "Owned RMBL low and high motors reach distinct OpenVR hands with exact widths");
             check(route.Stop(FeedbackHand.Left) && !route.Pulse(FeedbackHand.Left, 1, 80, 100)
                 && route.Left == PulseResult.CoolingDown && route.Right == PulseResult.Requested,
                 "stop does not reset cooldown or the other hand");
@@ -111,11 +132,20 @@ static class DualGamepadChecks
             check(!route.Pulse(FeedbackHand.Right, 1, 80, 100) && !route.Pulse(FeedbackHand.Left, 1, 80, 50)
                 && !route.Pulse(FeedbackHand.Left, float.NaN, 80, 100) && route.Left == PulseResult.InvalidPulse,
                 "unsupported legacy conversions refused");
-            owned = false;
-            check(!route.Pulse(FeedbackHand.Right, 1, 160, 100) && route.Right == PulseResult.Inactive
-                && trace == "2/0/3999 1/0/2000 ", "no deferred or unowned feedback");
+            // The source changes before the next observer tick. Both writes must be gated.
+            ++context.Source;
+            Hub.Send(pad, 1, .25f);
+            check(observer.OutputStatus == "unavailable" && route.Left == PulseResult.Inactive
+                && route.Right == PulseResult.Inactive && trace == expected, "Stale source cannot pulse either hand");
+            observer.Tick(context);
+            context.Source = admittedSource;
+            observer.Tick(context);
+            now += OpenVrPulseOutput.Interval;
+            Hub.Send(pad, 1, 1);
+            check(!observer.Active && observer.Accepted == 2 && trace == expected,
+                "Restoring context without a fresh selection cannot resume dispatch");
         }
-        finally { GC.KeepAlive(table); Marshal.FreeHGlobal(pointer); }
+        finally { owner.Remove(); }
     }
 
     public static void Run(Action<bool,string> check)
