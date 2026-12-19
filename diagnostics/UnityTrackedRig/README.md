@@ -1,8 +1,9 @@
 # Private tracked rig player
 
 This fixture drives the [cooperative rig coroutine](../../sdk/examples/UnityTrackedRig/RigProbe.cs)
-in a private Windows x64 Unity 2019.4.31f1 Mono player. The driver runs
-only with exactly one `-ugevrRigProbe` argument. Its host supplies synthetic
+in a private Windows x64 Unity 2019.4.31f1 player. Mono remains the default.
+The driver requires exactly one backend-specific argument. Duplicate or
+mixed consent leaves the probe inactive. Its host supplies synthetic
 poses to three dedicated child transforms. There is no scene search, live
 device, headset, injector or package setup. The native library named
 `UGEVR.OpenXR.dll` here is the example's three-export pose publisher.
@@ -18,8 +19,12 @@ This calls the existing example tests on both managed runtimes, then compiles
 the staged driver and builder against references and checks synthetic replay
 inputs. Stand-ins count three writes per first target and two per replacement.
 They cannot establish Unity object destruction or scene callback timing.
+The same entry point also stages the IL2CPP variant, compiles its player
+and editor branches against references and tests both replay formats.
+Reference compilation cannot verify AOT code generation, reverse P/Invoke
+or native callback delivery in Unity.
 
-## Separately authorized player proof
+## Separately authorized Mono player proof
 
 Only the exclusive validator may run the following sequence after admission.
 Use one clean reviewed checkout and an absent disposable project root.
@@ -54,3 +59,29 @@ Use passive limits of 60, 1800, 90 and 60 seconds respectively for staging,
 editor, player and replay. Stop on first discrepancy. Timeout fails. No
 forced termination or retry. Retain custody through verified cleanup of
 all owned processes. No live player result is claimed here.
+
+## IL2CPP player prerequisites and proof
+
+This variant needs a separate authorization, a fresh project, Windows
+IL2CPP support for the same editor, MSVC x64 and the Windows SDK. Reuse
+the Mono procedure's isolation, deadlines, numeric exits, cleanup and
+all nine lifecycle events. Replace the following steps for IL2CPP.
+
+1. Stage with `Stage.ps1 -Il2Cpp -Destination <root> -PoseDirectory <private outputs>`.
+   Only the reviewed native pose publisher comes from that directory.
+   The project compiles [PoseClient.cs](../../sdk/managed/PoseClient.cs)
+   directly so the static dispatch method carries the AOT callback
+   attribute. Verify no precompiled managed pose plugin was staged.
+2. Use `-executeMethod BuildRig.BuildIl2Cpp` with the same headless Win64
+   editor arguments. Require IL2CPP, Low managed stripping and engine
+   stripping. Before launch capture `verify.identities(Path("<root>"), il2cpp=True)`.
+   This includes GameAssembly, global metadata, player executable, UnityPlayer
+   and the sole matching publisher. Keep the original build and logs.
+3. Pass exactly one `-ugevrIl2CppRigProbe` instead of `-ugevrRigProbe`.
+   Require the leading `UGEVR_RIG backend=il2cpp windows=x64 unity=2019.4.31f1`
+   marker followed by the same ordered reset, loss, replacement and unload
+   checks. Save the original prelaunch dictionary and exits as above.
+4. Run `python -B verify.py <root> --il2cpp`. Replay rejects a Mono receipt,
+   mixed backend inputs, missing or changed AOT artifacts and stale traces.
+   This controlled source fixture cannot establish API retention in a
+   different build or enable attachment to an installed player.
