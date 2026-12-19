@@ -17,7 +17,7 @@ def unit(*names):
 COMMANDS = {
     "evidence": unit("tests.test_smoke_evidence", "tests.test_release_readiness",
                      "tests.test_compatibility_matrix"),
-    "policy": unit("tools.pr_readiness.test_policy"),
+    "policy": unit("tools.pr_readiness.test_policy", "tools.pr_readiness.test_single_app"),
     "saves": unit("tests.test_smoke_saves"),
     "queue": unit("tools.validation_queue.test_queue", "tools.validation_queue.test_smoke_integration"),
     "controller": ["dotnet", "build", "controller/UGEVR.Controller", "-p:NuGetAudit=false"],
