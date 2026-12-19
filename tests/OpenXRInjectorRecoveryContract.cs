@@ -37,6 +37,16 @@ public partial class Injector : UnityEngine.Object
     object system = null;
     Camera source = new GameObject("desktop").AddComponent<Camera>();
     bool cameraError;
+    static class Config
+    {
+        internal sealed class Setting { public bool Value; }
+        internal static bool optIn = false;
+        internal static Setting Bind(string section, string key, bool fallback, string description)
+        {
+            Check(section == "Extensions" && key == "EnablePoseHost" && !fallback, "pose opt-in");
+            return new Setting { Value = optIn };
+        }
+    }
     Camera SelectCamera()
     {
         if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }
@@ -52,6 +62,7 @@ public partial class Injector : UnityEngine.Object
         internal static string log;
         internal static void LogInfo(string message) { log += message + "\n"; }
         internal static void LogError(string message) { log += message + "\n"; }
+        internal static void LogWarning(string message) { log += message + "\n"; }
     }
 
     static void Check(bool ok, string reason)
@@ -75,7 +86,7 @@ public partial class Injector : UnityEngine.Object
                 Check(textures.Count == 4 && !textures[0] && !textures[1] && !textures[2], "old lease");
             Host.drained = Host.failed = false;
         };
-        Check(TryOpenXR() && openXRRequested && !stopXR, "startup");
+        Check(TryOpenXR() && openXRRequested && !stopXR && PoseHost == null, "startup");
         var first = openXR;
         const string key = "UGEVR.Mono.Injector.Started";
         var reservation = AppDomain.CurrentDomain.GetData(key);

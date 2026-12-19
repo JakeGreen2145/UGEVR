@@ -196,7 +196,8 @@ namespace Ugevr
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
         internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8)
         {
-            if (!linearRGBA8 || id.Number != 7 || id.Generation != sample.Id.Generation || id.DisplayTime != 32 || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
+            if (!linearRGBA8 || id.Number != sample.Id.Number || id.Generation != sample.Id.Generation ||
+                id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
             return true;

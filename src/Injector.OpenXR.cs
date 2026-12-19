@@ -29,7 +29,9 @@ public partial class Injector
             if (!File.Exists(loader) || !File.Exists(Path.Combine(Path.GetDirectoryName(Application.dataPath), "UGEVR.OpenXR.dll")))
                 throw new FileNotFoundException("Missing explicit OpenXR loader or packaged D3D11 host.");
             ExistingXr.RequireInactive();
+            BindPoseHost();
             openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true);
+            StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
         catch (Exception error)
@@ -79,14 +81,22 @@ public partial class Injector
             if (status.State != Host.Phase.Failed)
             {
                 var camera = SelectCamera();
-                try { openXR.Pump(camera); return; }
+                try
+                {
+                    var pass = openXR.Pump(camera);
+                    if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
+                        PublishOpenXRPose();
+                    return;
+                }
                 catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
             }
             if (stopXR || restartedXR || !SessionLost(status))
                 throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
             restartedXR = true;
+            ClosePoseHost();
             Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
             openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+            StartOpenXRPoseHost();
         }
         catch (Exception error)
         {
@@ -103,6 +113,7 @@ public partial class Injector
     void StopOpenXR()
     {
         stopXR = true;
+        ClosePoseHost();
         if (openXR == null || pumpingXR || drainingXR || openXR.Drained) return;
         drainingXR = true;
         // Disable/destroy may be the last callback. Keep the lease rooted if
