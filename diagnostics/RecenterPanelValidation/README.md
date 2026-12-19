@@ -55,3 +55,26 @@ Recovery accepts the exact moved bytes or an already restored original on the re
 - The scene reports nonzero input polling frames with zero mouse and Submit edges. A separate counter using the same counting function must record one known edge from a synthetic boolean sequence. This control exercises counting logic. Unity input delivery is observed through the live polling counters. The exact material and texture observed during press are destroyed before application quit. No callback resumes after retirement, the game quit callback runs, and the player exits zero within the deadline.
 
 The retained eye PNGs are injector eye targets. Compositor output, headset readability, physical pointer ownership and production GPU-idle guarantees require separate evidence. This replay exercises synthetic pointer authority loss and origin epoch change, with player teardown after panel retirement.
+
+## Controlled runtime admission refusal at c388151
+
+The corrected Unity 2019.4.31f1 player built in 16.75 s from a fresh
+project. The first case stopped before player launch because the isolated
+SteamVR settings changed during staging. SteamVR persisted hardware and
+UI fields in its private settings. The server log recorded the expected
+simulated headset serial and showed both `unityvrtest` and `SlimeVR`
+loaded. The case's own serial probe was never reached. The loaded driver
+inventory fails exclusive isolation. Further SteamVR-backed validation
+is on hold pending a reviewed driver allowlist and fresh authorization.
+
+The isolated runtime exited gracefully in 41.44 s with no remaining
+processes. The pose bytes and checkout matched their original state.
+The queue recorded failure after 81.55 s total. All five panel cases
+remain unverified.
+
+The run receipt is `X:\u49panel-c388151-run.json`, SHA-256
+`12d81dcc0113831d8e9236c797754a8f6901a4f667748917eceead2c507c9787`.
+The private registry, config and server log are in
+`evidence/openvr-12bd572dd32e4c7c84439c6232d1d0cb`. The server log
+SHA-256 is
+`77a773f74da0fe3c33e201d0196dbad3c8e6e847b64df5d12221b9945f50e1c0`.
