@@ -227,6 +227,21 @@ class Routing(unittest.TestCase):
         self.assertEqual(route["exclusive"], ["v5-mono"])
         self.assertEqual(r.plan(subject(fixture + "Unknown.cs"))["route"], "triage")
 
+    def test_shared_warp_refuses_missing_reordered_or_duplicate_results(self):
+        for name in ("Shared.cpp", "Test.ps1"):
+            route = r.plan(subject("diagnostics/UnityV5Shared/" + name))
+            self.assertIn("v5-shared-warp", route["tests"])
+            self.assertEqual(route["route"], "repo")
+        lines = [b"PASS refused stale and drained", b"PASS refused unconfirmed and drained",
+                 b"PASS V5 shared WARP stereo 1048576/1048576 retired"]
+        with patch.object(openxr_offline, "run_check") as run:
+            run.return_value = b"\r\n".join(lines)
+            self.assertEqual(openxr_offline.run("v5-shared-warp"), run.return_value)
+            for invalid in (lines[1:], lines[::-1], lines + lines[:1]):
+                run.return_value = b"\n".join(invalid)
+                with self.assertRaises(ValueError):
+                    openxr_offline.run("v5-shared-warp")
+
     def test_virtual_display_requires_software_readback(self):
         for filename in ("CheckSynthetic.py", "CheckWarp.py", "CompileOnly.cpp", "SelectedPresent.h",
                          "Staging.h", "StandIn.cpp", "Test.ps1", "Warp.cpp"):

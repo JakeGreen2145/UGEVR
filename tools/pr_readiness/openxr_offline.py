@@ -124,6 +124,14 @@ def run(name):
         if len(counts) != 1 or int(counts[0]) < 3 or output.strip().splitlines()[-1] != b"OK":
             raise ValueError("incomplete dial replay controls")
         return output
+    if name == "v5-shared-warp":
+        expected = [b"PASS refused stale and drained", b"PASS refused unconfirmed and drained",
+                    b"PASS V5 shared WARP stereo 1048576/1048576 retired"]
+        data = run_check("diagnostics/UnityV5Shared/Test.ps1", (), expected,
+                         shell_flags=("-ExecutionPolicy", "Bypass"))
+        if [line for line in data.splitlines() if line.startswith(b"PASS ")] != expected:
+            raise ValueError("unexpected shared transfer results")
+        return data
     if name == "virtual-display-warp":
         return run_check("diagnostics/SteamXRVirtualDisplay/Test.ps1", ("-Warp",), (
             b"PASS staging object code present, stand-in imports only kernel and CRT",
