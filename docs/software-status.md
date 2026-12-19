@@ -122,6 +122,10 @@ The [session reset test](https://github.com/JakeGreen2145/UGEVR/pull/369) at `85
 
 The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04` recheck linear RGBA8 while the player owns the eye targets. Offline controls changed the reported format during rendering and while work was pending on each queue. A separate healthy-device player run verified 48 pairs, 96 draws, 8,192 pixels per eye, restoration and drain. Replay matched and all three exits were zero. The validator missed the player PID sample and verified cleanup using the direct child exit and a fresh process inventory. No live format transition or device fault was exercised.
 
+The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged Unity player excludes this export and still requires single-sample eyes.
+
+A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained. Multisampled Unity rendering and external compositor delivery remain unverified.
+
 ## Workflow evidence
 
 ### Installation and recovery
@@ -135,6 +139,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 ### Input and feedback
 
 The [desktop action SDK](../sdk/examples/actions/README.md) passed independent C and C++ client checks and C# checks on .NET Framework 3.5 and .NET 10. The private host delivered synthetic Index input and refused the mismatched Touch profile. Clients read a snapshot during the callback on the frame owner thread. The host rejects mismatched bindings and stale samples and delivers cancellation with neutral controls. Existing pose clients passed their regression suites. The action example does not sample devices or run inside a game.
+
+With the [local bridge](../sdk/local/README.md), a cooperating player can mirror its accepted OpenXR events to an SDK client. The combined example passed offline on both managed runtimes. The selected player can also opt into a [software feedback recorder](openxr-local-player.md#record-cooperative-feedback-in-software). It commits a reply only after acceptance and cancels feedback on ownership loss. Live delivery and actuator behavior remain unverified.
 
 [OpenXR actions](openxr-actions.md) drove a paired analog mapper in a scripted consumer. The [packaged actions test](https://github.com/JakeGreen2145/UGEVR/pull/291) at `4310366` produced eight pixel pairs and drained at tick 10. A trailing ASCII space on the first action record caused the reader to reject it.
 
@@ -184,7 +190,9 @@ The [reset fixture](https://github.com/JakeGreen2145/UGEVR/pull/366) at `4a67075
 
 [OpenVR eye controls](session-controller.md#eye-projection-and-near-clipping) report per-eye frusta and support a restart-only near clip limit. The profile CLI passed offline tests. [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
 
-The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only. Visual quality and performance still need game evidence.
+The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only.
+
+An optional [far plane limit](session-controller.md#shorten-the-scene-far-plane) shortens the Built-in OpenVR scene range at the current tracking scale. Offline checks covered the asymmetric projection and restoration. Enabling the limit can hide distant geometry. Visual quality and performance still need game evidence.
 
 The [alternating-eye comparison](../diagnostics/UnityAlternatingEyes/README.md) stopped at the sequential baseline on `70c6a97`. Unity reported no supported shader passes and the first geometry check failed. The [D3D11 follow-up](../diagnostics/UnityAlternatingEyes/Result-e8f5f08.md) passed at `e8f5f08`.
 
