@@ -9,7 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../PanelNavigation.csproj" />
     <Compile Include="../../../diagnostics/UnityPanelNavigation/BuildPanelNavigation.cs" />
-    <Reference Include="UnityEditor" HintPath="$(UnityManaged)/UnityEditor.dll" Private="false" />
-    <Reference Include="UnityEngine" HintPath="$(UnityManaged)/UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEditor" HintPath="$(UnityManaged)/UnityEngine/UnityEditor.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.CoreModule.dll" Private="false" />
   </ItemGroup>
 </Project>
