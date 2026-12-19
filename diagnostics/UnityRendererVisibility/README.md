@@ -63,12 +63,14 @@ python -B diagnostics/UnityRendererVisibility/run_fixture.py --run-player --evid
 ```
 
 `--build-player` verifies one private editor build without starting a player.
-`--run-player` builds and runs the player once and emits a replayable
-receipt after removal of the disposable workspace. It does not consume
+`--run-player` builds and runs the player once, checks the full candidate
+receipt while the workspace still exists, then cleans up and publishes
+the success receipt by atomic rename. It does not consume
 outputs from a separate editor command. The editor limit is 240 seconds,
 the player limit is 60 seconds, and direct in-player controller calls have
 a 10-second limit. A failed invocation stops the workflow and retains the
-workspace. The runner checks known competing process names and command
+workspace without a success receipt. This includes a zero-exit player whose
+completion marker or retained evidence fails verification. The runner checks known competing process names and command
 lines referring to its workspace before launch and before successful
 cleanup. Those checks and direct-child timeout handling do not establish
 descendant cleanup in a failed run. Cleanup and lease decisions remain

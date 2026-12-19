@@ -149,10 +149,9 @@ def inventory(root):
     return {p.relative_to(root).as_posix(): sha(p) for p in sorted(entries) if p.is_file()}
 
 
-def receipts(folder):
-    manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+def verify_candidate(folder, manifest):
     require(manifest["schema"] == SCHEMA and manifest["editor_exit"] == 0 and
-            manifest["player_exit"] == 0 and manifest["workspace_removed"] is True, "incomplete fixture receipt")
+            manifest["player_exit"] == 0, "incomplete fixture receipt")
     require({"I59Visibility.exe", "I59Visibility_Data/Managed/Assembly-CSharp.dll", "UnityPlayer.dll"}
             <= manifest["player"].keys() and
             {"UGEVR.Controller.dll", "UGEVR.Controller.deps.json", "UGEVR.Controller.runtimeconfig.json"}
@@ -178,6 +177,22 @@ def receipts(folder):
     require(sum(line.rstrip(" ") == "I59 fixture complete" for line in player_lines) == 1,
             "missing or duplicate player completion marker")
     replay.replay(folder / "captures")
+
+
+def receipts(folder):
+    manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    require(manifest.get("workspace_removed") is True, "incomplete fixture receipt")
+    verify_candidate(folder, manifest)
+
+
+def publish_receipt(evidence, name, manifest):
+    destination = evidence / name
+    pending = evidence / ("." + name + ".pending")
+    require(not destination.exists(), "fixture success receipt already exists")
+    with pending.open("x", encoding="utf-8") as file:
+        json.dump(manifest, file, indent=2)
+        file.write("\n")
+    pending.replace(destination)
 
 
 def require_idle(work):
@@ -271,6 +286,8 @@ def main():
             require(not evidence.is_relative_to(work), "evidence must outlive the disposable project")
             evidence.mkdir()
             manifest = launch(work, project, evidence, args.run_player, deployment, pins)
+            if args.run_player:
+                verify_candidate(evidence, manifest)
             retain = False
         else:
             profile = Profile(work, work, deployment, pins, build, component)
@@ -289,9 +306,7 @@ def main():
     if manifest is not None:
         manifest["workspace_removed"] = True
         name = "run.json" if args.run_player else "build.json"
-        (evidence / name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        if args.run_player:
-            receipts(evidence)
+        publish_receipt(evidence, name, manifest)
     print("I59 fixture checks passed.")
 
 

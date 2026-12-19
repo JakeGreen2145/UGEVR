@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -108,3 +109,32 @@ class FixtureReceipt(unittest.TestCase):
         self.assertEqual(len(list((self.root / "build").glob("i59-private-*"))), 1)
         self.assertTrue(evidence.is_dir())
         self.assertFalse((evidence / "run.json").exists())
+
+    def test_post_run_validation_failure_keeps_workspace_without_success_receipt(self):
+        evidence = self.root / "rejected-run"
+
+        def stage_rejected_run(work, project, output, run_player, deployment, pins):
+            shutil.copytree(self.captures, output / "captures")
+            for name in self.manifest["evidence"]:
+                shutil.copyfile(self.root / name, output / name)
+            # Preserve a self-consistent evidence hash while omitting mandatory completion.
+            log = output / "player.log"
+            log.write_text("synthetic player returned zero without its completion marker\n", encoding="ascii")
+            candidate = dict(self.manifest, evidence=dict(self.manifest["evidence"]))
+            candidate["evidence"]["player.log"] = run_fixture.sha(log)
+            del candidate["workspace_removed"]
+            return candidate
+
+        with (
+            patch.object(run_fixture, "ROOT", self.root),
+            patch.object(sys, "argv", ["run_fixture.py", "--run-player", "--evidence", str(evidence)]),
+            patch.object(run_fixture, "stage", side_effect=lambda work: work / "unity"),
+            patch.object(run_fixture, "reference_compile", return_value=("a" * 64, "unused type")),
+            patch.object(run_fixture, "stage_controller", return_value=(self.root, {})),
+            patch.object(run_fixture, "launch", side_effect=stage_rejected_run),
+            self.assertRaisesRegex(ValueError, "missing or duplicate player completion"),
+        ):
+            run_fixture.main()
+        self.assertEqual(len(list((self.root / "build").glob("i59-private-*"))), 1)
+        self.assertFalse((evidence / "run.json").exists())
+        self.assertFalse((evidence / ".run.json.pending").exists())
