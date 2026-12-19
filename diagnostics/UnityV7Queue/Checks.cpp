@@ -12,17 +12,17 @@ IUnityGraphicsD3D12v7 v7{};
 IUnityGraphicsDeviceEventCallback changed;
 ID3D12Device* device;
 ID3D12CommandQueue* current;
-int configured, reads, unexpected;
+int configured, reads, unexpectedCalls;
 bool duringRegister, duringConfig, duringRemoval;
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &gfx;
     if (guid == UnityInterfaceGUID(0x4624B0DA41B64AACULL, 0x915AABCB9BC3F0D3ULL)) return &v7;
-    ++unexpected;
+    ++unexpectedCalls;
     return nullptr;
 }
 void UNITY_INTERFACE_API Configure(int id, const UnityD3D12PluginEventConfig* config) {
     if (id != 71 + configured || config->graphicsQueueAccess != kUnityD3D12GraphicsQueueAccess_Allow ||
-        config->flags != 6 || config->ensureActiveRenderTextureIsBound || !changed) ++unexpected;
+        config->flags != 6 || config->ensureActiveRenderTextureIsBound || !changed) ++unexpectedCalls;
     ++configured;
     if (duringConfig) std::thread(changed, kUnityGfxDeviceEventBeforeReset).join();
 }
@@ -59,14 +59,14 @@ int main(int argc, char** argv) {
         if (duringRegister) fn(kUnityGfxDeviceEventBeforeReset);
     };
     gfx.UnregisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback fn) {
-        if (changed != fn || report.boot != GetCurrentThreadId()) ++unexpected;
+        if (changed != fn || report.boot != GetCurrentThreadId()) ++unexpectedCalls;
         if (duringRemoval) std::thread(fn, kUnityGfxDeviceEventShutdown).join();
         changed = nullptr;
     };
     v7.GetDevice = [] { return device; };
     if (!mode("missing")) v7.ConfigureEvent = Configure;
     v7.GetCommandQueue = [] {
-        if (step != Bind && step != Submit) ++unexpected;
+        if (step != Bind && step != Submit) ++unexpectedCalls;
         ++reads;
         return current;
     };
@@ -96,14 +96,14 @@ int main(int argc, char** argv) {
     };
     REQUIRE(next() == 1 && id == 0 && cb);
     cb(id);
-    REQUIRE(!reads && !unexpected);
+    REQUIRE(!reads && !unexpectedCalls);
     if (duringRegister || duringConfig) {
         REQUIRE(registered && configured == (duringConfig ? 1 : 0) && !flight);
     } else if (!mode("missing")) {
         REQUIRE(configured == 2 && next() == 1 && id == 71);
         const auto stale = cb;
         cb(id);
-        REQUIRE(reads == 1 && !unexpected);
+        REQUIRE(reads == 1 && !unexpectedCalls);
         if (!mode("type")) {
             REQUIRE(next() == 1 && id == 72);
             if (mode("swap")) current = other.Get();
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     if (duringRemoval) REQUIRE(verified && flight && flight->Retired());
     cb(id);
     REQUIRE(next() == (mode("pass") ? 2 : -1));
-    REQUIRE(!changed && !flight && !unexpected && !Transfer::Collect() && r.marker == r.boot);
+    REQUIRE(!changed && !flight && !unexpectedCalls && !Transfer::Collect() && r.marker == r.boot);
     if (mode("pass")) REQUIRE(r.matches[0] == 91 && r.matches[1] == 91 && r.events == 3);
     if (mode("old")) REQUIRE(r.resets == 2 && reads == 2 && !r.matches[0] && !r.matches[1]);
     if (duringRegister || duringConfig || duringRemoval) REQUIRE(r.resets == 1 && failed);

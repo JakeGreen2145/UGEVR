@@ -30,7 +30,7 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api","$repo\src\D3D12Transfer.cpp")
-    & $tools.Compiler @flags /LD "$PSScriptRoot\Probe.cpp" /FeUgevrV7Queue.dll /link /Brepro
+    & $tools.Compiler /LD @flags "$PSScriptRoot\Probe.cpp" /FeUgevrV7Queue.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
     & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" d3d12.lib dxgi.lib /FeChecks.exe
     if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
@@ -39,11 +39,11 @@ try {
         if ($LASTEXITCODE) { throw "WARP refusal $mode" }
     }
     $managed = "$data\Managed"
-    $refs = @("$managed\UnityEngine\UnityEngine.CoreModule.dll", "$managed\UnityEditor.dll",
-              "$managed\UnityEngine\UnityEditor.CoreModule.dll", "$managed\UnityEngine\UnityEditor.BuildProfileModule.dll",
+    $refs = @("$managed\UnityEngine\UnityEngine.CoreModule.dll",
+              "$managed\UnityEngine\UnityEditor.CoreModule.dll",
               "$data\NetStandard\ref\2.1.0\netstandard.dll") |
-        Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "/r:$_" }
-    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /out:References.dll @refs "$project\Assets\QueueProbe.cs" "$project\Assets\Editor\BuildQueue.cs"
+        ForEach-Object { "/r:$_" }
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /noconfig /nostdlib+ /warnaserror /target:library /out:References.dll @refs "$project\Assets\QueueProbe.cs" "$project\Assets\Editor\BuildQueue.cs"
     if ($LASTEXITCODE) { throw 'Reference compilation failed' }
     Copy-Item -LiteralPath .\UgevrV7Queue.dll -Destination $plugin
     $inputs = [ordered]@{}

@@ -95,7 +95,7 @@ void UNITY_INTERFACE_API Deliver(int id) {
     armed = false;
     const DWORD tid = GetCurrentThreadId();
     if (tid == report.issuer || notifications.load()) failed = true;
-    if (action == Marker) {
+    if constexpr (action == Marker) {
         if (tid != report.boot || tid == report.issuer || (flight && !flight->Retired())) {
             failed = true;
             return;
@@ -109,9 +109,9 @@ void UNITY_INTERFACE_API Deliver(int id) {
         step = Closed;
         return;
     }
-    if (action == Boot) report.boot = tid;
-    if (action == Bind) report.bind = tid;
-    if (action == Submit) report.submit = tid;
+    if constexpr (action == Boot) report.boot = tid;
+    if constexpr (action == Bind) report.bind = tid;
+    if constexpr (action == Submit) report.submit = tid;
     if (!failed && !(action == Boot ? Initialize() : Direct(action))) failed = true;
     if (notifications.load()) failed = true;
     ++report.events;
