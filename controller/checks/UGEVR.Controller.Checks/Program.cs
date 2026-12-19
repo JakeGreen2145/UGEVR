@@ -511,6 +511,7 @@ async Task CheckHistoryControls()
         && Field(info.Output,"reset_default","false") && Field(info.Output,"runtime_verified","false")
         && info.Output.Contains("exposure") && info.Output.Contains("motion blur")
         && !info.Output.Contains("reset_requested:"), "describe private HDRP history without selecting a reset");
+    var examples = new Dictionary<string, string>();
     foreach (var (enabled, delta, requested, decision) in new[]
     {
         ("true","first","false","no_prior_write"), ("false","first","false","no_prior_write"),
@@ -526,7 +527,22 @@ async Task CheckHistoryControls()
             && Field(result.Output,"pose_prediction_changed","false")
             && Field(result.Output,"scope","private_eye_post_processing_before_render"),
             $"private history reset {enabled} with delta {delta}");
+        if (enabled == "true" && delta is "1" or "2") examples.Add(delta, result.Output);
     }
+    // The documented 120 -> 121 and 120 -> 122 cases differ only in the
+    // interval and reset decision. Compare the full responses, including scope.
+    static Dictionary<string,string> ExampleFields(string output) =>
+        output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+              .Select(line => line.Split(':', 2))
+              .ToDictionary(parts => parts[0], parts => JsonSerializer.Deserialize<string>(parts[1])!);
+    var consecutive = ExampleFields(examples["1"]);
+    var skipped = ExampleFields(examples["2"]);
+    Require(consecutive["runtime_verified"] == "false" && consecutive["reset_requested"] == "false"
+        && skipped["reset_requested"] == "true"
+        && consecutive.Keys.ToHashSet().SetEquals(skipped.Keys)
+        && consecutive.Keys.Where(key => consecutive[key] != skipped[key]).ToHashSet()
+            .SetEquals(["frame_delta", "reset_requested", "decision"]),
+        "same-eye history 120 to 121 vs 120 to 122 changes only the interval and reset decision");
     async Task Unavailable(string[] args)
     {
         var details = await Cli([command,..args]);

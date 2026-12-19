@@ -191,13 +191,46 @@ command models one private eye on the [HDRP camera route](injector-session-proto
 using your declarations. It does not inspect a player, change configuration
 or enable temporal anti-aliasing (TAA).
 
+Use the number of Unity frames since the **same eye** last wrote history in
+this camera generation. Use `first` after creation or replacement. This interval
+is independent of the number of submitted pairs and the headset refresh rate.
+
+Suppose the left eye last wrote history on Unity frame 120. The following
+examples show selected lines from the Release controller's offline output.
+
+**Consecutive frames.** Rendering that eye on frame 121 gives a delta of 1.
+The option is enabled, but the eye can reuse its previous write.
+
+```text
+UGEVR eye-history-controls --route openvr --pipeline hdrp --unity-version 2019.4.31f1 --hdrp-major 7 --aa taa --reset-on-frame-gap true --frame-delta 1
+```
+
+```yaml
+operation: "preview"
+runtime_verified: "false"
+pose_prediction_changed: "false"
+reset_on_frame_gap: "true"
+frame_delta: "1"
+reset_requested: "false"
+decision: "consecutive"
+```
+
+**One skipped frame.** If the same eye skips frame 121 and next renders on
+frame 122, the delta is 2. Keep the same settings and change only the interval.
+
 ```text
 UGEVR eye-history-controls --route openvr --pipeline hdrp --unity-version 2019.4.31f1 --hdrp-major 7 --aa taa --reset-on-frame-gap true --frame-delta 2
 ```
 
-Use the number of Unity frames since the **same eye** last wrote history in
-this camera generation. Use `first` after creation or replacement. This interval
-is independent of the number of submitted pairs and the headset refresh rate.
+```yaml
+operation: "preview"
+runtime_verified: "false"
+pose_prediction_changed: "false"
+reset_on_frame_gap: "true"
+frame_delta: "2"
+reset_requested: "true"
+decision: "nonconsecutive"
+```
 
 | Prior write | Decision when enabled |
 | --- | --- |
