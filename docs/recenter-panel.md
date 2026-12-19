@@ -44,6 +44,27 @@ host or injector teardown close the editor and discard its draft. A
 pressed Apply has no effect without a valid release on Apply. Settings
 editing must be explicitly opened again after loss.
 
+### Navigate the placement editor
+
+An exclusive host can opt into directional navigation using
+`OpenControlledPanelSettings(reader, navigation: true)` or
+`BindControlledPanelMenu(reader, reserved, settings: true, navigation: true)`.
+Return one absolute `ControlledPanelNavigation` level with each valid owned
+sample. Set pointer `Down` to false. Navigation-only mode leaves the ray
+unused, and a mixed pointer press cancels the editor. The host must reserve
+these navigation actions before gameplay, independently of the menu-toggle
+buttons. The injector never writes Unity's selected object or reads a
+keyboard, gamepad or physical controller.
+
+The white outline starts on the currently applied Fixed or Follow option.
+Directions move within the two-by-two Fixed/Follow and Apply/Cancel grid
+without wrapping. Submit previews the focused placement or activates Apply
+or Cancel. Back discards the draft. A fresh neutral sample is required before
+each action, including after opening. A held level does not repeat. Focus,
+tracking, pointer ownership, stale frames and desktop session changes retire
+the editor and discard the draft. The original pointer routes retain their
+ray behavior and focus styling.
+
 Opening requires a neutral sample before a press can start. Fixed placement retires on tracking loss. Moving placements clear the press, hide the panel and release its stereo resources during brief head or wrist tracking loss. Recovery requires a successful scene submission acknowledged for a post-loss frame with a valid HMD pose and running tracking. It also requires a current valid placement, unchanged generation, source and origin epoch, and a neutral pointer within 250 ms of the last accepted sample. A held pointer cannot wake the panel or extend that window. A frame gap outside suspension, origin or source change, invalid aim, lost focus, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call.
 
 Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful `PoseCommands.ApplyShortcut` establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.

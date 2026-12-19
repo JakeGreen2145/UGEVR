@@ -26,7 +26,7 @@ namespace Ugevr
                 if (!shader || !shader.isSupported) throw new InvalidOperationException("Panel requires Unlit/Texture.");
                 material = new Material(shader);
             }
-            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview);
+            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview, panel.NavigatingPlacement);
             var previous = RenderTexture.active;
             bool write = GL.sRGBWrite, invert = GL.invertCulling;
             // Keep scene depth intact and prevent game geometry occluding the controls.
