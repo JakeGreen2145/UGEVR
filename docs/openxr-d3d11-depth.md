@@ -7,6 +7,43 @@ The host negotiates the extension on the existing instance. An absent
 extension or missing D24 format leaves the session on color only.
 Once negotiated, a depth creation or transfer failure stops that generation.
 
+## Require a metric match
+
+For a camera with known clip distances, add a startup check to the
+standalone Built-in D3D11 Mono route. For example, these arguments require
+a 5 cm near plane, a 10 m far plane and reversed Z.
+
+```text
+-ugevrDepth -ugevrDepthCheck=0.05,10,reversed
+```
+
+Use these alongside the existing `-ugevrOpenXR` loader option. Specify
+positive decimal metres with a dot, near first and far second even on
+reversed Z. The last field is `forward` or `reversed`. Supply each flag
+once. Change the expectation by restarting the player. Omit the check
+to restore ordinary `-ugevrDepth` negotiation and color fallback.
+
+Before drawing either eye of each prediction, the check compares the
+camera planes converted to metres with the supplied single-precision
+values and checks Unity's Z direction. For example, at two units per
+metre a camera with planes 0.5 and 24 needs `0.25,12`. Changing the
+expectation never changes tracking scale, IPD, camera properties or
+compositor metadata. A camera with dynamic clip planes may fail this check.
+
+The first `D24 bound` log records the prediction generation, clip distances
+and Z convention. It confirms binding only. The same owner must keep that
+generation and both color and depth resource identities. Each frame still
+uses its own prediction and display time. A mismatch stops and drains the
+owner without submitting the mismatched pair. A new owner after verified
+retirement binds fresh resources. The check cannot detect an in-place
+rewrite that leaves all observed identities and camera properties intact.
+
+With the check enabled, an unavailable extension or D24 format stops the
+route on the first prediction instead of falling back. OpenVR controller
+sessions and the V5 Mono route reject this option. The hosted IL2CPP
+fixtures do not provide this control. The new check has offline scripted
+CPU WARP coverage only. The earlier #258 pilot used no metric check.
+
 ## Ownership and units
 
 Both color targets request their own single-sample 24-bit depth attachments.

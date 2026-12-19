@@ -214,7 +214,7 @@ async Task CheckEyeControls()
     Task<(int Code, string Output)> Save(string value, string revision) =>
         Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key,
             "--value", value, "--expected-revision", revision]);
-    foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5" })
+    foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5", "-ugevrDepthCheck=0.25,12,reversed" })
     {
         var refused = await Launch("profile", "--game-arg", flag);
         Require(refused.Code == 2 && !Directory.Exists(refused.Directory) &&

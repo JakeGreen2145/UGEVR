@@ -57,25 +57,50 @@ static class DepthContract
         DrawEye(index, pixels, depth);
     }
 
-    static void Run(string mode, string expected, Host.Outcome outcome, bool failed = false)
+    static void Run(string mode, string expected, Host.Outcome outcome, bool failed = false,
+        string refusal = null, float near = .5f, float far = 24, double units = 2, bool replace = false)
     {
         Console.WriteLine(mode);
         SetupDepth(mode);
         SystemInfo.usesReversedZBuffer = mode != "forward" && mode != "float-typed";
         RenderTexture.allocated.Clear();
         var source = new GameObject("desktop").AddComponent<Camera>();
-        source.nearClipPlane = .5f;
-        source.farClipPlane = 24;
+        source.nearClipPlane = near;
+        source.farClipPlane = far;
         Camera.during = Rasterize;
-        var owner = new OpenXRBuiltInOwner(Loader, () => true, 2, true);
+        var owner = new OpenXRBuiltInOwner(Loader, () => true, units, true);
         Check(owner.Pump(source) == Pass.Tick, "initial tick");
-        if (mode != "create" && mode != "bad-table")
+        if (refusal != null)
         {
-            if (mode == "stale")
+            if (replace)
             {
-                Camera.during = eye => eye.targetTexture.depthPointer = IntPtr.Zero;
-                try { owner.Pump(source); throw new Exception("accepted replaced depth"); }
-                catch (InvalidOperationException ex) { Check(ex.Message.Contains("attachments changed"), "stale refusal"); }
+                Check(owner.Pump(source) == Pass.Submitted, "first lease");
+                var l = RenderTexture.allocated[1];
+                var r = RenderTexture.allocated[2];
+                IntPtr old = l.depthPointer;
+                l.depthPointer = r.depthPointer;
+                r.depthPointer = old;
+            }
+            Camera.during = eye => { throw new Exception("rendered a refused pair"); };
+            try { owner.Pump(source); throw new Exception("accepted " + refusal); }
+            catch (InvalidOperationException ex) { Check(ex.Message.Contains(refusal), ex.Message); }
+            Check(owner.Stopping && source.nearClipPlane == near && source.farClipPlane == far,
+                "refused pair must stop without editing camera clips");
+        }
+        else if (mode != "create" && mode != "bad-table")
+        {
+            if (mode == "stale" || mode == "flip")
+            {
+                int draws = 0;
+                Camera.during = eye => {
+                    ++draws;
+                    if (mode == "flip") SystemInfo.usesReversedZBuffer = false;
+                    else eye.targetTexture.depthPointer = IntPtr.Zero;
+                };
+                try { owner.Pump(source); throw new Exception("accepted changed depth"); }
+                catch (InvalidOperationException ex) {
+                    Check(draws == 1 && ex.Message.Contains("attachments changed"), "reject before second eye");
+                }
             }
             else Check(owner.Pump(source) == Pass.Submitted, "scheduled pair");
         }
@@ -131,6 +156,8 @@ static class DepthContract
         Check(!host.Submit(issue, p.Id, l, r, true), "missing depth");
         Check(!host.SubmitDepth(issue, p.Id, l, r, dl, dl, .25f, 12, true), "aliased depth");
         Check(!host.SubmitDepth(issue, p.Id, l, r, dl, dr, .25f, Single.NaN, true), "nonfinite clip");
+        Check(!host.SubmitDepth(issue, p.Id, l, r, dl, dr, 12, .25f, true), "pre-swapped reversed clip");
+        Check(!host.SubmitDepth(issue, p.Id, l, r, dl, dr, 0, 12, false), "zero near");
         Check(host.SubmitDepth(issue, p.Id, l, r, dl, dr, .25f, 12, true), "valid pair");
         var late = pending;
         VerifyDepth("CDPPWL", 1);
@@ -145,8 +172,64 @@ static class DepthContract
         FinishDepth();
     }
 
+    static void MetricChecks(string[] args)
+    {
+        const string option = "-ugevrDepthCheck=0.25,12,reversed";
+        if (args[1].EndsWith(",forward"))
+        {
+            Run("forward", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
+            return;
+        }
+        Check(OpenXRStartup.Loader(new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", option}) == Loader,
+            "explicit metric option");
+        foreach (var invalid in new[] {
+            new[] {"player", "-ugevrDepth", option},
+            new[] {"player", "-ugevrOpenXR", Loader, option},
+            new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", option, option},
+            new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", "-ugevrDepth", option} })
+        {
+            try { OpenXRStartup.Loader(invalid); throw new Exception("accepted unsupported depth options"); }
+            catch (ArgumentException) {}
+        }
+        foreach (string bad in new[] { "", "0,12,reversed", "1,1,forward", "2,1,forward",
+            "0.25,NaN,reversed", "0.25,Infinity,reversed", "0.25,12,auto", "0,25,12,reversed" })
+        {
+            try { DepthCorrespondence.Parse(new[] {"-ugevrDepth", "-ugevrDepthCheck=" + bad});
+                throw new Exception("accepted invalid depth check " + bad); }
+            catch (ArgumentException) {}
+        }
+        var check = DepthCorrespondence.Parse(args);
+        IntPtr l = new IntPtr(1), r = new IntPtr(2), dl = new IntPtr(3), dr = new IntPtr(4);
+        var id = new OpenXRD3D11Handoff.Frame { Generation = 1, Number = 4, DisplayTime = 100 };
+        check.Bind(id, .25f, 12, true, l, r, dl, dr);
+        ++id.Number;
+        ++id.DisplayTime;
+        check.Bind(id, .25f, 12, true, l, r, dl, dr);
+        ++id.Generation;
+        try { check.Bind(id, .25f, 12, true, l, r, dl, dr); throw new Exception("accepted new generation"); }
+        catch (InvalidOperationException ex) { Check(ex.Message.Contains("generation changed"), ex.Message); }
+
+        Run("reverse", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
+        const string skipped = "CDPPWLsPWLsZABSI";
+        Run("reverse", skipped, Host.Outcome.Skipped, refusal:"depth mismatch", near:.4f);
+        Run("reverse", skipped, Host.Outcome.Skipped, refusal:"depth mismatch", far:25);
+        Run("reverse", skipped, Host.Outcome.Skipped, refusal:"depth mismatch", units:1);
+        Run("forward", skipped, Host.Outcome.Skipped, refusal:"depth mismatch");
+        Run("flip", skipped, Host.Outcome.Skipped);
+        Run("reverse", "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,
+            refusal:"generation changed", replace:true);
+        foreach (var mode in new[] {"unavailable", "format"})
+            Run(mode, "CPPWLsPWLsABSI", Host.Outcome.Skipped, refusal:"check unavailable");
+        Console.WriteLine("Metric depth correspondence passed.");
+    }
+
     static void Main(string[] args)
     {
+        if (args.Length == 2 && args[1].StartsWith("-ugevrDepthCheck="))
+        {
+            MetricChecks(args);
+            return;
+        }
         // Each failed destruction retains the sole host slot until process exit.
         if (args.Length == 2)
         {
