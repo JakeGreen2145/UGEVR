@@ -12,7 +12,7 @@ from PIL import Image
 if __package__:
     from . import hmd_profiles
     from .compare_ui_pass import compare
-    from .measure_simulated_eyes import completed_captures, measure, probe_eyes
+    from .measure_simulated_eyes import completed_captures, correlated_captures, measure, probe_eyes
     from .measure_slice_views import errors as slice_errors
     from .verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
     from .verify_simulated_gameplay import EXCEPTION_LINE, audit_timeline, outer_cloud_guard
@@ -21,7 +21,7 @@ if __package__:
 else:
     import hmd_profiles
     from compare_ui_pass import compare
-    from measure_simulated_eyes import completed_captures, measure, probe_eyes
+    from measure_simulated_eyes import completed_captures, correlated_captures, measure, probe_eyes
     from measure_slice_views import errors as slice_errors
     from verify_firewatch_continue import check_handoff, check_pause, check_release_readbacks, check_restart_inputs, movement
     from verify_simulated_gameplay import EXCEPTION_LINE, audit_timeline, outer_cloud_guard
@@ -385,7 +385,8 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
         labels += ("pause", "unpause")
     frames = [int((folder / (label+".frame")).read_text()) for label in labels]
     images = folder / "UnityVR-evidence"
-    actual = sorted(int(path.stem[8:]) for path in completed_captures(images))
+    paths = list(completed_captures(images))
+    actual = sorted(int(path.stem[8:]) for path in paths)
     require(frames == actual, "Unexpected smoke capture sequence")
     receipt = yaml.safe_load((folder/"receipt.yaml").read_bytes())
     pid = int(receipt["process_id"])
@@ -397,7 +398,11 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     counts, placement = [], []
     methods, history_pairs = [], 0
     raycasters = 0
-    for label, frame in zip(labels, frames):
+    snapshot = folder / "injector-timeline.yaml"
+    timeline = yaml.safe_load(snapshot.read_bytes()) if snapshot.exists() else {}
+    if headset and game == "OuterWilds":
+        require(timeline.get("capture_correlation_version") == 1, "Named Outer Wilds requires capture correlation")
+    for label, frame, (_, data) in zip(labels, frames, correlated_captures(paths, receipt, timeline), strict=True):
         report = compare(images, frame)
         require(all(eye["changed_pixels"] for eye in report["eyes"].values()),
                 f"No visible UI at {frame}")
@@ -407,7 +412,6 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
         if game == "OuterWilds":
             require(overlay["protectedInactiveCanvasCount"] > 0, f"Missing protected Outer Wilds canvases at {frame}")
         raycasters += check_canvas_contexts(overlay, frame)
-        data = json.loads((images / f"capture-{frame}.json").read_bytes())
         captures.append({key: data[key] for key in ("poseCompletionWaitMs", "poseWaitAttempts", "poseWaitHits",
                                                      "poseWaitTotalMs", "poseRequestFrame", "gameFrame") if key in data})
         if observe_aa:
@@ -433,6 +437,8 @@ def verify_submissions(folder, game, pause=False, *, tracking_loss=False, observ
     transform, view, ui = map(max, zip(*placement))
     metrics = dict(submittedPairs=len(frames), raycasterHandoffs=raycasters, rectRange=[min(counts), max(counts)],
                    maxEyeAxisErrorMm=transform, maxViewAxisErrorMm=view, maxSliceResidualUm=ui)
+    if "capture_correlation_version" in timeline:
+        metrics["correlatedCaptures"] = len(captures)
     metrics.update(pose_wait_metrics(receipt, captures))
     if observe_aa:
         metrics.update(aaMethods=methods, taaCheckpoints=methods.count("taa"), taaHistoryPairs=history_pairs)
@@ -476,6 +482,26 @@ EXPEDITION_LAYOUTS = {
          ((151,164,70), (171,198,104), (205,243,140), (246,281,128), (288,302,74))),
         ((5,16), (30,56,67,76,98,107,118,127,136,148,152,161,167,181,197),
          ((30,47,100), (56,89,142), (98,144,184), (148,189,145), (197,213,96)))),
+    ("quest2", (1403, 1470), (1280, 720)): (
+        ((9,28), (181, 221, 240, 253, 289, 302, 319, 334, 349, 368, 375, 390, 399, 422, 449),
+         ((181, 207, 280), (221, 274, 399), (289, 344, 400), (349, 435, 598), (449, 474, 274))),
+        ((9,28), (159, 199, 218, 231, 266, 280, 297, 312, 327, 346, 353, 368, 377, 400, 427),
+         ((159, 185, 279), (199, 252, 396), (266, 321, 391), (327, 413, 576), (427, 452, 270)))),
+    ("quest3s", (1403, 1470), (1280, 720)): (
+        ((9,27), (182, 222, 240, 254, 289, 303, 320, 335, 350, 368, 376, 391, 400, 423, 450),
+         ((182, 208, 277), (222, 275, 399), (289, 344, 391), (350, 435, 576), (450, 475, 272))),
+        ((9,27), (158, 198, 217, 230, 266, 279, 296, 311, 326, 345, 352, 367, 376, 399, 426),
+         ((158, 184, 280), (198, 251, 402), (266, 321, 398), (326, 412, 594), (426, 452, 275)))),
+    ("quest3", (1580, 1690), (1280, 720)): (
+        ((11,32), (204, 249, 270, 285, 325, 340, 359, 376, 393, 414, 423, 439, 449, 475, 505),
+         ((204, 233, 355), (249, 309, 553), (325, 387, 521), (393, 490, 792), (505, 535, 357))),
+        ((11,32), (179, 224, 245, 260, 300, 315, 334, 351, 367, 389, 398, 414, 424, 450, 480),
+         ((179, 208, 355), (224, 284, 507), (300, 362, 527), (367, 465, 776), (480, 509, 355)))),
+    ("frame", (1653, 1653), (1280, 720)): (
+        ((10,31), (214, 261, 283, 298, 340, 356, 376, 394, 411, 434, 443, 460, 470, 497, 529),
+         ((214, 245, 353), (261, 324, 564), (340, 405, 550), (411, 513, 819), (529, 559, 345))),
+        ((10,31), (187, 234, 255, 271, 313, 329, 349, 367, 384, 406, 416, 433, 443, 470, 502),
+         ((187, 217, 352), (234, 297, 552), (313, 378, 562), (384, 486, 817), (502, 532, 345)))),
     ("index", (1103, 1225), (1280, 720)): (
         ((7,22), (213,241,254,264,289,298,311,321,332,346,352,362,369,386,406),
          ((213,231,140), (241,278,228), (289,328,238), (332,395,356), (406,425,163))),

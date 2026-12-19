@@ -322,6 +322,29 @@ class SmokeChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lifecycle"):
             check_input_lifecycle(folder, "OuterWilds", 123)
 
+    def test_quest2_expedition_requires_both_reviewed_eye_layouts(self):
+        # Independent starts and bright pixel areas from the retained title.
+        headset = dict(profile="quest2", target=[2244, 2352])
+        layouts = (
+            [(181,280), (221,144), (240,94), (253,161), (289,94), (302,100), (319,103),
+             (334,103), (349,130), (368,51), (375,71), (390,51), (399,141), (422,154), (449,274)],
+            [(159,279), (199,145), (218,94), (231,157), (266,95), (280,99), (297,103),
+             (312,94), (327,128), (346,51), (353,68), (368,51), (377,141), (400,137), (427,270)])
+        for eye, groups in enumerate(layouts):
+            title = np.zeros((1470, 1403, 3), dtype=np.uint8)
+            for x, count in groups:
+                width, extra = divmod(count, 19)
+                title[742:761, x:x+width] = 255
+                title[742:742+extra, x+width] = 255
+            selected(title, eye, False, (1280, 720), headset)
+            with self.assertRaises(ValueError):
+                selected(title, 1-eye, False, (1280, 720), headset)
+            with self.assertRaisesRegex(ValueError, "Unreviewed"):
+                selected(title, eye, False, (1280, 800), headset)
+            title[:, groups[-1][0]:] = 0
+            with self.assertRaises(ValueError):
+                selected(title, eye, False, (1280, 720), headset)
+
     def test_index_expedition_requires_reviewed_profile_desktop_eye_and_arrows(self):
         # Synthetic blocks with the measured left-eye group starts and areas.
         headset = dict(profile="index", target=[1764, 1960])

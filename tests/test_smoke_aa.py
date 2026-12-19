@@ -35,6 +35,11 @@ class SmokeAntiAliasingChecks(unittest.TestCase):
     def record(self, index, value):
         self.captures[index].write_text(json.dumps({"antiAliasing": value}))
 
+    def test_smoke_refuses_orphaned_capture_correlation(self):
+        self.captures[2].write_text(json.dumps({"correlation": {"version": 1}}))
+        with self.assertRaisesRegex(ValueError, "Missing capture timeline identity"):
+            smoke.verify_submissions(self.folder, "OuterWilds")
+
     def test_observation_is_opt_in_and_outer_wilds_only(self):
         self.assertEqual(smoke.verify_submissions(self.folder, "OuterWilds"), dict(
             submittedPairs=5, raycasterHandoffs=5, rectRange=[8, 12],

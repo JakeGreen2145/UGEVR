@@ -140,6 +140,23 @@ and timeline. Stick extension changed disparity by 8.5 reference pixels.
 Input release, deployment restoration, isolated save recovery and all
 six save files passed. This is an assisted result on one specific build.
 
+All four other simulated profiles first stopped before confirmation at
+the unreviewed title guard. At 1280 x 720 desktop resolution, both eyes
+showed New Expedition selected between the two arrows. These retained
+title pairs passed offline placement checks and rejected swapped eyes
+and horizontal or vertical shifts. They are preflight evidence only.
+
+| Profile | Eye pixels | Title run |
+| --- | --- | --- |
+| Quest 2 | 1403 x 1470 | `smoke-7011b093c11f4715ae9de691ca669405` |
+| Quest 3S | 1403 x 1470 | `smoke-6925ac1d6c1e422e9fa583a2e57a755f` |
+| Quest 3 | 1580 x 1690 | `smoke-dbb8578db1584064bfd4074e5cc99e38` |
+| Frame | 1653 x 1653 | `smoke-8cf3aa1a54874ddba2d2e9fc3b340f3a` |
+
+Keep separate per-eye outlines keyed by profile, eye size and desktop
+even where sizes coincide. Named Outer Wilds gameplay also requires
+version 1 capture correlation with the session receipt and timeline.
+
 For a complete game matrix use
 `python -m diagnostics.replay_smoke RUN1 PACKAGE --matrix RUN2 RUN3 RUN4 RUN5`.
 Supply one passing standard run per profile. The verifier reconstructs each
