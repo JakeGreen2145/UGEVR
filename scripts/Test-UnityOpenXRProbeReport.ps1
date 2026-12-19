@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle
 }
 
 try {
@@ -39,6 +39,22 @@ try {
         @($restartEnd,$restart,$cycle,$after), @($restartEnd.Replace('space=0','space=-1'),$restart,$after)
     )) {
         if ((Read-Fixture $lines -RestartCycle).passed) { throw "Invalid restart accepted $lines" }
+    }
+    $final = $cleanup.Replace('tick=10','tick=6').Replace('finished=10','finished=6')
+    $old = $final.Replace('PROBE_CLEANUP','PROBE_RETIRED')
+    $resize = 'OPENXR_PROBE_RESIZE first=256x256 second=256x320 generations=1,2 pairs=4,4'
+    $report = Read-Fixture @($old,$final,$resize,$recovered) -ResizeCycle
+    if (!$report.passed -or !$report.drained -or !$report.retired) { throw 'Resize cycle rejected' }
+    if ((Read-Fixture @($old,$final,$resize,$recovered)).passed) { throw 'Unexpected resize cycle' }
+    foreach ($lines in @(
+        @($final,$resize,$recovered), @($old,$resize,$recovered), @($final,$old,$resize,$recovered),
+        @($old,$old,$final,$resize,$recovered), @($old,$final,$resize,$resize,$recovered),
+        @($old.Replace('space=0','space=-1'),$final,$resize,$recovered),
+        @($old,$final.Replace('session=0','session=-1'),$resize,$recovered),
+        @($old,$final,$resize.Replace('1,2','1,1'),$recovered),
+        @($old,$final,$resize.Replace('256x320','256x256'),$recovered), @($old,$final,$resize,$ok)
+    )) {
+        if ((Read-Fixture $lines -ResizeCycle).passed) { throw "Invalid resize accepted $lines" }
     }
     $report = Read-Fixture @($cleanup, $ok)
     if (!$report.passed -or !$report.drained -or $report.pairs -ne 8 -or

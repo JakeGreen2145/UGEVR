@@ -28,6 +28,10 @@ public sealed class OpenXRProbe : MonoBehaviour
     delegate int ReadRestart(out uint begins, out uint ends);
     ReadFocus focus;
     ReadRestart restart;
+    EnableCycle resize;
+    bool replacedOwner;
+    string loader;
+    RenderTexture[] originalEyes;
     ulong generation, resumedGeneration;
 
     IntPtr module;
@@ -61,7 +65,7 @@ public sealed class OpenXRProbe : MonoBehaviour
         try
         {
             var root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-            var loader = Path.Combine(root, "openxr_loader.dll");
+            loader = Path.Combine(root, "openxr_loader.dll");
             if (Application.isEditor || !File.Exists(loader) || File.Exists(Path.Combine(root, "openvr_api.dll")) ||
                 Directory.Exists(Path.Combine(root, "BepInEx")) || !shader || !shader.isSupported)
                 throw new InvalidOperationException("Expected an isolated probe player");
@@ -82,7 +86,12 @@ public sealed class OpenXRProbe : MonoBehaviour
             string[] args = Environment.GetCommandLineArgs();
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
-            if (focusCycle && restartCycle) throw new InvalidOperationException("Conflicting probe cycles");
+            bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
+            if ((focusCycle && restartCycle) || (resizeCycle && (focusCycle || restartCycle)))
+                throw new InvalidOperationException("Conflicting probe cycles");
+            if (resizeCycle)
+                resize = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbePrepareResize"), typeof(EnableCycle));
             if (focusCycle || restartCycle)
             {
                 if (restartCycle)
@@ -105,11 +114,33 @@ public sealed class OpenXRProbe : MonoBehaviour
             drain = type.GetMethod("TryDrain", Instance);
             read = type.GetMethod("Read", Instance);
             if (pump == null || drain == null || read == null) throw new MissingMethodException("Owner API");
-            exclusive = true;
-            owner = Activator.CreateInstance(type, Instance, null,
-                new object[] { loader, new Func<bool>(() => exclusive), 1.0, true }, null);
+            CreateOwner();
         }
         catch (Exception ex) { Fail(ex); }
+    }
+
+    void CreateOwner()
+    {
+        exclusive = true;
+        owner = Activator.CreateInstance(pump.DeclaringType, Instance, null,
+            new object[] { loader, new Func<bool>(() => exclusive), 1.0, true }, null);
+    }
+
+    void CheckResizeFrame(object frame, ulong number, ulong time)
+    {
+        ulong current = (ulong)Field(frame, "Generation");
+        if (current != (replacedOwner ? 2UL : 1UL) || number != scheduled % 4 + 2 ||
+            time != (scheduled + (replacedOwner ? 2UL : 1UL)) * 11111111UL)
+            throw new InvalidOperationException("Wrong resize frame identity");
+        var eyes = new[] { (RenderTexture)Field(owner, "left"), (RenderTexture)Field(owner, "right") };
+        if (scheduled == 0) originalEyes = eyes;
+        foreach (var eye in eyes)
+        {
+            if (!eye || !eye.IsCreated() || eye.width != 256 || eye.height != (replacedOwner ? 320 : 256))
+                throw new InvalidOperationException("Wrong resize target dimensions");
+            if (replacedOwner && (ReferenceEquals(eye, originalEyes[0]) || ReferenceEquals(eye, originalEyes[1])))
+                throw new InvalidOperationException("Retired eye reused");
+        }
     }
 
     void Fail(Exception ex)
@@ -150,7 +181,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             try
             {
                 if (++passes > 360) throw new TimeoutException("Missing completed projections");
-                if (scheduled < 8)
+                if (scheduled < (resize != null && !replacedOwner ? 4UL : 8UL))
                 {
                     // Give each scheduled pair a distinct position. A delayed copy
                     // of a previous pair must fail even with correct frame metadata.
@@ -174,6 +205,7 @@ public sealed class OpenXRProbe : MonoBehaviour
                                 number != period + (replaced ? 3UL : 1UL) || time != period * 11111111UL)
                                 throw new InvalidOperationException("Focus cycle frame identity mismatch");
                         }
+                        if (resize != null) CheckResizeFrame(frame, number, time);
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
@@ -202,7 +234,8 @@ public sealed class OpenXRProbe : MonoBehaviour
             {
                 var final = Status();
                 if (final != null)
-                    Debug.Log("OPENXR_PROBE_CLEANUP " + final + " color=" + Field(final, "DestroyColor") +
+                    Debug.Log((resize != null && !replacedOwner ? "OPENXR_PROBE_RETIRED " : "OPENXR_PROBE_CLEANUP ") +
+                        final + " color=" + Field(final, "DestroyColor") +
                         " space=" + Field(final, "DestroySpace") + " session=" + Field(final, "DestroySession") +
                         " instance=" + Field(final, "DestroyInstance"));
             }
@@ -224,6 +257,26 @@ public sealed class OpenXRProbe : MonoBehaviour
                     desktop.transform.rotation != Quaternion.identity)
                     throw new InvalidOperationException("Invalid stereo evidence or restoration " +
                         submitted + "/" + valid + " time=" + time + " failure=" + error);
+                if (resize != null)
+                {
+                    if ((int)Field(status, "Tick") != 6 || (ulong)Field(status, "Finished") != 6 ||
+                        Field(status, "LastOutcome").ToString() != "Skipped" ||
+                        Field(status, "RequiredRestart").ToString() != "None")
+                        throw new InvalidOperationException("Unexpected resize drain");
+                    if (!replacedOwner)
+                    {
+                        foreach (var old in originalEyes)
+                            if (old && old.IsCreated()) throw new InvalidOperationException("Old target still live");
+                        if (resize() != 1) throw new InvalidOperationException("Resize fixture refused");
+                        replacedOwner = true;
+                        lastFrame = 0;
+                        owner = null;
+                        CreateOwner();
+                        stopping = false;
+                        return;
+                    }
+                    Debug.Log("OPENXR_PROBE_RESIZE first=256x256 second=256x320 generations=1,2 pairs=4,4");
+                }
                 if (focus != null)
                 {
                     uint visible, empty, resumed;

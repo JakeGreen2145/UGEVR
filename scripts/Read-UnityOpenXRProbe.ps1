@@ -1,12 +1,15 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
     cleanup=$null; cleanupFailure=$null; drained=$false; tick=$null
     pairs=$null; lastDisplayTime=$null; passes=$null
 }
-if ($FocusCycle -and $RestartCycle) { throw 'Select a single probe cycle.' }
+if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
+$retirements = 0
+$resizeRecords = 0
+if ($ResizeCycle) { $report.retired = $null; $report.resizeCycle = $null }
 $restartRecords = 0
 if ($RestartCycle) { $report.restartCycle = $null }
 $focusRecords = 0
@@ -25,6 +28,19 @@ if (!(Test-Path -LiteralPath $Log -PathType Leaf)) {
 foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).ProviderPath)) {
     if ($line -cmatch '^OPENXR_PROBE_BEFORE_DRAIN\b' -and !$report.beforeDrain) {
         $report.beforeDrain = $line.TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_PROBE_RETIRED\b') {
+        ++$retirements
+        if ($ResizeCycle -and !$cleanups -and !$completed -and $retirements -eq 1 -and
+            $line -cmatch $cleanupPattern.Replace('PROBE_CLEANUP','PROBE_RETIRED') -and
+            $Matches[1] -eq '6' -and $Matches[2] -eq 'Skipped') {
+            $report.retired = $line.TrimEnd()
+        } else { $report.cleanupFailure = 'Unexpected or invalid first owner drain' }
+    } elseif ($line -cmatch '^OPENXR_PROBE_RESIZE\b') {
+        ++$resizeRecords
+        if ($ResizeCycle -and $report.retired -and $cleanups -eq 1 -and !$completed -and
+            $line.TrimEnd() -ceq 'OPENXR_PROBE_RESIZE first=256x256 second=256x320 generations=1,2 pairs=4,4') {
+            $report.resizeCycle = [ordered]@{sizes=@('256x256','256x320'); generations=@(1,2); pairs=@(4,4)}
+        }
     } elseif ($line -cmatch '^OPENXR_PROBE_CLEANUP_FAILED\b' -and !$report.cleanupFailure) {
         $report.cleanupFailure = $line.TrimEnd()
     } elseif ($line -cmatch '^OPENXR_PROBE_CLEANUP\b') {
@@ -59,11 +75,20 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     }
 }
 if (!$cleanups -and !$report.cleanupFailure) { $report.cleanupFailure = 'Missing cleanup' }
+if ($ResizeCycle -and !$report.cleanupFailure -and (!$report.retired -or $report.tick -ne 6 -or
+    $report.cleanup -cnotmatch ' outcome=Skipped ')) { $report.cleanupFailure = 'Incomplete resize drains' }
 $report.drained = !$report.cleanupFailure
+# Frame numbers restart with each owner. The fixture display clock continues.
+$totalTicks = $report.tick
+if ($ResizeCycle -and $report.retired) { $totalTicks += 6 }
 if (!$report.failure) {
     if ($ExitCode) { $report.failure = "Player exit $ExitCode" }
     elseif ($report.beforeDrain) { $report.failure = 'Unexpected pre-drain failure record' }
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
+    elseif ($resizeRecords -ne [int]$ResizeCycle.IsPresent -or
+            ($ResizeCycle -and (!$report.resizeCycle -or $report.lastDisplayTime -ne 9*$period))) {
+        $report.failure = 'Unexpected or incomplete resize cycle'
+    }
     elseif ($restartRecords -ne [int]$RestartCycle.IsPresent -or
             ($RestartCycle -and (!$report.restartCycle -or $report.lastDisplayTime -ne 11*$period -or $report.tick -ne 15))) {
         $report.failure = 'Unexpected or incomplete restart cycle'
@@ -74,7 +99,7 @@ if (!$report.failure) {
     }
     elseif ($completed -ne 1 -or $report.pairs -ne 8 -or $report.passes -lt 8 -or $report.passes -gt 360 -or
             $report.lastDisplayTime % $period -ne 0 -or $report.lastDisplayTime -lt 8*$period -or
-            $report.tick -gt $report.passes -or $report.lastDisplayTime -gt $report.tick*$period) {
+            $totalTicks -gt $report.passes -or $report.lastDisplayTime -gt $totalTicks*$period) {
         $report.failure = 'Invalid projection counts or display time'
     }
 }
