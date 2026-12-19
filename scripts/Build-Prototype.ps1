@@ -22,6 +22,6 @@ try {
     New-Item -ItemType Directory -Force 'build' | Out-Null
     $linkFlags = @('/MACHINE:X64')
     if ($DistributionBuild) { $linkFlags += '/Brepro' }
-    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 'src\RenderBridge.cpp' 'vendor\openvr_api.lib' /Febuild\UnityVRRenderBridge.dll /Fobuild\RenderBridge.obj /link @linkFlags
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 /Isdk\include /Isdk\host 'src\RenderBridge.cpp' 'src\OpenVrPoseHost.cpp' 'sdk\host\PosePublisher.cpp' 'vendor\openvr_api.lib' /Febuild\UnityVRRenderBridge.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }

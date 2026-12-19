@@ -11,9 +11,9 @@ try {
     $output=Join-Path $repo 'build\native-contract'
     New-Item -ItemType Directory -Force $output | Out-Null
     # Build the shipping bridge as well as the runtime-fault variant.
-    & $tools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 'src\RenderBridge.cpp' 'vendor\openvr_api.lib' "/Fe$output\UnityVRRenderBridge.dll" "/Fo$output\RenderBridge.obj" /link /MACHINE:X64
+    & $tools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 /Isdk\include /Isdk\host 'src\RenderBridge.cpp' 'src\OpenVrPoseHost.cpp' 'sdk\host\PosePublisher.cpp' 'vendor\openvr_api.lib' "/Fe$output\UnityVRRenderBridge.dll" "/Fo$output/" /link /MACHINE:X64
     if($LASTEXITCODE -ne 0) { throw 'Shipping native bridge compile failed.' }
-    & $tools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 /DUGEVR_NATIVE_CONTRACT_TEST 'src\RenderBridge.cpp' 'vendor\openvr_api.lib' "/Fe$output\FrameBridgeFaults.dll" "/Fo$output\FrameBridgeFaults.obj" /link /MACHINE:X64
+    & $tools.Compiler /nologo /LD /EHsc /std:c++17 /MD /O2 /DUGEVR_NATIVE_CONTRACT_TEST /Isdk\include /Isdk\host 'src\RenderBridge.cpp' 'src\OpenVrPoseHost.cpp' 'sdk\host\PosePublisher.cpp' 'vendor\openvr_api.lib' "/Fe$output\FrameBridgeFaults.dll" "/Fo$output/" /link /MACHINE:X64
     if($LASTEXITCODE -ne 0) { throw 'Fault-injection native bridge compile failed.' }
     & $tools.Compiler /nologo /EHsc /std:c++17 /MD /O2 'tests\native\FrameBridgeContract.cpp' 'd3d11.lib' "/Fe$output\FrameBridgeContract.exe" "/Fo$output\FrameBridgeContract.obj" /link /MACHINE:X64
     if($LASTEXITCODE -ne 0) { throw 'External ABI contract check compile failed.' }
