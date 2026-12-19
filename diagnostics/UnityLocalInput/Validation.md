@@ -29,15 +29,15 @@ Prerequisites include review of the exact head, queue authorization for this fix
 
 The exclusive validator must keep custody of the editor and player separately. Record the intended executable, arguments, project and log before each launch and the original process ID, start time and executable path immediately after. Use passive deadlines of 180 seconds for the editor and 30 seconds for the player. Stop on the first discrepancy. Timeout fails even if the process later exits successfully. Preserve the project and logs and retain the original process handle through natural exit on ownership uncertainty. Never force termination, apply an outer kill deadline or retry. Hold the lease until independent reconciliation of both original processes and their descendants.
 
-Use these arguments in the approved process owner. Build the player in batch mode with graphics disabled.
+Pass each element as one raw argument to the approved process owner's argument list. Let that owner escape paths. Build the player in batch mode with graphics disabled.
 
 ```powershell
 $editor = 'C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor/Unity.exe'
 $buildLog = Join-Path $project 'build.log'
 $buildArgs = @(
     '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64',
-    '-projectPath', "`"$project`"", '-executeMethod', 'BuildLocalInputPlayer.Build',
-    '-logFile', "`"$buildLog`"")
+    '-projectPath', $project, '-executeMethod', 'BuildLocalInputPlayer.Build',
+    '-logFile', $buildLog)
 ```
 
 Require an on-time numeric zero editor exit and a successful build log. Pin the freshly built executable, UnityPlayer, Assembly-CSharp and Unity.InputSystem binaries before launching only this fixture. The `-ugevr-local-input` flag explicitly arms it.
@@ -46,7 +46,7 @@ Require an on-time numeric zero editor exit and a successful build log. Pin the 
 $playerLog = Join-Path $project 'local-input.log'
 $player = Join-Path $project 'Player/LocalInput.exe'
 $playerArgs = @(
-    '-batchmode', '-nographics', '-ugevr-local-input', '-logFile', "`"$playerLog`"")
+    '-batchmode', '-nographics', '-ugevr-local-input', '-logFile', $playerLog)
 ```
 
 Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 16 local receipts and one peer receipt. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
