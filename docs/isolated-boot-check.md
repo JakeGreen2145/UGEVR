@@ -67,7 +67,11 @@ monitor and initial server/compositor pair, exact process times, paths, user
 and Windows session, stable bootstrap and registry, and matching private
 startup and connection records. Only the installed monitor, compositor,
 VR web helpers and preexisting same-user Steam and Steam web helpers are
-eligible. Missing ownership records, process churn, a changing log or unknown
+eligible. Each New Connect record must match one completed ProcessConnected
+pair by PID, executable, numeric role and application key. A disconnect before
+quit prevents the request. A new connection during shutdown or a missing,
+unknown or repeated disconnect invalidates the final evidence.
+Missing ownership records, process churn, a changing log or unknown
 clients prevent quit. Incomplete driver activation may still permit cleanup
 when all ownership evidence is intact. A missing server or compositor does
 not. The helper requests one graceful quit through the installed monitor.

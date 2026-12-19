@@ -83,7 +83,7 @@ function Read-BootLog($Boot) {
     finally { $sha.Dispose() }
 }
 
-function Assert-BootClients($Boot,$Processes,[string]$Content) {
+function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{}) {
     $byId = @{}
     foreach ($p in $Processes) {
         if ($p.Id -le 0 -or $byId.ContainsKey($p.Id) -or !$Boot.Images[$p.Name] -or
@@ -113,9 +113,14 @@ function Assert-BootClients($Boot,$Processes,[string]$Content) {
     $runtime = $Boot.Policy.Overrides.Runtime
     $startup = "vrserver 2.19.7 startup with PID=$($server.Id), config=$config, runtime=$runtime, arch=win64"
     $types = @{vrmonitor='VRMonitor';vrcompositor='Background';vrwebhelper='WebHelper';steam='Background';steamwebhelper='Background'}
+    # EVRApplicationType and application keys observed on the private 2.19.7 boot.
+    $roles = @{VRMonitor=5;Background=3;WebHelper=8}
+    $apps = @{vrmonitor='openvr.component.vrmonitor';vrcompositor='openvr.component.vrcompositor'
+        vrwebhelper='openvr.component.vrwebhelper';steam='steam.client';steamwebhelper='system.generated.steamwebhelper.exe'}
     $prefix = '^(?<stamp>[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3}) \[Info\] - '
     $started = $false
     $seen = @{}
+    $pending = $null
     foreach ($line in $Content -split '\r?\n') {
         if ($line -match 'quit all|watchdog timeout|graceful exit|VRApplication_(Scene|Overlay|Transition|Bootstrapper)|scene application|scene process') {
             throw 'Scene or shutdown activity.'
@@ -127,7 +132,19 @@ function Assert-BootClients($Boot,$Processes,[string]$Content) {
             if ($delay -lt -0.001 -or $delay -gt 5) { throw 'Server PID reuse or stale log.' }
             $started = $true
         }
-        if ($line -match 'new\s+connect|connect\s+message') {
+        if ($line -match 'Process\s*(?:Dis)?Connect') {
+            if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected BEGIN ([1-9]\d*) (.+\.exe) (\d+) (\S+)$')) {
+                $id = [int]$Matches[1]
+                $client = $byId[$id]
+                if ($pending -or !$seen[$id] -or $Connected.ContainsKey($id) -or
+                    $client.Path -ne $Matches[2] -or $Matches[3] -cne [string]$roles[$types[$client.Name]] -or
+                    $Matches[4] -cne $apps[$client.Name]) { throw 'Unmatched client lifecycle.' }
+                $pending = $id
+            } elseif ($pending -and $line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected END$')) {
+                $Connected[$pending] = $apps[$byId[$pending].Name]
+                $pending = $null
+            } else { throw 'Malformed or interrupted client lifecycle.' }
+        } elseif ($line -match 'new\s+connect|connect\s+message') {
             if (!$started -or $line -notmatch ($prefix + 'New Connect message from (.+?\.exe) \(VRApplication_(\w+)\) \(Args: .*\) ([1-9]\d*)\s*$')) {
                 throw 'Malformed client evidence.'
             }
@@ -147,6 +164,7 @@ function Assert-BootClients($Boot,$Processes,[string]$Content) {
             }
         }
     }
+    if ($pending -or $Connected.Count -ne $seen.Count) { throw 'Incomplete client lifecycle.' }
     foreach ($p in $Processes) {
         if ($p.Name -in 'vrmonitor','vrcompositor','vrwebhelper' -and !$seen[$p.Id]) { throw 'Missing runtime client proof.' }
     }
@@ -163,8 +181,9 @@ function Get-BootSnapshot($Boot) {
     }
     $processes = @(Get-BootProcesses | Sort-Object Id)
     $log = Read-BootLog $Boot
-    $serverId = Assert-BootClients $Boot $processes $log.Text
-    @{Processes=$processes; ServerId=$serverId; Log=$log}
+    $connected = @{}
+    $serverId = Assert-BootClients $Boot $processes $log.Text $connected
+    @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected}
 }
 
 function Request-BootQuit($Boot,$Snapshot) {
@@ -196,6 +215,43 @@ function Request-BootQuit($Boot,$Snapshot) {
     } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 }
 
+function Assert-BootExit($Boot,$Connected,$Tail) {
+    $prefix = '^[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3} \[Info\] - '
+    $quit = $exited = $false
+    $disconnected = @{}
+    foreach ($line in $Tail -split '\r?\n') {
+        if (!$line) { continue }
+        if ($exited -or $line -match 'startup\s+with\s+PID|watchdog timeout|new\s+connect|connect\s+message|VRApplication_|Process\s*Connect|scene application|scene process') {
+            throw 'Unexpected activity during shutdown.'
+        }
+        if ($line -match 'quit all') {
+            if ($quit -or $line -cnotmatch ($prefix + "Process $($Boot.MonitorId): vrmonitor has initiated a quit all$")) {
+                throw 'Unattributed quit.'
+            }
+            $quit = $true
+        } elseif ($line -match 'Process\s*Disconnect') {
+            if (!$quit) { throw 'Premature client disconnect.' }
+            if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected processid=([1-9]\d*) eLaunchingApp=LaunchingApp_None$')) {
+                $id = [int]$Matches[1]
+                if (!$Connected[$id] -or $disconnected[$id]) { throw 'Unmatched disconnect.' }
+                $disconnected[$id] = $true
+            } elseif ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected: Clearing application (\S+) PID (?:was ([1-9]\d*)|because ([1-9]\d*) has exited)$')) {
+                $id = [int]($Matches[2] + $Matches[3])
+                $app = $Connected[$id]
+                # A web helper may host the built-in system UI at disconnect.
+                if (!$disconnected[$id] -or ($Matches[1] -cne $app -and
+                    !($app -ceq 'openvr.component.vrwebhelper' -and $Matches[1] -ceq 'system.systemui'))) {
+                    throw 'Unmatched application cleanup.'
+                }
+            } else { throw 'Malformed disconnect.' }
+        } elseif ($line -match 'graceful exit') {
+            if (!$quit -or $line -cnotmatch ($prefix + '\[vrserver\] Graceful exit$')) { throw 'Unexpected exit.' }
+            $exited = $true
+        }
+    }
+    if (!$exited -or !$Connected.Count -or $disconnected.Count -ne $Connected.Count) { throw 'Unconfirmed graceful exit.' }
+}
+
 function Invoke-BootShutdown($Boot) {
     $first = Get-BootSnapshot $Boot
     $second = Get-BootSnapshot $Boot
@@ -207,10 +263,7 @@ function Invoke-BootShutdown($Boot) {
     $final = Read-BootLog $Boot
     if (!$final.Text.StartsWith($second.Log.Text,[StringComparison]::Ordinal)) { throw 'Replaced server log.' }
     $tail = $final.Text.Substring($second.Log.Text.Length)
-    $events = @($tail -split '\r?\n' -match 'startup\s+with\s+PID|quit all|watchdog timeout|graceful exit|new\s+connect|connect\s+message')
-    if ($events.Count -ne 2 -or
-        !$events[0].EndsWith(" [Info] - Process $($Boot.MonitorId): vrmonitor has initiated a quit all") -or
-        !$events[1].EndsWith(' [Info] - [vrserver] Graceful exit')) { throw 'Unconfirmed graceful exit.' }
+    Assert-BootExit $Boot $second.Connected $tail
     [pscustomobject]@{
         GracefulExit=$true; ServerLog=$Boot.Log; BeforeSha256=$second.Log.Hash; FinalSha256=$final.Hash
         ServerPid=$second.ServerId; MonitorPid=$Boot.MonitorId; Processes=$second.Processes
