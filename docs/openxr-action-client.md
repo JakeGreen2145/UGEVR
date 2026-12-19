@@ -58,7 +58,11 @@ identity. No ordinary release, peer event or automatic rebind may occur.
 The second generation stays unbound through pair eight. An unfocused player
 must refuse the test. Do not override focus or simulate a physical device.
 
-The offline host test runs this same observer with simulated Unity callbacks
+The offline host test first compiles the independent observer against a
+private build of the current injector. It needs the Unity 2019.4.31f1 editor
+reference assemblies and the distribution's pinned BepInEx 5.4.23.5 x64
+`BepInEx.dll` and `0Harmony.dll` under `vendor/BepInEx/BepInEx/core`.
+It runs this same observer with simulated Unity callbacks
 and CPU WARP. It also challenges reversed eye targets, altered traces and mixed
 options. These checks cannot establish Unity callback timing. A separate
 authorized player run is required to establish component delivery in Unity.

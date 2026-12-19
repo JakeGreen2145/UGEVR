@@ -8,6 +8,35 @@ $loaderDir = Join-Path $root.FullName 'probe'
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
 
+function Test-LocalObserverBuild {
+    # These are metadata references only. Never start Unity or load the injector here.
+    $unity = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Data\Managed\UnityEngine'
+    $core = "$repo\vendor\BepInEx\BepInEx\core"
+    $pins = @{
+        'BepInEx.dll' = '8255b28902886085c578b9e427d3073c97002db85176d2090cdeda90ef14ce70'
+        '0Harmony.dll' = '1a21cc03424fc82c3dd1346905d16494536b9595ae4162228d99fb7c285c1031'
+    }
+    foreach ($name in $pins.Keys) {
+        if ((Get-FileHash -LiteralPath "$core\$name").Hash -ne $pins[$name]) {
+            throw "Expected pinned BepInEx 5.4.23.5 x64 reference $name"
+        }
+    }
+    $private = New-Item -ItemType Directory -Path (Join-Path $root.FullName 'observer')
+    try {
+        & dotnet build "$repo\src\UnityVRInjector.csproj" -c Release -v:q -p:NuGetAudit=false `
+            "-p:GameManaged=$unity" "-p:MSBuildProjectExtensionsPath=$private/obj/" `
+            "-p:IntermediateOutputPath=$private/obj/" -o "$private\bin"
+        if ($LASTEXITCODE) { throw 'Private managed injector compilation failed' }
+        & "$repo\diagnostics\UnityOpenXR\BuildLocalActionObserver.ps1" -Injector "$private\bin\UnityVRInjector.dll" `
+            -Core "$core\BepInEx.dll" -Output "$private\LocalActionObserver.dll" -UnityManaged $unity
+        if (!(Test-Path -LiteralPath "$private\LocalActionObserver.dll" -PathType Leaf)) { throw 'Missing local observer' }
+        Write-Output 'PASS independent local component compile against the managed injector and Unity references'
+    } finally {
+        if ($private.Parent.FullName -ne $root.FullName -or $private.Name -ne 'observer') { throw 'Unexpected observer output path' }
+        Remove-Item -LiteralPath $private.FullName -Recurse -Force
+    }
+}
+
 function Test-LocalActionTrace([string[]]$Lines) {
     $reader = "$repo\diagnostics\UnityOpenXR\ReadLocalActions.ps1"
     $markers = @($Lines | Where-Object { $_ -match 'LOCAL_ACTION|OPENXR_ACTION' })
@@ -194,6 +223,7 @@ class SyntheticChild {
 }
 
 try {
+    Test-LocalObserverBuild
     Test-ActionProcess
     & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -IncludeActions -IncludePoseSdk -Tools $tools -OutputDirectory $hostDir
     & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -ActionClient -OutputDirectory $loaderDir @PSBoundParameters
