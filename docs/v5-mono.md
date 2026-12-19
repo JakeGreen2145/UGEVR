@@ -55,7 +55,7 @@ queue pointer.
 A disabled hidden camera renders the two predicted views. Only one pair can
 be outstanding. A completed Unity frame fence gates consumption, then a
 separate private fence gates retirement. The desktop target and current
-camera are restored. Scene or camera replacement, reset and runtime errors
+camera are restored. Scene or camera replacement and runtime errors
 stop this binding. A 30-second startup or pair deadline is checked between
 updates. Blocking runtime calls cannot be interrupted by that deadline.
 
@@ -64,6 +64,29 @@ and drain messages. Disable or quit cancels outstanding work, orders the GL
 cleanup marker and releases the instance and loader only after retirement.
 If cleanup cannot be confirmed, the lease stays rooted until process exit.
 Restart the player for another binding.
+
+## Eye resize and graphics reset
+
+The packaged owner checks the recommended stereo size every 60 retired
+pairs. A desktop window resize alone does not set the XR eye size. At each
+update boundary the owner also checks for lost or replaced eye textures,
+device removal and Unity graphics generation changes.
+
+The desktop remains active while recovery suspends prediction. An
+unsubmitted pair is canceled and its original callback and fence must
+retire. A submitted private copy must complete before session teardown.
+After device loss, Unity must provide a new valid v5 generation. A fresh
+GL event confirms the render thread before a new binding. The owner
+rebuilds the private queue, session, swapchain and both eyes on the same
+loader and instance. The next valid pose establishes a new tracking origin.
+Look for `UGEVR_V5_MONO rebound` with a higher texture revision.
+
+Each recovery allows 120 pending updates within the existing pair deadline.
+Three replacements are allowed per activation. A fourth request, invalid
+extent, failed binding, ownership change or fault during rendering stops
+stereo. An uncertain fence never licenses a replacement. If Unity cannot
+provide a healthy generation or teardown stalls, inspect the drain messages
+and restart the player. Do not induce physical device loss.
 
 ## Evidence boundary
 

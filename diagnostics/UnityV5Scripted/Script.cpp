@@ -14,7 +14,12 @@ using namespace ugevr::openxr;
 using Microsoft::WRL::ComPtr;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
 #ifdef UGEVR_V5_CAMERA
+#ifdef UGEVR_V5_TEST_LOADER
+UINT imageWidth = 128, imageHeight = 64;
+unsigned sessionPolls;
+#else
 constexpr UINT imageWidth = 128, imageHeight = 64;
+#endif
 XrTime display = 123456789;
 #else
 constexpr UINT imageWidth = 13, imageHeight = 7;
@@ -110,8 +115,7 @@ XrResult XRAPI_CALL Color(XrSession, const XrSwapchainCreateInfo* info, XrSwapch
 }
 XrResult XRAPI_CALL Poll(XrInstance, XrEventDataBuffer* out) {
 #ifdef UGEVR_V5_TEST_LOADER
-    static unsigned attempts;
-    if (++attempts != 2) return XR_EVENT_UNAVAILABLE;
+    if (++sessionPolls != 2) return XR_EVENT_UNAVAILABLE;
 #endif
 #ifdef UGEVR_V5_FIXTURE
     static unsigned polls;

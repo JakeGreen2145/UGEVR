@@ -9,6 +9,27 @@ struct Graphics {
 };
 ugevr::openxr::detail::InstanceCore<Graphics> runtime;
 LUID adapter{};
+PFN_xrEnumerateViewConfigurationViews enumerateViews{};
+State retiring{};
+UINT64 lostEpoch;
+
+bool Extent(UINT& w, UINT& h) {
+    XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    UINT count{};
+    if (!enumerateViews || enumerateViews(runtime.instance, runtime.system,
+        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, views) != XR_SUCCESS || count != 2) return false;
+    w = h = Graphics::limit;
+    for (const auto& view : views) {
+        if (!view.recommendedImageRectWidth || !view.recommendedImageRectHeight ||
+            view.recommendedImageRectWidth > view.maxImageRectWidth ||
+            view.recommendedImageRectHeight > view.maxImageRectHeight ||
+            !view.recommendedSwapchainSampleCount ||
+            view.recommendedSwapchainSampleCount > view.maxSwapchainSampleCount) return false;
+        w = (std::min)(w, view.recommendedImageRectWidth);
+        h = (std::min)(h, view.recommendedImageRectHeight);
+    }
+    return true;
+}
 }
 
 extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT* h) {
@@ -17,9 +38,83 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT*
         runtime.status.ready || runtime.status.stopped || GetModuleHandleW(L"openxr_loader.dll") ||
         GetModuleHandleW(L"openvr_api.dll")) return 0;
     if (!runtime.Load(path) || !Valid()) { state = State::Failed; return 0; }
+    auto get = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(runtime.loader, "xrGetInstanceProcAddr"));
+    PFN_xrVoidFunction raw{};
+    if (!get || get(runtime.instance, "xrEnumerateViewConfigurationViews", &raw) != XR_SUCCESS || !raw) {
+        state = State::Failed;
+        return 0;
+    }
+    enumerateViews = detail::Function<PFN_xrEnumerateViewConfigurationViews>(raw);
     *w = runtime.status.width;
     *h = runtime.status.height;
     return 1;
+}
+
+// Issuer only. 1 = keep, 0 = drain/wait, 2 = detached, allocate a new pair.
+// The dedicated instance remains owned across a session replacement. All
+// counters, including the GL event serial, remain process-monotonic.
+extern "C" UNITY_INTERFACE_EXPORT int V5Refresh(UINT64 revision, int replace, int query, UINT* w, UINT* h,
+                                                UnityRenderingEvent* event, int* eventId) {
+    Call call;
+    if (!call.entered || stopping || !runtime.status.ready || !w || !h || !event || !eventId || !revision ||
+        revision != current.revision || state == State::Empty || state == State::Failed) return -1;
+    *event = nullptr;
+    *eventId = 0;
+    if (state != State::Recovering) {
+        ComPtr<ID3D12Device> owner;
+        if (!left || FAILED(left->GetDevice(IID_PPV_ARGS(&owner))) ||
+            FAILED(owner->GetDeviceRemovedReason()) || !Valid()) lostEpoch = epoch;
+        if (!lostEpoch && !replace) {
+            if (!query || state != State::Idle) return 1;
+            if (!Extent(*w, *h)) return Fail();
+            if (*w == width && *h == height) return 1;
+        }
+        retiring = state;
+        state = State::Recovering;
+    }
+    if (retiring == State::Scheduled || retiring == State::Predicted) {
+        // Zero is never a valid revision. Finish cancels instead of submitting
+        // and still polls the original token, even across a new device epoch.
+        auto progress = route->Finish(0);
+        if (!progress.finished) return 0;
+        const auto& report = progress.finished->protocol;
+        const auto expected = retiring == State::Scheduled ? v5copy::Result::Canceled : v5copy::Result::Unknown;
+        if (report.outcome != Outcome::Skipped || report.teardownRequired ||
+            report.end != XR_SUCCESS || progress.producer != expected) return Fail();
+        retiring = State::Idle;
+    }
+    if (retiring == State::Submitted) {
+        const auto result = route->Fence();
+        if (result == Transfer::Pending) return 0;
+        if (result != Transfer::Complete) return Fail();
+        retiring = State::Idle;
+    }
+    const int result = DrainRoute();
+    if (result < 0) return Fail();
+    if (!result) return 0;
+    const int pending = handoff.load();
+    if (pending == -2) return Fail();
+    if (pending) return 0;
+    const auto next = V5Generation();
+    if (!next || next == lostEpoch) return 0;
+    if (next != renderEpoch) {
+        if (serial >= INT_MAX - 1) return Fail();
+        requestedEpoch = next;
+        handoff = ++serial;
+        *event = ConfirmRenderer;
+        *eventId = serial;
+        return 0;
+    }
+    if (!Extent(*w, *h)) return Fail();
+    runtime.status.width = *w;
+    runtime.status.height = *h;
+    epoch = next;
+    lostEpoch = 0;
+    left.Reset();
+    right.Reset();
+    adapter = {};
+    state = State::Empty;
+    return 2;
 }
 
 // Read-only adapter identity for host diagnostics. No queue or device escapes.
@@ -32,7 +127,7 @@ extern "C" UNITY_INTERFACE_EXPORT int V5BoundAdapter(LUID* value) {
 
 extern "C" UNITY_INTERFACE_EXPORT int V5Connect(ID3D12Resource* a, ID3D12Resource* b, UINT64 revision) {
     if (GetCurrentThreadId() != issuer || busy || !Valid() || state != State::Empty ||
-        !runtime.status.ready || !a || !b || !revision) return 0;
+        !runtime.status.ready || !a || !b || !revision || revision <= current.revision) return 0;
     constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
     if (!probe::Accepts(epoch, {a, b}, format)) return 0;
     const auto desc = a->GetDesc();

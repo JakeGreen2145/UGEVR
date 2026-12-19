@@ -11,13 +11,16 @@ void Check(bool valid, const char*) { if (!valid) invalid = true; }
 
 namespace scripted {
 namespace {
-constexpr UINT width = imageWidth, height = imageHeight;
+const UINT& width = imageWidth;
+const UINT& height = imageHeight;
 UINT64 privateDone;
 UINT pixels[2];
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
-    const auto center = centers[tag.number % 3][eye];
-    const BYTE color = x >= center - 8 && x < center + 8 && y >= 24 && y < 40 ? 255 : 0;
+    const auto scale = width / 128;
+    const auto center = centers[tag.number % 3][eye] * scale;
+    const BYTE color = x >= center - 8 * scale && x < center + 8 * scale &&
+                       y >= 24 * scale && y < 40 * scale ? 255 : 0;
     return pixel[0] == color && pixel[1] == color && pixel[2] == color && pixel[3] == 255;
 }
 #include "../UnityV5Player/Readback.inl"
@@ -41,16 +44,21 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
+    if (GetModuleHandleW(L"WarpHost.dll") && tag.number == 60 &&
+        GetEnvironmentVariableW(L"UGEVR_TEST_RESIZE", nullptr, 0)) {
+        imageWidth = 256;
+        imageHeight = 128;
+    }
     for (int k = 0; k < 2; ++k)
         out[k] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, width, width, height, height, 1, 1};
+    if (GetModuleHandleW(L"WarpHost.dll") && negotiation::trace == "CCLS" &&
+        GetEnvironmentVariableW(L"UGEVR_TEST_INVALID_EXTENT", nullptr, 0))
+        out[1].recommendedImageRectWidth = 0;
     return XR_SUCCESS;
 }
-XrResult XRAPI_CALL Project(XrSession s, const XrFrameEndInfo* info) {
-    const auto result = End(s, info);
-    if (result == XR_SUCCESS && !info->layerCount && proof)
-        fprintf(proof, "cancel %lld\n", info->displayTime);
-    if (result != XR_SUCCESS || phase != 7) return result;
-    if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != 8192 || pixels[1] != 8192)
+bool deferred;
+XrResult RecordPair() {
+    if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != width * height || pixels[1] != width * height)
         return XR_ERROR_VALIDATION_FAILURE;
     fprintf(proof, "pair %llu %lld %u %u\n", ++tag.number, display, pixels[0], pixels[1]);
     fflush(proof);
@@ -58,7 +66,21 @@ XrResult XRAPI_CALL Project(XrSession s, const XrFrameEndInfo* info) {
     display += 11111111;
     return XR_SUCCESS;
 }
+XrResult XRAPI_CALL Project(XrSession s, const XrFrameEndInfo* info) {
+    const auto result = End(s, info);
+    if (result == XR_SUCCESS && !info->layerCount && proof) {
+        fprintf(proof, "cancel %lld\n", info->displayTime);
+        display += 11111111;
+    }
+    if (result != XR_SUCCESS || phase != 7) return result;
+    return deferred ? XR_SUCCESS : RecordPair();
+}
 XrResult XRAPI_CALL DestroyColor(XrSwapchain value) {
+    if (deferred) {
+        if (phase != 7 || flight.Check() != 1 || RecordPair() != XR_SUCCESS) return XR_ERROR_VALIDATION_FAILURE;
+        deferred = false;
+        flight = {};
+    }
     if (value != chain || !image || flight.started) return XR_ERROR_VALIDATION_FAILURE;
     image.Reset();
     negotiation::trace += 'C';
@@ -72,6 +94,7 @@ XrResult XRAPI_CALL DestroySpace(XrSpace value) {
 XrResult XRAPI_CALL DestroySession(XrSession value) {
     if (value != session || image) return XR_ERROR_VALIDATION_FAILURE;
     device.Reset();
+    sessionPolls = phase = 0;
     negotiation::trace += 'S';
     return XR_SUCCESS;
 }
@@ -80,6 +103,12 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
 bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     if (flight.started || !flight.Start({resource, resource}, binding)) return false;
     pixels[0] = pixels[1] = 0;
+    // The WARP host holds the private queue behind a test fence. Validate
+    // readback at destruction so an early destroy fails instead of blocking.
+    if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0)) {
+        deferred = true;
+        return true;
+    }
     int result;
     const auto start = GetTickCount64();
     do {

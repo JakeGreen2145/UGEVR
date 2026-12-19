@@ -18,18 +18,15 @@ public partial class Injector
     {
         [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern int V5Open(string path, out int width, out int height);
-        [DllImport("UgevrV5Transport")]
-        static extern int V5Connect(IntPtr left, IntPtr right, ulong revision);
-
         internal readonly V5RenderTransport Transport = new V5RenderTransport(GL.IssuePluginEvent);
         readonly EngineCallbacks.OpenXRReservation reservation = new EngineCallbacks.OpenXRReservation();
         readonly string loader;
         CameraLifetime selection;
         long token;
-        RenderTexture left, right;
-        V5StereoCamera eyes;
+        V5CameraBinding eyes;
         float deadline;
         internal ulong Pairs;
+        internal ulong Revision { get { return eyes == null ? 0 : eyes.Revision; } }
         internal bool Started, Closed;
 
         internal V5Lease(string path) { loader = path; }
@@ -44,6 +41,8 @@ public partial class Injector
 
         static RenderTexture Allocate(int w, int h)
         {
+            if (w <= 0 || h <= 0 || w > SystemInfo.maxTextureSize || h > SystemInfo.maxTextureSize)
+                throw new InvalidOperationException("Unsupported runtime eye extent.");
             var target = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
             try
             {
@@ -70,16 +69,10 @@ public partial class Injector
                 int width, height;
                 if (V5Open(loader, out width, out height) != 1)
                     throw new InvalidOperationException("D3D12 OpenXR loader or stereo negotiation refused.");
-                if (width <= 0 || height <= 0 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
-                    throw new InvalidOperationException("Unsupported runtime eye extent.");
-                left = Allocate(width, height);
-                right = Allocate(width, height);
-                ulong revision = ((ulong)(uint)left.GetInstanceID() << 32) | (uint)right.GetInstanceID();
-                if (!stillOwned() || !selection.Valid(token) ||
-                    V5Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), revision) != 1)
-                    throw new InvalidOperationException("V5 D3D12 device or private session refused.");
-                eyes = new V5StereoCamera(camera, left, right, revision, new TrackingOrigin(), 1, Transport,
-                    delegate { return stillOwned() && selection.Valid(token); });
+                eyes = new V5CameraBinding(Transport, camera,
+                    delegate { return stillOwned() && selection.Valid(token); }, Allocate,
+                    delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); });
+                eyes.Bind(width, height);
             }
             if (!ReferenceEquals(selection.Current, camera)) throw new InvalidOperationException("Desktop camera changed.");
             if (!eyes.Tick()) return false;
@@ -93,8 +86,6 @@ public partial class Injector
             if (Closed) return true;
             if (selection != null) { selection.Dispose(); selection = null; }
             if (Started && !(eyes == null ? Transport.Stop() : eyes.Stop())) return false;
-            if (left) { left.Release(); Destroy(left); }
-            if (right) { right.Release(); Destroy(right); }
             reservation.Release();
             Closed = true;
             return true;
@@ -147,11 +138,14 @@ public partial class Injector
         {
             RequireV5Ownership();
             var selected = SelectCamera();
-            if (v5.Tick(selected, delegate {
+            var previous = v5.Revision;
+            bool retired = v5.Tick(selected, delegate {
                 RequireV5Ownership();
                 return ReferenceEquals(SelectCamera(), selected);
-            }) &&
-                (v5.Pairs == 1 || v5.Pairs % 48 == 0))
+            });
+            if (previous != 0 && v5.Revision != previous)
+                Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
+            if (retired && (v5.Pairs == 1 || v5.Pairs % 48 == 0))
             {
                 var id = v5.Transport.Current;
                 Logger.LogInfo("UGEVR_V5_MONO pairs=" + v5.Pairs + " frame=" + id.Frame.Number +
