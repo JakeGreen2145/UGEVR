@@ -32,6 +32,33 @@ frame is consumed even on refusal or failure. A new generation allows frame
 numbers to restart. The caller must exclude drains and partial renders.
 Single-eye updates and alternating-eye retention are outside this contract.
 
+### Separate alternating desktop comparison
+
+The [controlled comparison](../diagnostics/UnityAlternatingEyes/README.md)
+uses its own capture history. Sequential draws share one pose. Alternating
+draws retain the other eye for one frame. A cadence change retires both
+records. Switching back requires two current draws before presentation.
+Restarting alternation warms up with a fresh left image. The desktop owner
+already resets its targets on a switch. The history also enforces this
+boundary when the caller changes only cadence.
+
+Run `dotnet run --project tests/AlternatingEyes -c Release` for the offline
+moving chart. Its synthetic clock advances a marker one pixel per millisecond.
+The motion column subtracts the fixed eight-pixel binocular disparity from
+the left minus right marker position.
+
+| Frame | Mode | Pose skew | CPU draw-return skew | Motion |
+| --- | --- | ---: | ---: | ---: |
+| 2 | Alternating | 10 ms | 11 ms | −10 px |
+| 3 | Alternating | 13 ms | 11 ms | +13 px |
+| 4 | Sequential | 0 ms | 3 ms | 0 px |
+| 6 | Alternating | 9 ms | 9 ms | −9 px |
+| 8 | Sequential | 0 ms | 4 ms | 0 px |
+
+Frames 1 and 5 warm up. Frame 7 deliberately offers a retired right eye
+after drawing the new left eye. The pair is refused. Frame 8 redraws both.
+These synthetic intervals do not measure GPU completion or display latency.
+
 ## Presentation and recovery
 
 The primary game window fills with a centered crop. A wider window removes
