@@ -199,6 +199,8 @@ internal static partial class Program
             preferences.Field("Near clip control", Field("eye_near_clip_control"), "Restores the owned plane after the eye pair");
             preferences.Field("Matched depth", Field("matched_depth"), "Standalone OpenXR only");
         }
+        if (trusted && view.ContainsKey("panel_placement"))
+            preferences.Field("Panel placement", Field("panel_placement"), "Applied default for the controlled panel");
         if (trusted && view.ContainsKey("profile_game_id"))
         {
             string Tracking(string field) => Field(view.ContainsKey("tracking_revision") ? "live_" + field : field);

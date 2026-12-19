@@ -17,5 +17,6 @@
     <Compile Include="../../../src/EngineCallbacks.cs" Link="EngineCallbacks.cs" />
     <Compile Include="../../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />
     <Compile Include="../../../src/CameraOffset.cs" Link="CameraOffset.cs" />
+    <Compile Include="../../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
   </ItemGroup>
 </Project>

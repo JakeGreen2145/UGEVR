@@ -14,7 +14,7 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --native-component PATH.dll, --managed-component PATH.dll and --lua-component PATH.lua for a v2 ZIP.");
@@ -513,6 +513,9 @@ internal static partial class Program
                     view["gameplay_input_state"] = inputState;
                 }
                 CheckLiveTracking(producer, view, ack);
+                if (producer.TryGetValue("panel_placement", out var panelPlacement))
+                    view["panel_placement"] = Ugevr.PanelPlacementSettings.FormatDefault(
+                        Ugevr.PanelPlacementSettings.ParseDefault(panelPlacement));
                 if (producer.TryGetValue("camera_offset", out var camera))
                 {
                     var actual = Ugevr.CameraOffset.Parse(camera);
@@ -704,7 +707,7 @@ internal static partial class Program
 
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
-        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
+        o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         bool guarded = o.Has("expected-command-revision");
         if (guarded && (!o.Has("expected-run-id") || (enabled &&
             (!o.Has("retain-game-tilt") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
@@ -724,6 +727,11 @@ internal static partial class Program
             throw new ArgumentException("Select either a camera preset or a custom offset.");
         var camera = o.Has("camera-preset") ? Preset(session, o.Required("camera-preset"))
             : o.Has("camera-offset-mm") ? Ugevr.CameraOffset.Parse("custom:" + o.Required("camera-offset-mm")) : null;
+        var panelPlacement = o.Has("panel-placement") ? Ugevr.PanelPlacementSettings.FormatDefault(
+            Ugevr.PanelPlacementSettings.ParseDefault(o.Required("panel-placement"))) : null;
+        if (panelPlacement != null && (!enabled || recenter != null || units != null || tilt != null ||
+            camera != null || waitForRender || guarded))
+            throw new ArgumentException("Panel placement requires an enabled placement-only command.");
         if (!enabled && camera != null) throw new ArgumentException("Camera adjustment requires enabled rendering.");
         if (!IsAlive(session)) throw new InvalidOperationException("The owned process is no longer alive.");
         var deadline = DateTime.UtcNow + Timeout(o);
@@ -754,6 +762,14 @@ internal static partial class Program
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
                 throw new InvalidOperationException("Cannot enable a stopping session.");
+            if (panelPlacement != null)
+            {
+                var view = View(directory, locked);
+                if (prior.Disabled || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != "true" || !view.ContainsKey("panel_placement") ||
+                    view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Panel placement requires a rendering session with placement support and no pending command.");
+            }
             if (apply != null)
             {
                 var plan = Preview(apply);
@@ -773,7 +789,8 @@ internal static partial class Program
                 + (recenter is not null ? "recenter=" + recenter + "\n" : "")
                 + (units != null ? "units_per_meter=" + units + "\n" : "")
                 + (tilt != null ? "retain_game_tilt=" + tilt + "\n" : "")
-                + (camera != null ? "camera=" + camera + "\n" : ""));
+                + (camera != null ? "camera=" + camera + "\n" : "")
+                + (panelPlacement != null ? "panel_placement=" + panelPlacement + "\n" : ""));
             if (enabled) lease.Dispose();
             ulong? pairsAtAck = null;
             int Finish(Dictionary<string,string> receipt, string result, int code)
@@ -817,6 +834,8 @@ internal static partial class Program
                     }
                     if (camera != null && view.GetValueOrDefault("camera_offset") != camera.ToString())
                         throw new InvalidOperationException("Acknowledged camera offset does not match command.");
+                    if (panelPlacement != null && view.GetValueOrDefault("panel_placement") != panelPlacement)
+                        throw new InvalidOperationException("Acknowledged panel placement does not match command.");
                     if (IsRecenter(recenter) && view.ContainsKey("calibration_state") &&
                         (view.GetValueOrDefault("calibration_revision") != Number(revision) ||
                          view.GetValueOrDefault("calibration_operation") != recenter))
