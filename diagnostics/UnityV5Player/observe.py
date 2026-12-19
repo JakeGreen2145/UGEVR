@@ -11,6 +11,7 @@ from UnityD3D12.observe import VERSION, digest, load, read_bound, require, run_o
 
 PLUGIN = "Assets/Plugins/x86_64/UgevrV5Player.dll"
 EXE = "UnityV5PlayerProbe.exe"
+PLAYER_PLUGIN = "UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll"
 SOURCES = ("Assets/V5PlayerProbe.cs", "Assets/Editor/BuildV5Player.cs")
 
 
@@ -45,9 +46,11 @@ def inventory(player, plugin):
     files = {p.relative_to(player).as_posix(): digest(p) for p in player.rglob("*") if p.is_file()}
     for name in (EXE, "UnityPlayer.dll", "UnityV5PlayerProbe_Data/Managed/Assembly-CSharp.dll"):
         require(name in files and (player / name).stat().st_size, "Missing " + name)
-    plugins = [p for p in files if "/plugins/" in p.lower() and p.lower().endswith(".dll")]
-    require(len(plugins) == 1 and Path(plugins[0]).name == Path(PLUGIN).name and
-            files[plugins[0]] == plugin, "Player plugin mismatch")
+    basename = Path(PLAYER_PLUGIN).name.casefold()
+    matches = [p for p in files if Path(p).name.casefold() == basename]
+    plugins = [p for p in files if "plugins" in p.casefold().split("/") and p.casefold().endswith(".dll")]
+    require(matches == [PLAYER_PLUGIN] and plugins == matches and files[PLAYER_PLUGIN] == plugin,
+            "Player plugin mismatch")
     require(not any(Path(name).name.lower() in {"openvr_api.dll", "openxr_loader.dll", "winhttp.dll",
                 "unityvrrenderbridge.dll", "ugevr.openxr.dll"} for name in files), "Unexpected runtime")
     return files

@@ -16,7 +16,8 @@ std::atomic<UINT64> before{}, submitted{}, observed{};
 UINT64 epoch;
 void* token;
 Result result = Result::Unknown;
-bool sealed, drained, verified;
+std::atomic<bool> sealed{}, unloaded{}, markerStarted{}, drained{};
+bool verified, sameEpoch;
 UINT64 privateDone;
 UINT pixels[2];
 D3D12_RESOURCE_DESC descriptors[2]{};
@@ -102,20 +103,27 @@ struct Readback {
 
 void UNITY_INTERFACE_API Bootstrap(int) {
     auto* unity = registry.exchange(nullptr);
-    if (!unity) return;
+    if (!unity || sealed || unloaded) return;
     probe::Initialize(unity);
     bootstrap = GetCurrentThreadId();
 }
 
 void UNITY_INTERFACE_API Marker(int) {
-    UnityPluginUnload();
-    marker = GetCurrentThreadId();
+    if (!sealed || markerStarted.exchange(true)) return;
+    const auto thread = GetCurrentThreadId();
+    // Only this render event may touch registration. The thread must have
+    // returned from Initialize, even when the host timed out during boot.
+    if (!unloaded && thread == bootstrap.load()) {
+        sameEpoch = epoch && epoch == V5Generation();
+        drained = probe::Shutdown();
+    }
+    marker = thread;
 }
 }
 
 bool probe::Delivered() {
     render = GetCurrentThreadId();
-    return ++deliveries == 1 && render.load() == bootstrap.load();
+    return ++deliveries == 1 && !sealed && !unloaded && render.load() == bootstrap.load();
 }
 void probe::Submitted(UINT64 prior, UINT64 value) { before = prior; submitted = value; }
 void probe::Observed(UINT64 value) { observed = value; }
@@ -126,9 +134,17 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
                            reinterpret_cast<LPCWSTR>(&registry), &pin)) registry = unity;
 }
 
+// Unity can unload on an unrelated thread. The one-shot module is pinned.
+// Leave any unresolved registration and leases intact until process exit.
+void UNITY_INTERFACE_API UnityPluginUnload() {
+    unloaded = true;
+    registry = nullptr;
+}
+
 #define EXPORT extern "C" UNITY_INTERFACE_EXPORT
 EXPORT UnityRenderingEvent ProbeBootstrap() { return registry.load() ? Bootstrap : nullptr; }
 EXPORT int ProbeInitialized() {
+    if (sealed || unloaded) return -1;
     if (!bootstrap) return 0;
     if (!epoch) epoch = V5Generation();
     return epoch ? 1 : -1;
@@ -165,19 +181,17 @@ EXPORT int ProbePoll() {
 }
 
 EXPORT UnityRenderingEvent ProbeSeal() {
-    if (sealed) return nullptr;
-    sealed = true;
+    // Cancel an unclaimed bootstrap. If already claimed, enqueue behind it.
+    // Do not drain or unregister here, even when no generation is visible.
+    if (sealed.exchange(true)) return nullptr;
     registry = nullptr;
-    if (verified && V5Generation() != epoch) verified = false;
-    drained = V5Drain(true);
-    if (!drained || !bootstrap) return nullptr;
     if (verified) flight = {};
     return Marker;
 }
 
 EXPORT int ProbeFinished() {
     if (!marker) return 0;
-    return verified && deliveries == 1 && marker.load() == bootstrap.load() ? 1 : -1;
+    return verified && sameEpoch && drained && deliveries == 1 && marker.load() == bootstrap.load() ? 1 : -1;
 }
 
 EXPORT const char* ProbeReport() {
@@ -191,6 +205,6 @@ EXPORT const char* ProbeReport() {
         a.Width, a.Height, unsigned(a.Format), unsigned(a.Flags),
         b.Width, b.Height, unsigned(b.Format), unsigned(b.Flags),
         before.load(), submitted.load(), observed.load(), int(result), privateDone,
-        pixels[0], pixels[1], int(drained));
+        pixels[0], pixels[1], int(drained.load()));
     return text;
 }

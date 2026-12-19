@@ -10,7 +10,7 @@ activation. The observation step runs a real editor and D3D12 player.
 
 From the repository root in Windows PowerShell, use Python 3.11+ and a new
 local directory. Keep the preflight hash separately with the checkout SHA.
-The optional CheckWarp switch exercises the freshly built DLL in five bounded
+The optional CheckWarp switch exercises the freshly built DLL in nine bounded
 CPU WARP processes. It never opens Unity.
 
 ~~~powershell
@@ -26,8 +26,9 @@ $sha = (Get-FileHash -LiteralPath "$root\preflight.json").Hash
 
 The script pins the editor revision and three PluginAPI headers, compiles the
 guarded plugin and checks the managed references. The WARP cases exercise
-successful handoff, wrong eye bytes, reset, an invalid returned fence and a
-callback on a different thread. The scripts leave this directory intact.
+successful handoff, wrong eye bytes, reset, an invalid returned fence, a copy
+on another thread, cancellation before and during bootstrap, an undrained
+copy and a wrong-thread marker. The scripts leave this directory intact.
 
 ## Authorized validation worker only
 
@@ -42,7 +43,10 @@ if ($LASTEXITCODE) { throw "Preserve refused observation at $root" }
 ~~~
 
 Replay a completed observation offline at the original path using the saved
-hash. Preserve the editor and player requests, logs and exits, preflight,
+hash. Both launch and replay require exactly one case-insensitive match for
+the plugin basename in the whole player, at
+`UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll`. Preserve the
+editor and player requests, logs and exits, preflight,
 build inventory and run receipt. Hashes detect drift against trusted inputs.
 They do not authenticate the machine or replace review of both logs.
 
@@ -66,8 +70,11 @@ python -B "$probe\observe.py" replay $root --preflight-sha256 $sha
   Only Ready (take=3) and the original generation allow readback. A private
   DIRECT queue copies both outputs to CPU buffers. Its own fence must reach
   one before mapping. Both eyes must match all 91 RGBA pixels.
-* Seal the producer and allow up to 30 updates or two seconds for a trailing
-  render event to unregister notifications and report its thread. Release
+* Seal scheduling and allow up to 30 updates or two seconds for a trailing
+  render event. Only a marker on the completed bootstrap thread can drain
+  the producer and unregister notifications. It unregisters even if GPU work
+  remains uncertain. A missing or wrong-thread marker leaves the registration
+  intact. The unload export never tries to unregister on Unity's behalf. Release
   Unity textures only on success. On ambiguous work keep leases through
   process exit. The player records the first refusal with the evidence fields.
   Copy errors -1/-2/-3 indicate private fence or device, map or pixel failure.

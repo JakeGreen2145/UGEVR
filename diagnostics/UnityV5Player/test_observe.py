@@ -72,6 +72,42 @@ class ProbeTests(unittest.TestCase):
                     path.write_bytes(original)
             run.assert_not_called()
 
+    def test_duplicate_before_launch(self):
+        def duplicate(*args, **kwargs):
+            result = self.fake_run(*args, **kwargs)
+            (self.root / "Player/UGEVRV5PLAYER.dll").write_bytes(b"different")
+            return result
+        with patch("subprocess.run", side_effect=duplicate) as run:
+            with self.assertRaisesRegex(ValueError, "plugin mismatch"):
+                observe.observe(self.root, self.sha, self.editor)
+            self.assertEqual(run.call_count, 1)
+
+    def test_misplaced_before_launch(self):
+        def misplaced(*args, **kwargs):
+            result = self.fake_run(*args, **kwargs)
+            player = self.root / "Player"
+            other = player / "Other/Plugins/UgevrV5Player.dll"
+            other.parent.mkdir(parents=True)
+            (player / observe.PLAYER_PLUGIN).rename(other)
+            return result
+        with patch("subprocess.run", side_effect=misplaced) as run:
+            with self.assertRaisesRegex(ValueError, "plugin mismatch"):
+                observe.observe(self.root, self.sha, self.editor)
+            self.assertEqual(run.call_count, 1)
+
+    def test_replay_plugin_identity(self):
+        with patch("subprocess.run", side_effect=self.fake_run):
+            observe.observe(self.root, self.sha, self.editor)
+        player = self.root / "Player"
+        other = player / "unrelated/Plugins/UgevrV5Player.dll"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"input")
+        with self.assertRaisesRegex(ValueError, "plugin mismatch"):
+            observe.replay(self.root, self.sha)
+        (player / observe.PLAYER_PLUGIN).unlink()
+        with self.assertRaisesRegex(ValueError, "plugin mismatch"):
+            observe.replay(self.root, self.sha)
+
     def test_once_and_replay(self):
         with patch("subprocess.run", side_effect=self.fake_run) as run:
             observe.observe(self.root, self.sha, self.editor)

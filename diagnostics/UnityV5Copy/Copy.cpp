@@ -252,8 +252,13 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
     DeviceEvent(kUnityGfxDeviceEventInitialize);
 }
 
+#ifdef UGEVR_V5_PLAYER
+bool probe::Shutdown() {
+    if (!graphics) return false;
+#else
 void UNITY_INTERFACE_API UnityPluginUnload() {
     if (!graphics) return;
+#endif
     const bool safe = V5Drain(true);
     graphics->UnregisterDeviceEventCallback(DeviceEvent);
     graphics = nullptr;
@@ -263,4 +268,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         module = nullptr;
     }
     // Otherwise keep our loader reference and refuse reload for process lifetime.
+#ifdef UGEVR_V5_PLAYER
+    return safe;
+#endif
 }

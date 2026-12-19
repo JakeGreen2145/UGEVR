@@ -3,6 +3,7 @@
 
 namespace probe {
 void Initialize(IUnityInterfaces*);
+bool Shutdown();
 bool Delivered();
 void Submitted(UINT64 before, UINT64 value);
 void Observed(UINT64 completed);

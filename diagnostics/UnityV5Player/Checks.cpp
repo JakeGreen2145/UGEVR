@@ -3,6 +3,7 @@
 #include <IUnityGraphicsD3D12.h>
 #include <string>
 #include <thread>
+#include <future>
 
 extern "C" {
 UnityRenderingEvent ProbeBootstrap();
@@ -23,6 +24,11 @@ ID3D12Fence* completion;
 ID3D12GraphicsCommandList* work;
 UINT64 submission = 8;
 unsigned lookups;
+DWORD registeredOn;
+unsigned unregistered;
+bool delayBoot;
+std::promise<void> entered;
+std::promise<void> resume;
 
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     ++lookups;
@@ -65,9 +71,23 @@ int main(int argc, char** argv) {
     IUnityInterfaces registry{};
     registry.GetInterface = Lookup;
     graphics.GetRenderer = [] { return kUnityGfxRendererD3D12; };
-    graphics.ReserveEventIDRange = [](int n) { CHECK(n == 1); return 91; };
-    graphics.RegisterDeviceEventCallback = [](auto fn) { notify = fn; };
-    graphics.UnregisterDeviceEventCallback = [](auto fn) { CHECK(fn == notify); notify = nullptr; };
+    graphics.ReserveEventIDRange = [](int n) {
+        CHECK(n == 1);
+        if (delayBoot) {
+            entered.set_value();
+            resume.get_future().wait();
+        }
+        return 91;
+    };
+    graphics.RegisterDeviceEventCallback = [](auto fn) {
+        registeredOn = GetCurrentThreadId();
+        notify = fn;
+    };
+    graphics.UnregisterDeviceEventCallback = [](auto fn) {
+        CHECK(fn == notify && registeredOn == GetCurrentThreadId() && !unregistered);
+        ++unregistered;
+        notify = nullptr;
+    };
     api.GetDevice = [] { return device; };
     api.GetFrameFence = [] { return completion; };
     api.ExecuteCommandList = [](ID3D12GraphicsCommandList* list, int n, UnityGraphicsD3D12ResourceState* states) {
@@ -80,6 +100,33 @@ int main(int argc, char** argv) {
     UnityPluginLoad(&registry);
     auto boot = ProbeBootstrap();
     CHECK(boot && !lookups && !notify && !ProbeInitialized());
+    if (mode == "late") {
+        auto marker = ProbeSeal();
+        CHECK(marker);
+        boot(0);
+        marker(0);
+        UnityPluginUnload();
+        CHECK(!lookups && !notify && !unregistered && ProbeFinished() == -1);
+        return 0;
+    }
+    if (mode == "boot") {
+        delayBoot = true;
+        UnityRenderingEvent marker{};
+        std::thread renderer([&] {
+            boot(0);
+            CHECK(notify && !unregistered);
+            marker(0);
+        });
+        entered.get_future().wait();
+        CHECK(!ProbeInitialized());
+        marker = ProbeSeal();
+        CHECK(marker && !ProbeFinished() && !unregistered);
+        resume.set_value();
+        renderer.join();
+        UnityPluginUnload();
+        CHECK(!notify && unregistered == 1 && ProbeFinished() == -1);
+        return 0;
+    }
     boot(0);
     CHECK(notify && ProbeInitialized() == 1 && !ProbeBootstrap());
     auto left = Texture2D(device), right = Texture2D(device);
@@ -108,8 +155,16 @@ int main(int argc, char** argv) {
     engine->ExecuteCommandLists(1, commands);
     OK(engine->Signal(completion, 7));
     Commands(device).Run(engine.Get());
-    if (mode == "max") {
-        CHECK(ProbePoll() == -5 && !ProbeSeal() && !ProbeFinished());
+    if (mode == "max" || mode == "pending") {
+        CHECK(ProbePoll() == (mode == "max" ? -5 : 0));
+        auto marker = ProbeSeal();
+        CHECK(marker && notify && !unregistered);
+        marker(0);
+        CHECK(!notify && unregistered == 1 && ProbeFinished() == -1);
+        CHECK(std::string(ProbeReport()).find("drained=0") != std::string::npos);
+        std::thread unload(UnityPluginUnload);
+        unload.join();
+        CHECK(References(left.Get()) > 1 && References(right.Get()) > 1);
     } else {
         CHECK(!ProbePoll());
         if (mode == "reset") notify(kUnityGfxDeviceEventBeforeReset);
@@ -125,8 +180,18 @@ int main(int argc, char** argv) {
         CHECK(status == (mode == "pixels" ? -3 : mode == "reset" ? -5 : 1));
         auto marker = ProbeSeal();
         CHECK(marker && !ProbeFinished());
+        if (mode == "marker") {
+            std::thread wrong(marker, 0);
+            wrong.join();
+            CHECK(ProbeFinished() == -1 && notify && !unregistered);
+            std::thread unload(UnityPluginUnload);
+            unload.join();
+            marker(0);
+            CHECK(notify && !unregistered && ProbeFinished() == -1);
+            return 0;
+        }
         marker(0);
-        CHECK(!notify && ProbeFinished() == (mode == "pass" ? 1 : -1));
+        CHECK(!notify && unregistered == 1 && ProbeFinished() == (mode == "pass" ? 1 : -1));
     }
     std::printf("%s %s\n", mode.c_str(), ProbeReport());
     UnityPluginUnload();

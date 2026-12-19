@@ -40,7 +40,7 @@ try {
     if ($CheckWarp) {
         & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" UgevrV5Player.lib d3d12.lib dxgi.lib /FeChecks.exe
         if ($LASTEXITCODE) { throw 'WARP test compilation failed' }
-        foreach ($mode in 'pass','pixels','reset','max','thread') {
+        foreach ($mode in 'pass','pixels','reset','max','thread','late','boot','pending','marker') {
             $proc = Start-Process -FilePath "$project\Checks.exe" -WindowStyle Hidden -ArgumentList $mode -PassThru `
                 -RedirectStandardOutput "$project\$mode.out" -RedirectStandardError "$project\$mode.err"
             try {
@@ -48,6 +48,7 @@ try {
                 $proc.WaitForExit()
                 Get-Content "$project\$mode.out"
                 if ($proc.ExitCode) { throw "WARP $mode failed $(Get-Content "$project\$mode.err")" }
+                "PASS WARP $mode"
             } finally { $proc.Dispose() }
         }
     }
