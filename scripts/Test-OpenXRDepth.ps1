@@ -13,20 +13,25 @@ try {
     & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$output\production"
     Copy-Item -LiteralPath "$output\production\UGEVR.OpenXR.dll" -Destination $output.FullName
     $options = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/LD'
-    & $tools.Compiler @options /FeUgevrTestFixture.dll d3d11.lib "$repo\tests\native\OpenXRDepthContract.cpp"
+    & $tools.Compiler @options /FeUgevrTestFixture.dll d3d11.lib d3dcompiler.lib "$repo\tests\native\OpenXRDepthContract.cpp"
     if ($LASTEXITCODE) { throw 'WARP fixture compilation failed.' }
     & $tools.Compiler @options /Feopenxr_loader.dll UgevrTestFixture.lib "$repo\tests\native\OpenXRTestLoader.cpp"
     if ($LASTEXITCODE) { throw 'Scripted loader compilation failed.' }
     $sources = 'OpenXRStartup','OpenXRBuiltInEyes','OpenXRD3D11Scheduler','OpenXRD3D11Host','OpenXRD3D11Depth',
         'OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection','EngineCallbacks',
-        'CameraLifetime','RenderActivity' | ForEach-Object { Join-Path $repo "src\$_.cs" }
+        'CameraLifetime','RenderActivity','EyeClipLimit','EyeNearClipScope' | ForEach-Object { Join-Path $repo "src\$_.cs" }
     $sources += "$repo\tests\OpenXRBuiltInSurface.cs","$repo\tests\OpenXRDepthContract.cs"
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /platform:x64 /define:UGEVR_OPENXR_DEPTH /out:Depth.exe @sources
     if ($LASTEXITCODE) { throw 'Managed depth contract compilation failed.' }
     & .\Depth.exe
     if ($LASTEXITCODE) { throw 'Default color-only contract failed.' }
-    & .\Depth.exe -ugevrDepth
-    if ($LASTEXITCODE) { throw 'Matched depth contract failed.' }
+    $matched = & .\Depth.exe -ugevrDepth
+    $matchedExit = $LASTEXITCODE
+    $matched
+    if ($matchedExit -or $matched -cnotcontains 'Near cutoff and failure restoration passed, reversed=False' -or
+        $matched -cnotcontains 'Near cutoff and failure restoration passed, reversed=True') {
+        throw 'Matched depth or near cutoff contract failed.'
+    }
     foreach ($mapping in 'reversed','forward') {
         & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping"
         if ($LASTEXITCODE) { throw "Metric depth contract failed for $mapping." }

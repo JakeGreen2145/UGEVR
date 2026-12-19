@@ -172,6 +172,22 @@ CPU WARP. It intersects rays from asymmetric views with a known plane
 and checks both waited arrays at release. It also covers capability fallback,
 stale resources, skipped frames, timeouts, loss, failed release and drain.
 
+The near-cutoff case combines the [profile near limit](session-controller.md#eye-projection-and-near-clipping)
+and its temporary camera scope with the D24 owner inside the test.
+Standalone OpenXR still reads the source camera clips and does not load
+OpenVR profiles. At two game units per meter, a 0.25 m profile limit
+shortens the original 0.5 m near plane. WARP clips a sloping quad against
+each asymmetric frustum. The original view should be clear. With the limit
+applied, each eye should show only the portion beyond 0.25 m.
+
+For both Z directions, the loader compares each released color pixel and
+cleared depth against independent ray intersections. It decodes visible
+D24 samples with the submitted layer endpoints. An injected right-eye
+exception must discard the pair and restore the source clips, active
+target and render callback before drain. This is an offline contract
+for the two components. The controlled player results below cover
+different geometry.
+
 The recalibration cases retain the same textures at 0.5 game units per meter.
 They start with a plane at 2 meters on axis and clips at 0.25 and 12 meters.
 The next prediction changes the clips to 0.5 and 8 meters. A private eye

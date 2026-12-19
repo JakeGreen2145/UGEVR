@@ -27,6 +27,8 @@ static class DepthContract
     [DllImport(Library)] static extern void SetupDepth(string mode);
     [DllImport(Library)] internal static extern IntPtr TextureFor(int index, out IntPtr depth);
     [DllImport(Library)] static extern void DrawEye(int index, uint[] color, uint[] depth);
+    [DllImport(Library)] static extern void DrawCutoff(int index, float eyeX, float left, float right,
+        float bottom, float top, float near, float far, int reversed);
     [DllImport(Library)] static extern void VerifyDepth(string expected, uint retained);
     [DllImport(Library)] static extern void FinishDepth();
 
@@ -60,6 +62,66 @@ static class DepthContract
             pixels[13 * y + x] = 0xff000000u | (uint)(index << 20 | y << 12 | x << 8) | (uint)Math.Round(distance * 32 / unitsPerMeter);
         }
         DrawEye(index, pixels, depth);
+    }
+
+    // Compose the existing near-limit scope with the depth owner in the
+    // fixture only. Standalone OpenXR does not load OpenVR profile settings.
+    static void Cutoff(bool reverse)
+    {
+        SetupDepth(reverse ? "cutoff-reversed" : "cutoff-forward");
+        SystemInfo.usesReversedZBuffer = reverse;
+        RenderTexture.allocated.Clear();
+        var source = new GameObject("desktop").AddComponent<Camera>();
+        source.nearClipPlane = 1;
+        source.farClipPlane = 24;
+        const double units = 2;
+        var owner = new OpenXRBuiltInOwner(Loader, () => true, units, true);
+        Check(owner.Pump(source) == Pass.Tick, "cutoff initial tick");
+        var active = RenderTexture.active;
+        int draws = 0;
+        Camera.during = eye => {
+            var p = eye.projectionMatrix;
+            int index = RenderTexture.allocated.IndexOf(eye.targetTexture) - 1;
+            Check(index == draws % 2 && eye.nearClipPlane == p.n && p.n == source.nearClipPlane &&
+                eye.farClipPlane == p.f && p.f == 24, "cutoff projection and camera clips");
+            ++draws;
+            DrawCutoff(index, eye.transform.position.x, p.l, p.r, p.b, p.t, p.n, p.f, reverse ? 1 : 0);
+            if (draws == 6) throw new InvalidOperationException("injected right eye failure");
+        };
+        string original = Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
+        float limit;
+        try
+        {
+            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey, "0.25");
+            string report;
+            limit = EyeClipLimit.Select(true, false, .1f, out report);
+            Check(limit == .25f && report == "0.25", "profile near limit takes precedence");
+        }
+        finally { Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey, original); }
+        Check(owner.Pump(source) == Pass.Submitted && draws == 2, "original near plane");
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            try
+            {
+                using (var scope = new EyeNearClipScope(source, limit, units))
+                {
+                    scope.Apply();
+                    Check(source.nearClipPlane == .5f, "quarter metre in game units");
+                    Check(owner.Pump(source) == Pass.Submitted && attempt == 0, "adjusted near plane");
+                }
+            }
+            catch (InvalidOperationException ex)
+            {
+                if (attempt != 1 || ex.Message != "injected right eye failure") throw;
+            }
+            Check(source.nearClipPlane == 1 && source.farClipPlane == 24 && RenderTexture.active == active &&
+                Camera.onPreRender == null && draws == 4 + 2 * attempt, "restore after cutoff pass");
+        }
+        Check(owner.Stopping && owner.Submitted == 2 && !owner.TryDrain() && owner.TryDrain() &&
+            RenderTexture.allocated.TrueForAll(t => !t.IsCreated()), "discard failed cutoff pair and drain");
+        VerifyDepth("CDPPWLAwadrREPWLAwadrREPWLsPWLsZABSI", 0);
+        FinishDepth();
+        Console.WriteLine("Near cutoff and failure restoration passed, reversed=" + reverse);
     }
 
     // Same owner, texture lease and prediction stream. Move the plane and
@@ -407,6 +469,8 @@ static class DepthContract
             return;
         }
         QueueChecks();
+        Cutoff(false);
+        Cutoff(true);
         Reclip(true);
         Reclip(false);
         Run("unavailable", "CPPWLAwREPWLsABSI", Host.Outcome.Submitted);
