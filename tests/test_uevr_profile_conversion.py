@@ -2,10 +2,13 @@
 import json
 from pathlib import Path
 import subprocess
+from threading import Timer
 import unittest
 import zipfile
 
 import test_profiles_cli as profiles
+
+FRONTEND = Path(__file__).resolve().parents[1] / "frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.dll"
 
 
 class Conversion(unittest.TestCase):
@@ -17,13 +20,17 @@ class Conversion(unittest.TestCase):
     profile_id = "f683aa26-63e1-42ee-bc27-d6c3b41bc61d"
     fixture = Path(__file__).parent / "fixtures/uevr/openxr-resolution-scale.txt"
 
-    def conversion(self, source, archive=None, plan=None, identity=None, build=None, success=True):
+    def conversion(self, source, archive=None, plan=None, identity=None, build=None, success=True, selected=None):
         # Conversion deliberately has no destination store argument.
-        args = ["dotnet", str(profiles.CONTROLLER), "profile", "inspect-uevr" if archive is None else "convert-uevr",
+        args = ["dotnet", str(profiles.CONTROLLER), "profile", "inspect-uevr" if plan is None else "convert-uevr",
                 "--game-id", self.game, "--build-sha256", build or self.build,
                 "--profile-id", identity or self.profile_id, "--uevr-config", str(source)]
         if archive is not None:
-            args += ["--archive", str(archive), "--expected-plan", plan]
+            args += ["--archive", str(archive)]
+        if plan is not None:
+            args += ["--expected-plan", plan]
+        if selected is not None:
+            args += ["--select-setting", selected]
         result = subprocess.run(args, capture_output=True, text=True, timeout=8)
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.returncode, 0 if success else 2, result.stdout)
@@ -100,6 +107,80 @@ class Conversion(unittest.TestCase):
         archive.write_bytes(b"existing")
         self.conversion(source, archive, plan, success=False)
         self.assertEqual(archive.read_bytes(), b"existing")
+
+    def test_selected_review_binds_destination_and_mode(self):
+        source = self.root / "config.txt"
+        source.write_bytes(self.fixture.read_bytes())
+        archive = self.root / "reviewed.zip"
+        selected = "OpenXR_ResolutionScale"
+        plan = self.conversion(source, archive, selected=selected)["plan_sha256"]
+        other = self.root / "other.zip"
+        for path, setting in ((other, selected), (archive, None)):
+            self.assertIn("plan changed", self.conversion(source, path, plan, selected=setting, success=False)["error"])
+            self.assertFalse(path.exists())
+        self.assertIn("Unsupported UEVR selection",
+                      self.conversion(source, archive, selected="VR_WorldScale", success=False)["error"])
+
+    def test_frontend_selection_cancellation_and_import(self):
+        source = self.root / "config.txt"
+        original = self.fixture.read_bytes() + b"VR_WorldScale=2.000000\nVR_UserPath=private-value=x\n"
+        source.write_bytes(original)
+        archive = self.root / "selected.zip"
+        ui = ["dotnet", str(FRONTEND)]
+        selection = ["--game-id", self.game, "--build-sha256", self.build, "--archive", str(archive)]
+        convert = [*ui, "convert-uevr-profile", *selection, "--uevr-config", str(source), "--profile-id", self.profile_id]
+        confirm = "CONVERT OpenXR_ResolutionScale\n"
+
+        def call(command, reply="", expected=0):
+            result = subprocess.run(command, input=reply, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            self.assertNotIn("private-value", result.stdout + result.stderr)
+            return result.stdout + result.stderr
+
+        view = call(convert, "CONVERT VR_WorldScale\n")
+        self.assertIn("OpenXR_ResolutionScale -> Rendering.RenderScale = 1.25", view)
+        self.assertIn("Unsupported settings", view)
+        self.assertIn("VR_UserPath, VR_WorldScale", view)
+        self.assertIn("Conversion cancelled", view)
+        self.assertFalse(archive.exists())
+
+        source.write_bytes(original + b"VR_UserPath=another-private-value\n")
+        self.assertIn("Conflicting duplicate", call(convert, confirm, expected=2))
+        self.assertFalse(archive.exists())
+        source.write_bytes(original)
+        with subprocess.Popen(convert, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True) as prompt:
+            deadline = Timer(20, prompt.kill)
+            deadline.start()
+            try:
+                for line in prompt.stdout:
+                    if line.startswith("Type " + confirm.strip()):
+                        break
+                else:
+                    self.fail("Missing conversion confirmation")
+                source.write_bytes(original.replace(b"private-value", b"changed-private-value"))
+                output, _ = prompt.communicate(confirm, timeout=10)
+                self.assertEqual(prompt.returncode, 2, output)
+                self.assertIn("plan changed", output)
+                self.assertFalse(archive.exists())
+            finally:
+                deadline.cancel()
+        source.write_bytes(original)
+        self.assertIn("Settings ZIP created", call(convert, confirm))
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(self.game_dir.exists())
+        with zipfile.ZipFile(archive) as package:
+            self.assertEqual(package.read("config.txt"), b"# UGEVR profile revision: 0\n[Rendering]\nRenderScale=1.25\n")
+        before = archive.read_bytes()
+        call(convert, confirm, expected=2)
+        self.assertEqual(archive.read_bytes(), before)
+
+        import_profile = [*ui, "import-profile", *selection, "--storage-root", str(self.root)]
+        self.assertIn("Import cancelled", call(import_profile))
+        self.assertFalse(self.game_dir.exists())
+        self.assertIn("Shared settings imported", call(import_profile, "IMPORT " + self.game + "\n"))
+        state = self.cli("resolve", "--build-sha256", self.build)
+        self.assertEqual(state["Rendering_RenderScale"], "1.25")
 
 
 if __name__ == "__main__":

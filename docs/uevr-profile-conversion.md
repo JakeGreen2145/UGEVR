@@ -1,6 +1,6 @@
-# Convert a UEVR settings excerpt
+# Convert selected UEVR settings
 
-Use the offline controller to review a flat UEVR `config.txt` excerpt and generate a build-pinned [UGEVR settings ZIP](profile-packages.md). The supported excerpt contains one explicit UEVR setting. Copy the line into a separate text file and keep the original profile for reference. A full UEVR config with additional keys requires manual selection of the supported line.
+Use the offline console frontend to review a full flat UEVR `config.txt` and generate a build-pinned [UGEVR settings ZIP](profile-packages.md). The frontend displays the available mapping, the output ZIP path, and the names and count of settings excluded from the ZIP. The source file stays in place.
 
 | UEVR key | UGEVR key | Conversion |
 | --- | --- | --- |
@@ -10,28 +10,25 @@ UEVR's OpenXR code multiplies the recommended eye dimensions by the scale and ad
 
 ## Review, convert and import
 
-Build the release controller with `dotnet build controller/UGEVR.Controller -c Release`. Use the actual SHA-256 of the target Unity executable and an explicit canonical lowercase profile GUID. Generate a GUID for a new shared profile. Reuse the installed shared profile's GUID for a replacement.
+Build with `dotnet build frontend/UGEVR.Frontend -c Release`. Use the actual SHA-256 of the target Unity executable and an explicit canonical lowercase profile GUID. Generate a GUID for a new shared profile. Reuse the installed shared profile's GUID for a replacement.
 
 ```powershell
 $target = @('--game-id', 'steam:383870', '--build-sha256', $build)
-$source = @('--uevr-config', 'C:\VR\excerpt.txt', '--profile-id', $profileId)
-scripts/UGEVR.ps1 profile inspect-uevr @target @source
-$conversionPlan = Read-Host 'Paste the conversion plan_sha256 after reviewing target_value'
-scripts/UGEVR.ps1 profile convert-uevr @target @source --expected-plan $conversionPlan --archive C:\VR\converted.zip
-
+$source = @('--uevr-config', 'C:\VR\config.txt', '--profile-id', $profileId)
+$frontend = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.dll'
+dotnet $frontend convert-uevr-profile @target @source --archive C:\VR\converted.zip
 $destination = @('--storage-root', 'C:\VR\player', '--archive', 'C:\VR\converted.zip')
-scripts/UGEVR.ps1 profile inspect-package @target @destination
-$importPlan = Read-Host 'Paste the import plan_sha256 after reviewing the shared-layer changes'
-scripts/UGEVR.ps1 profile import @target @destination --expected-plan $importPlan
-scripts/UGEVR.ps1 profile resolve @target --storage-root C:\VR\player
+dotnet $frontend import-profile @target @destination
 ```
 
-The conversion plan binds the exact source bytes, game, build, profile ID and canonical settings. Convert writes one new ZIP and refuses to overwrite an existing file. Inspect reads the source only. Both commands return flat YAML. A separate package review shows what import will replace, including shared settings absent from the excerpt. Check the resolved source because personal overrides take precedence. For replacements, keep the import receipt's rollback ID and use the existing [rollback command](profile-packages.md#replacement-and-recovery).
+Type `CONVERT OpenXR_ResolutionScale` to select the setting and create the ZIP. Other input cancels. Confirmation binds the exact source bytes, selected setting, game, build, profile ID, canonical settings and ZIP destination. Conversion refuses to overwrite an existing file. The separate import review shows the shared-layer changes and requires its own confirmation. Personal overrides take precedence when settings resolve. For replacements, keep the import receipt's rollback ID and use the existing [rollback command](profile-packages.md#replacement-and-recovery).
+
+For scripting, pass `--select-setting OpenXR_ResolutionScale --archive PATH.zip` to both `profile inspect-uevr` and `profile convert-uevr`. Review the flat YAML response and supply its `plan_sha256` as `--expected-plan` to conversion. Without `--select-setting`, the controller continues to accept only a strict single-setting excerpt and refuses additional keys.
 
 ## Input and provenance
 
-Use UTF-8 without a BOM, with LF or CRLF line endings. The converter accepts a single exact `key=value` entry with optional blank lines. Unsupported keys, duplicate keys, malformed lines and values outside the destination range cause refusal with no ZIP written. The converter reports the first offending line, and it does not echo unsupported values. Archives, sections, comments, personal calibration, camera presets, world scale, pitch behavior, input bindings, selectors, Unreal assets and executable components are outside this slice. The build hash is supplied by the author, and the converter performs no game-file writes, code execution, activation or compatibility validation.
+Use a UTF-8 file up to 64 KiB without a BOM, with LF or CRLF line endings and flat `key=value` entries. Blank lines are allowed. Duplicate keys, malformed lines and selected values outside the destination range cause refusal before the ZIP is written. In selection mode, unsupported entries are reported by name and count, and their values stay private. Archives, sections, comments, personal calibration, camera presets, world scale, pitch behavior, input bindings, selectors, Unreal assets and executable components are outside this slice. The build hash is supplied by the author, and the converter performs no game-file writes, code execution, activation or compatibility validation.
 
 The fixture in `tests/fixtures/uevr/openxr-resolution-scale.txt` is a hand-authored excerpt of the pinned serializer's output with an explicit 1.25 multiplier. UEVR saves `config.txt` using the pinned kananlib dependency's flat `key=value` writer and `std::to_string` for floating-point settings. The fixture contains no captured game or user profile data. [Audit pins](wayfinder/source-provenance.md) · [UEVR save path](https://github.com/praydog/UEVR/blob/4ee5c6b6162dee2291fc75f9dfc57667f6d45a2d/src/Framework.cpp) · [Dependency pin](https://github.com/praydog/UEVR/blob/4ee5c6b6162dee2291fc75f9dfc57667f6d45a2d/CMakeLists.txt) · [Pinned writer](https://github.com/cursey/kananlib/blob/49fdf2d3b1db350e370beacb607d5721bc2911ad/src/Config.cpp) · [Pinned arithmetic serialization](https://github.com/cursey/kananlib/blob/49fdf2d3b1db350e370beacb607d5721bc2911ad/include/utility/Config.hpp)
 
-Run `python tests/test_uevr_profile_conversion.py` after building for the offline round trip and refusal checks.
+Run `python tests/test_uevr_profile_conversion.py` after building the release frontend for the offline round trip, confirmation and refusal checks.

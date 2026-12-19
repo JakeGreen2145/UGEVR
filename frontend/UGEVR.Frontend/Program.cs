@@ -26,6 +26,7 @@ internal static partial class Program
             if (!child.HasExited) child.Kill();
             if (arguments is ["selector", "save", ..]) throw new IOException("Save timed out. Load the selector before retrying.");
             if (arguments is ["profile", "import", ..]) throw new IOException("Import timed out. Inspect shared settings before retrying.");
+            if (arguments is ["profile", "convert-uevr", ..]) throw new IOException("Conversion timed out. Check the ZIP destination before retrying.");
             throw new IOException(arguments[0] is "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
@@ -466,7 +467,7 @@ internal static partial class Program
             if (managing) return 2;
             Console.Error.WriteLine("Using built-in display defaults.");
         }
-        bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile" or "import-profile" or "select-object";
+        bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile" or "import-profile" or "convert-uevr-profile" or "select-object";
         bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
         if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
@@ -475,6 +476,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend select-object --snapshot PATH --storage-root PATH --game-id ID --build-sha256 HASH --expected-revision N [--filter TEXT]");
             Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip");
+            Console.WriteLine("UGEVR.Frontend convert-uevr-profile --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip");
             Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
             Console.WriteLine("UGEVR.Frontend launch --session-dir NEW --exe PATH <explicit launch options>");
@@ -491,6 +493,7 @@ internal static partial class Program
             {
                 if (args[0] == "select-object") return await SelectObject(args[1..]);
                 if (args[0] == "import-profile") return await ImportProfile(args[1..]);
+                if (args[0] == "convert-uevr-profile") return await ConvertUevrProfile(args[1..]);
                 if (profile) return args[0] == "edit-profile" ? EditProfile(args[1..]) : await ReviewProfile(args[1..]);
                 if (launch) return await Launch(args[1..], args[0] == "retry-launch");
                 if (wait)
