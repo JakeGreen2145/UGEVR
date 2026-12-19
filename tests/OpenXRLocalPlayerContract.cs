@@ -208,6 +208,13 @@ internal sealed class LocalPlayerContract
             local.SelectGamepad(player, 42);
             Refuses(() => local.SelectGamepad(player, 42));
         }
+        if (mode == "pad" || mode == "disable") {
+            Refuses(() => local.MapConfirm(peer, OpenXRLocalConfirmSource.SouthButton));
+            Refuses(() => local.MapConfirm(player, OpenXRLocalConfirmSource.None));
+            Refuses(() => local.MapConfirm(player, (OpenXRLocalConfirmSource)35));
+            local.MapConfirm(player, mode == "pad" ? OpenXRLocalConfirmSource.SouthButton : OpenXRLocalConfirmSource.RightTrigger);
+            Refuses(() => local.MapConfirm(player, OpenXRLocalConfirmSource.RightTrigger));
+        }
         if (mode == "switch" || mode == "pad" || mode == "disable" || mode == "menu-held") {
             Refuses(() => other.RecordFeedback(peer));
             Refuses(() => local.RecordFeedback(peer));
@@ -304,10 +311,14 @@ internal sealed class LocalPlayerContract
             Check(player.Reads == Math.Min(sample,4), "read more than once or after revocation");
             if (sample == 4) {
                 var held = player.Events[1];
+                Check(held.Confirm && held.ConfirmSource == OpenXRLocalConfirmSource.SouthButton,
+                      "explicit button confirm");
                 Check(held.Source == OpenXRLocalSource.Gamepad && held.DeviceId == 42 && held.GamepadSequence == 4 &&
                     held.Phase == OpenXRLocalPhase.Sample && held.West && held.South && !held.East &&
                     held.MoveY == -.4 && held.LookX == .3 && held.Trigger == .6, "mixed gamepad and VR controls");
                 local.SelectOpenXR(player);
+                Check(!player.Events[2].Confirm && player.Events[2].ConfirmSource == OpenXRLocalConfirmSource.SouthButton,
+                      "confirm cancellation on source switch");
                 Refuses(() => local.RecordFeedback(player, OpenXRLocalSource.Gamepad, 42));
             }
             Check(player.Events.Count == (sample < 3 ? 0 : sample == 3 ? 1 : 3), "gamepad event count");
@@ -343,6 +354,7 @@ internal sealed class LocalPlayerContract
                   Math.Abs(e.LookY + .25) < .0001 && e.West && e.East && !e.South &&
                   !e.Start && e.Trigger == .75, "accepted mapped controls");
             if (mode == "disable") {
+                Check(!e.Confirm && e.ConfirmSource == OpenXRLocalConfirmSource.RightTrigger, "early trigger confirm");
                 player.isActiveAndEnabled = false;
                 injector.CheckOwner();
                 player.isActiveAndEnabled = true;
