@@ -116,3 +116,34 @@ unconfirmed. Preserve first failure and cleanup separately and never retry
 in the same session. Code 2 indicates a refused command and code 3 indicates
 unavailable or failed validation. File checks assume a private directory,
 not protection against a hostile concurrent writer.
+
+## Controlled result at 644584a
+
+The complete case took 3.47 s and produced eight pairs in 11 passes.
+The controller and player exited zero. The final receipt reported
+`completed`, `cleanup_complete=true` and the exited process identity.
+
+The independently prepared early-stop case took 5.02 s, including a
+1.50 s stop command. Status matched the live process and prepared run ID
+before signaling. The player reported one validated pair at 11111111 ns,
+the tick 3 wait and stop receipts, and a drained tick 3 with four zero
+destroy results. Both commands and the player exited zero. The final
+receipt reported `stopped` and `cleanup_complete=true`.
+
+Both cases preserved 480 unchanged desktop updates and reported final
+restoration and absent OpenVR. Independent checks matched the original
+pristine and inactive inventories and each copy's interop. The queue
+recorded both passes. No forced termination was used.
+
+The retained roots are `X:\chart-complete-644584a` and
+`X:\chart-stop-644584a`. Sibling status, command-exit and replay files
+record the decisions. The following hashes bind the final receipts and logs.
+
+| Mode | Artifact | SHA-256 |
+| --- | --- | --- |
+| Complete | chart.yaml | `baf25f976b751e24f4033e78926619a30578b3576ed746e2f4923482ca68f545` |
+| Complete | player.log | `bc5f86ef0e46eb868fc3b6c948b024ed720a0d38931b14ac4f28bcdebe16c687` |
+| Complete | BepInEx/LogOutput.log | `2ed42efd65b6241cf97f5c0eafb92854307711f10403284bef73eea4924d15a7` |
+| Early stop | chart.yaml | `5a73332021796db0c998fe422ed806003e404f2e95c9ed72f240df413358ca4a` |
+| Early stop | player.log | `f032f514295795dc1cb000b4a66e26bb6dd72d6dba1ced37892c8e40fbf37544` |
+| Early stop | BepInEx/LogOutput.log | `ccf82530c33a4a201a52ee6984082014609c71d3c04a66e5e42211b20e458408` |
