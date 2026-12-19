@@ -47,6 +47,25 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
+    def test_mono_player_inputs_and_offline_tests_have_separate_requirements(self):
+        for name in ("BuildV5Player.cs", "Prepare.ps1", "V5PlayerProbe.cs", "observe.py",
+                     "Check.ps1", "Loader.inl", "XRSettings.cs", "test_observe.py", "Validation.md"):
+            with self.subTest(name=name):
+                change = subject("diagnostics/UnityV5Mono/" + name)
+                route = r.plan(change)
+                if name == "Validation.md":
+                    self.assertEqual(route["route"], "repo")
+                    self.assertNotIn("v5-mono-offline", route["tests"])
+                    continue
+                self.assertIn("v5-mono-offline", route["tests"])
+                if name in ("XRSettings.cs", "test_observe.py"):
+                    self.assertEqual(route["route"], "repo")
+                    self.assertEqual(route["exclusive"], [])
+                else:
+                    self.assertEqual(route["route"], "mixed")
+                    self.assertEqual(route["exclusive"], ["v5-mono"])
+                    self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+
     def test_v5_script_is_part_of_the_mono_loader(self):
         script = "diagnostics/UnityV5Scripted/Script.cpp"
         for paths in ((script,), (script, GPU)):
