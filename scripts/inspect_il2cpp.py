@@ -39,6 +39,85 @@ def inspect(exe):
     return json.loads(result.stdout)
 
 
+MANIFEST_LIMIT = 64 * 1024
+SIGNALS = ("UnityEngine.CoreModule", "Unity.RenderPipelines.Core.Runtime",
+           "Unity.RenderPipelines.HighDefinition.Runtime", "Unity.RenderPipelines.Universal.Runtime",
+           "UnityEngine.XRModule", "UnityEngine.VRModule", "Unity.XR.OpenXR", "Unity.XR.Management")
+
+
+def distinct_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return fields
+
+
+def invalid_constant(value):
+    raise ValueError("Non-JSON constant")
+
+
+def assembly_label(value):
+    return (isinstance(value, str) and value and value == value.strip() and value.isprintable()
+            and not any(c in value for c in "/\\:"))
+
+
+def assembly_names(data):
+    names, types = data["names"], data["types"]
+    if (not isinstance(names, list) or not isinstance(types, list) or len(names) != len(types)
+            or not all(type(t) is int for t in types)
+            or not all(isinstance(n, str) and n.endswith(".dll") and assembly_label(n[:-4]) for n in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("Invalid assembly list")
+    return set(names)
+
+
+def startup_names(data):
+    rows = data["root"]
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and assembly_label(row.get("assemblyName"))
+                                             for row in rows):
+        raise ValueError("Invalid startup list")
+    return [row["assemblyName"] for row in rows]
+
+
+def read_manifest(path, extract):
+    try:
+        info = local(path).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MANIFEST_LIMIT:
+            return {"state": "refused"}, None
+        with path.open("rb") as stream:
+            raw = stream.read(MANIFEST_LIMIT + 1)
+            end = os.fstat(stream.fileno())
+        if (len(raw) != info.st_size or end.st_size != info.st_size or end.st_mtime_ns != info.st_mtime_ns
+                or not os.path.samestat(info, end)):
+            return {"state": "refused"}, None
+    except FileNotFoundError:
+        return {"state": "missing"}, None
+    except (ValueError, OSError):
+        return {"state": "refused"}, None
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=distinct_fields, parse_constant=invalid_constant)
+        values = extract(data)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return dict(state="malformed", sha256=digest), None
+    return dict(state="observed", sha256=digest, count=len(values)), values
+
+
+def shipped_manifests(exe):
+    folder = exe.parent / (exe.stem + "_Data")
+    assemblies, names = read_manifest(folder / "ScriptingAssemblies.json", assembly_names)
+    startup, records = read_manifest(folder / "RuntimeInitializeOnLoads.json", startup_names)
+    matched = unmatched = None
+    if names is not None and records is not None:
+        matched = sum(name + ".dll" in names for name in records)
+        unmatched = len(records) - matched
+    signals = {key: dict(listed=key + ".dll" in names if names is not None else None,
+                         startup_records=records.count(key) if records is not None else None)
+               for key in SIGNALS}
+    return dict(assemblies=assemblies, startup=startup, matched=matched, unmatched=unmatched,
+                signals=signals, active_pipeline="unknown", active_xr="unknown")
+
+
 def player_files(report):
     return {a["role"]: a["sha256"] for a in report["artifacts"]
             if a["state"] == "observed" and a["role"] in PLAYER}
@@ -144,9 +223,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-exe", type=Path, required=True, help="Executable in the prepared copy")
     parser.add_argument("--player", type=Path, help="Original build folder with retained il2cppOutput")
+    parser.add_argument("--manifests", action="store_true", help="Compare shipped assembly and startup declarations")
     args = parser.parse_args()
     try:
         report = enrich(inspect(args.game_exe), args.game_exe, args.player)
+        if args.manifests:
+            report["engine_adapter"]["il2_cpp"]["shipped_manifests"] = shipped_manifests(args.game_exe)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
