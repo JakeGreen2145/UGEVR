@@ -1,4 +1,4 @@
-"""Verify a retained, isolated diagnostic headset matrix without starting clients."""
+"""Verify retained, isolated diagnostic headset evidence without starting clients."""
 import argparse
 from datetime import datetime
 import hashlib
@@ -134,7 +134,7 @@ def check_connection(log, before, after, executable, pid):
     return f"{weekday} {month} {day.zfill(2)} {year} {clock}"
 
 
-def replay_run(root, run, build, rows, fingerprint):
+def replay_run(root, run, build, rows, fingerprint, *, one_shot=False):
     folder = root / run
 
     def read(name, limit=256 * 1024):
@@ -177,6 +177,9 @@ def replay_run(root, run, build, rows, fingerprint):
     pid = client["pid"]
     require(type(pid) is int and 0 < pid <= 2147483647, "Invalid accepted probe PID")
     snapshot = decode(raw["receipt"])
+    if one_shot:
+        require(all(type(snapshot.get(field)) is int and snapshot[field] == 0
+                    for field in ("focusProcess", "lastRenderer")), "One-shot probe was not idle")
     started, sampled, exited = (utc_ticks(text) for text in
                                 (client["startedUtc"], snapshot["timestamp"], client["exitedUtc"]))
     require(started <= sampled <= exited and exited > started,
@@ -188,12 +191,18 @@ def replay_run(root, run, build, rows, fingerprint):
     require(isolation == receipt["driverIsolation"] and
             isolation["run_id"] == isolation["session"] == run and isolation["profile"] == profile and
             type(isolation["server_pid"]) is int and isolation["server_pid"] > 0, "Unrelated isolated server proof")
+    if one_shot:
+        require(Path(isolation["driver"]) == root.parent / STAGED_BUILD[0],
+                "One-shot inventory driver differs from the stationary checkout")
     log_path = folder / "logs/vrserver.txt"
     require(Path(isolation["server_log"]) == log_path, "Unrelated server log")
     log = read("logs/vrserver.txt", 64 * 1024 * 1024)
     require(digest(log) == isolation["server_log_sha256"], "Audited final server log changed")
     executable = root.parent / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
     connection_local = check_connection(log, before["bytes"], after["bytes"], executable, pid)
+    if one_shot:
+        require(count_records(log, rb"New Connect message from .*[/\\]VRProbe\.exe \(.*") == 1,
+                "Expected one background VRProbe in the entire one-shot log")
     audit = replay_inventory(folder, profile, proof_hash, connection_local)
     require(audit["driverIsolation"] == isolation, "Unrelated isolated server proof")
     connected = utc_ticks(audit["connectionUtc"])
@@ -256,6 +265,42 @@ def replay_matrix(root, runs, files, expected_inputs=None, input_manifest=None):
                 profiles={profile: results[profile] for profile in IDS})
 
 
+def replay_single(root, run, profile, files, expected_inputs, input_manifest):
+    root = Path(root).absolute()
+    require(root.name == "evidence" and re.fullmatch(RUN, run), "Expected one named run under the original evidence directory")
+    require(profile in IDS, "Unknown diagnostic headset profile")
+    require(input_manifest is not None and isinstance(expected_inputs, str) and re.fullmatch(DIGEST, expected_inputs),
+            "Single-profile replay requires the retained staging manifest and its independently verified SHA-256")
+    checkout = root.parent
+    require(tuple(Path(file).absolute() for file in files) == tuple(checkout / path for path in STAGED_BUILD),
+            "Single-profile replay binaries must be at their pinned paths in the original checkout")
+    build = reviewed_build(files)
+
+    def check_stationary_inputs():
+        pins = staged_inputs(input_manifest, expected_inputs, build)
+        pose = (checkout / DRIVER_ROOT / "pose.txt").as_posix().encode("ascii") + b"\0"
+        for path, pin in pins.items():
+            raw = read_local(checkout, checkout / path, 64 * 1024 * 1024)
+            require(digest(raw) == pin, f"Changed stationary input: {path}")
+            if path == STAGED_BUILD[0]:
+                require(pose in raw, "Driver does not embed the stationary checkout pose path")
+        return pins
+
+    try:
+        pins = check_stationary_inputs()
+        profiles, fingerprint = load()
+        rows = {row["id"]: row for row in profiles}
+        record = replay_run(root, run, build, rows, fingerprint, one_shot=True)
+        require(record["observed"]["profile"] == profile, "Run does not match the requested headset profile")
+        require(record["inputSha256"] == expected_inputs, "Missing or different staged profile input hash")
+        require(record["chaperoneSha256"] == pins[CHAPERONE], "Private chaperone differs from staging manifest")
+        require(check_stationary_inputs() == pins, "Stationary inputs changed during replay")
+    except (KeyError, OSError, TypeError, ValueError, AttributeError, RecursionError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{run}: {exc}") from exc
+    return dict(passed=True, simulated=True, scope="single-profile", buildSha256=build, fingerprint=fingerprint,
+                inputManifestSha256=expected_inputs, profile=record)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-root", type=Path, default=REPO / "evidence")
@@ -264,13 +309,20 @@ def main():
     parser.add_argument("--probe-dll", required=True)
     parser.add_argument("--expected-input-sha256")
     parser.add_argument("--input-manifest", type=Path)
-    parser.add_argument("run", nargs=5)
+    parser.add_argument("--single-profile", choices=IDS, help="Replay one staged one-shot run for this profile")
+    parser.add_argument("run", nargs="+")
     args = parser.parse_args()
+    files = (args.driver, args.probe_exe, args.probe_dll)
+    if len(args.run) != (1 if args.single_profile else len(IDS)):
+        parser.error("Expected one run with --single-profile, or five runs for matrix replay")
     try:
-        print(json.dumps(replay_matrix(args.evidence_root, args.run, (args.driver, args.probe_exe, args.probe_dll),
-                                       args.expected_input_sha256, args.input_manifest)))
+        result = (replay_single(args.evidence_root, args.run[0], args.single_profile, files,
+                                args.expected_input_sha256, args.input_manifest) if args.single_profile else
+                  replay_matrix(args.evidence_root, args.run, files, args.expected_input_sha256, args.input_manifest))
+        print(json.dumps(result))
     except (ValueError, OSError) as exc:
-        parser.exit(1, f"Headset matrix refused: {exc}\n")
+        mode = "single-profile replay" if args.single_profile else "matrix"
+        parser.exit(1, f"Headset {mode} refused: {exc}\n")
 
 
 if __name__ == "__main__":
