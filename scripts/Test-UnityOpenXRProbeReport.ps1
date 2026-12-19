@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
 }
 
 try {
@@ -33,6 +33,27 @@ try {
         throw 'Immediate depth completion sequence rejected'
     }
     if ((Read-Fixture $matched -Injected).passed) { throw 'Unexpected depth evidence accepted' }
+    $binding = 'UGEVR OpenXR D24 bound generation=1 near=0.05m far=10m reversed=True. Submitted range 0.0625/12.5m. '
+    $arm = 'OPENXR_SCALE_ARM pairs=8 draws=16 near=0.05 far=10 ipd=0.064 staleNear=0.1 '
+    $stale = '[Error  :Unity VR injector proof of concept] OpenXR stopped. System.InvalidOperationException: OpenXR depth mismatch. Expected 0.05/10 m reversed=True, observed 0.1/10 m reversed=True.'
+    $scaled = 'OPENXR_SCALE_RESULT near=0.0625 far=12.5 raw=2050062 samples=7056 staleDraws=0 empty=2 drain=yes '
+    $early = @($start,$device,$binding,$source) + $immediate
+    $late = @($stop.Replace('10','11'),$route.Replace('disable','stale-clip'),$scaled,
+        $cleanup.Replace('10','11'),$ok.Replace('35','11'))
+    $chart = $early + @($arm,$stale) + $late
+    $receipt = Read-Fixture $chart -Injected -MatchedDepth -ScaledDepth
+    if (!$receipt.passed -or [math]::Abs($receipt.scaledDepth.submittedMeters - .49375) -gt .000125 -or
+        (Read-Fixture $chart -Injected -MatchedDepth).passed) { throw "Scaled depth isolation failed $($receipt.failure)" }
+    foreach ($bad in @(
+        $matched, ($early + $arm + $late), ($early + @($stale,$arm) + $late),
+        ($early + @($arm,$stale,$stale) + $late), ($chart -replace 'raw=2050062','raw=1000'),
+        ($chart -replace 'ipd=0.064','ipd=0.08'), ($chart -replace 'near=0.0625','near=0.05'),
+        ($chart -replace 'observed 0.1','observed 0.2'), ($chart -replace 'generation=1','generation=2'),
+        ($chart -replace 'empty=2','empty=1'), ($chart -replace 'staleDraws=0','staleDraws=1'),
+        ($chart -replace 'passes=11','passes=10'), ($chart -replace 'tick=11','tick=10')
+    )) {
+        if ((Read-Fixture $bad -Injected -MatchedDepth -ScaledDepth).passed) { throw 'False scaled depth pass' }
+    }
     foreach ($lines in @(
         ($prefix + $pairs[0..6] + $suffix),
         ($prefix + $pairs[0] + $pairs + $suffix),
