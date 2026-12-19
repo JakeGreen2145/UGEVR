@@ -45,6 +45,77 @@ try {
         }
     }
     Write-Output 'Sleep replay passed same-session timing, invalid wake, stale pair and cleanup controls.'
+    # Build retained evidence entirely from synthetic files. Re-pin mutations
+    # to distinguish semantic checks from byte identity checks.
+    $run = 'unity-openxr-' + [guid]::NewGuid().ToString('N')
+    $dir = Join-Path ([IO.Path]::GetTempPath()) $run
+    $null = New-Item -ItemType Directory -Path $dir
+    try {
+        $archive = 'a' * 64
+        $observed.run = $run
+        $observed.archiveSha256 = $archive
+        $observed.evidence = 'controlled-unity-scripted-openxr'
+        $observed.logs = [ordered]@{}
+        $result = "$dir\result.json"
+        $sleepTrace | Set-Content -LiteralPath "$dir\player.log" -Encoding UTF8
+        foreach ($name in 'editor.log','LogOutput.log','distribution.yaml') {
+            'synthetic' | Set-Content -LiteralPath "$dir\$name" -Encoding UTF8
+        }
+        foreach ($phase in 'editor','player') {
+            $intent = [ordered]@{run=$run; project="C:\fixture\build\$run"; log="C:\fixture\evidence\$run\$phase.log"
+                path='C:\fixture\Unity.exe'; seconds=240}
+            if ($phase -eq 'player') { $intent.path = "$($intent.project)\Player\Probe.exe"; $intent.seconds = 90 }
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.intent.json"
+            $intent.pid = $intent.seconds + 1
+            $intent.startUtc = if ($phase -eq 'editor') {'2026-12-19T00:00:01.0000000Z'} else {'2026-12-19T00:00:03.0000000Z'}
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.owned.json"
+            $intent.exitCode = 0
+            $intent.status = 'exited'
+            $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\$phase.log.outcome.json"
+        }
+        function Pin-Sleep {
+            foreach ($file in Get-ChildItem -LiteralPath $dir -File | Where-Object Name -ne 'result.json') {
+                $observed.logs[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+            }
+            $observed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $result -Encoding UTF8
+            (Get-FileHash -LiteralPath $result).Hash
+        }
+        function Refuse-Sleep($pin, $zip, $reason) {
+            try { & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $zip | Out-Null }
+            catch { if ($_.Exception.Message -like "$reason*") { return }; throw }
+            throw "Accepted invalid sleep evidence $reason"
+        }
+        $pin = Pin-Sleep
+        $replayed = & $reader -SleepResult $result -ResultSha256 $pin -ArchiveSha256 $archive
+        if (!$replayed.passed -or $replayed.run -cne $run) { throw 'Missing bound sleep result' }
+        Refuse-Sleep ('b' * 64) $archive 'Changed sleep evidence'
+        Refuse-Sleep $pin ('b' * 64) 'Missing successful sleep result'
+        Add-Content -LiteralPath "$dir\player.log" -Value 'unrelated line' -Encoding UTF8
+        Refuse-Sleep $pin $archive 'Changed sleep evidence'
+        $observed.tick = 16
+        Refuse-Sleep (Pin-Sleep) $archive 'Disagreeing sleep result tick'
+        $observed.tick = 15
+        foreach ($case in @(
+            @('pid',82,'Expected integer'), @('run','another-run','Wrong player identity'),
+            @('status','timeout','Unconfirmed player'), @('exitCode','0','Expected integer'),
+            @('exitCode',1,'Expected integer'), @('startUtc','2026-12-19T00:00:04.0000000Z','Unconfirmed player'),
+            @('startUtc','invalid','Invalid process UTC')
+        )) {
+            $copy = @{} + $intent
+            $copy[$case[0]] = $case[1]
+            $copy | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.outcome.json"
+            Refuse-Sleep (Pin-Sleep) $archive $case[2]
+        }
+        $intent.startUtc = '2026-12-19T00:00:00.0000000Z'
+        $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.outcome.json"
+        $intent.Remove('status')
+        $intent.Remove('exitCode')
+        $intent | ConvertTo-Json | Set-Content -LiteralPath "$dir\player.log.owned.json"
+        Refuse-Sleep (Pin-Sleep) $archive 'Unconfirmed player'
+        Write-Output 'Bound sleep replay passed result, archive, log, run, ownership and exit controls.'
+    } finally {
+        Remove-Item -LiteralPath $dir -Recurse -Force
+    }
     $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
     $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
     $source = 'UGEVR OpenXR depth source DXGI left=19 right=19 writeRefusal=none '

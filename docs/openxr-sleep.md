@@ -56,8 +56,16 @@ Independently pin the original result and compare run ID, archive and
 staged binary hashes. Rehash editor and player logs, injector log,
 distribution manifest and all six process receipts. Require matching
 intent, ownership and outcome for each child and numeric zero exits for
-both children and the runner. Replay the pinned player log using its
-recorded exit with `Read-UnityOpenXRProbe.ps1 -Injected -SleepCycle`.
+both children and the runner. For replay supply the independently retained
+result and archive digests, keeping the original run directory name.
+
+    ./scripts/Read-UnityOpenXRProbe.ps1 -SleepResult $result -ResultSha256 $resultPin -ArchiveSha256 $sha256
+
+The reader locks the result and ten evidence files across hash verification
+and parsing. It checks original project and log paths, deadlines, process
+identity, start order and exits before replaying the ordered projection
+records and comparing them with the saved outcome. It cannot establish
+who launched the processes or whether any descendants survived.
 Require eight ordered pair records, the exact gap and recovery sequence,
 matched injector and observer drains, zero destruction errors and a
 separate zero-residual cleanup check. The offline fixtures alone confer

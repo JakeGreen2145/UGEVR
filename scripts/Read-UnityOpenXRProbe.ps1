@@ -1,6 +1,105 @@
-# Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle)
+# Pure postflight or independent retained sleep replay.
+[CmdletBinding(DefaultParameterSetName='Log')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Log')][string]$Log,
+    [Parameter(Mandatory,ParameterSetName='Log')][int]$ExitCode,
+    [Parameter(ParameterSetName='Log')][switch]$FocusCycle,
+    [Parameter(ParameterSetName='Log')][switch]$RestartCycle,
+    [Parameter(ParameterSetName='Log')][switch]$ResizeCycle,
+    [Parameter(ParameterSetName='Log')][switch]$Injected,
+    [Parameter(ParameterSetName='Log')][switch]$MatchedDepth,
+    [Parameter(ParameterSetName='Log')][switch]$ScaledDepth,
+    [Parameter(ParameterSetName='Log')][switch]$SleepCycle,
+    [Parameter(Mandatory,ParameterSetName='Replay')][string]$SleepResult,
+    [Parameter(Mandatory,ParameterSetName='Replay')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ResultSha256,
+    [Parameter(Mandatory,ParameterSetName='Replay')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ArchiveSha256
+)
 $ErrorActionPreference = 'Stop'
+if ($PSCmdlet.ParameterSetName -eq 'Replay') {
+    # Retain all files read-only across digest verification and parsing.
+    $held = New-Object 'System.Collections.Generic.List[System.IO.FileStream]'
+    function Lock-Receipt([string]$path, $expected) {
+        $stream = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+        $held.Add($stream)
+        if ($expected -isnot [string] -or (Get-FileHash -InputStream $stream).Hash -ne $expected) {
+            throw "Changed sleep evidence $path"
+        }
+    }
+    function Require-Integer($value, [long]$expected) {
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -ne $expected) {
+            throw "Expected integer $expected in sleep evidence"
+        }
+    }
+    function Start-Ticks($value) {
+        # PowerShell 7 may have parsed an ISO timestamp already.
+        if ($value -is [datetime] -and $value.Kind -eq [DateTimeKind]::Utc) { return $value.Ticks }
+        $stamp = [datetime]::MinValue
+        if ($value -isnot [string] -or ![datetime]::TryParseExact($value, 'o',
+            [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind,
+            [ref]$stamp) -or $stamp.Kind -ne [DateTimeKind]::Utc) { throw 'Invalid process UTC identity' }
+        return $stamp.Ticks
+    }
+    try {
+        $file = (Resolve-Path -LiteralPath $SleepResult).ProviderPath
+        $dir = Split-Path $file -Parent
+        $run = Split-Path $dir -Leaf
+        if ((Split-Path $file -Leaf) -cne 'result.json' -or $run -cnotmatch '^unity-openxr-[0-9a-f]{32}$') {
+            throw 'Expected the original sleep run directory'
+        }
+        Lock-Receipt $file $ResultSha256
+        $saved = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+        if ($saved.run -cne $run -or $saved.archiveSha256 -ne $ArchiveSha256 -or
+            $saved.evidence -cne 'controlled-unity-scripted-openxr' -or
+            $saved.passed -isnot [bool] -or !$saved.passed -or $saved.failure -or !$saved.sleepCycle) {
+            throw 'Missing successful sleep result or wrong run/archive'
+        }
+        Require-Integer $saved.exitCode 0
+        $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
+        foreach ($phase in 'editor','player') {
+            $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
+            if (Test-Path -LiteralPath "$dir\$phase.log.failure.json") { throw 'Contradictory ownership failure' }
+        }
+        if (@($saved.logs.PSObject.Properties).Count -ne $names.Count) { throw 'Unexpected log inventory' }
+        foreach ($name in $names) { Lock-Receipt "$dir\$name" $saved.logs.$name }
+        $project = $null
+        $lastStart = 0L
+        foreach ($phase in 'editor','player') {
+            $intent = Get-Content -Raw -LiteralPath "$dir\$phase.log.intent.json" | ConvertFrom-Json
+            $owned = Get-Content -Raw -LiteralPath "$dir\$phase.log.owned.json" | ConvertFrom-Json
+            $outcome = Get-Content -Raw -LiteralPath "$dir\$phase.log.outcome.json" | ConvertFrom-Json
+            if ($phase -eq 'editor') {
+                $project = $intent.project
+                if ($project -cnotmatch '^[A-Za-z]:\\.+\\build\\unity-openxr-[a-f0-9]{32}$' -or
+                    (Split-Path $project -Leaf) -cne $run -or $intent.path -notmatch '^[A-Za-z]:\\.+\\Unity\.exe$') {
+                    throw 'Wrong editor or project'
+                }
+            } elseif ($intent.path -cne "$project\Player\Probe.exe") { throw 'Wrong player' }
+            $base = Split-Path (Split-Path $project -Parent) -Parent
+            foreach ($record in $intent,$owned,$outcome) {
+                if ($record.run -cne $run -or $record.project -cne $project -or $record.path -cne $intent.path -or
+                    $record.log -cne "$base\evidence\$run\$phase.log") { throw "Wrong $phase identity" }
+                Require-Integer $record.seconds $(if ($phase -eq 'editor') {240} else {90})
+            }
+            Require-Integer $owned.pid $outcome.pid
+            Require-Integer $outcome.pid $owned.pid
+            $stamp = Start-Ticks $owned.startUtc
+            if ($owned.pid -le 0 -or $stamp -le $lastStart -or $stamp -ne (Start-Ticks $outcome.startUtc) -or
+                $outcome.status -cne 'exited') { throw "Unconfirmed $phase ownership or exit" }
+            $lastStart = $stamp
+            Require-Integer $outcome.exitCode 0
+        }
+        $actual = & $PSCommandPath -Log "$dir\player.log" -ExitCode $outcome.exitCode -Injected -SleepCycle
+        if (!$actual.passed) { throw "Sleep replay failed: $($actual.failure)" }
+        foreach ($key in $actual.Keys) {
+            if (($actual[$key] | ConvertTo-Json -Compress) -cne ($saved.$key | ConvertTo-Json -Compress)) {
+                throw "Disagreeing sleep result $key"
+            }
+        }
+        $actual.run = $run
+        $actual.archiveSha256 = $ArchiveSha256
+        return $actual
+    } finally { foreach ($stream in $held) { $stream.Dispose() } }
+}
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
     cleanup=$null; cleanupFailure=$null; drained=$false; tick=$null
