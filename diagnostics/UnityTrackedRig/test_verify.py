@@ -7,24 +7,38 @@ import verify
 
 
 class Controls(unittest.TestCase):
+    il2cpp = False
+    backend_files = ("Rig_Data/Managed/Assembly-CSharp.dll", "Rig_Data/Managed/UGEVR.Pose.dll")
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        for name in ("Player/Rig.exe", "Player/UnityPlayer.dll", "Player/Rig_Data/Managed/Assembly-CSharp.dll",
-                     "Player/Rig_Data/Managed/UGEVR.Pose.dll", "Player/Rig_Data/Plugins/UGEVR.OpenXR.dll",
+        for name in ("Player/Rig.exe", "Player/UnityPlayer.dll", *("Player/" + n for n in self.backend_files),
+                     "Player/Rig_Data/Plugins/UGEVR.OpenXR.dll",
                      "Assets/Plugins/x86_64/UGEVR.OpenXR.dll"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
-        self.result = dict(before=verify.identities(self.root), buildExit=0, playerExit=0)
+        self.result = dict(before=verify.identities(self.root, il2cpp=self.il2cpp), buildExit=0, playerExit=0)
         self.rows = [verify.PREFIX + event for event in verify.EVENTS]
+        if self.il2cpp:
+            self.rows.insert(0, "UGEVR_RIG backend=il2cpp windows=x64 unity=2019.4.31f1")
         self.check(self.rows)
 
     def check(self, rows):
         (self.root / "result.json").write_text(json.dumps(self.result))
         (self.root / "player.log").write_text("\n".join(rows))
-        verify.replay(self.root)
+        verify.replay(self.root, il2cpp=self.il2cpp)
+
+    def test_backend(self):
+        with self.assertRaises(ValueError):
+            verify.replay(self.root, il2cpp=not self.il2cpp)
+        mixed = self.root / "Player" / ("Rig_Data/Managed/UGEVR.Pose.dll" if self.il2cpp else "GameAssembly.dll")
+        mixed.parent.mkdir(parents=True, exist_ok=True)
+        mixed.touch()
+        with self.assertRaises(ValueError):
+            verify.identities(self.root, il2cpp=self.il2cpp)
 
     def test_trace(self):
         rows = [row + " " for row in self.rows]
@@ -57,6 +71,19 @@ class Controls(unittest.TestCase):
         (self.root / "Player/Rig_Data/Plugins/openvr_api.dll").touch()
         with self.assertRaises(ValueError):
             self.check(self.rows)
+
+
+class Il2CppControls(Controls):
+    il2cpp = True
+    backend_files = ("GameAssembly.dll", "Rig_Data/il2cpp_data/Metadata/global-metadata.dat")
+
+    def test_missing_aot_inputs(self):
+        for name in self.backend_files:
+            path = self.root / "Player" / name
+            path.unlink()
+            with self.assertRaises(ValueError):
+                verify.identities(self.root, il2cpp=True)
+            path.write_bytes(b"fixture")
 
 
 if __name__ == "__main__":

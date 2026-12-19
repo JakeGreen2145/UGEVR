@@ -32,6 +32,20 @@ if ($LASTEXITCODE) { throw 'Player reference compile failed' }
 & $csc /nologo /warnaserror /target:library /define:UNITY_EDITOR "/out:$out\EditorCheck.dll" @refs "/reference:$Managed\UnityEditor.dll" @player "$assets\Editor\BuildRig.cs"
 if ($LASTEXITCODE) { throw 'Editor reference compile failed' }
 Write-Host 'REFERENCE ONLY rig driver and editor compiled.'
+& "$PSScriptRoot\Stage.ps1" -Destination "$out\Aot" -PoseDirectory "$example\bin\Release\net35" -Il2Cpp
+$aot = "$out\Aot\Assets"
+if ((Test-Path -LiteralPath "$aot\Plugins\UGEVR.Pose.dll") -or
+    (Get-FileHash "$aot\PoseClient.cs").Hash -ne (Get-FileHash "$repo\sdk\managed\PoseClient.cs").Hash -or
+    (Get-Content -LiteralPath "$out\Aot\RigFixture.txt") -cne 'UGEVR-private-rig-il2cpp-v1') {
+    throw 'Expected IL2CPP source client without the managed plugin'
+}
+$sources = (Get-ChildItem -LiteralPath $aot -Filter '*.cs').FullName
+$unity = $refs[0..1]
+& $csc /nologo /warnaserror /target:library /define:ENABLE_IL2CPP "/out:$out\AotCheck.dll" @unity @sources
+if ($LASTEXITCODE) { throw 'IL2CPP player reference compile failed' }
+& $csc /nologo /warnaserror /target:library /define:UNITY_EDITOR "/out:$out\AotEditorCheck.dll" @unity "/reference:$Managed\UnityEditor.dll" @sources "$aot\Editor\BuildRig.cs"
+if ($LASTEXITCODE) { throw 'IL2CPP editor reference compile failed' }
+Write-Host 'REFERENCE ONLY IL2CPP source client, rig driver and editor compiled.'
 & python -B "$PSScriptRoot\test_verify.py"
 if ($LASTEXITCODE) { throw 'Rig replay controls failed' }
 Write-Host 'Rig replay controls passed.'
