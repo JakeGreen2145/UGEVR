@@ -54,6 +54,8 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 ## Current work
 
+A [moving rectangle test](simulator-feedback.md#measure-history-isolation-offline) distinguishes trails from the same eye from pixels copied across eyes. Of 128 newly exposed pixels, 80 retained same-eye history and 48 were clear after resets. Deliberately feeding the left history into the right eye contaminated 24 pixels, eight of them newly exposed. This used a synthetic filter and stand-in textures. A [separate timing test](retained-timeline.md#moving-target-and-replacement-images) detected stale images even when the replacement reused timestamps and frame numbers.
+
 An [embedded Windows PowerShell example](../sdk/examples/powershell/README.md) subscribed to an existing synthetic pose session. The script observed three frames across two generations and stopped receiving frames after detachment. A separate client received the next frame. A managed client still received updates after the script runspace closed.
 
 An approved support ZIP can include a [per-eye report](support-bundle.md#diagnose-rendering-from-the-zip). It separates timing, projection and submitted pixel comparisons. Offline tests read the ZIP after removing the original session files and distinguished invalid timing values from missing observations.
@@ -193,6 +195,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+The [two-stick trace](openxr-local-player.md#two-stick-receiver-trace) exercised both handedness settings for synthetic Touch and Index inputs. The cooperative receiver saw signed extrema and simultaneous diagonals. Each stick clipped independently and could return to neutral while the other stayed held. The test used the default 0.2 deadzone.
+
 A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
 
 The [hand pose mapper](openxr-actions.md#independent-hand-pose-checks) received distinct aim and grip poses as the left and right hands moved on alternate ticks. Offline checks covered both handedness modes. Losing right-grip position or left-aim orientation cleared the pair once. Fresh poses with a held button did not restore input until three neutral samples arrived. Public component delivery remains unverified.
@@ -262,6 +266,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+A [nearby-object query](object-authoring.md#select-a-nearby-object) checks pivots within a supplied radius and excludes the protected player subtree. Ambiguous matches return no handle. A unique candidate still requires approval. In a [separate Lua example](../sdk/examples/lua-hand/README.md), an approved script requested pose updates for one authored target. The host rechecked the target before committing each update. Both examples used managed stand-ins.
 
 A host can [preview a group detach](visual-attachment.md) for up to 32 explicitly selected targets. Confirmation stops the entire group only if every approval is still current and no owner is busy. Detaching leaves saved rules intact. Each removal requires a separate revision check and preserves personal calibration. These checks used managed stand-ins.
 
