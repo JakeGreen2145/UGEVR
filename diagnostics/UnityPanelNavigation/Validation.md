@@ -8,7 +8,14 @@ The fixture owns the preview and committed placement records. It covers producti
 
 ## Offline commands
 
-Run these from the exact fixture checkout after any desktop compiler pause ends.
+Run the combined check from the clean fixture checkout after any desktop compiler pause ends.
+It uses a fresh temporary staging directory outside the checkout and removes it on exit.
+
+```powershell
+python -B diagnostics/UnityPanelNavigation/check_offline.py
+```
+
+To diagnose an individual check, use the following commands.
 
 ```powershell
 dotnet build tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj
