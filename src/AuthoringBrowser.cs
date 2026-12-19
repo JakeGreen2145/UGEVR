@@ -161,16 +161,18 @@ namespace Ugevr
         {
             readonly AuthoringBrowser owner;
             readonly AuthoringSelector wanted;
+            readonly List<AuthoringHandle> objectsFound;
             readonly List<string> path = new List<string>();
             int objects, components;
             internal readonly List<AuthoringSelector> Entries = new List<AuthoringSelector>();
             internal int Count;
             internal AuthoringHandle Match;
 
-            internal Scan(AuthoringBrowser owner, AuthoringSelector wanted)
+            internal Scan(AuthoringBrowser owner, AuthoringSelector wanted, List<AuthoringHandle> objectsFound = null)
             {
                 this.owner = owner;
                 this.wanted = wanted;
+                this.objectsFound = objectsFound;
             }
 
             internal AuthoringStatus Run(GameObject[] roots)
@@ -240,7 +242,11 @@ namespace Ugevr
 
             void Record(GameObject root, Scene scene, Object target, AuthoringSelector selector)
             {
-                if (wanted == null) Entries.Add(selector);
+                if (objectsFound != null)
+                {
+                    if (target is GameObject) objectsFound.Add(new AuthoringHandle(owner, root, scene, target, selector));
+                }
+                else if (wanted == null) Entries.Add(selector);
                 else if (wanted.Matches(selector) && ++Count == 1)
                     Match = new AuthoringHandle(owner, root, scene, target, selector);
             }

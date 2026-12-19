@@ -153,6 +153,25 @@ For a trusted host, map `scene_name`, the ordered path strings and `component_ty
 
 Resolve scans the entire supplied scope before issuing a handle. Missing and Ambiguous both return no handle. Validate checks the issuing browser, Unity destruction, current uniqueness, managed wrapper identity for root and target, and runtime scene identity. Stale covers moved, replaced and out-of-scope selections. Destroyed indicates an observed destroyed wrapper or null root. Supply newly approved roots after scene recreation or respawn and explicitly Resolve again. A handle cannot follow a replacement. If a pool repurposes the same live wrappers with identical metadata between observations, the host must retire the browser at that lifetime boundary. A structural selector alone cannot detect that change.
 
+### Select a nearby object
+
+An explicitly enabled Unity-thread host can call `AuthoringBrowser.ResolveNearby`
+with its approved roots, the protected player root, a world-space center and a
+positive radius in game units. It checks active object pivots inside that sphere.
+Pass an exact assembly-qualified component type to narrow candidates, or null
+to consider any active object. The player root and its descendants are excluded.
+An overlapping approved root that would expose that subtree or one of its
+ancestors causes refusal.
+
+A unique result is a GameObject candidate. Display its selector and require
+explicit approval before using the usual attachment path. Multiple nearby
+matches or a duplicate selector elsewhere in the approved scope return
+`Ambiguous` with no handle; narrow the query or resolve the hierarchy ambiguity.
+The query uses bounded hierarchy traversal and explicit Unity fields. It does
+not install a gameplay hook or require a physics query. The managed fixture
+checks the spatial filter, stale replacement and scoped visual restoration
+while leaving the player subtree untouched.
+
 ## Limits and evidence
 
 Each call accepts 1 to 32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.

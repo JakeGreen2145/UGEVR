@@ -72,6 +72,7 @@ namespace UnityEngine
 
     public sealed class GameObject : Object
     {
+        public bool activeInHierarchy = true;
         public Scene scene = new("Map", 1);
         public string name;
         public readonly Transform transform;

@@ -40,8 +40,11 @@ namespace UnityEngine
         public GameObject gameObject;
     }
 
+    public readonly record struct Vector3(float x, float y, float z);
+
     public sealed class Transform : Component
     {
+        public Vector3 position;
         public readonly List<GameObject> Children = new();
         public int childCount => Children.Count;
         public static int ChildReads;
