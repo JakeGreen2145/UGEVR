@@ -43,7 +43,20 @@ try {
               "$managed\UnityEngine\UnityEditor.CoreModule.dll",
               "$data\NetStandard\ref\2.1.0\netstandard.dll") |
         ForEach-Object { "/r:$_" }
-    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /noconfig /nostdlib+ /warnaserror /target:library /out:References.dll @refs "$project\Assets\QueueProbe.cs" "$project\Assets\Editor\BuildQueue.cs"
+    # Compile-time checks against the installed editor and player references.
+    # These pin enum meanings only, not boot-file precedence or active mode.
+    @'
+using UnityEditor;
+using UnityEngine.Rendering;
+static class ThreadingPins
+{
+    public const int Split = 1 / ((int)GfxThreadingMode.SplitJobs == 6 &&
+        (int)RenderingThreadingMode.NativeGraphicsJobsSplitThreading == 6 ? 1 : 0);
+    public const int Threaded = 1 / ((int)GfxThreadingMode.Threaded == 2 &&
+        (int)RenderingThreadingMode.MultiThreaded == 2 ? 1 : 0);
+}
+'@ | Set-Content -Encoding ascii ThreadingPins.cs
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /noconfig /nostdlib+ /warnaserror /target:library /out:References.dll @refs ThreadingPins.cs "$project\Assets\QueueProbe.cs" "$project\Assets\Editor\BuildQueue.cs"
     if ($LASTEXITCODE) { throw 'Reference compilation failed' }
     # Execute the actual guard and sequential receipt layout without Unity assemblies.
     @'

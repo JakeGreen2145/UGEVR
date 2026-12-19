@@ -46,14 +46,29 @@ def check_build(text):
             ["V7_BUILD graphicsJobs=False MTRendering=True"], "Unexpected threading settings")
 
 
+def check_boot(text):
+    # The generated mode is a configuration hint, not an observation of startup.
+    seen = set()
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        key = key.strip().lower()
+        if key not in {"gfx-enable-gfx-jobs", "gfx-enable-native-gfx-jobs", "gfx-threading-mode"}:
+            continue
+        require(sep and key not in seen, "Ambiguous graphics setting")
+        seen.add(key)
+        if key == "gfx-threading-mode":
+            require(value.strip() in {"2", "6"}, "Unexpected configured threading mode")
+        else:
+            require(value.strip() == "0", "Graphics Jobs enable flag not off")
+
+
 def player(root, plugin):
     base = root / "Project/Player"
     files = inventory(base)
     for path in ("V7Queue.exe", "UnityPlayer.dll", "V7Queue_Data/Managed/Assembly-CSharp.dll"):
         require(path in files and (base / path).stat().st_size > 0, "Missing " + path)
     boot = (base / "V7Queue_Data/boot.config").read_text(encoding="utf-8-sig")
-    require(not re.search(r"(?m)^gfx-enable-(?:native-)?gfx-jobs=1|^gfx-threading-mode=6$", boot),
-            "Graphics Jobs enabled")
+    check_boot(boot)
     expected = "V7Queue_Data/Plugins/x86_64/" + DLL
     candidates = [p for p in files if Path(p).name.lower() == DLL.lower() or "/plugins/" in p.lower()]
     require(candidates == [expected] and files[expected] == plugin, "Unexpected plugin")
@@ -80,9 +95,10 @@ def verify(text):
             "Player error")
     events = [s for s in rows if s.startswith("V7_QUEUE")]
     require(len(events) == 1, "Expected one queue receipt")
+    startup = "GfxDevice: creating device client; kGfxThreadingModeThreaded"
+    require([s for s in rows if "kGfxThreadingMode" in s] == [startup], "Unexpected engine threading")
     require([s for s in rows if s.startswith("V7_HOST")] == [HOST] and
-            rows.index(HOST) < rows.index(events[0]) and
-            not any("kGfxThreadingModeSplitJobs" in s for s in rows), "Unexpected host")
+            rows.index(startup) < rows.index(HOST) < rows.index(events[0]), "Unexpected host")
     match = re.fullmatch(r"V7_QUEUE state=2 issuer=(\d+) boot=(\d+) bind=(\d+) submit=(\d+) marker=(\d+) "
                          r"first=(\d+) events=3 resets=0 luid=([0-9a-f]{16}) device=([0-9a-f]{16}) "
                          r"queue=([0-9a-f]{16}) pixels=91,91", events[0])

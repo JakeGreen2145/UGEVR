@@ -8,6 +8,7 @@ from unittest.mock import patch
 from diagnostics.UnityV7Queue import observe as o
 
 LOG = """Initialize engine version: 6000.0.64f1 (abcdef123456)
+GfxDevice: creating device client; kGfxThreadingModeThreaded
 Version: Direct3D 12 [level 12.1]
 V7_HOST version=6000.0.64f1 editor=False api=Direct3D12 graphicsMultiThreaded=True renderingThreadingMode=MultiThreaded pointerBytes=8 receiptBytes=64 accepted=True
 V7_QUEUE state=2 issuer=10 boot=11 bind=12 submit=12 marker=11 first=71 events=3 resets=0 luid=0000000000000001 device=0000000000000002 queue=0000000000000003 pixels=91,91
@@ -15,6 +16,22 @@ V7_QUEUE state=2 issuer=10 boot=11 bind=12 submit=12 marker=11 first=71 events=3
 
 
 class Checks(unittest.TestCase):
+    def test_config_is_not_runtime(self):
+        for config in ("gfx-threading-mode=6", "gfx-threading-mode=2", "gfx-enable-gfx-jobs=0"):
+            o.check_boot(config)
+        for bad in ("gfx-enable-gfx-jobs=1", "gfx-enable-native-gfx-jobs = 1",
+                    "gfx-enable-gfx-jobs=0\ngfx-enable-gfx-jobs=1",
+                    "gfx-threading-mode=6\ngfx-threading-mode=2", "gfx-threading-mode=1"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                o.check_boot(bad)
+        startup = LOG.splitlines()[1]
+        for bad in ("", startup + "\n" + startup, startup.replace("Threaded", "SplitJobs"),
+                    startup.replace("Threaded", "NonThreaded"), startup.replace("Threaded", "Unknown")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                o.verify(LOG.replace(startup, bad))
+        with self.assertRaises(ValueError):
+            o.verify(LOG.replace(startup, "") + startup)
+
     def test_host(self):
         for old, new in (("version=6000", "version=5000"), ("editor=False", "editor=True"),
                          ("Direct3D12", "Direct3D11"), ("graphicsMultiThreaded=True", "graphicsMultiThreaded=False"),
@@ -67,9 +84,9 @@ class Checks(unittest.TestCase):
                 (base / path).write_bytes(b"fixture")
             boot = base / "V7Queue_Data/boot.config"
             boot.write_text("gfx-enable-gfx-jobs=1\ngfx-threading-mode=6\n")
-            with self.assertRaisesRegex(ValueError, "Graphics Jobs enabled"):
+            with self.assertRaisesRegex(ValueError, "Graphics Jobs enable flag not off"):
                 o.player(root, o.digest(base / plugin))
-            boot.write_text("gfx-enable-gfx-jobs=0\n")
+            boot.write_text("gfx-threading-mode=6\n")
             files = {name: o.digest(base / plugin) for name in o.FILES}
             for src in o.SOURCES:
                 files[src] = o.digest(o.HERE / Path(src).name)

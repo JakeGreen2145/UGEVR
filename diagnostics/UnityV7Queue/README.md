@@ -16,16 +16,45 @@ boot configuration enabled Graphics Jobs with threading mode 6. The generic
 refusal did not record which managed predicate failed. In particular, neither
 the multithreading boolean nor the marshaled size can be recovered from it.
 
-Only the disposable project's Windows build disables Graphics Jobs and enables
-multithreaded rendering. Require exactly one
-`V7_BUILD graphicsJobs=False MTRendering=True` and reject the previous
-SplitJobs boot configuration before starting the player. Before any event,
-require exactly one `V7_HOST` row reporting 6000.0.64f1, editor False,
-Direct3D12, graphicsMultiThreaded True, renderingThreadingMode MultiThreaded,
-8-byte pointers, a 64-byte receipt and acceptance. On refusal the player
-prints all seven observed values and exits 1. The offline x64 guard check
-measures the same sequential layout and rejects eight incompatible cases.
-It cannot establish the actual Unity Mono values or qualify Graphics Jobs.
+The second attempt at `53350d5` also failed. The editor exited 0 with
+`V7_BUILD graphicsJobs=False MTRendering=True`. Its generated boot file
+still contained `gfx-threading-mode=6` but lacked the earlier
+`gfx-enable-gfx-jobs=1`. The observer equated the mode with enabled jobs
+and exited 1 before writing a build receipt or requesting a player. There
+is no effective threading observation, replay or queue result for that build.
+Both failed attempts retain their original dispositions.
+
+### Configured and effective threading
+
+In 6000.0.64f1 the editor and runtime reference enums identify 6 as
+SplitJobs and 2 as Threaded. See Unity's [editor definitions](https://github.com/Unity-Technologies/UnityCsReference/blob/6000.0/Editor/Mono/PlayerSettings.bindings.cs)
+and [runtime definitions](https://github.com/Unity-Technologies/UnityCsReference/blob/6000.0/Runtime/Export/Graphics/GraphicsEnums.cs).
+The enum values alone do not establish how the player handles a stored
+mode when jobs are off. Unity decides the [actual mode](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/SystemInfo-renderingThreadingMode.html)
+at startup using the platform and player settings.
+
+Keep the non-development Win64 Mono build. Only the disposable project
+sets Graphics Jobs off and multithreaded rendering on. Require one bound
+`V7_BUILD graphicsJobs=False MTRendering=True`. Inventory the generated
+boot file unchanged. Reject enabled, malformed or duplicate jobs flags.
+An absent mode or a single 2 or 6 permits only the runtime check. Never
+edit the file. Unity describes [`-force-gfx-mt`](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Rendering.RenderingThreadingMode.MultiThreaded.html)
+for development builds on some platforms. This fixture does not use that
+switch or enable development profiling.
+
+Before the first `V7Next`, the player requires both
+`SystemInfo.graphicsMultiThreaded` true and
+`SystemInfo.renderingThreadingMode` MultiThreaded. A SplitJobs result
+always refuses, even with a true boolean. The `V7_HOST` row also reports
+6000.0.64f1, editor False, Direct3D12, 8-byte pointers and a 64-byte receipt.
+On refusal the player prints all seven values and exits 1. Native boot
+and bind must independently run off the issuer before queue submission.
+Replay additionally requires one engine startup line with
+`kGfxThreadingModeThreaded` before the accepted host and queue rows.
+Missing or different engine text fails replay. That exact positive line
+remains a proposed acceptance criterion until observed in this player.
+The offline x64 guard check measures the sequential layout and rejects
+eight incompatible cases. Synthetic logs do not qualify a runtime mode.
 
 ## Boundary
 
