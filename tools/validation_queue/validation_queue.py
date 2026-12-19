@@ -375,7 +375,82 @@ def blockers(state, row, *, repository=None):
 
 def view(state, row, repository=None):
     reasons = blockers(state, row, repository=repository)
+    preparation = state.get("preparations", {}).get(row["request"]["id"])
+    if row["status"] == "queued" and preparation and preparation_expired(preparation, timestamp()):
+        reasons.append({"code": "preparation_expired"})
     return {**row, "ready": not reasons, "block_reasons": reasons}
+
+
+def check_preparation_inputs(preparation):
+    return all(artifact(pin["path"])["sha256"] == pin["sha256"] for pin in preparation["inputs"])
+
+
+def preparation_expired(preparation, now):
+    expiry = preparation["expires_at"]
+    return expiry is not None and datetime.fromisoformat(expiry) <= datetime.fromisoformat(now)
+
+
+def record_preparation(state, row, preparation, now):
+    fields(preparation, ("commit", "owner", "commands", "inputs", "staging_gates", "expires_at"))
+    spec = row["request"]
+    require(row["status"] == "queued" and preparation["commit"] == spec["commit"],
+            "preparation requires a queued request at the exact commit")
+    require(nonempty(preparation["owner"]) and strings(preparation["commands"], 1),
+            "preparation requires an owner and documented commands")
+    gate_ids = {item["id"] for item in spec["prerequisites"] if item["type"] == "gate"}
+    require(strings(preparation["staging_gates"]) and set(preparation["staging_gates"]) <= gate_ids,
+            "staging gates must name existing request gates")
+    expiry = preparation["expires_at"]
+    require(expiry is None or (isinstance(expiry, str) and
+                               datetime.fromisoformat(expiry).utcoffset() == timezone.utc.utcoffset(None)),
+            "expires_at must be an ISO UTC timestamp or null")
+    require(not preparation_expired(preparation, now), "preparation already expired")
+    pins = preparation["inputs"]
+    require(isinstance(pins, list) and pins, "preparation requires immutable input pins")
+    for pin in pins:
+        fields(pin, ("path", "sha256"))
+        require(nonempty(pin["path"]) and isinstance(pin["sha256"], str) and
+                re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]), "invalid preparation pin")
+    require(strings([pin["path"] for pin in pins], 1), "duplicate preparation paths")
+    require(check_preparation_inputs(preparation), "preparation input digest changed")
+    record = {**preparation, "recorded_at": now}
+    state.setdefault("preparations", {})[spec["id"]] = record
+    return {"preparation": record}
+
+
+def readiness(state, now):
+    views = {name: [] for name in ("ready", "preparing", "blocked", "running")}
+    for row in ordered(state):
+        if row["status"] not in ("queued", "running"):
+            continue
+        spec = row["request"]
+        preparation = state.get("preparations", {}).get(spec["id"])
+        reasons = blockers({**state, "lease": None}, row) if row["status"] == "queued" else []
+        if preparation and preparation_expired(preparation, now) and row["status"] == "queued":
+            reasons.append({"code": "preparation_expired"})
+        staging_gates = set(preparation["staging_gates"]) if preparation else set()
+        if row["status"] == "running":
+            bucket = "running"
+        elif not reasons:
+            bucket = "ready"
+        elif all(reason["code"] == "preparation_expired" or (
+            reason["code"] == "gate_unverified" and reason["prerequisite"]["id"] in staging_gates
+        ) for reason in reasons):
+            bucket = "preparing"
+        else:
+            bucket = "blocked"
+        lease = state["lease"]
+        jit = {"status": "required_at_claim", "slot_available": lease is None}
+        if bucket == "running":
+            attempt = row["attempts"][-1]
+            jit.update(status="recorded" if "jit_checked_at" in attempt else "legacy_claim",
+                       attempt=attempt["number"], checked_at=attempt.get("jit_checked_at"))
+        views[bucket].append({"id": spec["id"], "commit": spec["commit"], "priority": spec["priority"],
+                              "expected_runtime": spec["expected_runtime"], "preparation": preparation,
+                              "block_reasons": reasons, "jit": jit})
+    counts = {name: len(rows) for name, rows in views.items()}
+    counts["runnable"] = counts["ready"] if state["lease"] is None else 0
+    return {**views, "counts": counts}
 
 
 def git(repository):
@@ -424,6 +499,8 @@ def execute(state, args):
     now = timestamp()
     if command == "init":
         return {"version": state["version"]}
+    if command == "readiness":
+        return readiness(state, now)
     if command == "enqueue":
         return add(state, read(args.file), now)
     if command == "import-history":
@@ -456,6 +533,26 @@ def execute(state, args):
     if command in ("next", "claim", "list"):
         repository = git(args.repo) if getattr(args, "repo", None) else None
         items = [view(state, row, repository) for row in ordered(state)]
+        if command != "list":
+            for item in items:
+                if not item["ready"]:
+                    continue
+                identifier = item["request"]["id"]
+                preparation = state.get("preparations", {}).get(identifier)
+                if not preparation:
+                    continue
+                reason = None
+                if command == "claim" and (not args.id or args.id == identifier):
+                    if not args.jit_confirmed:
+                        reason = "jit_confirmation_required"
+                    else:
+                        try:
+                            if not check_preparation_inputs(preparation):
+                                reason = "preparation_input_changed"
+                        except (OSError, ValueError):
+                            reason = "preparation_input_unavailable"
+                if reason:
+                    item.update(ready=False, block_reasons=[{"code": reason}])
         if command == "list":
             lease = state["lease"]
             return {"items": items, "lease": {k: v for k, v in lease.items() if k != "token"} if lease else None}
@@ -482,12 +579,16 @@ def execute(state, args):
                           "attempt": len(row["attempts"]) + 1}
         row["attempts"].append({"number": len(row["attempts"]) + 1, "worker": args.worker,
                                 "claimed_at": now, "repository": repository, "status": "running"})
+        if args.jit_confirmed:
+            row["attempts"][-1]["jit_checked_at"] = now
         row.update(status="running", updated_at=now)
         return {"claimed": True, "token": token, "item": view(state, row)}
     row = state["requests"].get(args.id)
     require(row is not None, f"unknown request: {args.id}")
     if command == "inspect":
         return {"item": view(state, row)}
+    if command == "record-preparation":
+        return record_preparation(state, row, read(args.file), now)
     if command == "retire":
         require(row["status"] == "queued", "only queued requests can be retired")
         require(nonempty(args.reason), "retirement reason is required")
@@ -540,6 +641,7 @@ def parser():
     cli.add_argument("--queue", type=Path, default=default_queue())
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("init")
+    commands.add_parser("readiness")
     for name in ("enqueue", "import-history"):
         commands.add_parser(name).add_argument("file", type=Path)
     attest = commands.add_parser("attest-gameplay")
@@ -556,7 +658,11 @@ def parser():
     claim.add_argument("--repo", type=Path, required=True)
     claim.add_argument("--worker", required=True)
     claim.add_argument("--id")
+    claim.add_argument("--jit-confirmed", action="store_true")
     commands.add_parser("inspect").add_argument("id")
+    preparation = commands.add_parser("record-preparation")
+    preparation.add_argument("id")
+    preparation.add_argument("file", type=Path)
     for name in ("retire", "retry"):
         command = commands.add_parser(name)
         command.add_argument("id")

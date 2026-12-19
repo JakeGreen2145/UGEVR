@@ -85,6 +85,52 @@ repeated for additional artifacts. Revocation uses
 attestations. The queue operator verifies external review and artifact contents
 before attesting.
 
+## Offline preparation
+
+Record reusable private inputs with `record-preparation ID PREPARATION.json`.
+This records an owner, exact commit, reviewed command text, immutable input
+digests and expiry independently of the request payload. It leaves all review,
+authorization and fixture gates in place. Commands are for the operator to
+read in the reviewed runbook. The queue never executes command text from a
+preparation.
+
+```json
+{
+  "commit": "0123456789012345678901234567890123456789",
+  "owner": "fixture owner",
+  "commands": ["See the exact-commit Validation.md for build and replay"],
+  "inputs": [
+    {
+      "path": "X:/private/staging/preflight.json",
+      "sha256": "0123456789012345678901234567890123456789012345678901234567890123"
+    }
+  ],
+  "staging_gates": ["fixture-preflight"],
+  "expires_at": "2026-12-19T06:00:00+00:00"
+}
+```
+
+List only existing prerequisite gate IDs in `staging_gates`. Use a UTC
+timestamp if the owner supplied a deadline, or `null` for digest-only expiry.
+Update the preparation after any checkout, input, scope or approval change.
+The queue verifies file digests when recording the handoff and again at
+claim. Include the actual immutable inputs or a pinned manifest the validator
+will verify transitively.
+
+`readiness` shows separate ready, preparing, blocked and running views.
+Preparing means only declared staging gates or an expired preparation remain.
+Other unverified prerequisites appear under blocked. Older requests
+without a preparation record retain their ordinary claim workflow. The view
+reports offline readiness and slot availability separately. A ready entry
+still requires the validator to verify the exact checkout, current pins,
+conflicts and applicable authorization immediately before claim.
+
+For an enrolled request, add `--jit-confirmed` to `claim` after these checks.
+The queue records that timestamp on the attempt. An expired, changed or
+unavailable preparation blocks claim. Expiry affects admission and does
+not release an active lease. Keep this private view local because it
+includes paths and operator command text.
+
 ## Worker flow
 
 1. Run `next` to see the highest-priority eligible request, with ties

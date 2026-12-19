@@ -87,6 +87,56 @@ class QueueTests(unittest.TestCase):
     def passed(self):
         return {"summary": "checked", "evidence_paths": [str(self.evidence)]}
 
+    def preparation(self, staging_gates=(), **updates):
+        return {
+            "commit": self.head, "owner": "fixture owner", "commands": ["documented fixture command"],
+            "inputs": [{"path": str(self.evidence), "sha256": hashlib.sha256(self.evidence.read_bytes()).hexdigest()}],
+            "staging_gates": list(staging_gates), "expires_at": None, **updates,
+        }
+
+    def test_readiness_distinguishes_preparation_authorization_and_jit(self):
+        gate = {"type": "gate", "commit": self.head, "description": "fixture"}
+        self.enqueue("staged", prerequisites=[{**gate, "id": "fixture"}, {**gate, "id": "authorization"}])
+        self.cli("record-preparation", "staged", self.save(self.preparation(["fixture"])))
+        result = self.cli("readiness")
+        self.assertEqual(result["blocked"][0]["id"], "staged")
+        self.assertEqual(result["counts"]["runnable"], 0)
+        self.cli("verify-gate", "authorization", "--commit", self.head, "--evidence", self.evidence)
+        self.assertEqual(self.cli("readiness")["preparing"][0]["id"], "staged")
+        self.cli("verify-gate", "fixture", "--commit", self.head, "--evidence", self.evidence)
+        ready = self.cli("readiness")["ready"][0]
+        self.assertEqual(ready["preparation"]["owner"], "fixture owner")
+        self.assertEqual(ready["jit"]["status"], "required_at_claim")
+        self.assertEqual(self.claim("staged")["block_reasons"], [{"code": "jit_confirmation_required"}])
+        original = self.evidence.read_bytes()
+        self.evidence.write_text("changed")
+        args = ("claim", "--id", "staged", "--repo", self.repo, "--worker", "validator", "--jit-confirmed")
+        self.assertEqual(self.cli(*args)["block_reasons"], [{"code": "preparation_input_changed"}])
+        self.evidence.write_bytes(original)
+        claim = self.cli(*args)
+        self.assertTrue(claim["claimed"])
+        self.enqueue("other")
+        view = self.cli("readiness")
+        self.assertEqual(view["running"][0]["jit"]["status"], "recorded")
+        self.assertEqual(view["counts"], {"blocked": 0, "preparing": 0, "ready": 1, "running": 1, "runnable": 0})
+        self.assertNotIn(claim["token"], json.dumps(view))
+
+    def test_preparation_expiry_and_commit_are_bound(self):
+        self.enqueue("pinned")
+        wrong = self.preparation(commit="0" * 40)
+        self.cli("record-preparation", "pinned", self.save(wrong), code=1)
+        expired = self.preparation(expires_at="2000-01-01T00:00:00+00:00")
+        self.cli("record-preparation", "pinned", self.save(expired), code=1)
+        fresh = self.preparation(expires_at="2999-01-01T00:00:00+00:00")
+        self.cli("record-preparation", "pinned", self.save(fresh))
+        registry = json.loads(self.queue.read_text())
+        registry["preparations"]["pinned"]["expires_at"] = expired["expires_at"]
+        self.queue.write_text(json.dumps(registry))
+        self.assertEqual(self.cli("readiness")["preparing"][0]["block_reasons"],
+                         [{"code": "preparation_expired"}])
+        self.assertIsNone(self.cli("next")["item"])
+        self.assertEqual(self.claim("pinned")["block_reasons"], [{"code": "preparation_expired"}])
+
     def test_historical_and_blocked_seeds(self):
         self.cli("init")
         self.cli("init")
