@@ -24,9 +24,8 @@ project, controller and profile store with zero owned processes remaining.
 - Private `UGEVR.Controller.dll` SHA-256 `f6043ab38462ee5938816c28e343ae255669b1fe67b5547da67270781be86c80`
 - Independent validation record SHA-256 `02671c787e0eb975f883f622df68473dac2af1bf392a74fcc8b0d62ded61e222`
 
-That result uses receipt schema `i59-separate-passes-v1`. It establishes
-the original fixture scope only. The two-slot successor below has offline
-checks but no player result.
+That result uses receipt schema `i59-separate-passes-v1` and covers the
+original single-slot fixture.
 
 ### Two-slot successor
 
@@ -39,6 +38,26 @@ Replay requires both colors in the ordinary body views and counts at least
 350 green pixels in each sibling region, then compares those regions
 exactly during suppression and after restoration. A missing slot or count
 that differs from the replayed images fails the receipt.
+
+[PR #478](https://github.com/JakeGreen2145/UGEVR/pull/478) passed one
+authorized private Unity 2019.4.31f1 Built-in D3D11 Mono run at
+`fb1fece1350bc5206faefaddc3191b4a4827374c` on December 19, 2026.
+The editor, player, runner and independent replay exited zero. Replay
+verified all 17 ordered 160×120 RGB24 frames under receipt schema
+`i59-separate-passes-two-slots-v2`. Ordinary captures showed both slot
+colors, and the shared sibling region retained its exact pixels, with 480
+green pixels in each baseline eye and additional view. The receipt also
+verified slot identity through suppression and restoration, the shadow-off
+sensitivity control, unchanged separate shadow and object-ID captures,
+the throwing draw, reload fallback and unsave. The validator confirmed
+removal of the disposable project, controller and profile store with zero
+owned processes remaining.
+
+- Independent validation record SHA-256 `bcf80085ee4cf463fb0bdb4da68fb98df11dfe82df857d89d1527d9e1da2b3af`
+
+This observation covers the disposable scene and its explicitly separate
+passes. Inseparable passes, other pipelines and shipped games remain outside
+the tested scope.
 
 ## Controlled host boundary
 
