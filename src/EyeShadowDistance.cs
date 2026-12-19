@@ -16,7 +16,7 @@ namespace Ugevr
 
         public EyeShadowDistance(float meters)
         {
-            if (!(meters >= 1 && meters <= 10000))
+            if (!EyeShadowCap.Valid(meters))
                 throw new ArgumentOutOfRangeException("meters");
             this.meters = meters;
         }
@@ -25,9 +25,9 @@ namespace Ugevr
         {
             if (active) throw new InvalidOperationException("Nested eye shadow adjustment");
             if (Overridden) return null;
-            float limit = (float)(meters * unitsPerMeter);
             Applied = Original = QualitySettings.shadowDistance;
-            if (!(limit > 0 && limit < Original && Original < float.PositiveInfinity)) return null;
+            float limit = EyeShadowCap.DuringDraw(meters, unitsPerMeter, Original);
+            if (!(limit < Original)) return null;
             Applied = limit;
             active = true;
             try

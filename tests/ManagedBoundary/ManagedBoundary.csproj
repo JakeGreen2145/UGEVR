@@ -23,6 +23,7 @@
     <Compile Include="../../src/EyeTargetRecovery.cs" Link="EyeTargetRecovery.cs" />
     <Compile Include="../../src/EyeCaptureWriter.cs" Link="EyeCaptureWriter.cs" />
     <Compile Include="../../src/EyeShadowDistance.cs" Link="EyeShadowDistance.cs" />
+    <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
     <Compile Include="../../src/EyeHdrOverride.cs" Link="EyeHdrOverride.cs" />
     <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
     <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />

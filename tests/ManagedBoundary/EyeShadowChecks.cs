@@ -22,6 +22,13 @@ static class EyeShadowChecks
             check(rejected, "Reject invalid shadow distance");
         }
         var scope = new EyeShadowDistance(20);
+        check(EyeShadowCap.DuringDraw(0, .875, 80) == 80, "Zero preview leaves the game distance alone");
+        foreach (float original in new[] { 0f, 20f, float.PositiveInfinity, float.NaN })
+        {
+            QualitySettings.shadowDistance = original;
+            check(scope.Begin(1) == null && QualitySettings.shadowDistance.Equals(original),
+                "Equal, zero or invalid distance remains game-owned");
+        }
         QualitySettings.shadowDistance = 10;
         check(scope.Begin(1) == null && QualitySettings.shadowDistance == 10, "Never increase shadow range");
         QualitySettings.shadowDistance = 80;
