@@ -61,7 +61,26 @@ def run_check(script, flags, markers, *, shell_flags=()):
     return output
 
 
+def v5_copy_warp():
+    copy = b"PASS v5 DLL: deferred worker, stereo WARP bytes on second queue, cancellation, reset, quarantine"
+    linked = [b"PASS v5 DLL to private OpenXR WARP queue: stereo bytes, identity, retirement, reset, "
+              + mode + b" quarantine" for mode in (b"zero", b"max", b"removed")]
+    # Older branches expose only the single-sample export.
+    if b"V5Resolve4x" in Path("diagnostics/UnityV5Copy/Copy.h").read_bytes():
+        linked.insert(0, b"PASS 4x RGBA8 resolve through private OpenXR WARP queue, guards, retirement and reset")
+    outputs = []
+    for suite, expected in (("UnityV5Copy", [copy]), ("UnityV5OpenXR", linked)):
+        data = run_check(f"diagnostics/{suite}/Test.ps1", (), expected,
+                         shell_flags=("-ExecutionPolicy", "Bypass"))
+        if [line for line in data.splitlines() if line.startswith(b"PASS ")] != expected:
+            raise ValueError("unexpected V5 WARP results")
+        outputs.append(data)
+    return b"\n".join(outputs)
+
+
 def run(name):
+    if name == "v5-copy-warp":
+        return v5_copy_warp()
     if name == "actions-offline":
         host = run_check(*ACTION_CHECKS[0])
         folder = Path("diagnostics/UnityOpenXR")

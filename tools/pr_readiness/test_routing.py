@@ -39,6 +39,35 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_v5_copy_changes_require_the_packaged_player(self):
+        for path in ("UnityV5Copy/Copy.cpp", "UnityV5Copy/Copy.h", "UnityV5OpenXR/Checks.cpp",
+                     "UnityV5OpenXR/Test.ps1"):
+            change = subject("diagnostics/" + path)
+            route = r.plan(change)
+            self.assertIn("v5-copy-warp", route["tests"])
+            if path.startswith("UnityV5Copy/"):
+                self.assertEqual(route["route"], "mixed")
+                self.assertIn("v5-mono-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["v5-mono"])
+                self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+            else:
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["exclusive"], [])
+            self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+
+    def test_v5_warp_requires_ordered_results_for_available_exports(self):
+        def output(script, flags, markers, **kwargs):
+            return b"compiler output\n" + b"\n".join(markers)
+        with patch.object(Path, "read_bytes", return_value=b"V5Resolve4x"), patch.object(
+                openxr_offline, "run_check", side_effect=output):
+            self.assertIn(b"PASS 4x RGBA8", openxr_offline.run("v5-copy-warp"))
+        for bad in (lambda rows: rows[1:], lambda rows: rows[::-1], lambda rows: rows + rows[:1]):
+            with patch.object(Path, "read_bytes", return_value=b"V5Resolve4x"), patch.object(
+                    openxr_offline, "run_check", side_effect=lambda script, flags, rows, **kw:
+                        output(script, flags, bad(rows) if len(rows) > 1 else rows)):
+                with self.assertRaises(ValueError):
+                    openxr_offline.run("v5-copy-warp")
+
     def test_profile_cli_runs_against_a_fresh_release_build(self):
         route = r.plan(subject("tests/test_profiles_cli.py"))
         self.assertEqual(route["route"], "repo")
@@ -238,7 +267,7 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             286: ("chart-restart", ["chart-offline", "controller", "integrity", "links", "syntax"]),
             291: ("openxr-actions", ["actions-offline", "controller", "integrity", "links",
                                     "probe-compile", "probe-loader", "probe-report", "syntax"]),
-            292: ("v5-mono", ["controller", "integrity", "links", "syntax", "v5-camera", "v5-mono-offline", "v5-transport"]),
+            292: ("v5-mono", ["controller", "integrity", "links", "syntax", "v5-camera", "v5-copy-warp", "v5-mono-offline", "v5-transport"]),
         }
         for pr, (exclusive, tests) in cases.items():
             with self.subTest(pr=pr):
