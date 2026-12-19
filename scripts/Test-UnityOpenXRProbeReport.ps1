@@ -17,15 +17,20 @@ try {
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
     $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
     $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
-    $matched = @($start,$device,$stop,$route,$depth,$cleanup,$ok)
+    $source = 'UGEVR OpenXR depth source DXGI left=19 right=19 writeRefusal=none '
+    $matched = @($start,$device,$source,$stop,$route,$depth,$cleanup,$ok)
     if (!(Read-Fixture $matched -Injected -MatchedDepth).passed) { throw 'Matched depth evidence rejected' }
     if ((Read-Fixture $matched -Injected).passed) { throw 'Unexpected depth evidence accepted' }
     foreach ($lines in @(
-        @($start,$device,$stop,$route,$cleanup,$ok),
-        @($start,$device.Replace('008c','0000'),$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$stop,$route,$depth,$depth,$cleanup,$ok),
-        @($start,$device,$stop,$depth,$route,$cleanup,$ok),
-        @($start,$device,$stop,$route,$depth.Replace('near=0.05','near=0.5'),$cleanup,$ok)
+        @($start,$device,$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$source,$source,$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$source.Replace('none','depth-format'),$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$source.Replace('right=19','right=44'),$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$source,$stop,$route,$cleanup,$ok),
+        @($start,$device.Replace('008c','0000'),$source,$stop,$route,$depth,$cleanup,$ok),
+        @($start,$device,$source,$stop,$route,$depth,$depth,$cleanup,$ok),
+        @($start,$device,$source,$stop,$depth,$route,$cleanup,$ok),
+        @($start,$device,$source,$stop,$route,$depth.Replace('near=0.05','near=0.5'),$cleanup,$ok)
     )) {
         if ((Read-Fixture $lines -Injected -MatchedDepth).passed) { throw 'Invalid depth evidence accepted' }
     }

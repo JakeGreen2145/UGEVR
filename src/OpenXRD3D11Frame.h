@@ -98,6 +98,7 @@ private:
     DepthChain depth{xr, owner.depth};
     float nearZ = 0, farZ = 0;
     SrgbTransfer conversion;
+    FloatDepthTransfer floatDepth;
     friend class D3D11Session;
     FrameLoop loop;
     XrTime localChange = 0;

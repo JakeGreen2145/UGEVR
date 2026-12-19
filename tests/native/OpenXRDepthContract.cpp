@@ -14,7 +14,14 @@ struct Fixture {
 Fixture* test;
 
 ComPtr<Texture> MakeDepth(unsigned slices, unsigned width = 13) {
-    auto desc = Color(slices, DXGI_FORMAT_R24G8_TYPELESS);
+    DXGI_FORMAT storage = DXGI_FORMAT_R24G8_TYPELESS;
+    if (slices == 1) {
+        if (test->mode == "float") storage = DXGI_FORMAT_R32_TYPELESS;
+        if (test->mode == "float-typed") storage = DXGI_FORMAT_D32_FLOAT;
+        if (test->mode == "float-stencil") storage = DXGI_FORMAT_R32G8X24_TYPELESS;
+        if (test->mode == "float-stencil-typed") storage = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    }
+    auto desc = Color(slices, storage);
     desc.Width = width;
     desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     ComPtr<Texture> texture;
@@ -118,7 +125,13 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
 
 XrResult ReleasePair(XrSwapchain chain, const XrSwapchainImageReleaseInfo* info) {
     Check(chain == color || chain == depth, "release identity");
-    if (test->mode == "forward" || test->mode == "reverse" || !test->useDepth) {
+    if (test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
+        if (test->mode.find("float") == 0) {
+            UINT count = 1;
+            D3D11_VIEWPORT vp{};
+            test->warp.context->RSGetViewports(&count, &vp);
+            Check(count == 1 && vp.Width == 6 && vp.Height == 3, "Unity viewport restored");
+        }
         for (unsigned eye = 0; eye < 2; ++eye)
             CheckPixels(chain == depth ? test->depthImages[1].Get() : image, eye, chain == depth);
     }
@@ -144,13 +157,22 @@ XrResult EndPair(XrSession s, const XrFrameEndInfo* info) {
                 z->farZ == (test->reverse ? .25f : 12.f), "composition depth mapping");
         }
     }
-    return Project(s, info);
+    auto result = Project(s, info);
+    return test->mode == "cascade" ? XR_ERROR_VALIDATION_FAILURE : result;
 }
 XrResult DestroySwap(XrSwapchain chain) {
-    if (chain == color) return DestroyColor(chain);
+    if (chain == color) {
+        auto result = DestroyColor(chain);
+        return test->mode == "cascade" || test->mode == "color-fault" ? XR_ERROR_VALIDATION_FAILURE : result;
+    }
     Check(chain == depth, "depth destroy");
     trace += 'Z';
+    if (test->mode == "cascade") return XR_ERROR_VALIDATION_FAILURE;
     return test->mode == "destroy" ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS;
+}
+XrResult DestroyPairSession(XrSession s) {
+    auto result = DestroySession(s);
+    return test->mode == "cascade" || test->mode == "session-fault" ? XR_ERROR_VALIDATION_FAILURE : result;
 }
 }
 
@@ -166,6 +188,7 @@ extern "C" __declspec(dllexport) XrResult ScriptedGet(XrInstance i, const char* 
     else if (key == "xrReleaseSwapchainImage") set(ReleasePair);
     else if (key == "xrEndFrame") set(EndPair);
     else if (key == "xrDestroySwapchain") set(DestroySwap);
+    else if (key == "xrDestroySession") set(DestroyPairSession);
     else return Resolve(i, name, out);
     return XR_SUCCESS;
 }
@@ -175,7 +198,7 @@ extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     test = new Fixture;
     test->mode = mode;
     test->useDepth = test->mode != "default" && test->mode != "unavailable" && test->mode != "format";
-    test->reverse = test->mode != "forward";
+    test->reverse = test->mode != "forward" && test->mode != "float-typed";
     offered = {expectedFormat};
     if (test->mode != "format") offered.push_back(DXGI_FORMAT_D24_UNORM_S8_UINT);
     test->colorImage = test->warp.Make(Color(2), 10);
@@ -185,7 +208,7 @@ extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     for (unsigned eye = 0; eye < 2; ++eye) {
         views[eye].pose = {{0, 0, 0, 1}, {eye ? .03f : -.03f, 0, 0}};
         test->colors[eye] = test->warp.Make(Color(1), 0);
-        test->buffers[eye] = MakeDepth(1, eye && test->mode == "wrong-size" ? 12 : 13);
+        test->buffers[eye] = MakeDepth(1, eye && (test->mode == "wrong-size" || test->mode == "cascade") ? 12 : 13);
     }
     test->warp.context->Flush();
     test->colorRefs = References(test->colors[0].Get());
@@ -210,6 +233,15 @@ extern "C" __declspec(dllexport) void DrawEye(int index, const uint32_t* rgba, c
     D3D11_TEXTURE2D_DESC desc{};
     test->buffers[index]->GetDesc(&desc);
     D3D11_SUBRESOURCE_DATA data{raw, 13 * 4, 0};
+    float pixels32[13 * 7 * 2]{};
+    if (test->mode.find("float") == 0) {
+        const UINT stride = test->mode.find("stencil") == std::string::npos ? 1 : 2;
+        for (unsigned i = 0; i < 13 * 7; ++i)
+            pixels32[i * stride] = raw[i] / 16777215.f;
+        data = {pixels32, 13 * 4 * stride, 0};
+        D3D11_VIEWPORT viewport{0, 0, 6, 3, 0, 1};
+        warp.context->RSSetViewports(1, &viewport);
+    }
     ComPtr<Texture> pixels;
     Check(SUCCEEDED(warp.device->CreateTexture2D(&desc, &data, &pixels)), "D24 chart");
     warp.context->CopyResource(test->buffers[index].Get(), pixels.Get());

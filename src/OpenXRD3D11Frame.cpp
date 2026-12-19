@@ -153,9 +153,14 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (index >= images.size()) return false;
     auto* target = images[index].texture;
     auto eyes = source->Render(frame, views);
+    D3D11_TEXTURE2D_DESC depthSource{};
+    bool floating = false;
     if (owner.depth) {
         const auto& z = eyes.depth;
-        if (depth.index >= depthImages.size() || !z.left || !z.right || z.left == z.right ||
+        transfer = TransferResult::DepthIndex;
+        if (depth.index >= depthImages.size()) return false;
+        transfer = TransferResult::DepthLayout;
+        if (!z.left || !z.right || z.left == z.right ||
             !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
             z.reversed > 1) return false;
         for (const auto& image : depthImages)
@@ -168,9 +173,24 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             if (device.Get() != owner.device || desc.Width != owner.width || desc.Height != owner.height ||
                 desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
                 desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT ||
-                !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) ||
-                (desc.Format != DXGI_FORMAT_R24G8_TYPELESS && desc.Format != DXGI_FORMAT_D24_UNORM_S8_UINT))
+                !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) || desc.CPUAccessFlags)
                 return false;
+            if (depthSource.Format != DXGI_FORMAT_UNKNOWN && depthSource.Format != desc.Format) {
+                transfer = TransferResult::DepthFormat;
+                return false;
+            }
+            depthSource = desc;
+        }
+        switch (depthSource.Format) {
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT: break;
+        case DXGI_FORMAT_R32_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: floating = true; break;
+        default:
+            transfer = TransferResult::DepthFormat;
+            return false;
         }
     }
     // Reject even an unselected runtime image before inspecting either eye.
@@ -188,8 +208,16 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         auto* destination = depthImages[depth.index].texture;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
         owner.device->GetImmediateContext(&context);
-        context->CopySubresourceRegion(destination, 0, 0, 0, 0, z.left, 0, nullptr);
-        context->CopySubresourceRegion(destination, 1, 0, 0, 0, z.right, 0, nullptr);
+        if (floating) {
+            if (!floatDepth.Draw(owner.device, context.Get(), z.left, z.right, destination, depthSource)) {
+                transfer = FAILED(owner.device->GetDeviceRemovedReason()) ?
+                    TransferResult::DeviceLost : TransferResult::DepthConversion;
+                return false;
+            }
+        } else {
+            context->CopySubresourceRegion(destination, 0, 0, 0, 0, z.left, 0, nullptr);
+            context->CopySubresourceRegion(destination, 1, 0, 0, 0, z.right, 0, nullptr);
+        }
         if (FAILED(owner.device->GetDeviceRemovedReason())) {
             transfer = TransferResult::DeviceLost;
             return false;

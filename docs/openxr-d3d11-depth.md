@@ -9,7 +9,14 @@ Once negotiated, a depth creation or transfer failure stops that generation.
 
 ## Ownership and units
 
-Both color targets have their own single-sample D24/S8 attachments.
+Both color targets request their own single-sample 24-bit depth attachments.
+The native host checks both D3D11 descriptors. It copies D24/S8 directly.
+For matching D32 float inputs with or without stencil, typed or typeless,
+it copies each eye into private shader-readable storage and writes raw
+device Z through a D24 depth view. The conversion uses the system
+`d3dcompiler_47.dll`, reads each texel without filtering and restores
+the immediate context after executing a deferred command list. The host
+rejects mixed formats. Stencil values are outside the projection contract.
 The scheduler captures the attachment identities before either draw and
 checks both after each draw and at queue time. The handoff retains all four
 textures on a single ticket tagged with generation, frame and display time.
@@ -21,13 +28,16 @@ Each swapchain has two array slices and an independent acquisition index.
 Both waits must succeed on their first attempt to permit a projection.
 A timed-out image gets one bounded cleanup wait. Release waited images
 in reverse order when the session remains usable. A failed write or release
-suppresses the entire projection. A missing depth destroy acknowledgement
-blocks managed retirement and replacement.
+suppresses the entire projection. The scripted loader accepts the empty
+end after both releases for teardown and marks the observation failed.
+With depth enabled, missing or unsuccessful destruction of either swapchain,
+space, session or instance leaves the host in `CleanupFailed`. This blocks
+native release, managed retirement and replacement.
 
 The host links one depth record to each located projection view with the
 same rect and slice. Device depth spans zero to one. On reversed Z, the
 distance at zero is the far clip and the distance at one is the near clip.
-The copy preserves D24 samples. This assumes an ordinary perspective draw
+The float path quantizes once to D24. This assumes an ordinary perspective draw
 whose depth attachment still describes the final color. Transparent objects,
 depth-discarding passes and spatial postprocessing need separate validation.
 
@@ -48,8 +58,19 @@ CPU WARP. It intersects rays from asymmetric views with a known plane
 and checks both waited arrays at release. It also covers capability fallback,
 stale resources, skipped frames, timeouts, loss, failed release and drain.
 The second test exercises the controlled player's loader with a moving
-marker and rejects swapped depth, stale depth and wrong reversal.
+marker and rejects swapped depth, stale depth, mixed formats and wrong reversal.
 The remaining commands compile the player sources and check receipt handling.
+
+## Retained failure at 4d57148
+
+The tick 2 write was refused before the empty `xrEndFrame`. The scripted
+loader rejected that end after both releases and then refused destruction
+of depth, color and session. The old `Drained` phase only recorded completion
+of the stop callback. The failed result and original package remain separate.
+The original log lacks source descriptors. An R32G8X24 typeless pair reproduced
+the same failure sequence on WARP, but the original player's backing format
+remains unknown. The host now reports source DXGI formats and a local write
+refusal independently of the XR call result.
 
 ## Exclusive controlled player procedure
 
@@ -69,6 +90,10 @@ the editor's device and pass record before it launches the player.
 ```
 
 Require a zero exit and a passing result under `evidence/unity-openxr-*`.
+Require one matching DXGI source record with `writeRefusal=none` before
+injector cleanup. The previous authorization was consumed by the failure
+at `4d57148`. Any replacement needs independent review and explicit new
+authorization for its exact commit and package.
 Retain both engine revisions, both renderers and pass counts, the selected
 Microsoft WARP player device 1414:008c,
 package, binary, source and log hashes, distribution manifest and process

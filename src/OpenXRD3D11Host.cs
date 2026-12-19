@@ -8,7 +8,11 @@ namespace Ugevr
     internal sealed partial class OpenXRD3D11Host
     {
         internal delegate void Issue(IntPtr callback, int eventId, IntPtr data);
-        internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained }
+        internal enum Phase { Created, Waiting, Running, Failed, Stopping, Drained
+#if UGEVR_OPENXR_DEPTH
+            , CleanupFailed
+#endif
+        }
         internal enum Restart { None, Session, Device, Instance, Exit }
         internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
             AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
@@ -89,7 +93,16 @@ namespace Ugevr
         {
             return Schedule(issue, UgevrXr11Queue(token, ref id, IntPtr.Zero, IntPtr.Zero));
         }
-        internal bool Read(out Status status) { return UgevrXr11Read(token, out status) != 0; }
+        internal bool Read(out Status status)
+        {
+#if UGEVR_OPENXR_DEPTH
+            if (UgevrXr11Read(token, out status) == 0) return false;
+            ReportDepthWrite(status);
+            return true;
+#else
+            return UgevrXr11Read(token, out status) != 0;
+#endif
+        }
         internal bool Stop(Issue issue)
         {
             if (UgevrXr11Stop(token) == 0) return false;

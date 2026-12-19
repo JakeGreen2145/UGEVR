@@ -6,7 +6,7 @@ namespace ugevr::openxr {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Event = void (__stdcall *)(int, void*);
-enum class Phase { Created, Waiting, Running, Failed, Stopping, Drained };
+enum class Phase { Created, Waiting, Running, Failed, Stopping, Drained, CleanupFailed };
 constexpr int absent = INT_MIN;
 
 struct Snapshot {
@@ -31,6 +31,8 @@ struct Host {
     bool requestDepth = false;
     bool depthEnabled = false;
     int destroyDepth = absent;
+    DXGI_FORMAT depthFormats[2]{};
+    std::optional<TransferResult> writeRefusal;
     DWORD owner = 0;
     std::optional<D3D11Handoff> bridge;
     Snapshot status;
@@ -61,6 +63,8 @@ struct Host {
         const auto& last = bridge->Last().protocol;
         status.finished = last.frame.number;
         status.outcome = last.outcome;
+        if (last.outcome == Outcome::WriteFailed && !writeRefusal)
+            writeRefusal = bridge->Last().transfer.value_or(TransferResult::MissingInput);
     }
 
     void Run(int event, uint64_t& counter) {
@@ -72,7 +76,11 @@ struct Host {
                 bridge.reset();
             }
             source.Reset();
-            status.phase = Phase::Drained;
+            auto failed = [](int result) { return result != absent && result != XR_SUCCESS; };
+            const bool incomplete = requestDepth && (failed(destroyDepth) || failed(status.color) ||
+                failed(status.space) || failed(status.session) || failed(status.instance) ||
+                (depthEnabled && (destroyDepth || status.color || status.space || status.session || status.instance)));
+            status.phase = incomplete ? Phase::CleanupFailed : Phase::Drained;
             return;
         }
         if (event > 0) {
@@ -124,7 +132,7 @@ Host* Find(void* token) noexcept {
 void __stdcall Render(int event, void* token) noexcept {
     std::unique_lock lock(gate);
     auto h = Find(token);
-    if (!h || h->busy || h->status.phase == Phase::Drained ||
+    if (!h || h->busy || h->status.phase == Phase::Drained || h->status.phase == Phase::CleanupFailed ||
         h->stopping != (event == 0) || (event && h->status.phase == Phase::Failed)) return;
     if (event < 0 && (event < -h->issued || event >= -h->status.tick)) return;
     if (event > 0 && !h->owner) return;
@@ -184,6 +192,33 @@ HOST_API int UgevrXr11DepthState(void* token, int* destroyed) noexcept {
     return h->depthEnabled ? 1 : 0;
 }
 
+// Separate from the fixed Status ABI. An XR error while releasing or ending
+// the frame must not hide the earlier local write refusal.
+HOST_API const char* UgevrXr11DepthWrite(void* token, int* left, int* right) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || !left || !right || !h->requestDepth) return nullptr;
+    *left = h->depthFormats[0];
+    *right = h->depthFormats[1];
+    if (!h->writeRefusal) return "none";
+    switch (*h->writeRefusal) {
+    case TransferResult::DepthIndex: return "depth-index";
+    case TransferResult::DepthLayout: return "depth-layout";
+    case TransferResult::DepthFormat: return "depth-format";
+    case TransferResult::DepthConversion: return "depth-conversion";
+    case TransferResult::DeviceLost: return "device-lost";
+    case TransferResult::WrongDevice: return "color-device";
+    case TransferResult::UnsupportedLayout: return "color-layout";
+    case TransferResult::UnsupportedSamples: return "color-samples";
+    case TransferResult::UnsupportedFormat:
+    case TransferResult::FormatMismatch: return "color-format";
+    case TransferResult::SizeMismatch: return "color-size";
+    case TransferResult::AliasedTexture: return "color-alias";
+    case TransferResult::ConversionFailed: return "color-conversion";
+    default: return "missing-input";
+    }
+}
+
 HOST_API int UgevrXr11Tick(void* token) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);
@@ -226,8 +261,16 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
     ComPtr<ID3D11Texture2D> l, r;
     if (FAILED(depthLeft->QueryInterface(IID_PPV_ARGS(&l))) ||
         FAILED(depthRight->QueryInterface(IID_PPV_ARGS(&r)))) return 0;
-    return h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
+    const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
         {l.Get(), r.Get(), nearMeters, farMeters, reversed}});
+    if (ticket) {
+        D3D11_TEXTURE2D_DESC desc{};
+        l->GetDesc(&desc);
+        h->depthFormats[0] = desc.Format;
+        r->GetDesc(&desc);
+        h->depthFormats[1] = desc.Format;
+    }
+    return ticket;
 }
 
 HOST_API int UgevrXr11Stop(void* token) noexcept {
@@ -243,7 +286,8 @@ HOST_API int UgevrXr11Read(void* token, Snapshot* output) noexcept {
     auto h = Find(token);
     if (!output || !h || h->busy) return 0;
     *output = h->status;
-    if (h->stopping && output->phase != Phase::Drained) output->phase = Phase::Stopping;
+    if (h->stopping && output->phase != Phase::Drained && output->phase != Phase::CleanupFailed)
+        output->phase = Phase::Stopping;
     return 1;
 }
 

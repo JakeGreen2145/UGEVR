@@ -178,7 +178,13 @@ namespace Ugevr
             try
             {
                 Host.Status status;
+#if UGEVR_OPENXR_DEPTH
+                bool available = host.Read(out status);
+                if (available && status.State == Host.Phase.CleanupFailed) host.RefuseCleanup(status);
+                if (available && status.State == Host.Phase.Drained)
+#else
                 if (host.Read(out status) && status.State == Host.Phase.Drained)
+#endif
                 {
 #if UGEVR_OPENXR_DEPTH
                     host.VerifyDepthDrain();

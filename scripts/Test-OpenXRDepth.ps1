@@ -27,6 +27,10 @@ try {
     if ($LASTEXITCODE) { throw 'Default color-only contract failed.' }
     & .\Depth.exe -ugevrDepth
     if ($LASTEXITCODE) { throw 'Matched depth contract failed.' }
+    foreach ($fault in 'cascade','color-fault','session-fault') {
+        & .\Depth.exe -ugevrDepth $fault
+        if ($LASTEXITCODE) { throw "Depth cleanup contract failed for $fault." }
+    }
 } finally {
     $env:INCLUDE = $oldInclude
     $env:LIB = $oldLib

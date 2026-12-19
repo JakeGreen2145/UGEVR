@@ -112,9 +112,20 @@ bool DepthPixels(unsigned eye) {
 }
 
 XrResult XRAPI_CALL DepthEnd(XrSession s, const XrFrameEndInfo* info) {
-    if (!info->layerCount)
-        return depthPhase == DepthPhase::Idle ? xrEndFrame(s, info) : Fail(Order);
-    if (phase != Phase::Released || depthPhase != DepthPhase::Released || info->layerCount != 1 ||
+    if (!info || s != session || info->type != XR_TYPE_FRAME_END_INFO || info->next ||
+        info->displayTime != predicted || info->environmentBlendMode != opaque) return Fail(Order);
+    if (!info->layerCount && depthPhase == DepthPhase::Idle) return xrEndFrame(s, info);
+    if (phase != Phase::Released || depthPhase != DepthPhase::Released) return Fail(Order);
+    // Both releases are complete. A refused write still owes an empty end.
+    // Reject the observation but leave the session destroyable, including
+    // when the pixel or projection oracle rejects a submitted layer.
+    depthPhase = DepthPhase::Idle;
+    phase = Phase::Idle;
+    if (!info->layerCount && !info->layers) {
+        if (!failure) failure = Graphics;
+        return XR_SUCCESS;
+    }
+    if (info->layerCount != 1 ||
         !info->layers || !info->layers[0] || info->layers[0]->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION)
         return Fail(Order);
     auto projection = *reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[0]);
@@ -134,7 +145,7 @@ XrResult XRAPI_CALL DepthEnd(XrSession s, const XrFrameEndInfo* info) {
     auto layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
     auto base = *info;
     base.layers = &layer;
-    depthPhase = DepthPhase::Idle;
+    phase = Phase::Released;
     auto result = xrEndFrame(s, &base);
     if (result == XR_SUCCESS && !failure) ++matchedPairs;
     return result;

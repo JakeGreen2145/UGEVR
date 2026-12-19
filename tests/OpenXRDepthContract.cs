@@ -61,7 +61,7 @@ static class DepthContract
     {
         Console.WriteLine(mode);
         SetupDepth(mode);
-        SystemInfo.usesReversedZBuffer = mode != "forward";
+        SystemInfo.usesReversedZBuffer = mode != "forward" && mode != "float-typed";
         RenderTexture.allocated.Clear();
         var source = new GameObject("desktop").AddComponent<Camera>();
         source.nearClipPlane = .5f;
@@ -83,10 +83,20 @@ static class DepthContract
         Check(owner.Read(out status) && status.LastOutcome == outcome &&
             (status.State == Host.Phase.Failed) == failed, mode + " status " + status);
         Check(!owner.TryDrain(), "wait for drain");
-        if (mode == "destroy")
+        if (mode == "destroy" || mode.EndsWith("-fault") || mode == "cascade")
         {
+            Check(owner.Read(out status) && status.State == Host.Phase.CleanupFailed, "terminal cleanup refusal");
+            if (mode == "cascade")
+                Check(status.LastOutcome == Host.Outcome.WriteFailed && status.Failure == -1 &&
+                    Marshal.PtrToStringAnsi(status.FailedCall) == "xrEndFrame" &&
+                    status.RequiredRestart == Host.Restart.Instance && status.DestroyColor == -1 &&
+                    status.DestroySession == -1 && status.DestroySpace == 0 && status.DestroyInstance == 0,
+                    "write, secondary end error and destruction failures");
             try { owner.TryDrain(); throw new Exception("accepted depth destroy failure"); }
-            catch (InvalidOperationException ex) { Check(ex.Message.Contains("depth destruction"), "destroy failure"); }
+            catch (InvalidOperationException ex) {
+                Check(ex.Message.Contains("depth destruction") &&
+                    (mode != "cascade" || ex.Message.Contains("Result=-1 color=-1")), "destroy failure");
+            }
             Check(!owner.Drained && RenderTexture.allocated.TrueForAll(t => t.IsCreated()), "withhold owner release");
         }
         else Check(owner.TryDrain() && RenderTexture.allocated.TrueForAll(t => !t.IsCreated()), "verified drain");
@@ -137,6 +147,13 @@ static class DepthContract
 
     static void Main(string[] args)
     {
+        // Each failed destruction retains the sole host slot until process exit.
+        if (args.Length == 2)
+        {
+            if (args[1] == "cascade") Run("cascade", "CDPPWLAwadrRsZABSI", Host.Outcome.WriteFailed, true);
+            else Run(args[1], "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
+            return;
+        }
         if (args.Length == 0)
         {
             Run("default", "CPPWLAwREPWLsABSI", Host.Outcome.Submitted);
@@ -147,6 +164,8 @@ static class DepthContract
         Run("format", "CPPWLAwREPWLsABSI", Host.Outcome.Submitted);
         Run("reverse", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
         Run("forward", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
+        foreach (var mode in new[] { "float", "float-typed", "float-stencil", "float-stencil-typed" })
+            Run(mode, "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
         Run("create", "CDABSI", Host.Outcome.Inactive, true);
         Run("bad-table", "CDPZABSI", Host.Outcome.Inactive, true);
         Run("acquire", "CDPPWLAwaRsZABSI", Host.Outcome.AcquireFailed, true);

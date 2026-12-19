@@ -16,6 +16,7 @@ $focusRecords = 0
 if ($FocusCycle) { $report.focusCycle = $null }
 $injections = 0
 $depthDevice = $null
+$depthSource = $null
 $depthResult = $null
 $starts = 0
 $hostCleanup = $null
@@ -42,6 +43,12 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
             $report.failure = 'Invalid or unexpected depth device'
         }
         $depthDevice = $line.TrimEnd()
+    } elseif ($line -cmatch '^UGEVR OpenXR depth source\b') {
+        if (!$MatchedDepth -or !$depthDevice -or $depthSource -or $hostCleanup -or $injections -or
+            $line -cnotmatch '^UGEVR OpenXR depth source DXGI left=(19|20|39|40|44|45) right=\1 writeRefusal=none[ ]*$') {
+            $report.failure = 'Invalid or refused depth source'
+        }
+        $depthSource = $line.TrimEnd()
     } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH\b') {
         if (!$MatchedDepth -or !$depthDevice -or !$report.injected -or $depthResult -or $cleanups -or $completed -or
             $line -cnotmatch '^OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0\.05 far=10 drain=yes[ ]*$') {
@@ -109,8 +116,8 @@ if ($ResizeCycle -and !$report.cleanupFailure -and (!$report.retired -or $report
     $report.cleanup -cnotmatch ' outcome=Skipped ')) { $report.cleanupFailure = 'Incomplete resize drains' }
 $report.drained = !$report.cleanupFailure
 if ($MatchedDepth) {
-    $report.matchedDepth = [ordered]@{device=$depthDevice; marker=$depthResult}
-    if (!$report.failure -and (!$Injected -or !$depthResult -or !$depthDevice)) {
+    $report.matchedDepth = [ordered]@{device=$depthDevice; source=$depthSource; marker=$depthResult}
+    if (!$report.failure -and (!$Injected -or !$depthResult -or !$depthDevice -or !$depthSource)) {
         $report.failure = 'Missing matched depth evidence'
     }
 }

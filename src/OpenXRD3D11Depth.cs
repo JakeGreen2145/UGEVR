@@ -12,11 +12,35 @@ namespace Ugevr
     {
         readonly bool depthRequested;
         bool depthReported;
+        bool formatReported, refusalReported;
         [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
         static extern IntPtr UgevrXr11CreateWithDepth(string path, IntPtr texture, int linearScene);
         [DllImport(Library)] static extern int UgevrXr11DepthState(IntPtr token, out int destroyed);
+        [DllImport(Library)] static extern IntPtr UgevrXr11DepthWrite(IntPtr token, out int left, out int right);
         [DllImport(Library)] static extern int UgevrXr11QueueWithDepth(IntPtr token, ref Frame id,
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, int reversed);
+
+        void ReportDepthWrite(Status status)
+        {
+            if (!depthRequested || !depthReported || refusalReported ||
+                (formatReported && status.LastOutcome != Outcome.WriteFailed)) return;
+            int left, right;
+            IntPtr reason = UgevrXr11DepthWrite(token, out left, out right);
+            if (reason == IntPtr.Zero || left == 0) return;
+            formatReported = true;
+            refusalReported = status.LastOutcome == Outcome.WriteFailed;
+            Debug.Log("UGEVR OpenXR depth source DXGI left=" + left + " right=" + right +
+                " writeRefusal=" + Marshal.PtrToStringAnsi(reason));
+        }
+
+        internal void RefuseCleanup(Status status)
+        {
+            int destroyed;
+            UgevrXr11DepthState(token, out destroyed);
+            throw new InvalidOperationException("OpenXR depth destruction unconfirmed or incomplete cleanup. Result=" +
+                destroyed + " color=" + status.DestroyColor + " space=" + status.DestroySpace +
+                " session=" + status.DestroySession + " instance=" + status.DestroyInstance);
+        }
 
         internal bool DepthEnabled()
         {
