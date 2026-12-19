@@ -156,6 +156,8 @@ static partial class Program
         reserve = true;
         ReloadChecks(bytes, pin);
         Reset();
+        SettingsChecks(Path.Combine(Path.GetDirectoryName(args[1]), "adjusted-trigger.lua"));
+        Reset();
         Check(Start(bytes, pin, RunIfCurrent) == ActionStatus.Ok);
         input.Unbind();
         Check(script.Closed && values.Count == 0 && script.Disable() == ActionStatus.Ok);

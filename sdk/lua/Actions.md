@@ -13,12 +13,14 @@ runs the native pose and local action checks, then exercises the Lua consumer
 on both managed targets. `-ManagedOnly` on the runner checks registration
 refusals without native compilation or Lua execution. The normal example
 requires `--approved-example` and only accepts the reviewed [trigger.lua](trigger.lua)
-bytes. Its accepted sequence reports 0, 0.75, 0.75, 0 across neutral admission,
-two samples and neutral cancellation.
+bytes and the separately pinned [adjusted-trigger.lua](adjusted-trigger.lua)
+for the settings checks. The plain trigger sequence reports 0, 0.75, 0.75, 0
+across neutral admission, two samples and neutral cancellation.
 
 ## Trust and lifetime
 
-Compile [LuaActions.cs](LuaActions.cs) alongside the [local bridge](../local/README.md).
+Compile [LuaActions.cs](LuaActions.cs) and [LuaSettings.cs](LuaSettings.cs)
+alongside the [local bridge](../local/README.md).
 Bind the cooperating player explicitly before admission. Use the same private
 publisher bindings as the [controlled host](../examples/local-actions/host.cpp).
 Keep the Lua DLL and callback code loaded through successful disable.
@@ -58,6 +60,42 @@ var status = LuaActions.TriggerTrusted(input, player, origin,
   Lua invocation in Stopwatch ticks. A failed callback detaches observation
   without refusing the player's accepted input. Only trusted host reporting
   code sees the finite numeric result.
+
+## Opt into a read-only settings snapshot
+
+Use `TriggerWithSettings` only when the operator has granted the approved
+script access to settings for this profile. Pass the existing trusted local
+settings directory. A record on disk never authorizes script execution.
+
+```csharp
+LuaActions active;
+string error;
+var status = LuaActions.TriggerWithSettings(input, player, origin,
+    BeginLocal, EndLocal, PublishLocal, "demo", "adjusted-trigger.lua",
+    reviewedBytes, approvedActionSha256, settingsDirectory,
+    runIfCurrent, Report, out active, out error);
+```
+
+This reads the [existing settings store](Settings.md) under the selection
+guard after reserving the binding and before loading Lua. The exact
+case-sensitive profile, basename and approved source digest must match.
+A missing record supplies defaults without writing. A mismatched, malformed
+or aliased record refuses activation. Ordinary `TriggerTrusted` skips the store
+and supplies only the action reader.
+
+The second argument is a fresh read-only view on every callback, including
+cancellation. It exposes the boolean `invert` and integers `gain_percent` and
+`offset_mm` with the same bounds and defaults as pose settings. Field writes
+fail the callback and detach observation. Only values enter Lua. The action
+adapter has no save operation. Changes by the settings owner take effect on
+the next approved reload, which retains the directory and requires the
+original source digest even if the file is absent. A changed script needs
+a separate activation with its own reviewed settings selection.
+
+The [independent checks](../examples/lua-actions/SettingsChecks.cs) use a
+private fixture directory and the existing owner save operation. With the
+adjusted trigger, a sample of 0.75 reports 0.75 by default and -1.5 after
+reloading with inversion and a gain of 200 percent. This value is for display.
 
 ## Replace an active script
 
@@ -113,7 +151,7 @@ scalars are historical. Cancellation is separate from button release.
 
 The shared Lua 5.4.8 executor accepts text up to 16 KiB, limits its allocator
 to 256 KiB and applies a 10,000-instruction hook per chunk and callback.
-It opens no standard libraries. There are no device, feedback, setting, pose,
+It opens no standard libraries. There are no device, feedback, settings write, pose,
 file or host mutation functions. A script error, unknown field, expired read
 or nonfinite result ends delivery. These limits do not sandbox untrusted code
 or enforce a wall-clock deadline. Only synthetic desktop delivery is tested.
