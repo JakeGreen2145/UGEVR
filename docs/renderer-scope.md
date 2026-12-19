@@ -15,6 +15,8 @@ roots. The scope does not search for a body, accessory or camera.
 The default project route and the existing first-person body filter use their
 usual paths. The scope owns one renderer property and leaves the GameObject,
 colliders, transforms, materials, probe anchors and enabled flags untouched.
+Use the separate [material slot scope](material-scope.md) to borrow one
+material binding under the same renderer ownership guard.
 Unity visibility can affect animation culling and game callbacks. Approve only
 a renderer whose visibility and shadow settings the game does not rely on for
 gameplay. [Unity renderer visibility API](https://docs.unity.cn/2019.3/Documentation/ScriptReference/Renderer-forceRenderingOff.html)
