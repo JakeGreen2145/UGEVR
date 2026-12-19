@@ -15,6 +15,7 @@ $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToStr
 ./diagnostics/UnityLocalInput/Prepare.ps1 -Project $project
 ./diagnostics/UnityLocalInput/Compile-Offline.ps1 -Project $project
 ./diagnostics/UnityLocalInput/Test-Prepare.ps1 -Scratch "$project-preparation-checks"
+python -B -m unittest diagnostics.UnityLocalInput.test_verify -v
 dotnet run --project tests/ManagedBoundary -c Release -- --gamepad
 ```
 
@@ -26,31 +27,35 @@ The first exclusive attempt at `d26b72e` stopped during editor import with CS106
 
 Prerequisites include review of the exact head, queue authorization for this fixture, and a desktop idle of games, VR sessions and competing validation. Leave physical input devices unused throughout. Prepare a new disposable project from the reviewed head. Use the installed Windows Mono build support. No SteamVR, OpenXR, commercial game, physical controller or GPU rendering is needed.
 
-In the exclusive validation window, build the player with the Unity editor in batch mode and with graphics disabled.
+The exclusive validator must keep custody of the editor and player separately. Record the intended executable, arguments, project and log before each launch and the original process ID, start time and executable path immediately after. Use passive deadlines of 180 seconds for the editor and 30 seconds for the player. Stop on the first discrepancy. Timeout fails even if the process later exits successfully. Preserve the project and logs and retain the original process handle through natural exit on ownership uncertainty. Never force termination, apply an outer kill deadline or retry. Hold the lease until independent reconciliation of both original processes and their descendants.
+
+Pass each element as one raw argument to the approved process owner's argument list. Let that owner escape paths. Build the player in batch mode with graphics disabled.
 
 ```powershell
 $editor = 'C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor/Unity.exe'
 $buildLog = Join-Path $project 'build.log'
-$build = Start-Process -FilePath $editor -WindowStyle Hidden -PassThru -ArgumentList @(
+$buildArgs = @(
     '-batchmode', '-nographics', '-quit', '-buildTarget', 'Win64',
-    '-projectPath', "`"$project`"", '-executeMethod', 'BuildLocalInputPlayer.Build',
-    '-logFile', "`"$buildLog`"")
-if (-not $build.WaitForExit(180000)) { $build.Kill(); throw 'Fixture build timed out' }
-if ($build.ExitCode -ne 0) { throw 'Fixture build failed' }
+    '-projectPath', $project, '-executeMethod', 'BuildLocalInputPlayer.Build',
+    '-logFile', $buildLog)
 ```
 
-Launch only the newly built fixture. The `-ugevr-local-input` flag explicitly arms it.
+Require an on-time numeric zero editor exit and a successful build log. Pin the freshly built executable, UnityPlayer, Assembly-CSharp and Unity.InputSystem binaries before launching only this fixture. The `-ugevr-local-input` flag explicitly arms it.
 
 ```powershell
 $playerLog = Join-Path $project 'local-input.log'
-$player = Start-Process -FilePath "$project/Player/LocalInput.exe" -WindowStyle Hidden -PassThru -ArgumentList @(
-    '-batchmode', '-nographics', '-ugevr-local-input', '-logFile', "`"$playerLog`"")
-if (-not $player.WaitForExit(30000)) { $player.Kill(); throw 'Fixture player timed out' }
-if ($player.ExitCode -ne 0) { throw 'Fixture player failed' }
-Select-String -LiteralPath $playerLog -Pattern 'LOCAL_INPUT'
+$player = Join-Path $project 'Player/LocalInput.exe'
+$playerArgs = @(
+    '-batchmode', '-nographics', '-ugevr-local-input', '-logFile', $playerLog)
 ```
 
 Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 16 local receipts and one peer receipt. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
+
+Replay the original player log against the digest and numeric exit from the independently retained outcome. Do not regenerate the expected digest from the file under review.
+
+    python -B diagnostics/UnityLocalInput/verify.py $playerLog --sha256 $pinnedLogHash --exit-code $observedPlayerExit
+
+The reader checks the held batches at phases 5, 8 and 14, ordinary release and the independent peer movement at phase 7, and both removals. Callback ordering within a single packet may vary. Extra or duplicate events, a changed peer, a reused pairing, split or compressed updates, wrong values and late actions invalidate the trace. Synthetic reader tests establish no player or Steam Input result.
 
 ## Headless editor build refusal
 
