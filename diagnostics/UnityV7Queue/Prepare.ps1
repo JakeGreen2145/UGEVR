@@ -34,7 +34,7 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
     & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" d3d12.lib dxgi.lib /FeChecks.exe
     if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
-    foreach ($mode in 'pass','old','missing','type','swap','stale','reset','foreign') {
+    foreach ($mode in 'pass','old','missing','type','swap','stale','reset','foreign','register','configure','unregister') {
         & .\Checks.exe $mode
         if ($LASTEXITCODE) { throw "WARP refusal $mode" }
     }

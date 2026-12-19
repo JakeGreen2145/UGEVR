@@ -67,7 +67,12 @@ cannot be collected early. The old-queue case replaces the registry queue
 while the original is blocked, then allows only passive retirement on the
 original fence. Other modes exercise missing configuration, non-DIRECT
 queue, swapped queue, stale callback, reset before submission and foreign
-submission thread. These controls do not induce a live reset.
+submission thread. Registration invokes a notification inline in one case.
+Two more cases join a notification thread during configuration or removal.
+All three must refuse, including removal after the pixels have matched.
+The notification only updates a lock-free counter (two means two or more).
+Resource release remains gated on original completion and the render marker.
+These controls do not induce a live reset.
 
 ## Separately authorized exclusive observation
 

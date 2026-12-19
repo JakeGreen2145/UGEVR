@@ -13,6 +13,7 @@ IUnityGraphicsDeviceEventCallback changed;
 ID3D12Device* device;
 ID3D12CommandQueue* current;
 int configured, reads, unexpected;
+bool duringRegister, duringConfig, duringRemoval;
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &gfx;
     if (guid == UnityInterfaceGUID(0x4624B0DA41B64AACULL, 0x915AABCB9BC3F0D3ULL)) return &v7;
@@ -23,12 +24,16 @@ void UNITY_INTERFACE_API Configure(int id, const UnityD3D12PluginEventConfig* co
     if (id != 71 + configured || config->graphicsQueueAccess != kUnityD3D12GraphicsQueueAccess_Allow ||
         config->flags != 6 || config->ensureActiveRenderTextureIsBound || !changed) ++unexpected;
     ++configured;
+    if (duringConfig) std::thread(changed, kUnityGfxDeviceEventBeforeReset).join();
 }
 }
 
 int main(int argc, char** argv) {
     REQUIRE(argc == 2);
     auto mode = [&](const char* name) { return !std::strcmp(argv[1], name); };
+    duringRegister = mode("register");
+    duringConfig = mode("configure");
+    duringRemoval = mode("unregister");
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> warp;
     ComPtr<ID3D12Device> d;
@@ -49,9 +54,13 @@ int main(int argc, char** argv) {
     unity.GetInterface = Lookup;
     gfx.GetRenderer = [] { return kUnityGfxRendererD3D12; };
     gfx.ReserveEventIDRange = [](int count) { return count == 2 ? 71 : -1; };
-    gfx.RegisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback fn) { changed = fn; };
+    gfx.RegisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback fn) {
+        changed = fn;
+        if (duringRegister) fn(kUnityGfxDeviceEventBeforeReset);
+    };
     gfx.UnregisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback fn) {
         if (changed != fn || report.boot != GetCurrentThreadId()) ++unexpected;
+        if (duringRemoval) std::thread(fn, kUnityGfxDeviceEventShutdown).join();
         changed = nullptr;
     };
     v7.GetDevice = [] { return device; };
@@ -73,7 +82,8 @@ int main(int argc, char** argv) {
     bool stop = false;
     std::thread issuer([&] {
         for (;;) {
-            WaitForSingleObject(wake, INFINITE);
+            // A deadlocked inline or joined callback cannot reach next().
+            if (WaitForSingleObject(wake, 10000) != WAIT_OBJECT_0) ExitProcess(3);
             if (stop) break;
             result = V7Next(&cb, &id, &r);
             SetEvent(done);
@@ -87,7 +97,9 @@ int main(int argc, char** argv) {
     REQUIRE(next() == 1 && id == 0 && cb);
     cb(id);
     REQUIRE(!reads && !unexpected);
-    if (!mode("missing")) {
+    if (duringRegister || duringConfig) {
+        REQUIRE(registered && configured == (duringConfig ? 1 : 0) && !flight);
+    } else if (!mode("missing")) {
         REQUIRE(configured == 2 && next() == 1 && id == 71);
         const auto stale = cb;
         cb(id);
@@ -99,7 +111,7 @@ int main(int argc, char** argv) {
             if (mode("reset")) changed(kUnityGfxDeviceEventBeforeReset);
             if (mode("foreign")) std::thread(cb, id).join();
             else cb(id);
-            if (mode("pass") || mode("old")) {
+            if (mode("pass") || mode("old") || duringRemoval) {
                 REQUIRE(reads == 2 && flight && flight->issued && flight->signaled);
                 REQUIRE(next() == 0 && flight && !verified && Transfer::Collect() == 1);
                 if (mode("old")) {
@@ -118,11 +130,13 @@ int main(int argc, char** argv) {
     const auto start = GetTickCount64();
     while (next() == 0) REQUIRE(GetTickCount64() - start < 5000);
     REQUIRE(result == 1 && cb && id == 0 && step == Marker);
+    if (duringRemoval) REQUIRE(verified && flight && flight->Retired());
     cb(id);
     REQUIRE(next() == (mode("pass") ? 2 : -1));
     REQUIRE(!changed && !flight && !unexpected && !Transfer::Collect() && r.marker == r.boot);
     if (mode("pass")) REQUIRE(r.matches[0] == 91 && r.matches[1] == 91 && r.events == 3);
     if (mode("old")) REQUIRE(r.resets == 2 && reads == 2 && !r.matches[0] && !r.matches[1]);
+    if (duringRegister || duringConfig || duringRemoval) REQUIRE(r.resets == 1 && failed);
     stop = true;
     SetEvent(wake);
     issuer.join();
