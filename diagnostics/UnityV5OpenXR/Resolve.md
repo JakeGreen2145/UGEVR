@@ -63,3 +63,22 @@ route passed a [controlled Unity player observation](../UnityV5Mono/Validation.m
 at `66cb621`. Each eye resolved one red and three blue samples to the
 expected RGBA value across 256 chart pixels per pair. The private loader
 verified the output without connecting to an external compositor.
+
+## Single-sample sRGB copy on CPU WARP
+
+The same linked test runs `srgb-rgba` and `srgb-bgra` through `V5Stage`.
+The source render-target view encodes linear RGB once. The left clear uses
+(0.5, 0.25, 0.125) with alpha 0.2 and the right uses (0.25, 0.125, 0.5)
+with alpha 0.8. Readback checks every pixel of the two 13×7 slices after
+the private queue retires. Midtones reveal an extra color conversion and
+distinct linear alpha values identify the eyes.
+
+| Typed format | Left bytes | Right bytes |
+| --- | --- | --- |
+| `R8G8B8A8_UNORM_SRGB` | 188, 137, 99, 51 | 137, 99, 188, 204 |
+| `B8G8R8A8_UNORM_SRGB` | 99, 137, 188, 51 | 188, 99, 137, 204 |
+
+The test requires the matching scripted swapchain. A linear-only runtime
+fails session setup. A linear destination, swapped channel order or mixed
+linear and sRGB inputs must fail before scheduling. This coverage applies
+only to typed standalone copies. Four-sample sRGB resolve remains refused.

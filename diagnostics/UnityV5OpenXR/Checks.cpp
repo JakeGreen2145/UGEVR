@@ -21,10 +21,21 @@ constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
+constexpr auto rgbaSrgb = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+constexpr auto bgraSrgb = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
 DXGI_FORMAT selected = rgba;
 
-// The shared script offers both formats, but its default creation check
-// accepts only RGBA. Require an actual BGRA swapchain for the BGRA cases.
+XrResult XRAPI_CALL SrgbFormats(XrSession s, uint32_t n, uint32_t* count, int64_t* out) {
+    CHECK(s == session);
+    *count = 2;
+    if (n) {
+        CHECK(n == 2);
+        out[0] = rgbaSrgb;
+        out[1] = bgraSrgb;
+    }
+    return XR_SUCCESS;
+}
+
 XrResult XRAPI_CALL RgbaOnly(XrSession s, uint32_t n, uint32_t* count, int64_t* out) {
     CHECK(s == session);
     *count = 1;
@@ -35,9 +46,9 @@ XrResult XRAPI_CALL RgbaOnly(XrSession s, uint32_t n, uint32_t* count, int64_t* 
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL BgraColor(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
+XrResult XRAPI_CALL SelectedColor(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
     Header(info, XR_TYPE_SWAPCHAIN_CREATE_INFO);
-    CHECK(s == session && info->format == bgra && info->width == width && info->height == height);
+    CHECK(s == session && info->format == selected && info->width == width && info->height == height);
     CHECK(info->sampleCount == 1 && info->faceCount == 1 && info->mipCount == 1 && info->arraySize == 2);
     CHECK(info->usageFlags == (XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
                               XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT));
@@ -134,6 +145,26 @@ void DrawSamples(ID3D12CommandQueue* queue, Eyes eyes) {
     cmd.Run(queue);
 }
 
+// The typed RTV encodes RGB once. Alpha stays linear. Midtones expose
+// conversions that the primary-color spatial pattern cannot detect.
+void PaintSrgb(ID3D12CommandQueue* queue, Eyes eyes) {
+    Commands cmd(device);
+    ComPtr<ID3D12DescriptorHeap> views;
+    D3D12_DESCRIPTOR_HEAP_DESC desc{};
+    desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    desc.NumDescriptors = 2;
+    OK(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&views)));
+    auto handle = views->GetCPUDescriptorHandleForHeapStart();
+    const float colors[][4] = {{.5f, .25f, .125f, .2f}, {.25f, .125f, .5f, .8f}};
+    UINT index = 0;
+    for (auto* eye : {eyes.left, eyes.right}) {
+        device->CreateRenderTargetView(eye, nullptr, handle);
+        cmd.list->ClearRenderTargetView(handle, colors[index++], 0, nullptr);
+        handle.ptr += device->GetDescriptorHandleIncrementSize(desc.Type);
+    }
+    cmd.Run(queue);
+}
+
 void VerifySamples(ID3D12CommandQueue* queue, ID3D12Resource* image) {
     const auto desc = image->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[2]{};
@@ -174,7 +205,10 @@ void VerifySamples(ID3D12CommandQueue* queue, ID3D12Resource* image) {
     // Distinct green and alpha values distinguish swapping both eyes and
     // red/blue simultaneously from the intended byte order.
     const BYTE bgraBytes[][4] = {{189, 32, 63, 128}, {63, 160, 189, 240}};
-    const auto* expected = selected == bgra ? bgraBytes : rgbaBytes;
+    const BYTE rgbaEncoded[][4] = {{188, 137, 99, 51}, {137, 99, 188, 204}};
+    const BYTE bgraEncoded[][4] = {{99, 137, 188, 51}, {188, 99, 137, 204}};
+    const auto* expected = selected == rgbaSrgb ? rgbaEncoded : selected == bgraSrgb ? bgraEncoded :
+                           selected == bgra ? bgraBytes : rgbaBytes;
     for (UINT i = 0; i < 2; ++i) {
         const auto& plane = layout[i];
         for (UINT y = 0; y < height; ++y) {
@@ -335,6 +369,10 @@ int main(int argc, char** argv) {
     realTake = take;
     const bool multisample = mode == "resolve" || mode == "resolve-bgra";
     if (mode == "resolve-bgra" || mode == "copy-bgra") selected = bgra;
+    if (mode == "srgb-rgba") selected = rgbaSrgb;
+    if (mode == "srgb-bgra") selected = bgraSrgb;
+    const bool encoded = selected == rgbaSrgb || selected == bgraSrgb;
+    const bool blueFirst = selected == bgra || selected == bgraSrgb;
     const auto other = selected == rgba ? bgra : rgba;
     v5xr::Producer producer{generation, multisample ? resolve : stage, Observe, cancel};
     auto left = multisample ? Multisampled(selected) : Texture2D(device, 1, width, selected);
@@ -364,14 +402,22 @@ int main(int argc, char** argv) {
         }
         CHECK(!submitted && drain(false));
     }
+    if (encoded) {
+        const auto gen = generation();
+        auto linear = blueFirst ? bgra : rgba;
+        auto swapped = blueFirst ? rgbaSrgb : bgraSrgb;
+        CHECK(!stage(gen, inputs, linear).token && !stage(gen, inputs, swapped).token);
+        CHECK(!stage(gen, {left.Get(), Texture2D(device, 1, width, linear).Get()}, selected).token);
+        CHECK(!submitted && drain(false));
+    }
     D3D12Dispatch frames{Enumerate, Wait, Begin, Locate, Acquire, WaitImage, Release, End};
-    D3D12SessionDispatch dispatch{Requirements, Capture, Local, selected == bgra ? BgraColor : Color, Poll, Start, Stop,
-        DestroyColor, DestroySpace, Destroy, frames, Formats};
+    D3D12SessionDispatch dispatch{Requirements, Capture, Local, selected == rgba ? Color : SelectedColor, Poll, Start, Stop,
+        DestroyColor, DestroySpace, Destroy, frames, encoded ? SrgbFormats : Formats};
     uint64_t counter = 0;
     std::array<XrView, 2> views{};
-    if (selected == bgra) {
+    if (selected != rgba) {
         auto limited = dispatch;
-        limited.formats = RgbaOnly;
+        limited.formats = encoded ? Formats : RgbaOnly;
         v5xr::StagedD3D12OpenXR refused(producer, limited, counter);
         CHECK(!refused.Create(instance, 9, device, width, height, selected));
         CHECK(refused.Status().reason == D3D12Stage::Formats && !submitted && drain(false));
@@ -391,8 +437,9 @@ int main(int argc, char** argv) {
         CHECK(!route.Stage(stale, 8, inputs).token && !route.Stage(report.frame, 9, inputs).token);
         // The shared spatial oracle expects the left marker in memory
         // byte 0, so draw logical blue for BGRA and red for RGBA.
-        Paint(device, engine.Get(), left.Get(), selected == bgra ? 2 : 0);
+        Paint(device, engine.Get(), left.Get(), blueFirst ? 2 : 0);
         Paint(device, engine.Get(), right.Get(), 1);
+        if (encoded && number == 3) PaintSrgb(engine.Get(), inputs);
         if (multisample && number == 3) DrawSamples(engine.Get(), inputs);
         auto ticket = route.Stage(report.frame, 8, inputs);
         CHECK(ticket.token && !route.Stage(report.frame, 8, inputs).token);
@@ -410,7 +457,7 @@ int main(int argc, char** argv) {
         CHECK(References(inputs.left) > leftRefs && References(inputs.right) > rightRefs);
         CHECK(!drain(false));
         Complete(engine.Get(), frame, returned);
-        const UINT overwrite = selected == bgra ? 0 : 2;
+        const UINT overwrite = blueFirst ? 0 : 2;
         Paint(device, engine.Get(), left.Get(), overwrite);
         Paint(device, engine.Get(), right.Get(), overwrite);
     };
@@ -437,7 +484,7 @@ int main(int argc, char** argv) {
         for (auto& eye : observed) CHECK(References(eye.Get()) > 1);
         OK(second->Signal(1));
         Commands(device).Run(expectedQueue);
-        if (multisample) VerifySamples(expectedQueue, target.Get());
+        if (multisample || encoded) VerifySamples(expectedQueue, target.Get());
         script.Expect("WBLATRP");
         auto ticket = schedule(route, 4);
         for (auto& eye : observed) CHECK(References(eye.Get()) == 1);
@@ -465,7 +512,7 @@ int main(int argc, char** argv) {
         start(route);
         retained = expectedQueue;
         produce(route, 1);
-        Paint(device, expectedQueue, target.Get(), selected == bgra ? 0 : 2);
+        Paint(device, expectedQueue, target.Get(), blueFirst ? 0 : 2);
         OK(expectedQueue->Wait(second.Get(), 2));
         script.end = XR_ERROR_RUNTIME_FAILURE;
         auto result = route.Finish(8);
@@ -483,11 +530,13 @@ int main(int argc, char** argv) {
     CHECK(D3D12Session::Collect(instance, status) && status.destroySession == XR_SUCCESS);
     for (auto& eye : observed) CHECK(References(eye.Get()) == 1);
     script.Expect("khs");
-    if (multisample || selected == bgra) {
+    if (multisample || selected != rgba) {
         CHECK(drain(true));
         unload();
         CHECK(!notify && FreeLibrary(dll));
-        if (selected == bgra)
+        if (encoded)
+            std::printf("Verified %s midtones, alpha, exact format and retirement\n", mode.c_str());
+        else if (selected == bgra)
             std::printf("Verified BGRA8 %s stereo bytes, guards, retirement and reset\n", mode.c_str());
         else std::puts("PASS 4x RGBA8 resolve through private OpenXR WARP queue, guards, retirement and reset");
         return 0;
