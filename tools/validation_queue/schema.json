@@ -1,0 +1,279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UGEVR validation queue CLI inputs",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/historical"
+    },
+    {
+      "$ref": "#/$defs/result"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "kind": {
+          "enum": [
+            "controlled",
+            "simulated",
+            "gameplay",
+            "physical"
+          ]
+        },
+        "expected_runtime": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "estimated_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            }
+          },
+          "required": [
+            "target",
+            "estimated_seconds"
+          ],
+          "additionalProperties": false
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/prerequisite"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "commit",
+        "kind",
+        "expected_runtime",
+        "priority",
+        "prerequisites",
+        "acceptance_criteria"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "gameplay"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "prerequisites": {
+            "contains": {
+              "properties": {
+                "type": {
+                  "const": "gate"
+                },
+                "id": {
+                  "const": "save-isolation"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "prerequisite": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "gate",
+            "request"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "commit",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "evidence_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "profiles": {
+          "type": "object",
+          "properties": {
+            "quest3": {
+              "$ref": "#/$defs/profile"
+            },
+            "quest2": {
+              "$ref": "#/$defs/profile"
+            },
+            "quest3s": {
+              "$ref": "#/$defs/profile"
+            },
+            "index": {
+              "$ref": "#/$defs/profile"
+            },
+            "frame": {
+              "$ref": "#/$defs/profile"
+            }
+          },
+          "required": [
+            "quest3",
+            "quest2",
+            "quest3s",
+            "index",
+            "frame"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "summary",
+        "evidence_paths"
+      ],
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "save_isolation_verified": {
+          "const": true
+        },
+        "replay_receipt": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "run_id",
+        "status",
+        "save_isolation_verified",
+        "replay_receipt"
+      ],
+      "additionalProperties": false
+    },
+    "historical": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/request"
+        },
+        "result": {
+          "$ref": "#/$defs/result"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "not": {
+          "required": [
+            "outcome"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "request": {
+            "properties": {
+              "id": {
+                "const": "hosted-il2cpp-camera-2e913cd"
+              },
+              "commit": {
+                "const": "2e913cda57bc390e1d00a2323e03388015c13e70"
+              },
+              "kind": {
+                "const": "controlled"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

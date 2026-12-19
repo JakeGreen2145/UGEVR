@@ -1,0 +1,29 @@
+{
+  "outcome": "passed",
+  "request": {
+    "id": "hosted-il2cpp-camera-2e913cd",
+    "title": "Hosted IL2CPP camera access after player build",
+    "commit": "2e913cda57bc390e1d00a2323e03388015c13e70",
+    "kind": "controlled",
+    "expected_runtime": {
+      "target": "Windows x64 Unity 2019.4.31f1 Release IL2CPP and BepInEx 6 headless fixture",
+      "estimated_seconds": null
+    },
+    "priority": 30,
+    "prerequisites": [],
+    "acceptance_criteria": [
+      "Pin four cached dependencies and retain pristine, inactive and exact-path opt-in evidence.",
+      "Replay six ground truth frames and consecutive samples with motion, camera destruction and reacquisition.",
+      "Verify one drained cleanup and unchanged original inventory."
+    ]
+  },
+  "result": {
+    "summary": "Passed the controlled camera fixture. Forty consecutive samples, six matched frames, four generations, one drained cleanup, unchanged original inventory and zero exits.",
+    "evidence_paths": [
+      "X:\\u41h2e913cd\\active.log",
+      "X:\\u41h2e913cd\\active-loader.log",
+      "X:\\u41h2e913cd\\editor.log",
+      "https://github.com/JakeGreen2145/UGEVR/blob/eeaa480812fd459ee70cf9c56ade276d6ad86cbc/diagnostics/Il2CppHosted/validation.md#controlled-result-at-2e913cd"
+    ]
+  }
+}

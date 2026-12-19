@@ -1,0 +1,31 @@
+{
+  "id": "d3d12-v5-player-f0bacfc",
+  "title": "Controlled Unity D3D12 v5 player stereo copy",
+  "commit": "f0bacfc02b28cf6849a736a62166ac369489e69d",
+  "kind": "controlled",
+  "expected_runtime": {
+    "target": "Windows x64 Unity 2019.4.31f1 standalone player on the authorized D3D12 validation desktop",
+    "estimated_seconds": null
+  },
+  "priority": 50,
+  "prerequisites": [
+    {
+      "type": "gate",
+      "id": "pr-148-review",
+      "commit": "f0bacfc02b28cf6849a736a62166ac369489e69d",
+      "description": "Coordinator confirms PR 148 review approved this exact SHA."
+    },
+    {
+      "type": "gate",
+      "id": "d3d12-v5-preflight",
+      "commit": "f0bacfc02b28cf6849a736a62166ac369489e69d",
+      "description": "Authorized validation worker records matching editor and headers, a fresh trusted project, the WARP preparation checks, and a pinned preflight artifact."
+    }
+  ],
+  "acceptance_criteria": [
+    "Follow diagnostics/UnityV5Player/Validation.md on the authorized validation desktop.",
+    "Retain preflight, inventory, editor and player requests, logs, exits and matching replay receipt.",
+    "Verify one stereo ticket, original fence advancement, exact red and green pixels in each eye and trailing unregister event.",
+    "Record this as controlled copy and callback evidence."
+  ]
+}
