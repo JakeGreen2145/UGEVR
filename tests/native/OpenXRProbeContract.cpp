@@ -68,6 +68,12 @@ int wmain(int argc, wchar_t** argv) {
     if (restart) Check(enableRestart() && !enable() && !enableRestart(), "exclusive restart cycle");
     else if (focus) Check(enable() && !enable() && !enableRestart(), "enable cycle once");
     const bool loss = !wcscmp(argv[2], L"session-loss");
+    const bool overlap = !wcscmp(argv[2], L"local-overlap");
+    const bool local = overlap || !wcscmp(argv[2], L"local-change");
+    if (local) {
+        auto arm = Load<int (__cdecl *)(unsigned)>(dll, "ProbeEnableLocal");
+        Check(!arm(3) && arm(overlap ? 2u : 1u) && !arm(1), "bounded LOCAL scenario");
+    }
     if (loss) {
         auto arm = Load<int (__cdecl *)()>(dll, "ProbeEnableLossCycle");
         Check(arm() && !arm() && !enable() && !enableRestart(), "exclusive loss cycle");
@@ -109,6 +115,46 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (local) {
+        submit();
+        const auto old = p.frame;
+        tick();
+        LossStatus s{};
+        Check(!UgevrXr11Take(host, &p) && UgevrXr11Read(host, &s), "no prediction at boundary");
+        Check(overlap ? s.phase == 3 && s.generation == 0 && s.reason == 13 && s.restart == 1 :
+            s.phase == 2 && s.generation == 2 && s.outcome == 4, "LOCAL boundary status");
+        if (!overlap) {
+            for (int i = 1; i < 8; ++i) {
+                tick();
+                Check(UgevrXr11Take(host, &p) && p.frame.generation == 2 &&
+                    p.frame.displayTime == (i + 2) * 11111111LL &&
+                    p.left.pose.position.x == -.032f + .125f && p.right.pose.position.x == .032f + .125f,
+                    "changed pose and generation");
+                auto stale = p.frame;
+                stale.generation = old.generation;
+                Check(!UgevrXr11Queue(host, &stale, left.Get(), right.Get()), "old generation refusal");
+                left = Square(warp, 124 + 4*i);
+                right = Square(warp, 103 + 4*i);
+                const int ticket = UgevrXr11Queue(host, &p.frame, left.Get(), right.Get());
+                Check(ticket > 0, "queue recalibrated pair");
+                render(ticket, host);
+            }
+        }
+        Check(UgevrXr11Stop(host), "stop LOCAL");
+        render(0, host);
+        Check(UgevrXr11Read(host, &s) && s.phase == 5 && !s.color && !s.space && !s.session &&
+            !s.instance && UgevrXr11Release(host), "clean LOCAL drain");
+        auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*)>(dll, "ProbeReadLocal");
+        unsigned events{}, empty{};
+        uint64_t total{}, valid{}, time{};
+        int error{};
+        Check(receipt(&events, &empty) && events == (overlap ? 2u : 1u) && empty == (overlap ? 0u : 1u) &&
+            read(&total, &valid, &time, &error) && total == (overlap ? 1u : 8u) && valid == total &&
+            time == (overlap ? 11111111ULL : 99999999ULL) && !error, "LOCAL oracle");
+        std::printf("LOCAL events=%u empty=%u pairs=%llu\n", events, empty, valid);
+        FreeLibrary(dll);
+        return 0;
+    }
     if (color) {
         auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadColor");
         unsigned actual{}, a{}, b{};

@@ -37,6 +37,10 @@ public sealed class OpenXRProbe : MonoBehaviour
     ReadColor color;
     uint offer;
     bool refused;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int ReadLocal(out uint events, out uint empty);
+    ReadLocal local;
+    bool overlap;
     string activeSpace;
     int terminalPasses;
     ReadFocus focus;
@@ -228,6 +232,19 @@ public sealed class OpenXRProbe : MonoBehaviour
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
             int colorArg = Array.IndexOf(args, "-ugevrColor");
+            int localArg = Array.IndexOf(args, "-ugevrLocal");
+            if (localArg >= 0)
+            {
+                if (!injected || focusCycle || restartCycle || resizeCycle || colorArg >= 0 ||
+                    Array.IndexOf(args, "-ugevrSessionLoss") >= 0)
+                    throw new InvalidOperationException("Conflicting LOCAL probe configuration");
+                overlap = args[localArg + 1] == "overlap";
+                var enable = (EnableColor)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeEnableLocal"), typeof(EnableColor));
+                local = (ReadLocal)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadLocal"), typeof(ReadLocal));
+                if (enable(overlap ? 2u : 1u) != 1) throw new InvalidOperationException("LOCAL fixture refused");
+            }
             if (colorArg >= 0)
             {
                 activeSpace = QualitySettings.activeColorSpace.ToString();
@@ -359,7 +376,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             (bool)Field(injector, "restartedXR") || Field(injector, "system") != null ||
             (bool)Field(injector, "runtimeReady") || GetModuleHandle("openvr_api.dll") != IntPtr.Zero ||
             GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero ||
-            (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null) != 0 ||
+            (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null) != (overlap ? 1UL : 0UL) ||
             Field(owner, "left") != null || Field(owner, "right") != null)
             throw new InvalidOperationException("Unexpected work during format refusal");
         if (!(bool)Field(injector, "stopXR")) return;
@@ -378,6 +395,7 @@ public sealed class OpenXRProbe : MonoBehaviour
                 if (++passes > 360) throw new TimeoutException("Missing completed projections");
                 if (loss != null) { ObserveLoss(); return; }
                 if (refused) { ObserveRefusal(); return; }
+                if (overlap && scheduled == 1) { ObserveRefusal(); return; }
                 if (scheduled < (resize != null && !replacedOwner ? 4UL : 8UL))
                 {
                     // Give each scheduled pair a distinct position. A delayed copy
@@ -403,6 +421,16 @@ public sealed class OpenXRProbe : MonoBehaviour
                                 throw new InvalidOperationException("Focus cycle frame identity mismatch");
                         }
                         if (resize != null) CheckResizeFrame(frame, number, time);
+                        if (local != null)
+                        {
+                            ulong expected = scheduled == 0 ? 1UL : 2UL;
+                            ulong period = scheduled + (scheduled == 0 ? 1UL : 2UL);
+                            if ((ulong)Field(frame, "Generation") != expected ||
+                                (ulong)Field(owner, "calibratedGeneration") != expected ||
+                                number != period + 1 || time != period * 11111111UL)
+                                throw new InvalidOperationException("LOCAL frame or calibration identity mismatch");
+                            Debug.Log("OPENXR_PROBE_LOCAL_PAIR generation=" + expected + " frame=" + number + " time=" + time);
+                        }
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
@@ -456,6 +484,10 @@ public sealed class OpenXRProbe : MonoBehaviour
                     (int)Field(status, "Tick") != 1 || (ulong)Field(status, "Finished") != 0 ||
                     Field(status, "RequiredRestart").ToString() != "Session"))
                     throw new InvalidOperationException("Wrong refusal " + status);
+                if (overlap && ((int)Field(status, "Stage") != 13 || (ulong)Field(status, "Generation") != 0 ||
+                    (int)Field(status, "Tick") != 3 || (ulong)Field(status, "Finished") != 2 ||
+                    Field(status, "RequiredRestart").ToString() != "Session"))
+                    throw new InvalidOperationException("Wrong LOCAL overlap retirement " + status);
                 foreach (var name in new[] { "DestroyColor", "DestroySpace", "DestroySession", "DestroyInstance" })
                     if ((int)Field(status, name) != (refused && (name == "DestroyColor" || name == "DestroySpace")
                         ? int.MinValue : 0)) throw new InvalidOperationException(name + " failed");
@@ -473,6 +505,14 @@ public sealed class OpenXRProbe : MonoBehaviour
                         throw new InvalidOperationException("Inconsistent color receipt");
                     Debug.Log("OPENXR_PROBE_COLOR space=" + activeSpace + " offer=" + offer + " selected=" +
                         selected + " left=" + left.ToString("X8") + " right=" + right.ToString("X8") + " openvr=absent");
+                }
+                if (local != null)
+                {
+                    uint events, empty;
+                    if (local(out events, out empty) != 1 || events != (overlap ? 2u : 1u) ||
+                        empty != (overlap ? 0u : 1u) || valid != (overlap ? 1UL : 8UL))
+                        throw new InvalidOperationException("Wrong LOCAL boundary receipt");
+                    Debug.Log("OPENXR_PROBE_LOCAL events=" + events + " empty=" + empty + " pairs=" + valid);
                 }
                 if (resize != null)
                 {
