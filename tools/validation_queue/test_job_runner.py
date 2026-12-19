@@ -205,5 +205,42 @@ class JobRunnerTests(unittest.TestCase):
         self.assertIsNotNone(state["lease"])
 
 
+    def test_rejected_finalization_reports_lease_held(self) -> None:
+        self._enqueue("job-stale-complete")
+        receipt_path = self.root / "out" / "receipt-stale.json"
+        # Advance repo HEAD during the job so `validation_queue.py complete` rejects it and keeps the lease.
+        advance_cmd = [
+            sys.executable,
+            "-c",
+            (
+                "import subprocess, sys; "
+                "subprocess.check_call(['git', '-C', sys.argv[1], '-c', 'user.name=T', "
+                "'-c', 'user.email=t@e.invalid', 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'move'])"
+            ),
+            str(self.repo),
+        ]
+        spec = {
+            "request_id": "job-stale-complete",
+            "repo": str(self.repo),
+            "worker": "validator-test",
+            "pin_files": {str(self.pin_file): self.pin_sha},
+            "command": {"argv": advance_cmd},
+            "cleanup_check_command": {"argv": [sys.executable, "-c", "print('clean')"]},
+            "receipt_path": str(receipt_path),
+        }
+        outcome = job_runner.run_job(
+            spec,
+            spec_dir=self.root,
+            queue_cli=QUEUE_CLI,
+            queue_path=self.queue,
+        )
+        self.assertFalse(outcome["ok"])
+        self.assertTrue(outcome["claimed"])
+        self.assertFalse(outcome["queue_finalized"])
+        self.assertTrue(outcome["lease_held"])
+        state = self._queue_cmd("list")
+        self.assertIsNotNone(state["lease"])
+
+
 if __name__ == "__main__":
     unittest.main()

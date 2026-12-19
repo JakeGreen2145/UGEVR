@@ -414,6 +414,7 @@ def run_job(
                 if fin_rc == 0:
                     queue_finalized = True
                 else:
+                    lease_held = True
                     errors.append(f"queue {queue_action} failed: {fin_payload.get('error')}")
             finally:
                 try:
