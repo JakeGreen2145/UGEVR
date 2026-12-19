@@ -1,0 +1,248 @@
+"""Run directly for simulated receipts, or pass Package for offline Windows WARP."""
+import configparser
+import hashlib
+import json
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from . import observe as o
+else:
+    import observe as o
+
+
+def evidence():
+    lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
+    native = []
+    for n in range(1, 49):
+        time = 123456789 + (n-1)*11111111
+        lines.append(f"UGEVR_MONO pair 1 {n} {time} 42 1")
+        native.append(f"pair {n} {time} 8192 8192")
+    return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1"]),
+            "\n".join(native + ["close CCLSI"]))
+
+
+class Checks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.editor = self.root / "editor.exe"
+        self.editor.write_bytes(b"editor")
+        files = {}
+        for name in [o.LOADER, "Overlay/" + o.PLUGIN, "Overlay/" + o.INJECTOR, "Overlay/winhttp.dll",
+                     "Overlay/BepInEx/core/BepInEx.dll", "Overlay/doorstop_config.ini",
+                     "Project/Assets/V5PlayerProbe.cs", "Project/Assets/Editor/BuildV5Player.cs"]:
+            file = self.root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes((o.HERE / file.name).read_bytes() if name.endswith(".cs") else b"data")
+            files[name] = o.digest(file)
+        self.sha = o.save(self.root / "preflight.json", dict(profile="v5-mono", files=files,
+                          editor=str(self.editor), editorHash=o.digest(self.editor)))
+        self.code = 0
+        self.shadow = False
+
+    def simulate(self, args, cwd, timeout):
+        log = Path(args[-1])
+        if log.name == "editor.log":
+            for key in ["V5Mono.exe", "UnityPlayer.dll", "V5Mono_Data/Managed/Assembly-CSharp.dll"]:
+                file = cwd / "Player" / key
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"binary")
+            if self.shadow:
+                (cwd / "Player/UGEVRV5TRANSPORT.dll").write_bytes(b"wrong")
+            log.write_text("build")
+            return subprocess.CompletedProcess(args, 0)
+        self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5", str(self.root / o.LOADER)])
+        managed, proof = evidence()
+        if self.code:
+            log.write_text("UGEVR_MONO refused=boot")
+        else:
+            log.write_text(managed)
+            (self.root / o.PROOF).write_text(proof)
+        return subprocess.CompletedProcess(args, self.code)
+
+    def capture(self):
+        with patch("subprocess.run", side_effect=self.simulate):
+            o.observe(self.root, self.sha, self.editor)
+        return o.replay(self.root, self.sha)
+
+    def test_bound(self):
+        self.assertEqual(self.capture()["pairs"], 48)
+        with self.assertRaises(ValueError):
+            self.capture()
+        (self.root / o.PROOF).write_text("close CCLSI")
+        with self.assertRaises(ValueError):
+            o.replay(self.root, self.sha)
+
+    def test_failed(self):
+        self.code = 1
+        self.assertEqual(self.capture()["observations"], ["UGEVR_MONO refused=boot"])
+
+    def test_loader(self):
+        (self.root / o.LOADER).write_bytes(b"other")
+        with patch("subprocess.run") as run, self.assertRaises(ValueError):
+            o.observe(self.root, self.sha, self.editor)
+        run.assert_not_called()
+
+    def test_shadow(self):
+        self.shadow = True
+        with self.assertRaises(ValueError):
+            self.capture()
+        self.assertFalse((self.root / "player-request.json").exists())
+
+    def test_exact_launch(self):
+        self.capture()
+        work = self.root / "Work"
+        for stage, command in (
+            ("editor", [str(self.editor), "-batchmode", "-quit", "-projectPath", str(work),
+                        "-buildTarget", "Win64", "-executeMethod", "BuildV5Player.Build"]),
+            ("player", [str(work / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
+                        "-screen-width", "640", "-screen-height", "480", "-ugevrOpenXRV5",
+                        str(self.root / "Scripted/openxr_loader.dll")]),
+        ):
+            request = json.loads((self.root / (stage + "-request.json")).read_bytes())
+            self.assertEqual(request, command + ["-logFile", str(self.root / (stage + ".log"))])
+
+    def test_rebound_request_cannot_substitute_runtime(self):
+        self.capture()
+        # Recompute every enclosing hash. Only the expected command can catch this.
+        request = self.root / "player-request.json"
+        exit_file = self.root / "player-exit.json"
+        run = self.root / "run.json"
+        args, receipt, record = (json.loads(p.read_bytes()) for p in (request, exit_file, run))
+        for old, new in (("-force-d3d12", "-force-d3d11"),
+                         (str(self.root / o.LOADER), str(self.root / "other/openxr_loader.dll")),
+                         ("-ugevrOpenXRV5", "-ugevrOpenXR")):
+            with self.subTest(old=old):
+                request.write_text(json.dumps([new if arg == old else arg for arg in args]))
+                receipt["request"] = o.digest(request)
+                exit_file.write_text(json.dumps(receipt))
+                record["player"] = o.digest(exit_file)
+                run.write_text(json.dumps(record))
+                with self.assertRaisesRegex(ValueError, "Unexpected player arguments"):
+                    o.replay(self.root, self.sha)
+
+    def test_scene_substitution_even_with_new_manifest(self):
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        for key in ("Project/Assets/Editor/BuildV5Player.cs", "Project/Assets/V5PlayerProbe.cs"):
+            with self.subTest(key=key), patch("subprocess.run") as run:
+                path = self.root / key
+                original = path.read_bytes()
+                path.write_bytes(b"class Other {}")
+                info["files"][key] = o.digest(path)
+                manifest.write_text(json.dumps(info))
+                with self.assertRaisesRegex(ValueError, "Scene drift"):
+                    o.observe(self.root, o.digest(manifest), self.editor)
+                run.assert_not_called()
+                path.write_bytes(original)
+                info["files"][key] = o.digest(path)
+
+    def test_replay_requires_same_player_and_exclusive_plugins(self):
+        self.capture()
+        player = self.root / "Work/Player"
+        for name in (o.PLUGIN, o.INJECTOR, "doorstop_config.ini", "V5Mono_Data/Managed/Assembly-CSharp.dll",
+                     "UgevrV5Transport.DLL", "other/UNITYVRINJECTOR.dll", "openxr_loader.dll",
+                     "BepInEx/plugins/WarpHost.dll", "V5Mono_Data/Plugins/extra.dll"):
+            with self.subTest(name=name):
+                path = player / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                previous = path.read_bytes() if path.exists() else None
+                path.write_bytes(b"other")
+                with self.assertRaises(ValueError):
+                    o.replay(self.root, self.sha)
+                if previous is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(previous)
+        self.assertEqual(o.replay(self.root, self.sha)["status"], "passed")
+
+    def test_pairs(self):
+        managed, native = evidence()
+        for old, new in [("8192", "8191"), ("close CCLSI", "close CICLS"), ("123456789", "23"),
+                         ("pair 2 ", "pair 1 ")]:
+            with self.assertRaises(ValueError):
+                o.verify(managed, native.replace(old, new, 1))
+        for old, new in [("draws=96", "draws=94"), ("42 1", "43 1"), ("1 48 ", "1 47 "),
+                         ("restored=1", "restored=0"), ("Direct3D 12", "Direct3D 11")]:
+            with self.assertRaises(ValueError):
+                o.verify(managed.replace(old, new, 1), native)
+
+
+class Package(unittest.TestCase):
+    """Exercise the shipping overlay with CPU WARP. Never run the editor or player."""
+
+    def archive_files(self, path):
+        with zipfile.ZipFile(path) as archive:
+            entries = [e for e in archive.infolist() if not e.is_dir()]
+            names = [e.filename.replace("\\", "/") for e in entries]
+            self.assertEqual(len(names), len({n.casefold() for n in names}))
+            return {n: hashlib.sha256(archive.read(e)).hexdigest() for n, e in zip(names, entries)}
+
+    def test_package_and_private_queue(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "stage"
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root)],
+                capture_output=True, text=True, timeout=240)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass")
+            self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
+                             ["PASS V5 Mono " + mode for mode in modes])
+            sha = o.digest(root / "preflight.json")
+            info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
+            self.assertEqual(o.subset(info, "Project").keys(), {
+                "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs",
+                "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
+            self.assertEqual(json.loads((root / "Project/Packages/manifest.json").read_bytes()),
+                             {"dependencies": {}})
+            self.assertEqual((root / "Project/ProjectSettings/ProjectVersion.txt").read_text().strip(),
+                             "m_EditorVersion: 2019.4.31f1")
+
+            # The distributable ZIP must match the entire staged tree, including Doorstop.
+            overlay = o.subset(info, "Overlay")
+            self.assertEqual(self.archive_files(root / "Overlay.zip"), overlay)
+            archive = o.HERE.parents[1] / "downloads/BepInEx_win_x64_5.4.23.5.zip"
+            self.assertEqual(o.digest(archive), "82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4")
+            original = self.archive_files(archive)
+            self.assertEqual({n: overlay[n] for n in original}, original)
+            self.assertEqual(overlay.keys() - original.keys(), {
+                o.PLUGIN, o.INJECTOR, "BepInEx-LICENSE", "Valve-OpenVR-LICENSE",
+                "THIRD_PARTY_NOTICES.md", "v5-mono.md"})
+            ini = configparser.ConfigParser()
+            ini.read(root / "Overlay/doorstop_config.ini", encoding="utf-8-sig")
+            self.assertTrue(ini.getboolean("General", "enabled"))
+            target = ini["General"]["target_assembly"].replace("\\", "/")
+            self.assertEqual(target, "BepInEx/core/BepInEx.Preloader.dll")
+            self.assertIn(target, overlay)
+            tests = root / "Tests"
+            self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
+            loader = o.digest(root / o.LOADER)
+            self.assertNotIn(loader, overlay.values())
+            for mode in modes:
+                folder = tests / mode
+                if mode == "missing":
+                    self.assertFalse((folder / "openxr_loader.dll").exists())
+                else:
+                    self.assertEqual(o.digest(folder / "openxr_loader.dll"), loader)
+                proof = folder / "loader.receipt"
+                if mode in ("no-v5", "missing"):
+                    self.assertFalse(proof.exists())
+                elif mode == "bad-luid":
+                    self.assertEqual(proof.read_text().splitlines(), ["close CI"])
+                elif mode in ("xr-loss", "graphics-loss"):
+                    self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
+                else:
+                    rows = evidence()[1].splitlines()
+                    rows.insert(-1, "cancel 656790117")
+                    self.assertEqual(proof.read_text().splitlines(), rows)
+
+
+if __name__ == "__main__":
+    unittest.main(defaultTest="Checks")

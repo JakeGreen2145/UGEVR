@@ -54,11 +54,17 @@ RenderThread* renderer;
 #define HOST extern "C" __declspec(dllexport)
 HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
     LoadWarp();
+#ifdef UGEVR_V5_MONO
+    if (GetEnvironmentVariableW(L"UGEVR_TEST_NO_V5", nullptr, 0)) api.ExecuteCommandList = nullptr;
+#endif
     CreateEyes();
     renderer = new RenderThread;
     *a = targets[0].Get();
     *b = targets[1].Get();
 }
+#ifdef UGEVR_V5_MONO
+HOST int WarpPrivate(ID3D12CommandQueue* candidate) { return candidate && candidate != engine.Get(); }
+#endif
 HOST void WarpIssue(UnityRenderingEvent callback, int id) { renderer->Issue(callback, id); }
 HOST void WarpDraw(unsigned n, unsigned i, int center) {
     submission = n + 7;

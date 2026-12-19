@@ -259,7 +259,11 @@ bool probe::Accepts(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
 }
 
 bool probe::Shutdown() {
+#ifdef UGEVR_V5_MONO
+    if (!graphics) return !module && V5Drain(true); // no callback was registered
+#else
     if (!graphics) return false;
+#endif
 #else
 void UNITY_INTERFACE_API UnityPluginUnload() {
     if (!graphics) return;
