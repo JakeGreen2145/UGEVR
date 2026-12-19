@@ -13,7 +13,8 @@ public:
     Script(const Script&) = delete;
     Script& operator=(const Script&) = delete;
     ~Script();
-    bool load(std::string_view source, const char* name);
+    bool load(std::string_view source, const char* name, const char* expected = "expected a pose callback");
+    int call(int (*invoke_reader)(lua_State*), void* context) noexcept;
     ugevr_pose_client client() { return ugevr::pose_client(callback, this); }
     const char* error() const { return error_; }
     double result() const { return result_; }
