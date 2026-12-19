@@ -89,7 +89,11 @@ and Windows session, stable bootstrap and registry, and matching private
 startup and connection records. Only the installed monitor, compositor,
 VR web helpers and preexisting same-user Steam and Steam web helpers may
 connect. Each New Connect record must match one completed ProcessConnected
-pair by PID, executable, numeric role and application key. A disconnect before
+pair by PID, executable, numeric role and application key. The live client's
+creation time must be at or before the start of the logged connection
+millisecond. A later start within that millisecond is ambiguous and prevents
+quit. Startup, connection and lifecycle times must be valid, unambiguous
+local dates in nondecreasing order through the snapshot. A disconnect before
 quit prevents the request. A new connection during shutdown or a missing,
 unknown or repeated disconnect invalidates the final evidence.
 The original 084d8b4 boot failed automatic cleanup. The retained recovery

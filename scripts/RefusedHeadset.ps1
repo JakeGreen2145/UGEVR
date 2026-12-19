@@ -126,7 +126,19 @@ function Get-NewBootWebHelpers($Boot,$ById) {
     return $newHelpers
 }
 
-function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{}) {
+function Get-BootRecordTicks([string]$Stamp,[long]$Previous,[long]$Observed) {
+    # vrserver writes local wall time without a UTC offset. Never guess a
+    # timezone offset across a DST gap or an ambiguous repeated hour.
+    $time = [DateTime]::ParseExact(($Stamp -replace '  ',' '),'ddd MMM d yyyy HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+    $zone = [TimeZoneInfo]::Local
+    if ($zone.IsInvalidTime($time) -or $zone.IsAmbiguousTime($time)) { throw 'Unverifiable server log time.' }
+    $at = [TimeZoneInfo]::ConvertTimeToUtc($time,$zone).Ticks
+    if ($at -lt $Previous -or $at -gt $Observed) { throw 'Out-of-order or future connection record.' }
+    return $at
+}
+
+function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{},
+    [long]$ObservedTicks=[DateTime]::UtcNow.Ticks) {
     $byId = @{}
     foreach ($p in $Processes) {
         if ($p.Id -le 0 -or $byId.ContainsKey($p.Id) -or !$Boot.Images[$p.Name] -or
@@ -159,6 +171,7 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
         vrwebhelper='openvr.component.vrwebhelper';steam='steam.client';steamwebhelper='system.generated.steamwebhelper.exe'}
     $prefix = '^(?<stamp>[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3}) \[Info\] - '
     $started = $false
+    $recordTicks = 0L
     $seen = @{}
     $pending = $null
     foreach ($line in $Content -split '\r?\n') {
@@ -167,9 +180,11 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
         }
         if ($line -match 'startup\s+with\s+PID') {
             if ($started -or $line -notmatch ($prefix + [regex]::Escape($startup) + '$')) { throw 'Wrong server startup.' }
-            $time = [DateTime]::ParseExact(($Matches.stamp -replace '  ',' '),'ddd MMM d yyyy HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
-            $delay = ($time.ToUniversalTime().Ticks - $server.Ticks) / 1e7
-            if ($delay -lt -0.001 -or $delay -gt 5) { throw 'Server PID reuse or stale log.' }
+            $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+            $delay = $recordTicks - $server.Ticks
+            if ($delay -le -[TimeSpan]::TicksPerMillisecond -or $delay -gt 5*[TimeSpan]::TicksPerSecond) {
+                throw 'Server PID reuse or stale log.'
+            }
             $started = $true
         }
         if ($line -match 'Process\s*(?:Dis)?Connect') {
@@ -179,8 +194,10 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
                 if ($pending -or !$seen[$id] -or $Connected.ContainsKey($id) -or
                     $client.Path -ne $Matches[2] -or $Matches[3] -cne [string]$roles[$types[$client.Name]] -or
                     $Matches[4] -cne $apps[$client.Name]) { throw 'Unmatched client lifecycle.' }
+                $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
                 $pending = $id
             } elseif ($pending -and $line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected END$')) {
+                $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
                 $Connected[$pending] = $apps[$byId[$pending].Name]
                 $pending = $null
             } else { throw 'Malformed or interrupted client lifecycle.' }
@@ -192,6 +209,13 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
             $client = $byId[$id]
             if (!$client -or $newHelpers[$id] -or $seen[$id] -or $client.Path -ne $Matches[1] -or $types[$client.Name] -cne $Matches[2]) {
                 throw 'Unrelated or repeated connection.'
+            }
+            $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+            # The log has only millisecond precision. Require this process to
+            # exist at the beginning of that millisecond, even for an unpinned
+            # runtime helper whose PID and image match an earlier process.
+            if ($client.Ticks -le 0 -or $client.Ticks -gt $recordTicks) {
+                throw 'Client connection predates verified process creation.'
             }
             $seen[$id] = $true
         } elseif ($line -match 'VRApplication_' -and

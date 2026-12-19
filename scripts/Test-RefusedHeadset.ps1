@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $stamp = 'Fri Dec 18 2026 22:09:47.001'
 $prefix = "$stamp [Info] - "
 $ticks = [datetime]::ParseExact($stamp,'ddd MMM dd yyyy HH:mm:ss.fff',[cultureinfo]::InvariantCulture).ToUniversalTime().Ticks
+$observed = $ticks + 10*[TimeSpan]::TicksPerSecond
 $runtime = 'C:\fixture\SteamVR'
 $config = 'C:\fixture\config'
 $boot = @{
@@ -51,7 +52,7 @@ function Assert-Refused([scriptblock]$Action) {
     throw "Unsafe acceptance: $Action"
 }
 function Test-Clients($Text=$mixed,$Rows=$items) {
-    if ((Assert-BootClients $boot $Rows $Text) -ne 11) { throw 'Wrong server.' }
+    if ((Assert-BootClients $boot $Rows $Text -ObservedTicks $observed) -ne 11) { throw 'Wrong server.' }
 }
 Test-Clients
 Test-Clients $partial
@@ -139,7 +140,7 @@ $exit = $prefix+'[vrserver] Graceful exit'+[Environment]::NewLine
 function Get-BootSnapshot($Boot) {
     $script:reads++
     $connected = @{}
-    $id = Assert-BootClients $Boot $items $inputLog $connected
+    $id = Assert-BootClients $Boot $items $inputLog $connected $observed
     @{Processes=$items;ServerId=$id;Connected=$connected;Log=@{Text=$inputLog;Hash=if ($drift) {$script:reads} else {'before'}}}
 }
 function Request-BootQuit($Boot,$Snapshot) { $script:requests++ }
@@ -147,6 +148,25 @@ function Read-BootLog($Boot) { @{Text=$inputLog+$tail;Hash='after'} }
 $script:requests=0
 $drift=$false
 $tail=$quit+$disconnects+$exit
+# A later vrwebhelper with an identical image and PID cannot borrow the
+# earlier process's connection, even when both cleanup snapshots agree.
+$inputLog=$normal
+$original=$items[4].Ticks
+$items[4].Ticks=$ticks
+Test-Clients $normal
+foreach ($late in 1L,10000L,50000000L) {
+    $items[4].Ticks=$ticks+$late
+    try { Invoke-BootShutdown $boot; throw 'Accepted stale helper connection.' }
+    catch { if ($_.Exception.Message -ne 'Client connection predates verified process creation.') { throw } }
+}
+$items[4].Ticks=$original
+foreach ($invalid in 'Fri Feb 30 2026 22:09:47.001','Fri Dec 18 2026 22:09:47.000','Fri Dec 18 2026 22:10:47.001') {
+    foreach ($record in $lines[1..3]) {
+        $inputLog=$normal.Replace($record,$record.Replace($stamp,$invalid))
+        Assert-Refused { Invoke-BootShutdown $boot }
+    }
+}
+if ($script:requests) { throw 'Unverified connection caused a quit request.' }
 foreach ($inputLog in $partial,$normal,$mixed) {
     $result=Invoke-BootShutdown $boot
     if (!$result.GracefulExit -or $result.FinalSha256 -ne 'after') { throw 'Missing graceful proof.' }
