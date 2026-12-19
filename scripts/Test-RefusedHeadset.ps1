@@ -313,4 +313,24 @@ $tail=$quit+$disconnects.Replace('processid=14 ','processid=33 ')+$exit
 Assert-Refused { Invoke-BootShutdown $boot }
 $tail=$quit+$disconnects.Replace('system.systemui','system.SystemUI')+$exit
 Assert-Refused { Invoke-BootShutdown $boot }
+# Retained 7798e8c shutdown. Both renderers disconnected, but the pairing
+# renderer cannot clear the controller binding renderer's application.
+$web = 'openvr.component.vrwebhelper'
+$controller = 'system.vrwebhelper.controllerbinding'
+$connected = @{68620=$web;53420=$web}
+$aliases = @{$controller=68620}
+$shutdown = $quit
+foreach ($renderer in 68620,53420) {
+    $shutdown += $prefix+"AppInfoManager.ProcessDisconnected processid=$renderer eLaunchingApp=LaunchingApp_None"+[Environment]::NewLine
+}
+foreach ($form in 'was 53420','because 53420 has exited') {
+    $cleanup = $prefix+"AppInfoManager.ProcessDisconnected: Clearing application $controller PID $form"+[Environment]::NewLine
+    $failure = $null
+    try { Assert-BootExit $boot $connected ($shutdown+$cleanup+$exit) $aliases }
+    catch { $failure = $_.Exception.Message }
+    if ($failure -cne "Unmatched application cleanup. $controller assigned to PID 68620, cleared for PID 53420.") {
+        throw "Expected the retained renderer mismatch, got '$failure'."
+    }
+    Assert-BootExit $boot $connected ($shutdown+$cleanup.Replace('53420','68620')+$exit) $aliases
+}
 'PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown'

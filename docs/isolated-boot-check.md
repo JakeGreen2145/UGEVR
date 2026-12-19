@@ -230,7 +230,9 @@ The original monitor requested one quit and the server logged a graceful
 exit. The runner exited 1 after 71.407 seconds with
 `Unmatched application cleanup.` The log assigned
 `system.vrwebhelper.controllerbinding` to PID 68620 before quit. Both
-cleanup records for that alias named PID 53420. The verifier requires the
+cleanup records for that alias named PID 53420. The server's quit messages
+identify 68620 as `vrwebhelper_controllerbinding` and 53420 as
+`vrwebhelper_pairing`. The verifier requires the
 assignment and cleanup to identify the same process. A graceful server exit
 alone cannot establish that match.
 
@@ -243,6 +245,12 @@ were unchanged. Only LastPlayed changed in the Steam manifest.
 
 The attempt remains failed and the SteamVR hold remains in force.
 No second quit or recovery launch was needed.
+
+The shutdown reader now reports the assigned and cleared PIDs when an
+exact browser alias names a different connected renderer during cleanup.
+The offline regression covers both cleanup formats and accepts the matching
+PID in each. It leaves the original refusal and the same-process requirement
+intact.
 
 | Retained evidence | SHA-256 |
 | --- | --- |
