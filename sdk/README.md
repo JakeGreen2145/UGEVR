@@ -1,5 +1,8 @@
 # Desktop pose SDK v1
 
+For opt-in gameplay control snapshots, see the separate [action SDK and
+private host example](examples/actions/README.md). Pose v1 is unchanged.
+
 This first slice of [#53](https://github.com/JakeGreen2145/UGEVR/issues/53) passes a
 single head pose from a controlled frame owner to an explicitly registered native
 client. It has no runtime, loader, automatic registration or injector dependency.
