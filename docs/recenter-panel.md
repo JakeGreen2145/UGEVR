@@ -1,4 +1,4 @@
-# Fixed recenter panel
+# Recenter panel placement
 
 [Issue #49](https://github.com/JakeGreen2145/UGEVR/issues/49) covers injector menus and game UI under [#24](https://github.com/JakeGreen2145/UGEVR/issues/24). This slice connects a controlled host to the two-button panel on the Built-in Mono OpenVR D3D11 route. It has no automatic activation, physical controller binding or game event adapter.
 
@@ -8,13 +8,34 @@ Set `[Extensions]` key `EnableControlledRecenterPanel = true` in the injector co
 
 Keep one `Ugevr.ReadControlledPanelPointer` delegate until dismissal. The host must own an independent pointer with no gameplay path, including the opening and closing edges and any held input after cancellation. The injector cannot suppress events another adapter or the game reads independently. Never copy physical triggers, keyboard, mouse, gamepad or game actions into this channel. Exclusive is a trusted host assertion, with no operating-system capture. Only controlled synthetic input is qualified offline.
 
-The callback runs synchronously before shortcut application for each valid pose. Return one fresh `Ugevr.ControlledPanelPointer` with the supplied Generation and Frame, a stable positive Source and OriginEpoch, current Aim in standing tracking meters (+Z forward), Down and Exclusive. Change OriginEpoch on any tracking-space reset, including a reset within standing space. Return default on loss. Keep the callback short and free of game side effects. Use `injector.CloseControlledPanel(reader)` for explicit cancellation or host teardown.
+The callback runs synchronously before shortcut application for each valid pose. Return one fresh `Ugevr.ControlledPanelPointer` with the supplied Generation and Frame, a stable positive Source and OriginEpoch, current Aim in standing tracking meters (+Z forward), Down and Exclusive. Change OriginEpoch on any tracking-space reset or replacement of the wrist pose source. Return default on loss of pointer ownership. Keep the callback short and free of game side effects. Use `injector.CloseControlledPanel(reader)` for explicit cancellation or host teardown.
 
-The first accepted sample anchors the panel one meter ahead of that head. The next sample must be neutral before a press can start. The host must renew ownership within 250 ms. A frame gap, origin or source change, invalid aim, missing focus or tracking, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call. Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful PoseCommands.ApplyShortcut establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.
+The one-argument call starts with a fixed placement one meter ahead of the head pose at opening. To select placement for a specific open, call `OpenControlledPanel(reader, placement)` with a `Ugevr.ControlledPanelPlacement` value. `HeadFollow` uses the current head pose at the same distance. `Wrist` uses the freshly supplied nullable `Wrist` pose and places the center 12 cm along its local +Z. The host supplies the desired panel-axis orientation in that pose. A missing or invalid wrist pose hides the wrist panel. The game and injector do not discover or select a controller for this purpose.
+
+## Preview and apply the default placement
+
+With the same opt-in and exclusive reader, a trusted host can explicitly call
+`OpenControlledPanelSettings(reader)`. The panel starts at the current
+default and marks the staged choice. Release on **Fixed** or **Follow** to
+preview that placement in both eyes. **Apply** commits the staged choice
+for later one-argument opens on this injector instance and closes the
+editor. **Cancel** closes the editor and keeps the prior default. Explicit
+placement opens, including Wrist, continue to use the supplied placement.
+
+The preview affects only this panel. It changes no game, pose, profile or
+configuration file, and the default is reset by a new injector instance.
+Loss of tracking or ownership, a rejected camera, stale samples, and
+host or injector teardown close the editor and discard its draft. A
+pressed Apply has no effect without a valid release on Apply. Settings
+editing must be explicitly opened again after loss.
+
+Opening requires a neutral sample before a press can start. Fixed placement retires on tracking loss. Moving placements clear the press, hide the panel and release its stereo resources during brief head or wrist tracking loss. Recovery requires a successful scene submission acknowledged for a post-loss frame with a valid HMD pose and running tracking. It also requires a current valid placement, unchanged generation, source and origin epoch, and a neutral pointer within 250 ms of the last accepted sample. A held pointer cannot wake the panel or extend that window. A frame gap outside suspension, origin or source change, invalid aim, lost focus, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call.
+
+Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful `PoseCommands.ApplyShortcut` establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.
 
 ## Stereo presentation
 
-The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Both eyes use the same opening anchor, current raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
+The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
 
 ## Verification
 

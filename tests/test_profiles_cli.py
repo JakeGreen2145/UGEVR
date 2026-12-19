@@ -37,6 +37,7 @@ class Profiles(unittest.TestCase):
         resolved = self.cli("resolve")
         for name, kind in (("Rendering_RenderScale", "RenderScale"),
                            ("Rendering_Spectator", "Spectator"),
+                           ("Rendering_EyeNearClipLimitMeters", "Meters"),
                            ("Rendering_PoseCompletionWaitMs", "Milliseconds"),
                            *((f"Tracking_Base{axis}HalfLifeMs", "Milliseconds") for axis in ("X", "Y", "Z", "Yaw")),
                            ("Tracking_CameraSlot", "CameraSlot"),
@@ -45,7 +46,7 @@ class Profiles(unittest.TestCase):
                            *((f"Tracking_CameraPreset{i}", "Millimeters") for i in range(1, 4))):
             self.assertEqual(resolved[name + "_type"], kind)
             self.assertEqual(resolved[name + "_apply"],
-                             "restart" if kind in ("Spectator", "RenderScale", "Millimeters", "Milliseconds") else "live")
+                             "restart" if kind in ("Spectator", "RenderScale", "Millimeters", "Milliseconds", "Meters") else "live")
 
     def save(self, scope, revision, key, value, **kwargs):
         return self.cli("save", "--scope", scope, "--expected-revision", revision, "--setting", key, "--value", value, **kwargs)

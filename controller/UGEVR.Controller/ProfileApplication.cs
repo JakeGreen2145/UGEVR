@@ -32,6 +32,10 @@ internal static partial class Program
             (scale.Value == ProfileModel.PluginScale && session["baseline_scale"].Length > 0)
             ? new(session["baseline_scale"], source)
             : new(scale.Value == ProfileModel.PluginScale ? "" : scale.Value, scale.Source);
+        var clip = profile.Values["Rendering.EyeNearClipLimitMeters"];
+        var limit = clip.Value == ProfileModel.PluginDefault ? "" : clip.Value;
+        Ugevr.EyeClipLimit.CheckPreset(session.ContainsKey("requested_game_preset"), limit);
+        settings["eye_near_clip_limit_meters"] = new(limit, clip.Source);
         var wait = profile.Values["Rendering.PoseCompletionWaitMs"];
         settings["pose_completion_wait_ms"] = new(wait.Value == ProfileModel.PluginDefault ? "" : wait.Value, wait.Source);
         var spectator = profile.Values["Rendering.Spectator"];
@@ -87,6 +91,7 @@ internal static partial class Program
             {
                 "render_scale" => "Rendering.RenderScale",
                 "spectator_mode" => "Rendering.Spectator",
+                "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
                 "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
                 _ => field.Replace('_', '.')
             };
@@ -97,7 +102,7 @@ internal static partial class Program
                 "Tracking_UnitsPerMeter" or "Tracking_RetainGamePitchAndRoll" =>
                     ProfileModel.Validate(key, view.GetValueOrDefault("live_" + field, view[field])),
                 // Sessions predating this descriptor leave the plugin in control.
-                "pose_completion_wait_ms" or "spectator_mode" => view.GetValueOrDefault("requested_" + field, ""),
+                "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" => view.GetValueOrDefault("requested_" + field, ""),
                 _ when field.StartsWith("Tracking_Base", StringComparison.Ordinal) => view.GetValueOrDefault("requested_" + field, "0"),
                 _ => view["requested_" + field]
             };

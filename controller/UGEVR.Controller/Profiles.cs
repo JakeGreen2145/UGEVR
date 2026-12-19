@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -24,6 +24,8 @@ public static class ProfileModel
         {
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
+            ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,
+                ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.EyeClipLimit.Validate(value)),
             ["Rendering.Spectator"] = new("Rendering.Spectator", ProfileValueType.Spectator, ApplyRequirement.Restart, PluginDefault,
                 value => value == PluginDefault ? value : Ugevr.SpectatorSettings.Validate(value)),
             ["Rendering.PoseCompletionWaitMs"] = new("Rendering.PoseCompletionWaitMs", ProfileValueType.Milliseconds, ApplyRequirement.Restart, PluginDefault,

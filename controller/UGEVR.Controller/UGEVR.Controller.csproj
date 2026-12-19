@@ -9,7 +9,9 @@
 
   <ItemGroup>
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
+    <Compile Include="../../src/AuthoringReferenceRecord.cs" Link="AuthoringReferenceRecord.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
+    <Compile Include="../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
     <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
     <Compile Include="../../src/SpectatorSettings.cs" Link="SpectatorSettings.cs" />
     <Compile Include="../../src/CameraMotionSettings.cs" Link="CameraMotionSettings.cs" />

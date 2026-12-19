@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require five receipt tests, six WARP passes, the exact plugin and managed
+Require nine receipt tests, thirteen WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -31,6 +31,30 @@ adapter, verify ordered WARP pixels for 48 pairs, and confirm the loader is
 still held during cancellation until the final render marker. Two callback
 controls activate Unity XR during the first draw or lose D3D12 during the
 second. Both require zero staged pairs, a canceled prediction and full drain.
+
+### Offline recovery controls
+
+Run `python -B -m unittest diagnostics.UnityV5Mono.test_observe` from the
+repository root for a temporary build with package and receipt assertions.
+The offline checks require the same pinned dependencies as preparation.
+They use the shipping transport DLL, a scripted loader and CPU WARP.
+Never disable a graphics adapter or trigger removal on a running device.
+
+| Control | Required observation |
+|---|---|
+| `resize` | After 60 pairs at 128×64, pair 61 at 256×128 matches all 32,768 pixels per eye. |
+| `reset` | A replacement fence at 1,000 cannot release the old pair. After original completion, confirm the same GL thread, then reset onto a different thread. Only the new owner can copy and unregister. A stale marker must leave cleanup armed. |
+| `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
+| `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
+| `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |
+| `limit` | Repeated target loss permits three replacements. The fourth request stops without a fifth allocation pair. |
+| `invalid` | A zero-width recommendation for the second view during replacement must stop stereo without a new allocation. |
+
+Check the per-mode loader receipts in `Tests` when retaining a prepared
+root. Replacements must reject stale identities and callbacks and leave
+the desktop camera and active target restored. These injected controls
+do not establish physical adapter recovery. The separately authorized
+48-pair observation below does not exercise resize or device loss.
 
 ## Exclusive validator after separate authorization and lease claim
 
@@ -69,3 +93,35 @@ exits, build and run receipts, scripted loader receipt, BepInEx log, replay
 and zero-residual process cleanup evidence. Preserve all available files on
 refusal and report the first divergence. Do not substitute a runtime, force
 plugin registration or weaken the checks. No external compositor claim.
+
+## Controlled result at 9395c68
+
+On 19 December 2026, [#292](https://github.com/JakeGreen2145/UGEVR/pull/292)
+merged at `1f3b14c` with base `c4a0fc34` and tested head `9395c68`.
+This was the first merge to combine repository checks and an exclusive
+GPU result. Seven worker suites and one D3D12 observation passed under
+the same plan. UGEVR-Reviewer
+(App `6294629`) reported success on that head for
+[readiness 155708629804](https://github.com/JakeGreen2145/UGEVR/runs/155708629804)
+and [independent review 155708662120](https://github.com/JakeGreen2145/UGEVR/runs/155708662120).
+
+Attempt 1 of `v5-mono-9395c68` used the packaged injector and private
+scripted loader. Replay confirmed 48 ordered pairs, 96 draws and 8,192
+matching pixels per eye on every pair. The final display time was
+`645679006`. The desktop camera was restored and the loader recorded
+`close CCLSI`. The observer, editor and player exited zero in a clean
+checkout. The observer took 31.255 seconds. No owned processes remained.
+This covers a disposable Unity player only. Game and external compositor
+validation remain open.
+
+Earlier packaged passes at `49ab8a9` (fork `4779325`) and `8bc9b03` on
+`1bafe836` each recorded 48 pairs and 96 draws. Main advanced before the
+latter could publish. The final attempt reused its verified 33 input files
+after fresh extraction and recorded a separate result for the new plan.
+
+| Retained record | SHA-256 |
+|---|---|
+| Plan | `a390424953b812e2e1b28aad4abac3d420ef0d854b886f768d13e8ef733b861a` |
+| Preflight | `61fe3b589386d8827a5d469e3e0e15a078e39cf244c0bf76eccff24d5c11a362` |
+| Queue receipt | `be0d8914eec2c89ce5c5716c73f05db36273183c298ec0b20e58ebffd018d88c` |
+| Run | `e9fed832300741301bb2b84091737a4ab9952edf762963618b6f233fd615b638` |

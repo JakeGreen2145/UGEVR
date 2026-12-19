@@ -461,9 +461,8 @@ public partial class Injector : BaseUnityPlugin
             if(game!=null) shadowMeters=0;
             if(shadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters);
             eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-            if(game!=null) eyeNearClipLimitMeters=0;
-            if(eyeNearClipLimitMeters!=0 && !(eyeNearClipLimitMeters>=.01f && eyeNearClipLimitMeters<=1f))
-                throw new ArgumentException("EyeNearClipLimitMeters must be zero or between 0.01 and 1.");
+            eyeNearClipLimitMeters=EyeClipLimit.Select(session.Available,game!=null,eyeNearClipLimitMeters,
+                out session.EyeNearClipLimitMeters);
             string preset=session.Available?Environment.GetEnvironmentVariable(RenderPreset.EnvironmentKey):null;
             lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
             bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);
@@ -806,7 +805,7 @@ public partial class Injector : BaseUnityPlugin
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
-        if(panelReader!=null && (cameraLost || !ShortcutEligible() || !PanelFresh(InputClock()))) ResetPanel();
+        if(panelReader!=null && (cameraLost || !PanelRegistrationEligible() || !PanelFresh(InputClock()))) ResetPanel();
         if(cameraLost)
         {
             poseCommands.CancelShortcut();
@@ -821,7 +820,8 @@ public partial class Injector : BaseUnityPlugin
         Publish(cameraLost);
     }
 
-    bool ShortcutEligible() { return pending==null && InputEnabled(true) && Application.isFocused; }
+    bool ShortcutContextEligible() { return pending==null && InputContextEnabled() && Application.isFocused; }
+    bool ShortcutEligible() { return ShortcutContextEligible() && renderActivity.AllowsInput(true,InputClock()); }
     void RequestShortcutRecenter() { poseCommands.RequestShortcut(InputClock(),false,ShortcutEligible()); }
 
     void AdjustCamera(int slot,int dx,int dy)
@@ -837,9 +837,12 @@ public partial class Injector : BaseUnityPlugin
 
     bool InputEnabled(bool started)
     {
-        return !quitting && active && runtimeReady && !draining && !tracking.Paused &&
-            cameras.Current!=null &&
-            renderActivity.AllowsInput(started,InputClock());
+        return InputContextEnabled() && renderActivity.AllowsInput(started,InputClock());
+    }
+
+    bool InputContextEnabled()
+    {
+        return !quitting && active && runtimeReady && !draining && !tracking.Paused && cameras.Current!=null;
     }
     double InputClock() {return Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;}
     void TickGamepadDiagnostic()
@@ -1214,7 +1217,11 @@ public partial class Injector : BaseUnityPlugin
             int bridgeStatus=GetBridgeStatus();
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
-            if(cameras.Submitted(pendingCamera,InputClock())) lastSubmittedAt=Time.realtimeSinceStartup;
+            if(cameras.Submitted(pendingCamera,InputClock()))
+            {
+                lastSubmittedAt=Time.realtimeSinceStartup;
+                AcknowledgePanelSubmit();
+            }
             phase=0;
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
@@ -1776,7 +1783,8 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
-        ResetPanel();
+        if (disposition==PoseCallbackDisposition.RetryPose) SuspendPanelTracking();
+        else ResetPanel();
         if(baseMotion!=null) baseMotion.Reset();
         poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;

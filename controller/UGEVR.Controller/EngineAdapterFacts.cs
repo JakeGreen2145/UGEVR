@@ -6,8 +6,42 @@ using System.Text.Json;
 namespace UGEVR.Controller;
 
 internal sealed record WrapperFacts(string[] Observed, string[] Missing, string[] Sources);
+internal sealed record HostedCapability(string WrapperStatus, string Reason, string NextStep,
+    InteropMethod[] RequiredMethods)
+{
+    public string NativeCallability => "unobserved";
+
+    internal static HostedCapability Describe(InteropMethod[] rows)
+    {
+        if (rows.Length == 0 || rows.All(m => m.Body == "unknown"))
+            return new("unavailable", "core_wrapper_unavailable",
+                "Check the interop_wrapper_candidate artifact and supply the readable CoreModule interop for this build.", rows);
+        if (rows.Any(m => m.Body is "not_observed" or "throwing_stub" or "no_il_body" or "ambiguous"))
+            return new("unavailable", "required_wrapper_gap",
+                "Inspect the missing, ambiguous or stub signatures below. Check stripping and rebuild the controlled player with the required APIs retained before regenerating interop.", rows);
+        if (rows.Any(m => m.Body != "runtime_invoke_marker"))
+            return new("unverified", "invocation_not_established",
+                "Inspect the generated implementations. A delegate, fallback or unrecognized body cannot confirm the required invocation.", rows);
+        return new("supported", "wrapper_markers_observed",
+            "Check matching AOT implementations and native callability separately. Wrapper evidence alone cannot enable launch.", rows);
+    }
+}
+
+internal sealed record HostedCapabilities(HostedCapability RenderTargets, HostedCapability ObjectLifetime,
+    HostedCapability RenderScheduler, HostedCapability SceneCallbacks)
+{
+    internal static HostedCapabilities Describe(InteropSurface surface) => new(
+        HostedCapability.Describe(surface.RenderTargets),
+        HostedCapability.Describe(surface.Objects),
+        HostedCapability.Describe(surface.Methods.Where(m =>
+            m.Signature.Contains("UnityEngine.Rendering.CommandBuffer", StringComparison.Ordinal)).ToArray()),
+        HostedCapability.Describe(surface.Methods.Where(m =>
+            m.Signature.Contains("UnityEngine.SceneManagement.SceneManager::", StringComparison.Ordinal)).ToArray()));
+}
+
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
-    string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods)
+    string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods,
+    HostedCapabilities HostedCapabilities)
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
     // match here says nothing about config, generated interop or callable methods.
@@ -47,11 +81,11 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             if (file?.State == "absent") missing.Add(path);
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
+        var surface = files.SingleOrDefault(a => a.Role == "interop_wrapper_candidate")?.Pe?.Managed?.Interop
+            ?? InteropInspection.Unavailable();
         return new(exports.Contains("il2cpp_domain_get") && exports.Contains("il2cpp_runtime_invoke"),
             metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial,
-            missing.ToArray(), unverified.ToArray(),
-            files.SingleOrDefault(a => a.Role == "interop_wrapper_candidate")?.Pe?.Managed?.InteropMethods
-                ?? InteropInspection.Unavailable());
+            missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface));
     }
 }
 

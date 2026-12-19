@@ -11,7 +11,14 @@ internal static partial class Program
             Console.WriteLine("""
                 UGEVR hosted-chart prepare --source ABSOLUTE_INACTIVE_HOSTED --payload ABSOLUTE_HOSTEDSTEREO --session-dir NEW_ABSOLUTE_PATH [--receiver true]
                 UGEVR hosted-chart desktop --session-dir PATH --allow-attach true
-                UGEVR hosted-chart attach|detach --session-dir PATH --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                UGEVR hosted-chart wait-invitation --session-dir PATH --expected-run-id GUID [--timeout-seconds 20]
+                Wait for this prepared desktop's verified invitation without attaching.
+                UGEVR hosted-chart attach|status|stop|detach --session-dir PATH --invitation ABSOLUTE_INVITED_YAML
+                Save wait-invitation stdout in a private file. Stop detaches stereo and leaves the desktop running.
+                UGEVR hosted-chart attach|status|stop|detach --session-dir PATH --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                UGEVR hosted-chart restart-attach --session-dir NEW --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                    --previous-session-dir OLD --previous-receipt-sha256 SHA256_OF_OLD_CHART_YAML
+                Select an already running replacement desktop after the previous desktop exited.
                 Attach remains connected until detach. The desktop process stays unowned.
                 UGEVR hosted-chart launch --session-dir PATH --enable-stereo true --mode complete|early-stop
                 UGEVR hosted-chart status --session-dir PATH
@@ -61,7 +68,10 @@ internal static partial class Program
         var session = Read();
         bool desktop = args[0] == "desktop";
         bool receiver = session.GetValueOrDefault("receiver_sha256") == ChartFiles.Receiver;
-        if (args[0] is "attach" or "detach" || (args[0] == "status" && session.GetValueOrDefault("mode") == "desktop" && session["state"] == "running"))
+        bool liveDesktop = session.GetValueOrDefault("mode") == "desktop" && session["state"] == "running";
+        if (args[0] is "wait-invitation" or "attach" or "restart-attach" or "detach" ||
+            (args[0] is "status" or "stop" && (liveDesktop || o.Has("invitation") ||
+                o.Has("process-id") || o.Has("process-start-utc-ticks"))))
             return await ChartConnection(args[0], o, root, session, Read);
         if (desktop || args[0] == "launch")
         {

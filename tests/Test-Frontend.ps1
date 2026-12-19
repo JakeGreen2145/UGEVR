@@ -191,12 +191,14 @@ try {
     Write-Receipt injector-status $heartbeat
     Assert-Contains (Read-SessionView) @('Runtime ready true', 'Rendering     true', 'Pairs so far  12', 'Headset image unverified')
     $profile = $session + @{
+        requested_eye_near_clip_limit_meters='0.04'
         profile_game_id='steam:123'; requested_Tracking_UnitsPerMeter='2'
         requested_Tracking_RetainGamePitchAndRoll='false'; requested_render_scale='auto'; requested_pose_completion_wait_ms='12'
     }
     $live = $heartbeat + @{
         Tracking_UnitsPerMeter='2'; Tracking_RetainGamePitchAndRoll='false'
         live_Tracking_UnitsPerMeter='1.25'; live_Tracking_RetainGamePitchAndRoll='true'
+        eye_near_clip_limit_meters='0.04'
         tracking_revision='3'; pose_completion_wait_ms='12'; camera_offset='custom:5,-10,0'; render_scale='auto'
         recommended_width='1400'; recommended_height='1600'; eye_width='1225'; eye_height='1400'
     }
@@ -204,7 +206,14 @@ try {
     Write-Receipt session $profile
     Write-Receipt injector-status $live
     Assert-Contains (Read-SessionView) @('Units/meter   1.25','Keep tilt     true','Camera (mm)   custom:5,-10,0',
-        'Command ack   4','Render scale  auto','Pose wait (ms) 12')
+        'Command ack   4','Render scale  auto','Pose wait (ms) 12',
+        'Eye projection asymmetric','Near clip limit (m) 0.04','Near clip control restart','Matched depth unavailable_openvr')
+    $live.eye_near_clip_limit_meters='0.1'
+    Write-Receipt injector-status $live
+    $invalid=Read-SessionView
+    Assert-Contains $invalid @('Injector      invalid')
+    if ($invalid.Contains('Near clip limit (m)')) { throw 'Unacknowledged near clip displayed as current' }
+    $live.eye_near_clip_limit_meters='0.04'
     $live.pose_completion_wait_ms='0'
     Write-Receipt injector-status $live
     $invalid=Read-SessionView

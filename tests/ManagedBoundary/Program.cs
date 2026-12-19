@@ -21,6 +21,12 @@ class Program
             CalibrationProducer.Run();
             return;
         }
+        if (args.Length == 1 && args[0] == "--eye-controls")
+        {
+            ProjectionChecks();
+            Console.WriteLine("Eye projection and clip checks passed: "+checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--session-checks")
         {
             var timer = Stopwatch.StartNew();
@@ -195,9 +201,30 @@ class Program
     static void ProjectionChecks()
     {
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
+        var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
+        float cap;
         try
         {
-            using(var scope=new EyeNearClipScope(clipCamera,.04,2))
+            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0.04");
+            string report;
+            cap=EyeClipLimit.Select(true,false,.2f,out report);
+            Assert(cap==.04f && report=="0.04","Selected profile limit overrides plugin");
+            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0");
+            Assert(EyeClipLimit.Select(true,false,.2f,out report)==0 && report=="0","Explicit zero overrides plugin");
+            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,null);
+            Assert(EyeClipLimit.Select(true,true,.2f,out report)==0 && report=="0","Game preset keeps original plane");
+            Assert(EyeClipLimit.Select(true,false,.01f,out report)==.01f && report=="0.01","Plugin fallback");
+        }
+        finally { Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,prior); }
+        using(var scope=new EyeNearClipScope(clipCamera,cap,3))
+        {
+            scope.Apply();
+            Assert(clipCamera.nearClipPlane==.12f && clipCamera.farClipPlane==3000,"Scale cap for this pair only");
+        }
+        Assert(clipCamera.nearClipPlane==.3f,"Restore original plane on success");
+        try
+        {
+            using(var scope=new EyeNearClipScope(clipCamera,cap,2))
             {
                 scope.Apply();
                 scope.Apply();

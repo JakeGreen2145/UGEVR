@@ -193,7 +193,41 @@ For private diagnostic captures, `CaptureEyeHierarchy = true` under `[Diagnostic
 
 The optional `[Rendering]` setting `RefineEyeView = true` preserves the engine's view basis and recomputes its translation from the requested eye position in double precision. It writes only when rounding the result to floats improves the original translation by reducing a residual of at most two millimeters in camera space. It defaults to false. It can be used alongside `RefineEyePosition`. Game code that reads the transform directly can still see rounding errors. Captures record `eyeViews` and `eyeViewReads` at Unity's pre-render callback. Use `verify_captures.py --check-render-view` to check both measurements and retain the transform failure count. See [the Firewatch experiment](simulated-openvr-regression.md#firewatch-render-time-eye-placement-on-view48).
 
-The optional plugin setting `EyeNearClipLimitMeters` in `[Rendering]` caps the near clip distance during eye rendering, including when using a preset. Zero preserves the game setting. Values from 0.01 to 1 metre are converted to game units. An existing closer plane stays unchanged. A smaller distance can reduce depth precision or expose unfinished character geometry. See the [Firewatch comparison](simulated-openvr-regression.md#firewatch-near-clipping) before enabling it.
+### Eye projection and near clipping
+
+For a controller-owned OpenVR session, inspect `status` on a fresh runtime-ready heartbeat.
+`eye_projection` reports the asymmetric per-eye frustum. The
+`slice-copy-tilt-fov-v1` launch preset also adjusts scalar FOV during the
+eye pair (`asymmetric_with_eye_fov`). The preset bundles other rendering
+changes described below. Arbitrary projection matrices, far-plane changes
+and live FOV edits are unavailable. `matched_depth: unavailable_openvr`
+refers to compositor submission. The UI depth slice is a separate feature.
+The controller rejects standalone OpenXR and depth flags in game arguments.
+
+To diagnose near clipping, run `profile resolve` first. For example, on a
+new personal layer with revision 0, save a four-centimetre upper limit.
+
+```powershell
+UGEVR profile save --game-id steam:383870 --scope personal --expected-revision 0 --setting Rendering.EyeNearClipLimitMeters --value 0.04
+```
+
+Use the same game ID and storage root for launch. The setting accepts
+`plugin` (the default, read the plugin's `[Rendering]` setting), `0`
+(preserve the game plane even with a configured plugin cap), or a decimal
+from `0.01` to `1` metre. Use a leading zero and omit trailing fractional
+zeros. A game preset disables the cap and refuses positive profile limits.
+Use `profile preview` to see pending changes. A changed limit requires a
+restart and cannot be applied by a live command.
+
+Check `eye_near_clip_limit_meters` for the selected startup limit. It is
+not a measurement of the camera plane. Each pair converts the limit with
+the current units per metre before building the eye projection. An already
+closer plane stays unchanged. The scope restores its own change on success
+or failure and preserves conflicting game writes. A smaller plane can reduce
+depth precision or expose unfinished geometry. See the
+[Firewatch comparison](simulated-openvr-regression.md#firewatch-near-clipping).
+These controls have offline session and camera tests. No new game or
+headset validation is claimed.
 
 For diagnosis, `CaptureNearbyRenderers = true` under `[Diagnostics]` with `CaptureImages = true` scans active scene renderers on capture. The camera diagnostics record up to 64 enabled candidates with bounds within one metre of the restored camera and layers in its mask. This scan can stall a frame. It does not establish which objects drew pixels.
 

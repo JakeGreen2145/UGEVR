@@ -4,6 +4,17 @@ The controller clears inherited `UGEVR_CAMERA_PRESETS` for every game process. A
 
 The production session controller starts a game with `UGEVR_SESSION_ID` set to a GUID and `UGEVR_SESSION_DIRECTORY` set to an absolute per-session directory. The Mono plugin has no dependency on Frame Testbench. Without either environment variable it operates standalone; an incomplete or invalid session configuration prevents initialization and logs the reason.
 
+At launch the controller clears inherited `UGEVR_EYE_NEAR_CLIP_LIMIT_METERS`
+and passes only an explicit validated profile override. A supporting injector
+publishes `eye_near_clip_limit_meters` as an invariant decimal string.
+The controller checks the selected value with the game and rendering presets
+on a runtime-ready heartbeat. Missing acknowledgment of an explicit value,
+a mismatch or a positive limit with a game preset invalidates the report.
+A legacy producer without an override may omit the field. Its eye controls
+remain unknown. The [session fields](session-controller.md#eye-projection-and-near-clipping)
+describe the startup selection and application phase. They do not count
+rendered frames or confirm depth submission.
+
 The plugin atomically replaces `injector-status.yaml` at least once per second while Unity's `Update` callback runs, including when VR rendering is disabled. Paused or blocked engine callbacks can make the status stale. The controller treats a file older than ten seconds as stale. A heartbeat does not prove GPU progress or a physical headset connection.
 
 The injector retries atomic replacement after 5, 10 and 20 milliseconds on transient Windows contention. Exhaustion preserves the previous complete status file, cleans the temporary file and reports an error for the next heartbeat. A subsequent successful publication clears the transient write error.

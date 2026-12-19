@@ -20,6 +20,41 @@ namespace Ugevr
         [DllImport(Library)] static extern IntPtr V5Schedule(IntPtr left, IntPtr right, ref Identity id, out int serial);
         [DllImport(Library)] static extern int V5Retired(ref Identity id);
         [DllImport(Library)] static extern int V5Close(out IntPtr marker);
+#if UGEVR_V5_MONO
+        internal enum BindingState { Pending, Current, Detached }
+        [DllImport(Library)] static extern int V5Refresh(ulong revision, int replace, int query,
+            out int width, out int height, out IntPtr callback, out int serial);
+        [DllImport(Library)] static extern int V5Connect(IntPtr left, IntPtr right, ulong revision);
+
+        internal BindingState Refresh(ulong revision, bool replace, bool query, out int width, out int height)
+        {
+            Check(started && !stopping);
+            IntPtr callback;
+            int serial;
+            int result = V5Refresh(revision, replace ? 1 : 0, query ? 1 : 0, out width, out height,
+                out callback, out serial);
+            if (result < 0 || result > (int)BindingState.Detached)
+                throw new InvalidOperationException("V5 session retirement or stereo extent failed.");
+            if (callback != IntPtr.Zero)
+            {
+                Check(result == 0 && serial > 0);
+                issue(callback, serial);
+            }
+            if (result == (int)BindingState.Detached)
+            {
+                current = new Identity();
+                AwaitingFrame = false;
+            }
+            return (BindingState)result;
+        }
+
+        internal void Connect(IntPtr left, IntPtr right, ulong revision)
+        {
+            Check(started && !stopping);
+            if (V5Connect(left, right, revision) != 1)
+                throw new InvalidOperationException("V5 D3D12 device or private session refused.");
+        }
+#endif
 
         readonly Action<IntPtr, int> issue;
         Thread issuer;
@@ -117,4 +152,95 @@ namespace Ugevr
             return closed;
         }
     }
+
+#if UGEVR_V5_MONO
+    // Serial owner of one pair. Keep native and managed lifetime transitions
+    // together, including when allocation or a replacement connection fails.
+    internal sealed class V5CameraBinding
+    {
+        readonly V5RenderTransport transport;
+        readonly UnityEngine.Camera desktop;
+        readonly Func<bool> owned;
+        readonly Func<int, int, UnityEngine.RenderTexture> allocate;
+        readonly Action<UnityEngine.RenderTexture> release;
+        const int ExtentInterval = 60, MaxWaitTicks = 120, MaxReplacements = 3;
+        UnityEngine.RenderTexture left, right;
+        V5StereoCamera eyes;
+        int ticks, retired;
+        bool stopping, busy;
+        internal ulong Revision { get; private set; }
+
+        internal V5CameraBinding(V5RenderTransport transport, UnityEngine.Camera desktop, Func<bool> owned,
+            Func<int, int, UnityEngine.RenderTexture> allocate, Action<UnityEngine.RenderTexture> release)
+        {
+            this.transport = transport;
+            this.desktop = desktop;
+            this.owned = owned;
+            this.allocate = allocate;
+            this.release = release;
+        }
+
+        internal void Bind(int width, int height)
+        {
+            if (stopping || eyes != null || left || right || !owned())
+                throw new InvalidOperationException("V5 binding unavailable.");
+            left = allocate(width, height);
+            right = allocate(width, height);
+            if (!owned()) throw new InvalidOperationException("V5 ownership lost during allocation.");
+            // A Unity reset can recycle instance IDs and native addresses.
+            transport.Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), ++Revision);
+            eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport, owned);
+            ticks = retired = 0;
+        }
+
+        internal bool Tick()
+        {
+            if (busy) throw new InvalidOperationException("Reentrant V5 camera binding.");
+            busy = true;
+            try
+            {
+                if (stopping || eyes == null || !owned()) throw new InvalidOperationException("V5 ownership lost.");
+                int width, height;
+                bool query = retired >= ExtentInterval;
+                var result = transport.Refresh(Revision, false, query, out width, out height);
+                if (query) retired = 0;
+                if (result == V5RenderTransport.BindingState.Current && !eyes.TargetsCurrent())
+                    result = transport.Refresh(Revision, true, false, out width, out height);
+                if (result == V5RenderTransport.BindingState.Pending)
+                {
+                    if (++ticks >= MaxWaitTicks) throw new TimeoutException("V5 reset or original fence retirement timed out.");
+                    return false;
+                }
+                if (result == V5RenderTransport.BindingState.Detached)
+                {
+                    Release();
+                    if (Revision > MaxReplacements) throw new InvalidOperationException("V5 recovery limit reached.");
+                    Bind(width, height);
+                    return false;
+                }
+                if (!eyes.Tick()) return false;
+                ++retired;
+                return true;
+            }
+            catch { stopping = true; throw; }
+            finally { busy = false; }
+        }
+
+        void Release()
+        {
+            if (eyes != null) { eyes.Detached(); eyes = null; }
+            if (left) { release(left); left = null; }
+            if (right) { release(right); right = null; }
+        }
+
+        internal bool Stop()
+        {
+            if (busy) throw new InvalidOperationException("Reentrant V5 camera binding.");
+            stopping = true;
+            if (!transport.Stop()) return false;
+            Release();
+            return true;
+        }
+    }
+#endif
 }

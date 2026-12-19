@@ -1,0 +1,26 @@
+namespace UGEVR.Controller;
+
+internal static partial class Program
+{
+    // Only the OpenVR controller route publishes this heartbeat. Never infer
+    // an OpenXR extension or successful eye submission from startup settings.
+    static void CheckEyeControls(Dictionary<string, string> producer, Dictionary<string, string> view,
+                                 string game, string preset)
+    {
+        var requested = view.GetValueOrDefault("requested_eye_near_clip_limit_meters", "");
+        if (!producer.TryGetValue("eye_near_clip_limit_meters", out var limit))
+        {
+            if (requested.Length > 0)
+                throw new FormatException("Injector did not acknowledge the requested eye near clip limit.");
+            return;
+        }
+        if ((requested.Length > 0 && requested != limit) || (game.Length > 0 && limit != "0"))
+            throw new FormatException("Injector eye near clip limit conflicts with the launch request.");
+
+        view["eye_near_clip_limit_meters"] = Ugevr.EyeClipLimit.Validate(limit);
+        view["eye_near_clip_control"] = game.Length == 0 ? "restart" : "disabled_by_game_preset";
+        view["eye_projection"] = preset == Ugevr.RenderPreset.CopyEyeFov
+            ? "asymmetric_with_eye_fov" : "asymmetric";
+        view["matched_depth"] = "unavailable_openvr";
+    }
+}

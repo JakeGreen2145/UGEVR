@@ -19,6 +19,31 @@ $report.engine_adapter.il2_cpp.interop_methods | Format-Table body, generated_cp
 
 Omit `--player` when the original build is unavailable. The generated column then reads `not_supplied`. Supplying it requires the same executable name and matching SHA-256 for the executable, UnityPlayer, GameAssembly and global metadata. Use Unity 2019's original `Example_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput` folder alongside the original executable. The reader accepts contiguous CoreModule C++ fragments from the unsuffixed file, up to 32 files, 16 MiB each, 64 MiB total and 4,096 directory entries. Linked paths, mismatched player files and missing source sets fail the command. Use the wrapper-only command if these requirements cannot be met.
 
+## Check the hosted wrappers
+
+Use the same JSON from either command. The controller groups the pinned adapter's selected requirements under `engine_adapter.il2_cpp.hosted_capabilities`. A failure in one group leaves the others visible.
+
+```powershell
+$groups = $report.engine_adapter.il2_cpp.hosted_capabilities
+foreach ($group in $groups.PSObject.Properties) {
+    $group.Name
+    $group.Value | Select-Object wrapper_status, reason, next_step
+    $group.Value.required_methods | Where-Object body -ne runtime_invoke_marker |
+        Format-Table body, signature -Wrap
+}
+```
+
+| Group | Selected checks |
+| --- | --- |
+| `render_targets` | Maximum size, five-argument linear texture constructor, creation, validation, native pointer, camera binding, active texture save/restore and release |
+| `object_lifetime` | Hide flags and the single-argument destroy overload used for private objects |
+| `render_scheduler` | Command buffer construction, both disposal methods, plugin event recording and execution |
+| `scene_callbacks` | Both scene dispatchers and both directions of each event subscription |
+
+**Wrapper status is scoped to IL markers.** `supported` requires a runtime invocation marker on every exact signature in that group. `unavailable` identifies unreadable CoreModule input or a required signature that is missing, ambiguous, bodyless or a recognized throwing stub. `unverified` means that at least one body lacks the expected marker without a definite gap. A managed forwarding overload, delegate or alternate generator can produce that result. Check the individual rows before changing retention settings. The inspector cannot determine the cause of stripping.
+
+The new rows share the existing bounded metadata pass. The five-argument exception applies only to `RenderTexture::.ctor`. The optional generated C++ correlation still covers the original 21 methods in `interop_methods`. Wrapper status alone establishes neither native callability nor safe teardown. Inspection leaves `launch_supported` false and never opens an XR session.
+
 ## Interpret the evidence
 
 - Check the controller route, native export pair, metadata header and loader file lists first. The eight loader pins cover selected binaries. A match leaves configuration and the rest of the package unverified.
@@ -29,7 +54,7 @@ Omit `--player` when the original build is unavailable. The generated column the
 
 ## Retained examples
 
-The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
+The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the original `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. They predate the grouped checks. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
 
 | Observation | Camera | Graphics |
 | --- | --- | --- |
@@ -40,3 +65,5 @@ The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics re
 | IssuePluginEventAndData and ExecuteCommandBuffer | Declarations, no matching C++ bodies | Both linked engine dispatches |
 
 Run `python -B tests/test_il2cpp_admission.py` after the Release build for synthetic offline controls. The cooperative fixture's existing `check_aot_faults.py` exercises the same scheduler definition and dispatch reader.
+
+Run `dotnet run --project tests/HostedCapabilities -c Release` on Windows for data-only CLI tests. Append `-- CAMERA_EXE GRAPHICS_EXE` with the two retained hosted paths to compare their wrapper reports. The camera copy has unavailable scheduler and scene groups. Both groups have the required markers on the graphics copy. The graphics copy's maximum texture size query and single-argument destroy wrapper have other IL, leaving texture and object lifetime evidence unverified even on this previously exercised build.

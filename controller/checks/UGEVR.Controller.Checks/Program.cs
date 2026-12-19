@@ -22,6 +22,11 @@ if (args.FirstOrDefault() == "child")
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
+    if (mode != "legacy-clip")
+    {
+        Ugevr.EyeClipLimit.Select(true, false, .08f, out producer.EyeNearClipLimitMeters);
+        if (mode == "wrong-clip") producer.EyeNearClipLimitMeters = "0.5";
+    }
     if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
     if (mode == "wrong-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, "off");
     if (mode != "legacy-spectator") producer.ApplyStartupSpectator();
@@ -202,6 +207,66 @@ async Task CheckMotion()
         "refuse unacknowledged motion");
     Require((await Cli("stop", "--session-dir", wrong.Directory, "--force", "true")).Code == 0, "stop wrong motion child");
 }
+async Task CheckEyeControls()
+{
+    const string key = "Rendering.EyeNearClipLimitMeters";
+    string[] profile = ["--storage-root", Path.Combine(root, "eye-controls"), "--game-id", "steam:300"];
+    Task<(int Code, string Output)> Save(string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key,
+            "--value", value, "--expected-revision", revision]);
+    foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5" })
+    {
+        var refused = await Launch("profile", "--game-arg", flag);
+        Require(refused.Code == 2 && !Directory.Exists(refused.Directory) &&
+            refused.Output.Contains("Controller sessions use OpenVR"), "reject standalone option " + flag);
+    }
+    foreach (var invalid in new[] { "NaN", "-1", "1.01", "0.009", "0.10", "1e-1", "0,2", "0.0100000001" })
+        Require((await Save(invalid, "0")).Code == 2, "reject invalid cap " + invalid);
+    var inherited = Environment.GetEnvironmentVariable(Ugevr.EyeClipLimit.EnvironmentKey);
+    try
+    {
+        Environment.SetEnvironmentVariable(Ugevr.EyeClipLimit.EnvironmentKey, "0.3");
+        Require(Ugevr.EyeClipLimit.Select(false, false, .2f, out _) == .2f, "standalone ignores controller settings");
+        bool rejected = false;
+        try { Ugevr.EyeClipLimit.Select(true, true, .2f, out _); }
+        catch (ArgumentException) { rejected = true; }
+        Require(rejected, "game preset refuses a profile cap");
+        var baseline = await Launch("profile");
+        Require(baseline.Code == 0 && Field(baseline.Output, "eye_near_clip_limit_meters", "0.08")
+            && Field(baseline.Output, "eye_projection", "asymmetric")
+            && Field(baseline.Output, "matched_depth", "unavailable_openvr"), "clear inherited cap and report OpenVR controls");
+        Require((await Cli("stop", "--session-dir", baseline.Directory, "--force", "true")).Code == 0, "stop baseline");
+    }
+    finally { Environment.SetEnvironmentVariable(Ugevr.EyeClipLimit.EnvironmentKey, inherited); }
+
+    Require((await Save("0.04", "0")).Code == 0, "save near clip cap");
+    var resolved = await Cli(["profile", "resolve", ..profile]);
+    Require(resolved.Code == 0 && Field(resolved.Output, "Rendering_EyeNearClipLimitMeters_type", "Meters")
+        && Field(resolved.Output, "Rendering_EyeNearClipLimitMeters_apply", "restart"), "meter descriptor");
+    var child = await Launch("profile", [..profile, "--render-scale", "auto", "--render-preset", "slice-copy-tilt-fov-v1"]);
+    Require(child.Code == 0 && Field(child.Output, "eye_projection", "asymmetric_with_eye_fov")
+        && Field(child.Output, "eye_near_clip_control", "restart")
+        && Field(child.Output, "eye_near_clip_limit_meters_source", "personal")
+        && Field(child.Output, "eye_near_clip_limit_meters", "0.04"), "startup selection and projection");
+    Require((await Save("0", "1")).Code == 0, "explicitly preserve the game plane");
+    string[] selection = [..profile, "--session-dir", child.Directory];
+    var preview = await Cli(["profile", "preview", ..selection]);
+    Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_eye_near_clip_limit_meters", "0.04")
+        && Field(preview.Output, "desired_eye_near_clip_limit_meters", "0"), "preview clip change");
+    var digest = JsonSerializer.Deserialize<string>(preview.Output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..]);
+    var held = await Cli(["profile", "apply", ..selection, "--expected-plan", digest]);
+    Require(held.Code == 4 && Field(held.Output, "eye_near_clip_limit_meters_pending", "true")
+        && !File.Exists(Path.Combine(child.Directory, "command.txt")), "no live cap edit");
+    Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop clip child");
+    foreach (var mode in new[] { "wrong-clip", "legacy-clip" })
+    {
+        var bad = await Launch(mode, profile);
+        Require(bad.Code == 4 && Field(bad.Output, "injector_status", "invalid"), "reject missing or conflicting acknowledgment");
+        Require((await Cli("stop", "--session-dir", bad.Directory, "--force", "true")).Code == 0, "stop " + mode);
+    }
+}
+
 async Task CheckPoseWait()
 {
     const string key = "Rendering.PoseCompletionWaitMs";
@@ -263,6 +328,12 @@ try
     if (args.ElementAtOrDefault(1) == "--spectator-only")
     {
         await CheckSpectator();
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) == "--eye-controls-only")
+    {
+        await CheckEyeControls();
+        Console.WriteLine($"Completed {checks} public eye control checks.");
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--pose-wait-only")
@@ -428,6 +499,7 @@ try
     await CheckSpectator();
     await CheckMotion();
     await CheckPoseWait();
+    await CheckEyeControls();
     // Invoke the actual supplied controller's production predicate. This keeps the
     // waiting/ready timing window deterministic without sleeps or a test-only gate.
     var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
