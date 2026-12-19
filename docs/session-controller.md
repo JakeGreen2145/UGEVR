@@ -508,6 +508,17 @@ All three enable early pose requests, guarded local camera restoration, one unit
 
 The headset FOV preset temporarily sets the scalar camera field of view to twice the larger absolute vertical half-angle of each eye. The full asymmetric projection matrix still controls the view. This removed a circular lighting boundary in [Firewatch tests](simulated-openvr-regression.md#firewatch-lighting-and-truck-transition). Physical lens cameras are refused. An unexpected FOV write during rendering stops the pair and preserves the foreign value.
 
+The [offline grid check](../tests/ManagedBoundary/BinocularGridChecks.cs)
+models a separate remedy for an effect that ignores off-center projection
+terms. Run `dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls`.
+Only the fixture opts into a symmetric 80×56 source and crops to 64×48
+at bottom-left origins (0, 8) and (16, 0). It refuses fractional offsets.
+At 1.024 m, a 32 mm grid with 64 mm eye separation gives 1,840 shared
+cells. Each eye must match every original cell, including 220 boundary
+pixels. Skipping the remedy or shifting the crop one pixel breaks all 220
+boundary comparisons per eye. There is no runtime crop setting or game
+shader evidence from this CPU model.
+
 The depth slice supports canted eyes with or without panel-only copying when all frustum corners face the panel with sufficient clearance. See [depth slicing](overlay-layer-isolation.md). Game tilt can affect comfort and unrelated geometry may enter the slice. These switches leave diagnostics and input permissions unchanged. No preset values are written back to the plugin configuration. BepInEx can still generate configuration files during launch.
 
 ## Eye texture resolution
