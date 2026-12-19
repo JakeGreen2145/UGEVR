@@ -180,6 +180,7 @@ try {
     '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.ui":"1.0.0","com.unity.modules.imageconversion":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
+    if ($SleepCycle) { Copy-Item -LiteralPath "$source\Sleep\OpenXRSleepEyes.cs" -Destination $assets }
     if ($ScaledDepth) { Copy-Item -LiteralPath "$source\OpenXRScaleProbe.cs" -Destination $assets }
     foreach ($name in $edgeSources) { Copy-Item -LiteralPath "$source\$name" -Destination $assets }
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
@@ -272,7 +273,10 @@ try {
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
     if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient -or $SleepCycle) {
-        if ($SleepCycle) { $options += '-ugevrSleepCycle' }
+        if ($SleepCycle) {
+            $options += '-ugevrSleepCycle'
+            $hashes['sleepEyesSource'] = (Get-FileHash -LiteralPath "$assets\OpenXRSleepEyes.cs").Hash
+        }
         if ($ActionClient) {
             $options += '-ugevrPairedActions'
             if ($BindingClient) { $options += @('-ugevrProbeBindings',$selection) }

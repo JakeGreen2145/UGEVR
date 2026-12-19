@@ -8,6 +8,12 @@ using UnityEngine;
 [DefaultExecutionOrder(1000)]
 public sealed partial class OpenXRProbe : MonoBehaviour
 {
+    // Compiled only into the sleep fixture.
+    partial void StartSleepEyes(ref bool attached);
+    partial void CheckSleepEyes(ulong pair, ref string suffix);
+    partial void FinishSleepEyes(ref string suffix);
+    partial void StopSleepEyes();
+
     // Implemented only in the separate scaled-depth player.
     partial void StartScaleObservation();
     partial void ArmClipChange(ref bool deferred);
@@ -315,6 +321,9 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                     throw new InvalidOperationException("Sleep requires the standalone packaged probe");
                 sleep = (ReadFocus)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadSleep"), typeof(ReadFocus));
+                bool attached = false;
+                StartSleepEyes(ref attached);
+                if (!attached) throw new InvalidOperationException("Missing sleep eye observer");
             }
             if (Array.IndexOf(args, "-ugevrEdgeOcclusion") >= 0)
             {
@@ -528,9 +537,11 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                         {
                             ulong current = (ulong)Field(frame, "Generation");
                             OpenXRSleepProgress.Check(scheduled + 1, current, number, time);
+                            string eyes = null;
+                            CheckSleepEyes(scheduled + 1, ref eyes);
                             generation = current;
                             Debug.Log("OPENXR_PROBE_SLEEP_PAIR pair=" + (scheduled + 1) + " generation=" +
-                                current + " frame=" + number + " time=" + time);
+                                current + " frame=" + number + " time=" + time + eyes);
                         }
                         else if (focus != null)
                         {
@@ -705,8 +716,10 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                             (int)Field(status, "Tick") != 15 || (ulong)Field(status, "Finished") != 15 ||
                             Field(status, "LastOutcome").ToString() != "Skipped")
                             throw new InvalidOperationException("Unexpected sleep session or wake drain");
+                        string eyes = null;
+                        FinishSleepEyes(ref eyes);
                         Debug.Log("OPENXR_PROBE_SLEEP" + summary + " begins=" + begins + " ends=" + ends +
-                            " invalid=" + invalid);
+                            " invalid=" + invalid + eyes);
                     }
                     else if (restart == null) Debug.Log("OPENXR_PROBE_FOCUS" + summary);
                     else
@@ -726,6 +739,7 @@ public sealed partial class OpenXRProbe : MonoBehaviour
             if (failure != null) Debug.LogError("OPENXR_PROBE_CLEANUP_FAILED " + ex.GetBaseException());
             Fail(ex);
         }
+        StopSleepEyes();
         if (!exclusive && module != IntPtr.Zero && !FreeLibrary(module) && failure == null)
             failure = "Could not release the probe loader";
         done = true;
