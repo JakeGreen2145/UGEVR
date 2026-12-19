@@ -89,8 +89,12 @@ bool Compatible(DXGI_FORMAT source, DXGI_FORMAT target) {
     }
 }
 
-bool CanResolve4x(DXGI_FORMAT target) {
-    if (target != DXGI_FORMAT_R8G8B8A8_UNORM) return false;
+enum class Operation { Copy, Typed4x, Unity4x };
+
+bool CanResolve4x(DXGI_FORMAT target, Operation op) {
+    // Unity validates only a linear RGBA view. BGRA requires the standalone typed export.
+    if (target != DXGI_FORMAT_R8G8B8A8_UNORM &&
+        !(op == Operation::Typed4x && target == DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{target};
     constexpr auto required = D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE |
                               D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET;
@@ -101,7 +105,6 @@ bool CanResolve4x(DXGI_FORMAT target) {
         levels.NumQualityLevels != 0;
 }
 
-enum class Operation { Copy, Typed4x, Unity4x };
 bool Valid(Eyes inputs, DXGI_FORMAT target, Operation op = Operation::Copy) {
     const bool resolve = op != Operation::Copy;
     if (inputs.left == inputs.right || !Owned(inputs.left) || !Owned(inputs.right)) return false;
@@ -114,7 +117,7 @@ bool Valid(Eyes inputs, DXGI_FORMAT target, Operation op = Operation::Copy) {
         !a.SampleDesc.Quality && !b.SampleDesc.Quality &&
         a.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && b.Layout == a.Layout &&
         a.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && b.Flags == a.Flags &&
-        (!resolve || ((op == Operation::Unity4x || a.Format == target) && CanResolve4x(target)));
+        (!resolve || ((op == Operation::Unity4x || a.Format == target) && CanResolve4x(target, op)));
 }
 
 bool Record() {

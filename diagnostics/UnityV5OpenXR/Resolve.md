@@ -8,7 +8,9 @@ Refuse a missing export or a rejected ticket. Never fall back to copying a
 multisampled surface.
 
 Use two distinct, nonaliasing 2D render targets on the same single-node device.
-Both eyes must have the same extent, typed `DXGI_FORMAT_R8G8B8A8_UNORM`,
+Both eyes and the requested output must use the same typed linear format,
+`DXGI_FORMAT_R8G8B8A8_UNORM` or `DXGI_FORMAT_B8G8R8A8_UNORM`. The OpenXR
+runtime must advertise that exact format. Both inputs need equal extents,
 four samples at quality zero, one mip, one slice, default layout and only
 `ALLOW_RENDER_TARGET`. The device must report support for multisample rendering,
 four-sample quality zero and resolving that format. There is no view inference,
@@ -35,20 +37,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File diagnostics/UnityV5OpenXR/Te
 The linked WARP check draws into both 13×7 eyes using `SV_SampleIndex`.
 One left sample and three right samples carry red 252. The remaining samples
 carry blue 252. Every pixel of the two scripted OpenXR array slices must read
-back as RGBA (63, 0, 189, 255) and (189, 0, 63, 255) respectively. A separate
-spatial pattern checks the texture bounds and slice order. The checks also
-cover single-sample and mixed pairs, aliasing, extent mismatch, typeless,
-sRGB and BGRA refusals, delayed fences and teardown.
+back in memory order as follows. The BGRA shader also varies green and alpha
+between eyes to detect channel substitution.
+
+| Typed format | Left bytes | Right bytes |
+| --- | --- | --- |
+| RGBA8 | 63, 0, 189, 255 | 189, 0, 63, 255 |
+| BGRA8 | 189, 32, 63, 128 | 63, 160, 189, 240 |
+
+A separate spatial pattern checks bounds and slice order for both single-sample
+copy and resolve. An RGBA-only runtime must reject BGRA session setup before
+creating a swapchain. Resolve rejects single-sample or mixed pairs, aliasing,
+extent mismatch, typeless inputs, sRGB and mismatched format requests.
+Both formats exercise delayed fences and teardown on CPU WARP.
 
 The player builds exclude this export. The existing `V5Stage` and default
 Mono camera continue to require single-sample eyes. The separate
 [Mono opt-in](../../docs/v5-mono.md) uses an instance-bound internal stage.
-It additionally accepts matching RGBA8 typeless textures only with an
+It remains RGBA8-only and accepts matching typeless textures only with an
 explicit linear RGBA8 view and direct multisample binding from the managed
 owner.
 
-The standalone export above was tested on CPU WARP. The packaged internal
-route also passed a [controlled Unity player observation](../UnityV5Mono/Validation.md#controlled-resolve-at-66cb621)
+BGRA8 coverage is limited to the standalone WARP checks. The packaged RGBA8
+route passed a [controlled Unity player observation](../UnityV5Mono/Validation.md#controlled-resolve-at-66cb621)
 at `66cb621`. Each eye resolved one red and three blue samples to the
 expected RGBA value across 256 chart pixels per pair. The private loader
 verified the output without connecting to an external compositor.

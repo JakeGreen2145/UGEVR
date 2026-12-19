@@ -36,7 +36,7 @@ try {
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($mode in 'resolve','zero','max','removed') {
+    foreach ($mode in 'copy-bgra','resolve-bgra','resolve','zero','max','removed') {
         $start.Arguments = $mode
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -46,7 +46,11 @@ try {
                 throw 'WARP contract timed out'
             }
             if ($process.ExitCode) { throw "WARP contract failed $($process.StandardError.ReadToEnd())" }
-            $process.StandardOutput.ReadToEnd().Trim()
+            $result = $process.StandardOutput.ReadToEnd().Trim()
+            if ($mode -like '*-bgra' -and $result -cne "Verified BGRA8 $mode stereo bytes, guards, retirement and reset") {
+                throw "Missing BGRA8 evidence for $mode"
+            }
+            $result
         } finally {
             $process.Dispose()
         }

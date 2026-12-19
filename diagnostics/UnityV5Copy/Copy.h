@@ -26,7 +26,7 @@ extern "C" {
 UNITY_INTERFACE_EXPORT UINT64 V5Generation();
 UNITY_INTERFACE_EXPORT v5copy::Ticket V5Stage(UINT64 generation, v5copy::Eyes inputs, DXGI_FORMAT format);
 #ifndef UGEVR_V5_PLAYER
-// Standalone native host only. Both sources must be typed linear RGBA8 at 4x.
+// Standalone native host only. Both 4x sources must match the typed linear RGBA8 or BGRA8 format.
 UNITY_INTERFACE_EXPORT v5copy::Ticket V5Resolve4x(UINT64 generation, v5copy::Eyes inputs, DXGI_FORMAT format);
 #endif
 UNITY_INTERFACE_EXPORT v5copy::Result V5Take(void* token, v5copy::Eyes* output);
