@@ -10,3 +10,9 @@ if ($LASTEXITCODE) { throw 'Unity reference compilation failed' }
 Write-Host 'Component probe compiled against Unity references only.'
 & dotnet run --project "$PSScriptRoot\Lookup.csproj" -c Release -p:NuGetAudit=false
 if ($LASTEXITCODE) { throw 'Offline component checks failed' }
+foreach ($control in 'NO_PROPERTY','NO_GETTER','NO_SETTER','NO_CAPTURE','WRONG_SIGNATURE') {
+    & dotnet build "$PSScriptRoot\Lookup.csproj" -c Release --no-restore "-p:DialControl=$control" -o "$($out.FullName)\$control"
+    if ($LASTEXITCODE) { throw "Metadata control compile failed for $control" }
+    & dotnet "$($out.FullName)\$control\Lookup.$control.dll"
+    if ($LASTEXITCODE) { throw "Metadata refusal failed for $control" }
+}
