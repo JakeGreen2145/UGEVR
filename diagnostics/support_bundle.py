@@ -15,7 +15,8 @@ import yaml
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence"
 SECTIONS = ("outcome", "build", "timing", "timeline", "configuration")
 RETAINED_SECTION = "retained-timeline"
-SELECTABLE = (*SECTIONS, RETAINED_SECTION)
+RENDER_SECTION = "render-evidence"
+SELECTABLE = (*SECTIONS, RETAINED_SECTION, RENDER_SECTION)
 LIMIT = 256 * 1024
 
 
@@ -194,7 +195,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def prepare(report, selected, *, timeline=None, configuration=None, retained=None):
+def prepare(report, selected, *, timeline=None, configuration=None, retained=None, render=None):
     if not selected or not set(selected) <= set(SELECTABLE):
         raise ValueError("Select one or more known sections")
     documents = {}
@@ -218,13 +219,19 @@ def prepare(report, selected, *, timeline=None, configuration=None, retained=Non
             raise ValueError("Selected retained timeline unavailable")
         disclosure.append("Package and adapter build identifiers, relative timing and frame identifiers, "
                           "pose capture availability and compositor loss reports. Performance data may identify hardware.")
-    collected = {"timeline": timeline, "configuration": configuration, RETAINED_SECTION: retained}
+    if RENDER_SECTION in selected:
+        if render is None:
+            raise ValueError("Selected render evidence unavailable")
+        disclosure.append("Timing samples, frame identifiers, pose availability, per-eye projection residuals "
+                          "and pixel difference counts. Performance data may identify hardware.")
+    collected = {"timeline": timeline, "configuration": configuration, RETAINED_SECTION: retained,
+                 RENDER_SECTION: render}
     for section in SELECTABLE:
         if section in selected:
             documents[section + ".yaml"] = collected[section] if section in collected else summary(report, section)
     files = {name: encode(value) for name, value in documents.items()}
     excluded = "Local paths, run IDs, raw reports, error text, logs, saves, images and dumps"
-    if RETAINED_SECTION in selected:
+    if {RETAINED_SECTION, RENDER_SECTION}.intersection(selected):
         excluded += ", plus process IDs, pose vectors, absolute timestamps and HTML"
     manifest = dict(schema="ugevr.simulated-smoke-support.v1", source="simulated smoke report",
                     privacy=disclosure, omitted=[s for s in SECTIONS if s not in selected],
@@ -248,6 +255,12 @@ def main(argv=None):
     try:
         report = load_report(EVIDENCE, args.run)
         collected = {}
+        if RENDER_SECTION in args.select:
+            if __package__:
+                from .render_evidence import render_summary
+            else:
+                from render_evidence import render_summary
+            collected["render"] = render_summary(EVIDENCE, args.run, report)
         if {"configuration", "timeline", RETAINED_SECTION}.intersection(args.select):
             receipt, status = session_records(EVIDENCE, args.run, report)
             if {"timeline", RETAINED_SECTION}.intersection(args.select):
