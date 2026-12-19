@@ -4,7 +4,7 @@ namespace Ugevr
 {
     public struct LegacyRightSample
     {
-        public bool Available,A,AxesAvailable;
+        public bool Available,A,AxesAvailable,SurfaceEngaged;
         public uint Index,Packet;
         public string Identity;
         public string UnavailableReason,AxesSource,Axis0Metadata;
@@ -97,7 +97,7 @@ namespace Ugevr
             {
                 if(!Valid(input)) {Reason=RecordUnavailable(input);ResetAdmission();return;}
                 // Activation must be zero under the same radial mapping used below.
-                if(input.A || Math.Sqrt(input.X*input.X+input.Y*input.Y)>deadzone) {Reason="right_controller_not_neutral";ResetAdmission();return;}
+                if(input.A || input.SurfaceEngaged || Math.Sqrt(input.X*input.X+input.Y*input.Y)>deadzone) {Reason="right_controller_not_neutral";ResetAdmission();return;}
                 if(NeutralReads==0 || candidateGeneration!=runtimeGeneration || !SameAdmission(candidate,input))
                 {candidate=input;candidateGeneration=runtimeGeneration;NeutralReads=1;}
                 else ++NeutralReads;
@@ -120,6 +120,8 @@ namespace Ugevr
             if(runtimeGeneration!=generation) {End("runtime_generation_changed",now,false);return;}
             if(!Valid(input)) {RecordUnavailable(input);End("controller_unavailable",now,false);return;}
             if(input.Index!=source.Index || input.Identity!=source.Identity) {End("controller_identity_changed",now,false);return;}
+            if(source.Axis0Type==(int)Valve.VR.EVRControllerAxisType.k_eControllerAxis_TrackPad && !SameAdmission(source,input))
+            {End("controller_input_context_changed",now,false);return;}
             if(unchecked(input.Packet-source.Packet)>0x7fffffffu) {End("controller_packet_regressed",now,false);return;}
             source.Packet=input.Packet;
             try

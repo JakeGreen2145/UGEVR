@@ -9,6 +9,7 @@ namespace Ugevr
     {
         public const string Name="outer-1.4.1-right-a-south-axis0-leftstick-v1";
         public const string WakeName="outer-1.4.1-right-a-west-axis0-leftstick-v1";
+        public const string TrackpadName="outer-1.4.1-right-a-west-trackpad0-leftstick-v1";
         public const string ButtonOnlyWakeName="outer-1.4.1-deckardmp-right-a-west-button-only-v1";
         public const string ObservedAxis0Name="outer-1.4.1-deckardmp-right-a-west-observed-axis0-leftstick-v1";
         public const string DualName="outer-1.4.1-dual-hand-a-west-sticks-v1";
@@ -41,10 +42,11 @@ namespace Ugevr
         {
             if(profile==ObservedAxis0Name) return OpenVrLegacyRightReader.ReadObservedTransportAxis0(system,ButtonOnlySerial,ButtonOnlyModel);
             if(profile==ButtonOnlyWakeName) return OpenVrLegacyRightReader.ReadButtonOnly(system,ButtonOnlySerial,ButtonOnlyModel);
+            if(profile==TrackpadName) return OpenVrLegacyRightReader.ReadTrackpad(system);
             if(profile==Name || profile==WakeName) return OpenVrLegacyRightReader.Read(system);
             return new LegacyRightSample {UnavailableReason="game_profile_unavailable"};
         }
-        public static bool Supports(string profile) {return profile==Name || profile==WakeName || profile==ButtonOnlyWakeName || profile==ObservedAxis0Name;}
+        public static bool Supports(string profile) {return profile==Name || profile==WakeName || profile==TrackpadName || profile==ButtonOnlyWakeName || profile==ObservedAxis0Name;}
         internal static bool UsesAnalog(string profile) {return profile==AnalogName || profile==RightConfirmName;}
         internal static bool UsesCancel(string profile) {return profile==DualTriggersName || UsesAnalog(profile);}
         internal static bool UsesConfirm(string profile) {return profile==DualConfirmName || UsesCancel(profile);}
@@ -64,7 +66,7 @@ namespace Ugevr
         public static OwnedGamepadButton ButtonFor(string profile)
         {
             if(profile==Name) return OwnedGamepadButton.South;
-            if(profile==WakeName || profile==ButtonOnlyWakeName || profile==ObservedAxis0Name) return OwnedGamepadButton.West;
+            if(Supports(profile)) return OwnedGamepadButton.West;
             throw new ArgumentException("Select an explicit supported gamepad profile.");
         }
         public const string LayoutPrefix="XInputControllerWindowsUGEVR_";

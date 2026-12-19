@@ -1,0 +1,9 @@
+# Legacy joystick and trackpad diagnostics
+
+The timed Outer Wilds gamepad diagnostic accepts the exact profile `outer-1.4.1-right-a-west-trackpad0-leftstick-v1` as an opt-in alternative to `outer-1.4.1-right-a-west-axis0-leftstick-v1`. Both target gamepad West and the left stick through the existing owned gamepad and radial deadzone. The trackpad route requires a declared OpenVR axis 0 trackpad and a supported-buttons property that includes both axis 0 and SDK A. It still requires the original right-hand role and serial, a connected device and a valid finite joint state and pose.
+
+The trackpad sends coordinates only while axis 0 is touched. Lifting the thumb clears motion even if the runtime still reports the last coordinates. Center contact and pad click each block neutral admission. Neither sends West. Only the SDK A press sends West. Missing capability or metadata, a mismatched axis type, an invalid coordinate, or a missing pose refuses the sample. The profile cannot infer A from a pad click, pressed aliases, or touch, and does not automatically switch to a stick or button-only profile.
+
+An unavailable source closes an active diagnostic through its existing neutral drain. Reconnecting cannot reopen that diagnostic window. A fresh window starts with neutral admission and does not replay earlier state. This timed route is separate from session-long paired gameplay, Rewired and OpenXR.
+
+The managed `--gamepad` checks replay cached quantized axis coordinates from the Windows transport trace with separately declared synthetic joystick or trackpad metadata. They compare logical controls and exercise held admission, lifted contact, unsupported capabilities, loss, and changed-identity reconnect through the vendored SDK ABI and owned gamepad fixture. These checks establish software mapping only. The cached transport coordinates do not establish a physical trackpad declaration or game consumption.
