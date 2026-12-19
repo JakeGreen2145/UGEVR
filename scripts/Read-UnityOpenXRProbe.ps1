@@ -1,11 +1,14 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
     cleanup=$null; cleanupFailure=$null; drained=$false; tick=$null
     pairs=$null; lastDisplayTime=$null; passes=$null
 }
+if ($FocusCycle -and $RestartCycle) { throw 'Select a single probe cycle.' }
+$restartRecords = 0
+if ($RestartCycle) { $report.restartCycle = $null }
 $focusRecords = 0
 if ($FocusCycle) { $report.focusCycle = $null }
 $completed = 0
@@ -32,6 +35,12 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
         } else {
             if (!$report.cleanupFailure) { $report.cleanupFailure = 'Invalid, duplicate or late cleanup' }
         }
+    } elseif ($line -cmatch '^OPENXR_PROBE_RESTART\b') {
+        ++$restartRecords
+        if ($RestartCycle -and $cleanups -eq 1 -and !$completed -and
+            $line -cmatch '^OPENXR_PROBE_RESTART visible=2 empty=3 resumed=2 generation=1 next=2 begins=2 ends=1\s*$') {
+            $report.restartCycle = [ordered]@{visible=2; empty=3; resumed=2; generation=1; next=2; begins=2; ends=1}
+        }
     } elseif ($line -cmatch '^OPENXR_PROBE_FOCUS\b') {
         ++$focusRecords
         if ($FocusCycle -and $cleanups -eq 1 -and !$completed -and
@@ -55,6 +64,10 @@ if (!$report.failure) {
     if ($ExitCode) { $report.failure = "Player exit $ExitCode" }
     elseif ($report.beforeDrain) { $report.failure = 'Unexpected pre-drain failure record' }
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
+    elseif ($restartRecords -ne [int]$RestartCycle.IsPresent -or
+            ($RestartCycle -and (!$report.restartCycle -or $report.lastDisplayTime -ne 11*$period -or $report.tick -ne 15))) {
+        $report.failure = 'Unexpected or incomplete restart cycle'
+    }
     elseif ($focusRecords -ne [int]$FocusCycle.IsPresent -or
             ($FocusCycle -and (!$report.focusCycle -or $report.lastDisplayTime -ne 9*$period -or $report.tick -ne 11))) {
         $report.failure = 'Unexpected or incomplete focus cycle'

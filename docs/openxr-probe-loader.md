@@ -106,3 +106,27 @@ and requires zero resumed pairs. It checks refusal of the prior frame
 identity and detects stale eye pixels on the first returning projection.
 This exercise covers rendering across scripted session states. It does
 not establish action focus, external runtime behavior or headset recovery.
+
+## Opt-in session restart
+
+Use `-RestartCycle` on both the controlled player runner and the report
+reader. Select only one cycle per process. The restart script follows
+the focus fixture through its first non-rendering frame, then emits
+STOPPING and IDLE. Neither tick may issue a prediction. The owner ends
+the running session once. READY begins a second running interval on
+the same session handle. READY and SYNCHRONIZED both request empty
+frames before VISIBLE restores rendering and FOCUSED follows.
+
+The WARP contract rejects a submission with the previous generation
+even when the new frame number and display time match. Stopping in
+IDLE must prevent a second begin and any resumed projections.
+
+Controlled Unity 2019.4.31f1 Built-in D3D11 run
+`unity-openxr-a21dbf0110244f50bac2e109d80b93b0` passed eight moving
+stereo pairs in 39 passes. Five pairs used generation 1 and three used
+generation 2. The scripted loader counted two begins, one end and three
+empty non-rendering frames. The last projection used 122,222,221 ns.
+The unused prediction drained at tick 15 with four successful destroys.
+Default and focus-only readers refused this log. This covers a scripted
+stop and resume on one session handle. Instance replacement, device
+loss, external runtime behavior and physical acceptance remain separate.
