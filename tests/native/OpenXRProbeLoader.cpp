@@ -25,7 +25,8 @@ const auto chain = reinterpret_cast<XrSwapchain>(uintptr_t{4});
 LUID luid{};
 bool bound, running, destroyed;
 unsigned eventIndex;
-bool eventDelivered;
+bool eventDelivered, lossProbe;
+unsigned instances, losses, retired, cleanupStep;
 bool focusProbe, restartProbe, cycling;
 unsigned begins, ends;
 XrSessionState currentState = XR_SESSION_STATE_UNKNOWN;
@@ -61,6 +62,15 @@ XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* layer, ui
 }
 
 XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* info, XrInstance* out) {
+    if (lossProbe) {
+        if (instances == 1 && retired == 1 && destroyed && losses == 1 && cleanupStep == 4 &&
+            !failure && !running && !device && !context && !image && !staging && !target) {
+            destroyed = eventDelivered = false;
+            eventIndex = begins = ends = cleanupStep = 0;
+            currentState = XR_SESSION_STATE_UNKNOWN;
+        } else if (instances) return Fail(Order);
+        ++instances;
+    }
     if (!bound || destroyed || info->enabledExtensionCount != 1 ||
         strcmp(info->enabledExtensionNames[0], XR_KHR_D3D11_ENABLE_EXTENSION_NAME)) return Fail(Configuration);
     *out = instance;
@@ -166,7 +176,11 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     }
     if (eventIndex >= 2 && !running && !(restartProbe && ends == 1 && begins == 1))
         return XR_EVENT_UNAVAILABLE;
-    if (eventIndex < _countof(states)) currentState = states[eventIndex];
+    if (lossProbe && eventIndex == 2) {
+        if (submitted != instances || validPairs != submitted || failure || !running) return Fail(Order);
+        currentState = XR_SESSION_STATE_LOSS_PENDING;
+        ++losses;
+    } else if (eventIndex < _countof(states)) currentState = states[eventIndex];
     else {
         const auto step = eventIndex - _countof(states);
         if (submitted < 4) return XR_EVENT_UNAVAILABLE;
@@ -330,13 +344,18 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
 }
 
 XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain c) {
+    if (lossProbe && (losses != instances || cleanupStep++ != 0)) return Fail(Order);
     target.Reset();
     staging.Reset();
     image.Reset();
     return c == chain && phase == Phase::Idle ? XR_SUCCESS : Fail(Order);
 }
-XrResult XRAPI_CALL xrDestroySpace(XrSpace value) { return value == space ? XR_SUCCESS : Fail(Order); }
+XrResult XRAPI_CALL xrDestroySpace(XrSpace value) {
+    if (lossProbe && cleanupStep++ != 1) return Fail(Order);
+    return value == space ? XR_SUCCESS : Fail(Order);
+}
 XrResult XRAPI_CALL xrDestroySession(XrSession s) {
+    if (lossProbe && cleanupStep++ != 2) return Fail(Order);
     context.Reset();
     device.Reset();
     running = false;
@@ -345,6 +364,10 @@ XrResult XRAPI_CALL xrDestroySession(XrSession s) {
 }
 
 EXPORT XrResult XRAPI_CALL xrDestroyInstance(XrInstance i) {
+    if (lossProbe) {
+        if (cleanupStep++ != 3 || destroyed || running || device || i != instance) return Fail(Order);
+        ++retired;
+    }
     destroyed = true;
     return i == instance && !device ? XR_SUCCESS : Fail(Order);
 }
@@ -398,8 +421,22 @@ EXPORT int __cdecl ProbePrepareResize() {
     return 1;
 }
 
+EXPORT int __cdecl ProbeEnableLossCycle() {
+    if (bound || lossProbe || focusProbe || restartProbe) return 0;
+    lossProbe = true;
+    return 1;
+}
+
+EXPORT int __cdecl ProbeReadLoss(unsigned* created, unsigned* lost, unsigned* drained) {
+    if (!lossProbe || !destroyed || cleanupStep != 4 || !created || !lost || !drained) return 0;
+    *created = instances;
+    *lost = losses;
+    *drained = retired;
+    return 1;
+}
+
 EXPORT int __cdecl ProbeEnableRestartCycle() {
-    if (bound || focusProbe || restartProbe) return 0;
+    if (bound || lossProbe || focusProbe || restartProbe) return 0;
     restartProbe = true;
     return 1;
 }
@@ -412,7 +449,7 @@ EXPORT int __cdecl ProbeReadRestart(unsigned* started, unsigned* stopped) {
 }
 
 EXPORT int __cdecl ProbeEnableFocusCycle() {
-    if (bound || focusProbe || restartProbe) return 0;
+    if (bound || lossProbe || focusProbe || restartProbe) return 0;
     focusProbe = true;
     return 1;
 }

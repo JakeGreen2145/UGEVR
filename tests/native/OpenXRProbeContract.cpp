@@ -9,6 +9,15 @@ __declspec(dllimport) void* UgevrXr11Create(const wchar_t*, Texture*, DXGI_FORMA
 __declspec(dllimport) int UgevrXr11Tick(void*);
 __declspec(dllimport) int UgevrXr11Take(void*, Prediction*);
 __declspec(dllimport) int UgevrXr11Queue(void*, const Frame*, Texture*, Texture*);
+struct LossStatus {
+    uint64_t generation, finished, abandoned;
+    int phase, tick, state, restart, reason, outcome;
+    DWORD loaderError;
+    int failure, color, space, session, instance;
+    const char* failedCall;
+};
+static_assert(sizeof(LossStatus) == 80);
+__declspec(dllimport) int UgevrXr11Read(void*, LossStatus*);
 __declspec(dllimport) int UgevrXr11Stop(void*);
 __declspec(dllimport) int UgevrXr11Release(void*);
 }
@@ -55,6 +64,11 @@ int wmain(int argc, wchar_t** argv) {
     auto sessions = Load<int (__cdecl *)(unsigned*, unsigned*)>(dll, "ProbeReadRestart");
     if (restart) Check(enableRestart() && !enable() && !enableRestart(), "exclusive restart cycle");
     else if (focus) Check(enable() && !enable() && !enableRestart(), "enable cycle once");
+    const bool loss = !wcscmp(argv[2], L"session-loss");
+    if (loss) {
+        auto arm = Load<int (__cdecl *)()>(dll, "ProbeEnableLossCycle");
+        Check(arm() && !arm() && !enable() && !enableRestart(), "exclusive loss cycle");
+    }
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
@@ -83,6 +97,40 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (loss) {
+        auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadLoss");
+        unsigned created{}, lost{}, drained{};
+        uint64_t total{}, valid{}, time{};
+        int error{};
+        for (unsigned i = 1; i <= 2; ++i) {
+            if (i == 2) {
+                left = Square(warp, 128);
+                right = Square(warp, 107);
+                host = UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+                Check(host != nullptr, "loss replacement");
+                tick();
+            }
+            submit();
+            Check(p.frame.generation == i && p.frame.number == 2 && p.frame.displayTime == i * 11111111LL,
+                  "loss frame identity");
+            tick();
+            LossStatus s{};
+            Check(UgevrXr11Read(host, &s) && s.phase == 3 && !s.generation && s.tick == 3 &&
+                  s.state == 7 && s.restart == 1 && s.reason == 9 && s.outcome == 13 && s.finished == 2 &&
+                  !s.loaderError && !s.failedCall && s.failure == INT_MIN, "post-submit loss");
+            Check(!receipt(&created, &lost, &drained) && UgevrXr11Stop(host), "no early receipt");
+            render(0, host);
+            Check(UgevrXr11Read(host, &s) && s.phase == 5 && !s.color && !s.space && !s.session &&
+                  !s.instance && s.restart == 1 && s.reason == 9 && s.outcome == 13 &&
+                  UgevrXr11Release(host), "full loss cleanup");
+            Check(receipt(&created, &lost, &drained) && created == i && lost == i && drained == i &&
+                  read(&total, &valid, &time, &error) && !error && total == i && valid == i &&
+                  time == i * 11111111ULL, "loss pixels and teardown");
+        }
+        std::puts("session loss: two valid owners, generation change and two complete drains");
+        FreeLibrary(dll);
+        return 0;
+    }
     if (!wcscmp(argv[2], L"resize")) {
         auto resize = Load<int (__cdecl *)()>(dll, "ProbePrepareResize");
         Check(!resize(), "reject live resize");
