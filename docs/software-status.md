@@ -217,7 +217,7 @@ An opt-in host can [navigate the placement editor](recenter-panel.md#navigate-th
 
 The first [panel player check](https://github.com/JakeGreen2145/UGEVR/pull/472) at `3922e87` stopped after staging. The validator passed the Mono dial build method and the staging root to Unity instead of the panel build method and the staged `Project` directory. The editor exited with code 1. No player or replay ran, and cleanup found no remaining processes.
 
-A separate attempt used `BuildPanelNavigation.Build` and the correct staged project. Unity stopped at `PanelNavigationScenario.cs` with `CS1069`. The fixture reads `XRSettings`, but its staged project lacked the required `UnityEngine.VRModule` reference. Both-eye navigation and cancellation still need player verification.
+A separate attempt used `BuildPanelNavigation.Build` and the correct staged project. Unity stopped at `PanelNavigationScenario.cs` with `CS1069`. The fixture reads `XRSettings`, but its staged project lacked the required `UnityEngine.VRModule` reference. Both-eye navigation and cancellation still need player verification. Both direct processes exited. A Unity compiler server started during the attempt, but the available records could not establish whether it belonged to this build.
 
 The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
 
