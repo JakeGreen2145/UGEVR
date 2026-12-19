@@ -63,7 +63,15 @@ def run_check(script, flags, markers, *, shell_flags=()):
 
 def run(name):
     if name == "actions-offline":
-        return b"\n".join(run_check(*check) for check in ACTION_CHECKS)
+        host = run_check(*ACTION_CHECKS[0])
+        folder = Path("diagnostics/UnityOpenXR")
+        if any((folder / name).is_file() for name in
+               ("BuildLocalActionObserver.ps1", "LocalActionObserver.cs", "ReadLocalActions.ps1")):
+            lines = host.splitlines()
+            if (b"PASS independent local component compile against the managed injector and Unity references" not in lines
+                    or b"PASS local component stereo, isolation, cancellation and receipt controls" not in lines):
+                raise ValueError("missing local action observer coverage")
+        return b"\n".join([host] + [run_check(*check) for check in ACTION_CHECKS[1:]])
     if name == "refused-headset-offline":
         return b"\n".join(run_check(script, (), markers, shell_flags=("-ExecutionPolicy", "Bypass"))
                           for script, markers in REFUSED_HEADSET_CHECKS)
