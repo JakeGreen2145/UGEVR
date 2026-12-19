@@ -6,6 +6,7 @@ internal static class OverlayPresentationChecks
 {
     public static void Run(Action<bool,string> check)
     {
+        CheckMultiRootOpacity(check);
         var head=new RigidPose(new Position(0,0,0),Orientation.Identity);
         var moved=new RigidPose(new Position(.35,.1,0),Orientation.Yaw(.18));
         var fixedPanel=new OverlayPanelPlacement(OverlayPanelFollow.Fixed);
@@ -110,4 +111,55 @@ internal static class OverlayPresentationChecks
         }
         finally {Canvas.Instances.Clear();}
     }
+
+    static void CheckMultiRootOpacity(Action<bool,string> check)
+    {
+        Canvas Root(CanvasGroup group) => new Canvas {
+            renderMode=RenderMode.ScreenSpaceOverlay,
+            AttachedComponents=new Component[]{group},CanvasGroups=new[]{group}
+        };
+        var first=new CanvasGroup {alpha=.8f};
+        var second=new CanvasGroup {alpha=.6f};
+        var roots=new[]{Root(first),Root(second)};
+        var conflicts=new System.Collections.Generic.List<string>();
+        var lease=new OverlayOpacityLease(roots,.5f);
+        lease.Apply();
+        lease.VerifyApplied();
+        check(first.alpha==.4f && second.alpha==.3f,
+            "each borrowed root multiplies its own original alpha");
+        lease.Restore(conflicts.Add);
+        lease.VerifyRestored();
+        check(conflicts.Count==0 && first.alpha==.8f && second.alpha==.6f,
+            "both borrowed roots restore their distinct authored alpha");
+
+        void FailSecondRoot(OverlayOpacityLease attempt)
+        {
+            bool refused=false;
+            try {attempt.Apply();}
+            catch(InvalidOperationException error) when(error.Message=="fixture alpha setter failed") {refused=true;}
+            check(refused && !attempt.Applied && second.alpha==.6f,
+                "failure on the second root never establishes an active opacity lease");
+        }
+
+        lease=new OverlayOpacityLease(roots,.5f);
+        second.AlphaSetter=value => {throw new InvalidOperationException("fixture alpha setter failed");};
+        FailSecondRoot(lease);
+        check(first.alpha==.4f,"first root was written before the second setter failed");
+        lease.Restore(conflicts.Add);
+        check(conflicts.Count==0 && first.alpha==.8f && second.alpha==.6f,
+            "partial apply restores the first write without retrying the failing setter");
+
+        lease=new OverlayOpacityLease(roots,0);
+        second.AlphaSetter=value =>
+        {
+            first.alpha=.25f;
+            throw new InvalidOperationException("fixture alpha setter failed");
+        };
+        FailSecondRoot(lease);
+        lease.Restore(conflicts.Add);
+        check(conflicts.Count==1 && conflicts[0].Contains("current opacity preserved") &&
+            first.alpha==.25f && second.alpha==.6f,
+            "partial apply preserves a callback's newer opacity and reports the conflict");
+    }
+
 }

@@ -244,7 +244,13 @@ namespace UnityEngine
     public class CanvasGroup : Component
     {
         public bool isActiveAndEnabled=true,ignoreParentGroups;
-        public float alpha=1;
+        float opacity=1;
+        public System.Action<float> AlphaSetter;
+        public float alpha
+        {
+            get { return opacity; }
+            set { AlphaSetter?.Invoke(value); opacity=value; }
+        }
     }
     public enum AdditionalCanvasShaderChannels {None=0,TexCoord1=1,Normal=2}
     public class Canvas : Component

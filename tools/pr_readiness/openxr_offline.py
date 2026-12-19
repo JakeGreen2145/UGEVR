@@ -82,6 +82,11 @@ def v5_copy_warp():
 
 
 def run(name):
+    if name == "sleep-eyes-offline":
+        return run_check("diagnostics/UnityOpenXR/Sleep/TestSleepEyes.ps1", (), (
+            b"PASS sleep eye callbacks, wake gap, exact targets, drain and 11 refusals",
+            b"PASS sleep eye receipt bounds, identity and chronology",
+        ))
     if name == "tracked-rig-offline":
         output = run_check("diagnostics/UnityTrackedRig/Test.ps1", (), (
             b"Unity component and additive scene coroutine compiled (reference only).",
