@@ -23,6 +23,16 @@ timings and bottom-up 640 by 480 RGB24 files remain under the printed
 evidence directory. To recompute result.json without Unity, run
 `python -B diagnostics/UnitySpectator/verify.py <evidence-directory>`.
 
+Replay requires the recorded source, player and assembly hashes under the
+same project path as the player log. It reports `currentSources` for an
+exact byte match with the local presenter, optional settings, player probe
+and editor builder. A historical pixel pass with `currentSources=false`
+does not validate the current build. Line ending changes also affect this
+flag. The live runner passes the fresh project separately and requires
+the source match and a second hash of each build file before cleanup.
+Historical replay reports `checkedBuildFiles=false` because those binaries
+are no longer present. Recorded hashes alone cannot authenticate the run.
+
 ## Measurement
 
 Each frame starts with a different solid camera clear. ReadPixels samples

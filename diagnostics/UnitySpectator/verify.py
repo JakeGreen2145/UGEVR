@@ -1,9 +1,11 @@
 """Replay Unity RGB24 desktop readbacks in bottom-to-top row order."""
+import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sys
+import tempfile
 import numpy as np
 
 STEPS = [
@@ -56,9 +58,49 @@ def pixels(raw, want, label):
     return dict(sha256=hashlib.sha256(raw).hexdigest(), maxDelta=peak)
 
 
-def verify(root):
+def build_record(root, text, project=None):
+    """Correlate the receipt with Unity's own managed path. Never open paths supplied by a log."""
+    paths = re.findall(r"^Mono path\[0\] = '([^']+)'", text, re.MULTILINE)
+    require(len(paths) == 1, "missing or duplicate player identity")
+    managed = PureWindowsPath(paths[0])
+    base = managed.parents[2] if len(managed.parents) > 2 else None
+    require(base and managed.is_absolute() and re.fullmatch(r"unity-spectator-[0-9a-f]{32}", base.name)
+            and managed == base / "Player/SpectatorProbe_Data/Managed", "invalid player path")
+    here = Path(__file__).resolve().parent
+    src = here.parents[1] / "src"
+    sources = {"Assets/SpectatorOutput.cs": src / "SpectatorOutput.cs",
+               "Assets/SpectatorProbe.cs": here / "SpectatorProbe.cs",
+               "Assets/Editor/BuildSpectator.cs": here / "BuildSpectator.cs"}
+    optional = "Assets/SpectatorSettings.cs"
+    binaries = {"Player/SpectatorProbe.exe", "Player/SpectatorProbe_Data/Managed/Assembly-CSharp.dll"}
+    records = json.loads((root / "hashes.json").read_text(encoding="utf-8-sig"))
+    require(isinstance(records, list), "invalid hash inventory")
+    hashes = {}
+    for row in records:
+        require(isinstance(row, dict) and isinstance(row.get("Path"), str) and
+                isinstance(row.get("Hash"), str) and re.fullmatch("[0-9a-fA-F]{64}", row["Hash"]),
+                "invalid build fingerprint")
+        name = PureWindowsPath(row["Path"]).relative_to(base).as_posix()
+        require(name not in hashes, "duplicate build fingerprint")
+        hashes[name] = row["Hash"].lower()
+    required = set(sources) | binaries
+    require(set(hashes) in (required, required | {optional}), "wrong build inventory")
+    if (src / "SpectatorSettings.cs").is_file():
+        sources[optional] = src / "SpectatorSettings.cs"
+    current = set(hashes) == set(sources) | binaries and all(
+        path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == hashes[name]
+        for name, path in sources.items())
+    if project is not None:
+        require(current and PureWindowsPath(project.resolve()) == base, "current source or project mismatch")
+        for name, digest in hashes.items():
+            require(hashlib.sha256((project / name).read_bytes()).hexdigest() == digest, "changed " + name)
+    return dict(id=base.name, currentSources=current, checkedBuildFiles=project is not None, hashes=hashes)
+
+
+def verify(root, project=None):
     run = json.loads((root / "run.json").read_text())
     text = (root / "player.log").read_text(encoding="utf-8-sig", errors="replace")
+    build = build_record(root, text, project)
     lines = [s.strip() for s in text.splitlines() if s.startswith("SPECTATOR")]
     require(lines and lines[0] == "SPECTATOR_BEGIN 2019.4.31f1 Direct3D11", "unexpected player")
     frames = []
@@ -77,10 +119,52 @@ def verify(root):
             require(item["before"] == item["after"], f"step {step} Off changed pixels")
         frames.append(item)
     require(lines[7:] == ["SPECTATOR_END 0"] and run["exit"] == 0, "unclean player exit")
-    return dict(passed=True, evidence="unity-builtin-d3d11-backbuffer", run=run, frames=frames)
+    return dict(passed=True, evidence="unity-builtin-d3d11-backbuffer", run=run, build=build, frames=frames)
+
+
+def build_controls():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        project = root / ("unity-spectator-" + "a"*32)
+        managed = project / "Player/SpectatorProbe_Data/Managed"
+        log = f"Mono path[0] = '{managed.as_posix()}'"
+        here = Path(__file__).resolve().parent
+        rows = []
+        for name, source in [("Assets/SpectatorOutput.cs", here.parents[1] / "src/SpectatorOutput.cs"),
+                             ("Assets/SpectatorSettings.cs", here.parents[1] / "src/SpectatorSettings.cs"),
+                             ("Assets/SpectatorProbe.cs", here / "SpectatorProbe.cs"),
+                             ("Assets/Editor/BuildSpectator.cs", here / "BuildSpectator.cs"),
+                             ("Player/SpectatorProbe.exe", None),
+                             ("Player/SpectatorProbe_Data/Managed/Assembly-CSharp.dll", None)]:
+            if source and not source.exists() and name.endswith("Settings.cs"):
+                continue
+            path = project / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(source.read_bytes() if source else b"fixture")
+            rows.append(dict(Path=str(path), Hash=hashlib.sha256(path.read_bytes()).hexdigest()))
+        receipt = root / "hashes.json"
+
+        def refuse(data):
+            receipt.write_text(json.dumps(data))
+            try:
+                build_record(root, log, project)
+            except ValueError:
+                return
+            raise AssertionError("invalid build accepted")
+
+        receipt.write_text(json.dumps(rows))
+        require(build_record(root, log, project)["checkedBuildFiles"], "live check missing")
+        refuse(rows[:-1])
+        refuse(rows + rows[:1])
+        refuse([dict(rows[0], Path=str(root / "another/Assets/SpectatorOutput.cs"))] + rows[1:])
+        refuse([dict(rows[0], Hash="0"*64)] + rows[1:])
+        require(not build_record(root, log)["currentSources"], "incorrect current source match")
+        (managed / "Assembly-CSharp.dll").write_bytes(b"changed")
+        refuse(rows)
 
 
 def controls():
+    build_controls()
     for step in range(1, 7):
         want = expected(step)
         pixels(want.tobytes(), want, "valid")
@@ -93,18 +177,28 @@ def controls():
         except ValueError:
             continue
         raise AssertionError(f"accepted fault at {step}")
-    print("PASS RGB24 eye, orientation, both crop axes, Off and truncation controls")
+    print("PASS build correlation, RGB24 eye, orientation, both crop axes, Off and truncation controls")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--self-test"]:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--project", type=Path)
+    parser.add_argument("directory", nargs="?", type=Path)
+    args = parser.parse_args()
+    if args.self_test:
         controls()
     else:
-        directory = Path(sys.argv[1])
+        if args.directory is None:
+            parser.error("an evidence directory is required")
+        directory = args.directory
         try:
-            report = verify(directory)
+            report = verify(directory, args.project)
         except (ValueError, KeyError, OSError) as error:
             report = dict(passed=False, failure=str(error))
         (directory / "result.json").write_text(json.dumps(report, indent=2))
-        print(json.dumps({k: v for k, v in report.items() if k != "frames"}))
+        summary = {k: v for k, v in report.items() if k not in ("frames", "build")}
+        if "build" in report:
+            summary.update({k: v for k, v in report["build"].items() if k != "hashes"})
+        print(json.dumps(summary))
         sys.exit(0 if report["passed"] else 1)
