@@ -121,3 +121,20 @@ Evidence retained under `build/ugui-pointer-c0d9c7ce1afe4e218a492203bb0c899c` in
 | replay-refusal.json | `847dbd948020280a06d961145bd0958488d3bfdb23ba0e718383edbd314c8859` |
 | cleanup.json | `e10d10c5abb7bc1605791a0579abdefc146a453cfe124cc7d1523752d283b9b9` |
 | queue-receipt.json | `87483a97afb9558def4e43e4ee4563c879616cf1977ba5eb756ec166188770f1` |
+
+## Corrected headless trace pass
+
+The single queued attempt at `6ce43ede4fc5a8b2f936319f9f507ab78e02ba7e` passed all 151 handler checks and retained the `preserved 2 3` module receipt. Both replacement-target events, `replace R enter` and `replace R exit`, were observed. The editor exited zero in 22.829 seconds and the Null graphics player exited zero in 3.943 seconds. The earlier `0e029af` trace refusal remains a separate result.
+
+Postflight confirmed the exact clean checkout and zero remaining owned processes. The disposable project was retained and the passing queue result released the lease. Scope is the authored synthetic uGUI scene.
+
+Evidence retained at `X:\ugui-pointer-6ce43ed`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| editor-exit.json | `248790e80e936a38c8f9682edf0239f9c4b9c7a26f2fbabdaa840f7c88d44d10` |
+| player-exit.json | `871de784b9bce61750f8e50a86cd6fbede264d99a7c99541ff881e840d8c5c0c` |
+| Project/Player/events.txt | `4dd10394ef1dc5c4c040c076870c769be9555d43f50d80090f4b1e7f426d12e7` |
+| replay.txt | `711cadd1ae20cc036ef5e59c495b185c6368ddc53637cc97106c3c92ee4e0e87` |
+| cleanup.json | `e1ab6251445d5c02530ce034ba23855d5b8e9a2721f58480d4e505bfdae4d63a` |
+| queue-receipt.json | `597625e0316d954281076a4bac1db7ba365bb2485858778b6d20fba782161525` |
