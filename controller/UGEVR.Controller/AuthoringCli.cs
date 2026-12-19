@@ -1,0 +1,79 @@
+using System.Globalization;
+using System.Text;
+using Ugevr;
+
+namespace UGEVR.Controller;
+
+internal static class AuthoringCli
+{
+    public static int Run(string[] args)
+    {
+        if (args.Length == 0 || args[0] is not ("save" or "load"))
+            throw new ArgumentException("Use selector save|load.");
+        var options = new Options(args[1..]);
+        bool save = args[0] == "save";
+        if (save) options.Allow("storage-root", "game-id", "build-sha256", "input");
+        else options.Allow("storage-root", "game-id", "build-sha256");
+        var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
+        var build = options.Required("build-sha256");
+        if (!ProfileStore.ValidHash(build)) throw new ArgumentException("Invalid --build-sha256.");
+        var directory = Path.Combine(store.GameDirectory, "personal", "selectors");
+        var file = Path.Combine(directory, build + ".yaml");
+
+        if (!save)
+        {
+            FlatYaml.Print(Read(file, store.GameId, build, stored: true).Fields);
+            return 0;
+        }
+
+        var proposal = Read(options.Required("input"), store.GameId, build, stored: false);
+        proposal.Fields["revision"] = checked(proposal.Revision + 1).ToString(CultureInfo.InvariantCulture);
+        var content = FlatYaml.Encode(proposal.Fields);
+        // Escaping Unicode can make a valid input too large to read back.
+        if (Encoding.UTF8.GetByteCount(content) > 65536)
+            throw new FormatException("Encoded selector exceeds 64 KiB.");
+
+        ProfileStore.CheckPath(file);
+        Directory.CreateDirectory(directory);
+        ProfileStore.CheckPath(file + ".lock");
+        using var lease = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        ProfileStore.CheckPath(file);
+        long current = Path.Exists(file) ? Read(file, store.GameId, build, stored: true).Revision : 0;
+        if (current != proposal.Revision)
+            throw new InvalidOperationException("Stale selector revision. Load the current selection before saving.");
+        FlatYaml.AtomicText(file, content);
+        Console.Write(content);
+        return 0;
+    }
+
+    static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build, bool stored)
+    {
+        var text = ProfileStore.ReadRawText(file).TrimStart('\uFEFF');
+        // Require strings even for names like null, true and 001.
+        foreach (var line in text.Split('\n'))
+        {
+            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
+            if (!line[(line.IndexOf(':') + 1)..].TrimStart().StartsWith('"'))
+                throw new FormatException("Selector values must be double-quoted strings.");
+        }
+        var fields = FlatYaml.Parse(text);
+        var remaining = new Dictionary<string, string>(fields, StringComparer.Ordinal);
+        string Required(string key) => remaining.Remove(key, out var value) ? value
+            : throw new FormatException("Missing selector field: " + key);
+        if (Required("schema_version") != "1") throw new FormatException("Unsupported selector schema.");
+        if (Required("game_id") != game || Required("build_sha256") != build)
+            throw new FormatException("Selector game or build identity mismatch.");
+        var revisionText = Required("revision");
+        if (!long.TryParse(revisionText, NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
+            || revisionText != revision.ToString(CultureInfo.InvariantCulture) || (stored && revision == 0)) throw new FormatException("Invalid selector revision.");
+        var countText = Required("path_count");
+        if (!int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
+            || countText != count.ToString(CultureInfo.InvariantCulture) || count is < 1 or > AuthoringSelector.MaxDepth) throw new FormatException("Invalid selector path count.");
+        var path = new string[count];
+        for (int i = 0; i < count; i++) path[i] = Required("path_" + i.ToString(CultureInfo.InvariantCulture));
+        var component = Required("component_type");
+        _ = new AuthoringSelector(Required("scene_name"), path, component.Length == 0 ? null : component);
+        if (remaining.Count != 0) throw new FormatException("Unexpected selector field.");
+        return (fields, revision);
+    }
+}
