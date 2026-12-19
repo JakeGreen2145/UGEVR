@@ -18,7 +18,6 @@ namespace Ugevr
         internal readonly Vector3 Center;
         internal readonly float Radius;
         internal readonly string RequiredComponent;
-        internal bool Consumed;
 
         internal AuthoringColliderPreview(AuthoringHandle handle, Collider collider, GameObject[] roots,
             GameObject protectedRoot, Vector3 center, float radius, string requiredComponent)
@@ -36,6 +35,8 @@ namespace Ugevr
 
     public sealed partial class AuthoringBrowser
     {
+        AuthoringColliderPreview pendingColliderPreview;
+
         // Select by world-space pivot. The caller supplies an explicit protected
         // player subtree and may require a literal component type on the object.
         public AuthoringStatus ResolveNearby(GameObject[] approvedRoots, GameObject protectedRoot,
@@ -51,12 +52,15 @@ namespace Ugevr
             Vector3 center, float radius, string requiredComponentType, out AuthoringColliderPreview preview)
         {
             preview = null;
+            if (!enabled) return AuthoringStatus.Disabled;
+            if (Thread.CurrentThread != mainThread) return AuthoringStatus.WrongThread;
+            pendingColliderPreview = null;
             AuthoringHandle candidate;
             Collider collider;
             var status = ResolveNearbyCore(approvedRoots, protectedRoot, center, radius, requiredComponentType,
                 true, out candidate, out collider);
             if (status == AuthoringStatus.Unique)
-                preview = new AuthoringColliderPreview(candidate, collider, approvedRoots, protectedRoot,
+                preview = pendingColliderPreview = new AuthoringColliderPreview(candidate, collider, approvedRoots, protectedRoot,
                     center, radius, requiredComponentType);
             return status;
         }
@@ -67,8 +71,8 @@ namespace Ugevr
             candidate = null;
             if (!enabled) return AuthoringStatus.Disabled;
             if (Thread.CurrentThread != mainThread) return AuthoringStatus.WrongThread;
-            if (preview == null || preview.Handle.Owner != this || preview.Consumed) return AuthoringStatus.Stale;
-            preview.Consumed = true;
+            if (preview == null || !ReferenceEquals(preview, pendingColliderPreview)) return AuthoringStatus.Stale;
+            pendingColliderPreview = null;
             if (approvedRoots == null || approvedRoots.Length != preview.Roots.Length) return AuthoringStatus.Stale;
             for (int i = 0; i < approvedRoots.Length; i++)
                 if (!ReferenceEquals(approvedRoots[i], preview.Roots[i])) return AuthoringStatus.Stale;
@@ -84,6 +88,15 @@ namespace Ugevr
                 !ReferenceEquals(collider, preview.Collider)) return AuthoringStatus.Stale;
             candidate = preview.Handle;
             return AuthoringStatus.Unique;
+        }
+
+        public AuthoringStatus CancelNearbyCollider(AuthoringColliderPreview preview)
+        {
+            if (!enabled) return AuthoringStatus.Disabled;
+            if (Thread.CurrentThread != mainThread) return AuthoringStatus.WrongThread;
+            if (preview == null || !ReferenceEquals(preview, pendingColliderPreview)) return AuthoringStatus.Stale;
+            pendingColliderPreview = null;
+            return AuthoringStatus.Complete;
         }
 
         AuthoringStatus ResolveNearbyCore(GameObject[] approvedRoots, GameObject protectedRoot,
