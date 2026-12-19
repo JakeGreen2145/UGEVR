@@ -15,7 +15,7 @@ internal static partial class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --native-component PATH.dll, --managed-component PATH.dll and --lua-component PATH.lua for a v2 ZIP.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
@@ -61,6 +61,9 @@ internal static partial class Program
     {
         o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera");
         bool waitForRender = o.Boolean("wait-for-render", false);
+        if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
+            || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Controller sessions use OpenVR. Standalone OpenXR and matched depth are unavailable.");
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
         var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
         var directory = DirectoryPath(o); var executable = Path.GetFullPath(o.Required("exe"));
@@ -88,6 +91,8 @@ internal static partial class Program
             ["process_id"] = "0", ["process_start_utc_ticks"] = "0", ["owned_process"] = "true", ["last_error"] = "",
             ["requested_render_scale"] = renderScale,
             ["render_scale_source"] = renderScale.Length == 0 ? "plugin" : "command_line",
+            ["requested_eye_near_clip_limit_meters"] = "",
+            ["eye_near_clip_limit_meters_source"] = "plugin",
             ["requested_pose_completion_wait_ms"] = "",
             ["pose_completion_wait_ms_source"] = "plugin",
             ["requested_render_preset"] = renderPreset,
@@ -285,6 +290,9 @@ internal static partial class Program
             start.Environment.Remove(Ugevr.SpectatorSettings.EnvironmentKey);
             if (session.GetValueOrDefault("requested_spectator_mode") is { Length: > 0 } spectator)
                 start.Environment[Ugevr.SpectatorSettings.EnvironmentKey] = Ugevr.SpectatorSettings.Validate(spectator);
+            start.Environment.Remove(Ugevr.EyeClipLimit.EnvironmentKey);
+            if (session.GetValueOrDefault("requested_eye_near_clip_limit_meters") is { Length: > 0 } clip)
+                start.Environment[Ugevr.EyeClipLimit.EnvironmentKey] = Ugevr.EyeClipLimit.Validate(clip);
             start.Environment.Remove(Ugevr.PoseCompletionBudget.EnvironmentKey);
             if (session.GetValueOrDefault("requested_pose_completion_wait_ms") is { Length: > 0 } wait)
                 start.Environment[Ugevr.PoseCompletionBudget.EnvironmentKey] = Ugevr.PoseCompletionBudget.Validate(wait);
@@ -597,6 +605,7 @@ internal static partial class Program
         if (preset != view.GetValueOrDefault("requested_render_preset", ""))
             throw new FormatException("Injector render preset does not match launch request.");
         if (preset.Length > 0) view["render_preset"] = preset;
+        CheckEyeControls(producer, view, game, preset);
         var motion = RequestedMotion(view);
         if (producer.GetValueOrDefault("base_motion_ms", Ugevr.CameraMotionSettings.Default) != motion)
             throw new FormatException("Injector camera motion does not match the launch profile.");

@@ -461,9 +461,8 @@ public partial class Injector : BaseUnityPlugin
             if(game!=null) shadowMeters=0;
             if(shadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters);
             eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-            if(game!=null) eyeNearClipLimitMeters=0;
-            if(eyeNearClipLimitMeters!=0 && !(eyeNearClipLimitMeters>=.01f && eyeNearClipLimitMeters<=1f))
-                throw new ArgumentException("EyeNearClipLimitMeters must be zero or between 0.01 and 1.");
+            eyeNearClipLimitMeters=EyeClipLimit.Select(session.Available,game!=null,eyeNearClipLimitMeters,
+                out session.EyeNearClipLimitMeters);
             string preset=session.Available?Environment.GetEnvironmentVariable(RenderPreset.EnvironmentKey):null;
             lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
             bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);

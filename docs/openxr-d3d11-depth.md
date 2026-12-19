@@ -89,6 +89,23 @@ prediction issued, before the marker advances. The final empty prediction
 still drains on disable. This synchronization is for observation only and
 does not measure gameplay throughput.
 
+## Scoped result and replay for #258
+
+The 19 December 2026 standalone pilot used probe `71b7ee1` against
+`e645fd6` with the frozen `b86dd8f` package. The private scripted loader
+on D3D11 WARP 1414:008c verified eight ordered float-to-D24 stereo pairs
+on passes 3 through 10, from DXGI 19 on both eyes. The host reported no
+write refusal. Tick 10 drained as Skipped with zero destroy results.
+Wrapper, runner and player exited zero. Cleanup found no owned processes.
+
+The retained replay reproduced the same result. The integration review
+checked all 17 probe inputs, both native libraries and differences in
+the managed injector. This establishes the exercised D24 path only.
+It does not establish identical managed binaries, other source formats,
+external compositor behavior, hardware performance or game compatibility.
+The three failures above remain separate. [OpenVR controller sessions](session-controller.md#eye-projection-and-near-clipping)
+cannot select this standalone path or change its near plane.
+
 ## Exclusive controlled player procedure
 
 Only the assigned validator may run the following command after review and
