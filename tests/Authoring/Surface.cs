@@ -52,6 +52,11 @@ namespace UnityEngine
         }
     }
 
+    public sealed class Material : Object
+    {
+        public int Marker;
+    }
+
     public class Renderer : Component
     {
         public bool enabled = true;
@@ -60,6 +65,14 @@ namespace UnityEngine
         public int VisibilityWrites, ShadowWrites;
         public Action<bool> VisibilitySetter;
         public Action<ShadowCastingMode> ShadowSetter;
+        public Material[] Shared = new Material[0];
+        public int MaterialReads, MaterialWrites;
+        public Action<Material[]> MaterialSetter;
+        public Material[] sharedMaterials
+        {
+            get { ++MaterialReads; return (Material[])Shared.Clone(); }
+            set { ++MaterialWrites; Shared = (Material[])value.Clone(); MaterialSetter?.Invoke(value); }
+        }
         public bool forceRenderingOff
         {
             get { return Hidden; }
