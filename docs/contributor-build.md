@@ -74,10 +74,12 @@ reviewer. Keep private build directories, symbols and input paths local.
 See [PR readiness and validation](agents/pr-validation.md) for evidence
 bindings, the shadow rollout and the desktop queue handoff.
 
-Production validation decisions need digests of actual verified build or test
-artifacts. The [single-file App trial](agents/pr-validation.md#coordinator-controlled-trial)
-uses an exact Markdown file digest with independent attestation for its limited
-scope. Keep build and runtime claims tied to their own verified evidence.
+For repo-only work, run the applicable repository checks yourself and report
+actual commands and outcomes for independent review. Keep build and runtime
+claims tied to their own evidence. Route only GPU or genuine singleton or
+shared-resource tests to exclusive validation when trusted policy requires
+them. A mixed PR keeps the repository checks with its implementation worker
+and submits only the ready exclusive portion.
 
 Before rebuilding, compare the committed source, toolchain and dependency
 inputs, and the check scope against retained provenance. Reuse trusted exact-source

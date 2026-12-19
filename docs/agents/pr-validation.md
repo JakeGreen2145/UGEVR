@@ -2,14 +2,14 @@
 
 ## Current controls
 
-JakeGreen2145 is the sole collaborator with admin access. Actions remains read-only and `main` is unprotected. The assigned merge steward applies the routine manual merge gates using independent review and offline certification for the exact PR. The sole runtime validator handles authorized live work through the queue. The shared GitHub login supplies no independent formal approval. Offline replay and the dormant `UGEVR readiness` example have no merge authority.
+The merge steward applies the current gates using independent code review and actual checks for the exact PR. The implementation worker runs the applicable repository checks. The sole runtime validator handles authorized exclusive work through the queue. The shared GitHub login supplies no independent formal approval. Do not enable blanket hosted role checks. Scratch PR #308 is frozen. Preserve its existing inputs, stop new role decisions and keep trial PRs unmerged. A successor requires separately approved design and authorization.
 
-## Routine author, review, certification and merge handoffs
+## Routine author, review and merge handoffs
 
 1. The author gives the assigned reviewer the repository and PR number, full head SHA, target branch and observed base SHA, pinned dependency PRs or queue requests with exact SHAs, change scope, and focused check results. Name any required runtime scope and link its runbook.
 2. The reviewer checks that exact diff, test coverage and dependencies, and sends findings to the author. The author sends fixes and the new identity to the same reviewer. Once findings and dependencies are resolved, the reviewer sends the merge steward one final READY for the exact SHA with the supporting evidence.
-3. Route offline certification to the assigned independent certifier, who verifies the scoped evidence against the exact PR identity and sends the result to the steward. For required live evidence, use the queue handoff below and retain the sole runtime validator's scoped result.
-4. The merge steward re-reads the PR identity, dependencies, current review, certification and required evidence immediately before merging. If a binding changes, stop and obtain fresh review and evidence for the new binding. A dismissed review, revoked receipt or gate, or missing evidence blocks readiness. Keep prior evidence for diagnosis. Notify the coordinator after verifying the merged result.
+3. For repo-only PRs, the implementation worker runs and records all applicable repository checks. Send actual commands and outcomes through the normal review handoff. This route requires no validator, separate validation check or certification, receipt, lease, queue operator or coordinator handoff. A skipped, failed or unavailable applicable check stays visible. Do not substitute a synthetic success.
+4. The merge steward re-reads the PR identity, dependencies, current review, applicable worker results and any required exclusive evidence immediately before merging. If a binding changes, stop and obtain fresh review and evidence for the new binding. A dismissed review, revoked exclusive receipt or gate, or missing evidence blocks readiness. Keep prior evidence for diagnosis. Notify the coordinator after verifying the merged result.
 5. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
 ## Agent assignments and check reuse
@@ -20,19 +20,23 @@ JakeGreen2145 is the sole collaborator with admin access. Actions remains read-o
 - Automate repeatable checks. Reuse trusted exact-source receipts and artifacts when their inputs, scope, dependencies and current gates still match. Rerun impacted checks and refresh required attestations for the current binding. Preserve independent role decisions, save isolation and restoration, runtime authorization, and release checks.
 - At regular assessments, compare measured changes such as actual standard inference usage, rerun counts or elapsed check time over comparable scopes. If direct usage is unavailable, name the proxy, its source and its limits. Report observed changes and omit estimated savings. Leave subscriptions and credits unchanged.
 
-## Desktop boundary
+## Resource classification and exclusive queue
 
-Send a runtime request directly to the queue operator after independent review. Follow the [queue handoff](../../tools/validation_queue/USAGE.md#review-and-validation-handoffs). Only the operator records authorization and releases work to the sole runtime validator. The validator claims one desktop lease across all runtime kinds. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration can be verified.
+Use the trusted policy and test classification for the exact changes and dependencies. A path touching runtime code may require applicable repository checks such as unit tests, compile checks or isolated CPU fixtures. Exclusive validation depends on the resources each required test actually uses. GPU work or work using a genuine singleton or shared resource, such as shared SteamVR state or a protected save, needs the exclusive queue and any applicable authorization. Unknown or disputed classification blocks eligibility pending resolution. Authors cannot exempt their own changes.
 
-All actual player or runtime work needs separate validation, including editor or player fixtures. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
+For mixed PRs, run repository checks in the implementation lane and queue only the exclusive portion. Once review, applicable gates, staging, inputs and the runbook are ready, submit the exact executable job directly through the shared durable CLI. Include the pinned PR identity, exclusive scope, prerequisites and acceptance and cleanup criteria. Keep planning and blocked work with its owner outside the runnable queue. Use durable records for handoff and preserve existing leases and history. Follow the [queue documentation](../../tools/validation_queue/USAGE.md) for the supported CLI and lease procedure. Submission does not grant an exception or authorize a launch.
 
-## Proposed readiness check
+The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
+
+## Archived App and shadow design
+
+The following sections record the earlier App and shadow design. The resource-based policy above governs current routing. Historical reason codes, trial instructions and check names are retained for interpreting evidence. Publication and new trials remain on hold.
 
 Portable CI uses a read-only token and disposable hosted runners. It treats PR code, changed paths, artifacts and receipt contents as untrusted inputs. Privileged publication uses a separate trusted context and a pinned App, installation and repository identity. Never execute PR code in that context, expose App credentials to it, or accept PR comments, labels or self-asserted JSON as trusted receipts. Authenticate the receipt digest through the trusted publisher identity and check revocation at decision time. Bind review and desktop receipts to the exact repository, PR, head, base, dependencies and evidence scope. A digest by itself supplies integrity only.
 
 Publish fixed check fields, the head SHA and a receipt digest. Keep queue state, lease tokens, credentials, private paths, saves and raw logs local. Review changes to workflows, policy, publisher, queue, save and smoke scripts as sensitive, including renames and deletions. Recheck that a proposed change cannot approve itself or relax a hold.
 
-The planned aggregate `UGEVR readiness` result covers docs-only changes and failed or skipped prerequisites. Docs, offline tests and governance tooling use portable checks and independent review. Runtime paths such as source, SDKs, adapters, controller, frontend, vendor code, diagnostics, scripts and shipped examples also require scoped desktop evidence. Save and smoke changes need save checks. Unknown paths block until classified.
+The earlier aggregate `UGEVR readiness` replay used path-based desktop requirements. Its results belong to that design. The current resource classification decides whether scoped desktop evidence applies.
 
 | Shadow reason | Follow-up |
 | --- | --- |
@@ -65,17 +69,17 @@ The isolated target is [PR #288](https://github.com/JakeGreen2145/UGEVR/pull/288
 
 The baseline is ten merged PRs, [#239](https://github.com/JakeGreen2145/UGEVR/pull/239) through [#248](https://github.com/JakeGreen2145/UGEVR/pull/248), including docs, at the 2026-12-19 04:18:17 UTC checkpoint. Creation-to-merge seconds in PR order were 197, 209, 22, 249, 83, 35, 255, 152, 101 and 46, with a median of 126.5 seconds. All ten used the same author account. These durations measure wall time. The [offline shadow comparison](pr-shadow-comparison.md) reports decision parity independently of hands-on review time and live issuer verification.
 
-Start with offline replay. If hosted shadow is later approved, emit the aggregate for opened, synchronized, reopened, edited and ready-for-review PRs. Record the shadow verdict, reason codes and elapsed time alongside the manual decision on the same head, base, dependencies and evidence snapshot. Compare when the steward makes the decision and again after a changed binding or revocation forces a new decision. Count a false positive as shadow blocking when manual policy allows and a false negative as shadow allowing when manual policy blocks. Separate infrastructure absences and shared-account formal-review gaps when triaging discrepancies. Report the matched sample size and both counts before deriving rates. Track hands-on review time separately if measured.
+The offline comparison matched shadow verdicts to manual decisions on the same head, base, dependencies and evidence snapshot. False positives were shadow blocks of manual allows, and false negatives were shadow allows of manual blocks. The report separates unavailable infrastructure and identity evidence from comparable cases and records the sample sizes.
 
-For future production, require `UGEVR / independent review` and `UGEVR / validation`, both sourced from App `6294629`. Each check projects its separately verified role decision with its own checks-write token. The App review record may remain visible as advisory evidence. Approval of the trial alone does not enable these requirements.
+The earlier production proposal used `UGEVR / independent review` and `UGEVR / validation` from App `6294629`. These blanket requirements are superseded. The App review record may remain visible as historical evidence.
 
-Before asking the repository owner to enable enforcement:
+Before proposing any replacement enforcement:
 
 - Verify independent review authority and App installation, permissions, source identity and revocation behavior.
 - Replay docs-only and runtime changes, unknown and sensitive paths, missing or skipped checks, fork inputs, stale head/base/dependencies, revoked evidence, and hold and save refusals.
-- Resolve unexplained shadow discrepancies and confirm the aggregate reports every evaluated change, including failures.
-- Confirm the intended rules on `main`, both required check names and their expected source, stale review handling, and accountable emergency access. Obtain owner approval for any settings change.
+- Resolve unexplained discrepancies on matched cases, including cases where applicable checks fail or are unavailable.
+- Confirm the proposed rules respect repo-only and exclusive routing, including stale review handling and accountable emergency access. Obtain owner approval for any settings change.
 
-Once the owner separately activates and verifies production enforcement, enable auto-merge only for eligible production PRs after both roles sign off and the two issuer-bound checks pass on the exact current binding. Keep automatic merge off when a binding changes or evidence is unavailable. Notify the coordinator after verified merges. Continue escalating safety incidents and invalidated approvals promptly.
+Any future enforcement needs a reviewed design that respects the current routing and separately approved settings changes. Keep automatic merge off when a binding changes or required evidence is unavailable. Notify the coordinator after verified merges. Continue escalating safety incidents and invalidated approvals promptly.
 
 If enforcement produces unexplained blocks, misses a required gate or loses trusted publication, stop affected merges and revoke affected receipts. The repository owner records the incident and, if needed, removes the check requirement or disables publication to return to shadow operation. The merge steward rechecks affected PRs with the manual workflow and retains audit history. Resume enforcement only after replay and owner approval. Runtime holds and lease cleanup continue throughout rollback.
