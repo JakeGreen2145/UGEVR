@@ -434,7 +434,10 @@ function Assert-BootExit($Boot,$Connected,$Tail,$Aliases=@{}) {
                 $assignedAlias = $false
                 if ($app -ceq 'openvr.component.vrwebhelper') {
                     foreach ($alias in $Aliases.Keys) {
-                        if ([string]::Equals($cleared,$alias,[StringComparison]::Ordinal) -and $Aliases[$alias] -eq $id) {
+                        if ([string]::Equals($cleared,$alias,[StringComparison]::Ordinal)) {
+                            if ($Aliases[$alias] -ne $id) {
+                                throw "Unmatched application cleanup. $alias assigned to PID $($Aliases[$alias]), cleared for PID $id."
+                            }
                             $assignedAlias = $true
                             break
                         }
