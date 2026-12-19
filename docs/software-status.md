@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint after `a401399`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed Index, Quest 2, Quest 3S and Quest 3 on package `d0e1882`. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint after `bb28c76`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed all five simulated profiles on package `d0e1882`. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -12,11 +12,11 @@ The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers
 | Oculus Quest 2 | Passed | Passed | Passed |
 | Meta Quest 3S | Passed | Passed | Passed |
 | Valve Index | Passed | Passed | Passed |
-| Valve Steam Frame | Passed | Passed | Pending |
+| Valve Steam Frame | Passed | Passed | Passed |
 
 Combined Firewatch replay verified 25 stereo checkpoints with the same game components, package, settings and standard route. Quest 3, Quest 3S and Steam Frame have disposable save receipts. Index and Quest 2 used earlier save hash checks. These runs predate the OpenXR host and do not qualify a new build.
 
-The [driver matrix](simulator-feedback.md#five-simulated-headset-profiles) passed on one build. The [Index Firewatch run](simulator-feedback.md#named-headset-gameplay) passed five checkpoints with input release, save checks and deployment restoration. Pending means a passing named gameplay receipt has yet to be recorded here. Earlier [two-game results](simulated-openvr-regression.md) used a separate simulated configuration.
+The [driver matrix](simulator-feedback.md#five-simulated-headset-profiles) passed on one build. The [Index Firewatch run](simulator-feedback.md#named-headset-gameplay) passed five checkpoints with input release, save checks and deployment restoration. Earlier [two-game results](simulated-openvr-regression.md) used a separate simulated configuration.
 
 The first Quest 2 Firewatch run failed the input audit after the same camera was selected twice. The revised audit in `cea71cd` passed replay with input released through the interruption. Fresh simulated run `smoke-f776e9b60d21423fa59013ae5babeead` passed with package revision `795ad9e`, five submitted checkpoints, released input, three verified save hashes, restored deployment, stopped runtime and removed staging copy.
 
@@ -26,7 +26,9 @@ The [Outer Wilds Index rerun](simulator-feedback.md#outer-wilds-ordered-shutdown
 
 The initial Quest 2, Quest 3S, Quest 3 and Steam Frame runs stopped before confirmation for title layout review. All four verified six save hashes and restored the original directory. The retained stereo images passed offline layout checks. The Quest 2 gameplay rerun `smoke-5b5fef0bfe8c45b4855db5db0d991e10` passed in 293.265 seconds on the same distribution as Index. It recorded five submitted pairs, 5.5 pixels of disparity change, input release, ordered shutdown, six verified saves, restoration and cleanup. The Quest 3S rerun `smoke-708333f3c60b48ce8d3d3bcf2fd6f76a` passed on the same package in 290.902 seconds with five correlated captures, 5.0 pixels of disparity change, released input, ordered shutdown and six verified saves. The runner restored the directory and removed the staged copy.
 
-The Quest 3 run `smoke-973b46cfd4874e7f8e90237d265040dd` passed in 295.387 seconds on the same package with five correlated captures, 7.0 pixels of disparity change, input release and ordered shutdown. All six save hashes matched, the original directory was restored and the staging copy removed. Steam Frame gameplay remains pending.
+The Quest 3 run `smoke-973b46cfd4874e7f8e90237d265040dd` passed in 295.387 seconds on the same package with five correlated captures, 7.0 pixels of disparity change, input release and ordered shutdown. All six save hashes matched, the original directory was restored and the staging copy removed.
+
+Steam Frame run `smoke-d30adf9330df4e21b9a46d09ad7f1a4c` passed in 291.079 seconds with five correlated captures and 5.0 pixels of disparity change. Across all five Outer Wilds profiles, the game runs took 1,462.241 seconds and combined replay took 12.159 seconds. Each run submitted five stereo pairs, released input, shut down cleanly, verified six save hashes, restored the original directory and removed the staged copy.
 
 The first named Index expedition in Outer Wilds reached the campfire and preserved all six save hashes. A `QuantumMoon.OnDisable` exception appeared after the compatibility guard was removed. This invalidates the run even though the gameplay checks succeeded. The [shutdown audit](simulator-feedback.md#named-headset-gameplay) now rejects the retained run. A control without UGEVR or SteamVR also exhibited this callback failure. That control used BepInEx and a keyboard helper.
 
