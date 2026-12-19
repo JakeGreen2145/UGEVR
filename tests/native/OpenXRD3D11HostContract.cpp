@@ -8,6 +8,7 @@ struct Fixture {
     ULONG refs = References(left.Get());
 };
 Fixture* test;
+Fixture* replacement;
 }
 
 extern "C" __declspec(dllexport) XrResult ScriptedGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
@@ -29,6 +30,23 @@ extern "C" __declspec(dllexport) void Setup(Texture** left, Texture** right) {
     predicted = timeBase;
 }
 
+// Keep the old resources live to exercise stale submissions after the
+// production host has released its references. Both devices use WARP.
+extern "C" __declspec(dllexport) void NewDevice(Texture** left, Texture** right) {
+    Check(!replacement, "one replacement");
+    replacement = new Fixture;
+    Check(replacement->warp.device.Get() != test->warp.device.Get(), "distinct devices");
+    *left = replacement->left.Get();
+    *right = replacement->right.Get();
+    // Keep returning the retired swapchain until the caller explicitly switches.
+}
+
+extern "C" __declspec(dllexport) void ReplaceImages() {
+    Check(replacement && image == test->target.Get(), "replace images once");
+    std::swap(test, replacement);
+    image = test->target.Get();
+}
+
 extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned retained, int copied) {
     if (trace != expected) std::fprintf(stderr, "expected %s, observed %s\n", expected, trace.c_str());
     Check(trace == expected, "host ordering");
@@ -38,4 +56,4 @@ extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned reta
     test->warp.Verify(image, 1, copied ? 93 : 11, "right");
 }
 extern "C" __declspec(dllexport) void Fault(const char* value) { fault = value; }
-extern "C" __declspec(dllexport) void Finish() { delete test; }
+extern "C" __declspec(dllexport) void Finish() { delete replacement; delete test; }
