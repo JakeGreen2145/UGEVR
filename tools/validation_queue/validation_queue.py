@@ -352,6 +352,8 @@ def blockers(state, row, *, repository=None):
     reasons = []
     if row["status"] != "queued":
         reasons.append({"code": row["status"]})
+    elif state.get("direct_admission_required") and not row.get("admission"):
+        reasons.append({"code": "exclusive_admission_required"})
     if spec["kind"] == "physical":
         reasons.append({"code": "physical_deferred"})
     if state["lease"]:
@@ -466,6 +468,71 @@ def git(repository):
     return {"root": str(root), "head": head}
 
 
+def canonical_digest(value):
+    encoded = json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def authorize_admission(directory, spec, preparation, now):
+    """Read current reviewed authority from the protected desktop deployment."""
+    try:
+        deployment = read(directory / "policy.json")
+        approval = read(directory / f'{spec["id"]}.json')
+    except FileNotFoundError as error:
+        raise ValueError("current protected deployment and exact request authorization are required") from error
+    fields(deployment, ("base", "catalog_sha256"))
+    fields(approval, ("subject", "plan_sha256", "test_id", "request_sha256", "preparation_sha256",
+                      "attempt", "issued_at", "expires_at", "author", "reviewer", "review_sha256"))
+    subject = approval["subject"]
+    sha(deployment["base"])
+    require(subject["base"] == deployment["base"] and subject["head"] == spec["commit"],
+            "protected base or reviewed head does not match request")
+    dependencies = {item["id"]: item["commit"] for item in spec["prerequisites"] if item["type"] == "request"}
+    require(subject["dependencies"] == dependencies, "reviewed dependency pins differ from the request")
+    require(approval["request_sha256"] == canonical_digest(spec) and
+            approval["preparation_sha256"] == canonical_digest(preparation),
+            "request or preparation differs from authorization")
+    require(type(approval["attempt"]) is int and approval["attempt"] == 1,
+            "authorization must be for one fresh attempt")
+    issued, expires, current = (datetime.fromisoformat(value) for value in
+                                (approval["issued_at"], approval["expires_at"], now))
+    require(issued.utcoffset() == expires.utcoffset() == timezone.utc.utcoffset(None) and
+            issued <= current < expires, "exclusive authorization is not current")
+    require(nonempty(approval["author"]) and nonempty(approval["reviewer"]) and
+            approval["author"] != approval["reviewer"] and
+            re.fullmatch(r"[0-9a-f]{64}", approval["review_sha256"]),
+            "independent authenticated review is required")
+    # The deployed CLI and routing package must come from a protected checkout.
+    root = Path(__file__).resolve().parents[2]
+    def run_git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], timeout=15)
+
+    heads = run_git("merge-base", "--all", subject["base"], subject["head"]).splitlines()
+    require(len(heads) == 1, "exact subject must have one merge base")
+    paths = run_git("diff", "--name-only", "--no-renames", "-z", heads[0].decode("ascii"),
+                    subject["head"]).decode("utf-8").split("\0")[:-1]
+    require(subject["paths"] == sorted(set(paths)), "protected subject does not match the complete Git diff")
+    catalog_path = "tools/pr_readiness/catalog.json"
+    catalog = json.loads(run_git("show", f'{deployment["base"]}:{catalog_path}'))
+    require(canonical_digest(catalog) == deployment["catalog_sha256"] ==
+            canonical_digest(read(root / catalog_path)), "deployed catalog differs from trusted catalog pin")
+    routing_path = "tools/pr_readiness/routing.py"
+    deployed_routing = (root / routing_path).read_bytes().replace(b"\r\n", b"\n")
+    require(deployed_routing == run_git("show", f'{deployment["base"]}:{routing_path}'),
+            "deployed routing differs from trusted base")
+    sys.path.insert(0, str(root))
+    try:
+        from tools.pr_readiness import routing
+    except ImportError as error:
+        raise ValueError("trusted exclusive catalog implementation is unavailable") from error
+    finally:
+        sys.path.pop(0)
+    require(routing.exclusive_test(subject, approval["plan_sha256"], approval["test_id"]),
+            "catalog test is portable, held, or outside the exact reviewed plan")
+    return {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
+            "authority_sha256": canonical_digest(approval)}
+
+
 def add(state, spec, now, historical=None):
     request(spec)
     existing = state["requests"].get(spec["id"])
@@ -497,12 +564,39 @@ def add(state, spec, now, historical=None):
 def execute(state, args):
     command = args.command
     now = timestamp()
+    authority = getattr(args, "authority", None)
     if command == "init":
         return {"version": state["version"]}
     if command == "readiness":
-        return readiness(state, now)
+        return readiness({**state, "direct_admission_required": authority is not None}, now)
     if command == "enqueue":
+        require(authority is None, "direct admission is enforced; use submit with a ready exclusive request")
         return add(state, read(args.file), now)
+    if command == "submit":
+        require(authority is not None, "trusted exclusive admission is unavailable")
+        submission = read(args.file)
+        fields(submission, ("request", "preparation"))
+        spec, preparation = submission["request"], submission["preparation"]
+        request(spec)
+        identifier = spec["id"]
+        require(spec["kind"] != "physical", "physical validation is deferred")
+        binding = authority(spec, preparation, now)
+        present = state["requests"].get(identifier)
+        if present is not None and present.get("admission"):
+            require(present.get("admission") == binding and present["request"] == spec,
+                    "request ID already exists; use a fresh ID for changed authority")
+            return {"created": False, "item": view(state, present)}
+        if present is not None:
+            require(present["status"] == "queued" and not present["attempts"] and present["request"] == spec,
+                    "only an identical untouched queued request can be enrolled")
+        reasons = blockers({**state, "lease": None}, {"request": spec, "status": "queued"})
+        require(not reasons, f"exclusive request is not ready: {json.dumps(reasons, sort_keys=True)}")
+        if present is None:
+            add(state, spec, now)
+        row = state["requests"][identifier]
+        record_preparation(state, row, preparation, now)
+        row["admission"] = binding
+        return {"created": True, "item": view(state, row)}
     if command == "import-history":
         historical = read(args.file)
         fields(historical, ("request", "result"), ("outcome",))
@@ -533,8 +627,11 @@ def execute(state, args):
     if command in ("next", "claim", "list"):
         if command == "claim":
             require(not args.jit_confirmed or args.id, "--jit-confirmed requires --id")
+            if authority is not None:
+                require(args.id and args.jit_confirmed, "exclusive claim requires --id and --jit-confirmed")
         repository = git(args.repo) if getattr(args, "repo", None) else None
-        items = [view(state, row, repository) for row in ordered(state)]
+        display = {**state, "direct_admission_required": authority is not None}
+        items = [view(display, row, repository) for row in ordered(state)]
         if command != "list":
             for item in items:
                 if not item["ready"]:
@@ -575,6 +672,13 @@ def execute(state, args):
         require(nonempty(args.worker), "worker name is required")
         identifier = selected["request"]["id"]
         row = state["requests"][identifier]
+        if authority is not None or row.get("admission"):
+            require(authority is not None and row.get("admission"), "current exclusive admission is required")
+            require(not row["attempts"], "exclusive admission permits one attempt; use a fresh reviewed request")
+            preparation = dict(state["preparations"][identifier])
+            preparation.pop("recorded_at")
+            require(authority(row["request"], preparation, now) == row["admission"],
+                    "exclusive admission has changed; use a fresh request ID")
         token = uuid.uuid4().hex
         state["lease"] = {"id": identifier, "token": token, "worker": args.worker,
                           "claimed_at": now, "repository": repository,
@@ -588,8 +692,9 @@ def execute(state, args):
     row = state["requests"].get(args.id)
     require(row is not None, f"unknown request: {args.id}")
     if command == "inspect":
-        return {"item": view(state, row)}
+        return {"item": view({**state, "direct_admission_required": authority is not None}, row)}
     if command == "record-preparation":
+        require(not row.get("admission"), "admitted preparation is immutable; use a fresh request ID")
         return record_preparation(state, row, read(args.file), now)
     if command == "retire":
         require(row["status"] == "queued", "only queued requests can be retired")
@@ -597,6 +702,7 @@ def execute(state, args):
         row.update(status="retired", updated_at=now, result={
             "status": "retired", "summary": args.reason, "evidence_paths": [], "recorded_at": now})
     elif command == "retry":
+        require(authority is None and not row.get("admission"), "exclusive requests require a fresh reviewed ID")
         require(row["status"] in ("failed", "interrupted"), "only failed or interrupted requests can be retried")
         require(row["attempts"], "historical imports are immutable; enqueue a new request to rerun")
         require(nonempty(args.reason), "retry reason is required")
@@ -644,6 +750,7 @@ def parser():
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("init")
     commands.add_parser("readiness")
+    commands.add_parser("submit").add_argument("file", type=Path)
     for name in ("enqueue", "import-history"):
         commands.add_parser(name).add_argument("file", type=Path)
     attest = commands.add_parser("attest-gameplay")
@@ -694,6 +801,9 @@ def parser():
 def main():
     args = parser().parse_args()
     path = args.queue.resolve()
+    if path == default_queue().resolve():
+        directory = path.parent / "admission"
+        args.authority = lambda spec, preparation, now: authorize_admission(directory, spec, preparation, now)
     try:
         with locked(path):
             exists = path.exists()

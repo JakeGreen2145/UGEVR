@@ -1,14 +1,10 @@
 # Desktop validation queue
 
-Use Python 3.10+ and Git. Run the CLI from any UGEVR checkout that contains
-this tool. On Windows, every worker under the desktop account uses
-`%LOCALAPPDATA%\UGEVR\validation-queue\queue.json` by default. On other
-platforms the fallback is `~/.local/state/UGEVR/validation-queue/queue.json`.
-Use `--queue <absolute-path>` before the command for an isolated test queue
-or a single coordinator-designated desktop path. Use the default registry
-for production unless the coordinator designates a replacement shared
-path. Locks are scoped to a registry, so an alternate path has its own
-lease. Runtime ownership depends on all participants sharing one registry.
+Use Python 3.10+ and Git. Invoke the protected checkout's CLI by absolute
+path from any worker checkout. On Windows the shared registry is
+`%LOCALAPPDATA%\UGEVR\validation-queue\queue.json`. Elsewhere it defaults
+to `~/.local/state/UGEVR/validation-queue/queue.json`. Use `--queue` only
+for isolated offline tests. Alternate registries carry no desktop authority.
 
 The file is a versioned JSON registry with `requests`, `gates` and a single
 `lease`. A persistent sidecar file holds a short OS lock for each CLI
@@ -26,19 +22,33 @@ omit the token.
 
 Follow [PR readiness and validation](../../docs/agents/pr-validation.md) for review and merge gates.
 
-The single App can publish separate review and validation decisions after the
-coordinator's rollout. Queue authorization and lease ownership still follow
-the steps below. For production desktop evidence, bind the actual verified
-portable artifacts and exact scoped desktop receipt to the current PR identity.
-The isolated Markdown trial supplies no desktop proof or runtime authorization.
+Authors run applicable portable checks and obtain independent code review.
+The queue accepts only reviewed GPU, singleton or shared-resource tests from
+the trusted catalog. For mixed work, submit only the exclusive test. Keep
+unfinished inputs and held scope outside new submissions.
 
-1. After independent review, the author sends the queue operator the PR, exact SHA and reviewer READY evidence, pinned prerequisites, runtime target, estimate, priority, runbook, acceptance criteria and expected retained and cleanup evidence.
-2. The queue operator verifies each prerequisite with the trusted merged CLI, records separate exact-SHA review, authorization and staging gates, and retires superseded work. Only the operator records authorization and notifies the exclusive validator. If review or authorization is withdrawn, revoke the affected gate and stop the run safely if one is active.
-3. The sole validator claims the authorized request in a clean pinned checkout and keeps the token local. Record the attempt, result, first divergence on failure, replay and cleanup evidence. Send the outcome to the author and queue operator. Send evidence PRs to an independent reviewer.
+1. Use `validation_queue.py submit <file>` with a JSON object containing
+   `request` and `preparation`. Supply the exact SHA, verified prerequisites
+   and immutable artifact pins. An identical, queued request with zero attempts
+   can be enrolled at its existing ID.
+2. The CLI reads authenticated authority from the protected `admission/`
+   directory beside the shared registry. Its `policy.json` pins the trusted
+   `base` and `catalog_sha256`. An `<id>.json` record pins `subject`,
+   `plan_sha256`, `test_id`, `request_sha256`, `preparation_sha256`,
+   `attempt`, `issued_at`, `expires_at`, `author`, `reviewer` and
+   `review_sha256`. The trust producer owns authentication and revocation.
+   Worker submissions cannot choose the authority location or test classification.
+3. After rechecking conflicts and exact inputs, the sole validator uses
+   `claim --id <id> --jit-confirmed --repo <checkout> --worker <name>`.
+   The CLI rechecks authority and artifact digests under the shared lock.
+   Preserve first divergence, result, replay and cleanup. Keep the token local.
+   A submitted ID permits one attempt.
 
-Standing authorization covers exact-SHA independently reviewed, isolated and disposable primary-desktop Unity editor and player fixtures using `-batchmode -nographics` for both. Verify staging and conflicts before claim. This scope excludes GPU, VR, games, changes to installs or shared settings, personal data and saves. Other runs require an exact exception. The [SteamVR hold](../../docs/isolated-boot-check.md) remains in effect, with a separate boot-only exception that grants no subsequent client or gameplay permission. Preserve any narrower title, save or deployment restrictions.
-
-Use the shared CLI for state changes. Thread messages carry notifications. The merge steward handles routine PR integration. The coordinator handles validation priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
+Keep the [SteamVR hold](../../docs/isolated-boot-check.md), title and save
+constraints, and exact exceptions. Finish or recover an active lease under its
+original scope. Revocation blocks a fresh claim and requires safe owned cleanup
+if a run is active. The legacy examples below require an isolated offline queue
+when they use `enqueue` or `retry`.
 
 ## Coordinator setup
 

@@ -8,6 +8,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from argparse import Namespace
+from unittest.mock import Mock
+
+from validation_queue import execute, fresh
 
 ROOT = Path(__file__).resolve().parent
 CLI = ROOT / "validation_queue.py"
@@ -141,6 +145,30 @@ class QueueTests(unittest.TestCase):
         second = next(item for item in listing["items"] if item["request"]["id"] == "second")
         self.assertTrue(second["ready"])
         self.assertEqual(second["attempts"], [])
+
+    def test_direct_admission_is_ready_only_and_revocable_before_claim(self):
+        gate = {"type": "gate", "id": "fixture", "commit": self.head, "description": "verified fixture"}
+        self.enqueue("direct", prerequisites=[gate])
+        spec = self.cli("inspect", "direct")["item"]["request"]
+        state = fresh()
+        authority = Mock(return_value={"test_id": "gpu-fixture", "authority_sha256": "a" * 64})
+        submission = Namespace(command="submit", authority=authority,
+                               file=self.save({"request": spec, "preparation": self.preparation()}))
+        with self.assertRaisesRegex(ValueError, "not ready.*gate_unverified"):
+            execute(state, submission)
+        self.assertEqual(state["requests"], {})
+        state["gates"][self.head] = {"fixture": {"verified": True}}
+        self.assertTrue(execute(state, submission)["created"])
+        self.assertFalse(execute(state, submission)["created"])
+        claim = Namespace(command="claim", authority=authority, id="direct", repo=self.repo,
+                          worker="validator", jit_confirmed=True)
+        authority.side_effect = ValueError("authorization revoked")
+        with self.assertRaisesRegex(ValueError, "revoked"):
+            execute(state, claim)
+        self.assertIsNone(state["lease"])
+        authority.side_effect = None
+        self.assertTrue(execute(state, claim)["claimed"])
+        self.assertEqual(state["lease"]["id"], "direct")
 
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")
