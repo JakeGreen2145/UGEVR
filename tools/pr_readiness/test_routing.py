@@ -39,6 +39,28 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_action_bindings_keep_player_coverage_for_packaged_native_code(self):
+        for path in ("src/OpenXRActions.cpp", "src/OpenXRActions.h",
+                     "controller/UGEVR.Controller/OpenXRBindings.cs",
+                     "tests/OpenXRBindings/Program.cs", "tests/OpenXRBindings/OpenXRBindings.csproj",
+                     "scripts/Test-OpenXRActions.ps1", "tests/native/OpenXRActionsContract.cpp"):
+            with self.subTest(path=path):
+                change = subject(path)
+                route = r.plan(change)
+                self.assertIn("actions-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["openxr-actions"] if path.startswith("src/") else [])
+                self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+
+    def test_support_render_runs_export_and_reader_controls(self):
+        for path in ("diagnostics/support_bundle.py", "tests/test_support_bundle.py",
+                     "tests/test_retained_support.py", "diagnostics/render_evidence.py",
+                     "tests/test_render_evidence.py"):
+            route = r.plan(subject(path))
+            self.assertEqual(route["route"], "repo")
+            self.assertIn("support-render", route["tests"])
+        self.assertEqual(r.CATALOG["tests"]["support-render"]["argv"][4:], [
+            "tests.test_support_bundle", "tests.test_retained_support", "tests.test_render_evidence"])
+
     def test_v5_copy_changes_require_the_packaged_player(self):
         for path in ("UnityV5Copy/Copy.cpp", "UnityV5Copy/Copy.h", "UnityV5OpenXR/Checks.cpp",
                      "UnityV5OpenXR/Test.ps1"):
