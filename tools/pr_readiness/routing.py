@@ -89,10 +89,22 @@ def _plan(subject, canary):
     _subject(subject, canary)
     selected = {row["test"] for row in CATALOG["historical"].values()
                 if row["pr"] == subject["pr"] and row["head"] == subject["head"]}
-    unknown = False
+    # A new head for an assigned PR needs trusted reclassification.
+    unknown = not selected and any(row["pr"] == subject["pr"] for row in CATALOG["historical"].values())
+    # Independently reviewed parser-only delta. The same file also launches
+    # players, so every other revision retains its ordinary GPU mapping.
+    stored_probe = "diagnostics/UnityAttachment/stored_probe.py"
+    stored_replay_only = (
+        subject["pr"] == 324 and subject["head"] == "3f3dc3fc17cf32b312f208792542fbc680b650c1"
+        and subject["paths"] == [stored_probe, "diagnostics/UnityAttachment/test_stored_replay.py"]
+        and not subject["dependencies"]
+    )
     for path in subject["paths"]:
         hits = {key for key, task in CATALOG["tests"].items()
                 if any(fnmatchcase(path.lower(), glob.lower()) for glob in task["paths"])}
+        if stored_replay_only and path == stored_probe:
+            hits.remove("stored-attachment-d3d11")
+            hits.add("stored-attachment-replay")
         # Parsing a file and checking the repository-wide evidence pin don't
         # exercise its behavior. Check every path before unioning the suites.
         if (hits <= {"syntax", "integrity"} or policy.category(path) == "unknown"

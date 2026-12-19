@@ -8,10 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import routing as r, worker
+from . import openxr_offline, routing as r, worker
 from .routing import digest
 
-GPU = "diagnostics/UnityOpenXR/OpenXRProbe.cs"
+GPU = "diagnostics/UnityV5Mono/Loader.inl"
 CODE = "src/SpectatorOutput.cs"
 
 
@@ -39,6 +39,20 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_stored_replay_exception_is_exact(self):
+        probe = "diagnostics/UnityAttachment/stored_probe.py"
+        test = "diagnostics/UnityAttachment/test_stored_replay.py"
+        s = dict(subject(probe, test), pr=324, head="3f3dc3fc17cf32b312f208792542fbc680b650c1",
+                 dependencies={})
+        route = r.plan(s)
+        self.assertEqual(route["route"], "repo")
+        self.assertEqual(route["tests"], ["stored-attachment-replay", "syntax"])
+        self.assertEqual(route["exclusive"], [])
+        for change in (dict(pr=325), dict(head="e"*40), dict(paths=[probe]),
+                       dict(paths=sorted([probe, test, "docs/example.md"])),
+                       dict(dependencies={"gate": "d"*40})):
+            self.assertIn("stored-attachment-d3d11", r.plan(dict(s, **change))["exclusive"])
+
     def test_three_routes_and_resource_metadata(self):
         for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
             s = subject(*paths)
@@ -65,7 +79,7 @@ class Routing(unittest.TestCase):
                 self.assertFalse(r.evaluate(s, **decisions(s))["ready"])
         mixed = subject(script, CODE, GPU)
         self.assertEqual(r.plan(mixed)["route"], "triage")
-        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "openxr-actions"))
+        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "v5-mono"))
         covered = subject("scripts/SmokeSaveIsolation.ps1")
         self.assertTrue({"syntax", "saves"} <= set(r.plan(covered)["tests"]))
         self.assertEqual(r.plan(covered)["route"], "repo")
@@ -79,9 +93,64 @@ class Routing(unittest.TestCase):
             self.assertEqual(route["exclusive"], [])
             self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-depth"))
 
-    def test_exact_nine_history_and_held_jobs(self):
+    def test_depth_and_actions_share_offline_checks_only(self):
+        paths = """diagnostics/UnityOpenXR/BuildOpenXRProbe.cs
+diagnostics/UnityOpenXR/OpenXRProbe.cs
+docs/openxr-d3d11-depth.md
+docs/openxr-d3d11-host.md
+scripts/Build-OpenXRProbeLoader.ps1
+scripts/Read-UnityMatchedDepthEvidence.ps1
+scripts/Read-UnityOpenXRProbe.ps1
+scripts/Test-OpenXRDepth.ps1
+scripts/Test-OpenXRProbeLoader.ps1
+scripts/Test-UnityMatchedDepthEvidence.ps1
+scripts/Test-UnityOpenXRProbe.ps1
+scripts/Test-UnityOpenXRProbeReport.ps1
+src/OpenXRBuiltInEyes.cs
+src/OpenXRD3D11Depth.cs
+src/OpenXRD3D11Frame.cpp
+src/OpenXRD3D11Frame.h
+src/OpenXRD3D11Handoff.cpp
+src/OpenXRD3D11Handoff.h
+src/OpenXRD3D11Host.cpp
+src/OpenXRD3D11Host.cs
+src/OpenXRD3D11Instance.cpp
+src/OpenXRD3D11Instance.h
+src/OpenXRD3D11Scheduler.cs
+src/OpenXRD3D11Session.cpp
+src/OpenXRD3D11Session.h
+src/OpenXRD3D11Transfer.cpp
+src/OpenXRD3D11Transfer.h
+src/OpenXRFrame.cpp
+src/OpenXRFrame.h
+src/OpenXRInstance.h
+src/UnityVRInjector.csproj
+tests/OpenXRBuiltInSurface.cs
+tests/OpenXRDepthContract.cs
+tests/OpenXRProbeRefusalContract.cs
+tests/native/OpenXRDepthContract.cpp
+tests/native/OpenXRDepthProbe.h
+tests/native/OpenXRProbeContract.cpp
+tests/native/OpenXRProbeLoader.cpp""".splitlines()
+        old = r.CATALOG["historical"]["openxr-depth-71b7ee1"]
+        s = dict(subject(*paths), pr=258, head=old["head"])
+        route = r.plan(s)
+        self.assertEqual(route["route"], "mixed")
+        self.assertEqual(route["exclusive"], ["openxr-depth"])
+        self.assertEqual(route["tests"], ["controller", "depth-evidence", "depth-warp",
+                         "integrity", "links", "probe-compile", "probe-loader", "probe-report", "syntax"])
+        self.assertEqual(r.exclusive_test(s, digest(route), "openxr-depth")["resource"], "gpu")
+        self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-actions"))
+        self.assertEqual(r.plan(dict(s, head="f"*40))["route"], "triage")
+        shared = subject("diagnostics/UnityOpenXR/OpenXRProbe.cs", "scripts/Test-UnityOpenXRProbe.ps1")
+        self.assertEqual(r.plan(shared)["tests"], ["probe-compile", "probe-report", "syntax"])
+        self.assertEqual(r.plan(shared)["exclusive"], [])
+        actions = r.CATALOG["historical"]["openxr-actions-62d4912"]
+        self.assertEqual(r.plan(dict(shared, pr=291, head=actions["head"]))["exclusive"], ["openxr-actions"])
+
+    def test_exact_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
-        self.assertEqual(len(jobs), 9)
+        self.assertEqual(len({row["pr"] for row in jobs.values()}), 9)
         held = set()
         for request, old in jobs.items():
             s = dict(subject("docs/history.md"), pr=old["pr"], head=old["head"])
@@ -135,7 +204,7 @@ class Routing(unittest.TestCase):
     def test_mixed_requires_both_and_current_exclusive_attempt(self):
         for s in (subject(GPU), subject(GPU,CODE)):
             good = decisions(s)
-            name = "openxr-actions"
+            name = "v5-mono"
             self.assertFalse(r.evaluate(s, **dict(good, exclusive={}))["ready"])
             for change in (dict(scope="other"),dict(attempt=0),dict(verdict="held"),
                            dict(validator="reviewer"),dict(validator="author"),
@@ -189,6 +258,22 @@ class Routing(unittest.TestCase):
 
 
 class Worker(unittest.TestCase):
+    def test_offline_probe_commands_have_no_player_switch_and_require_output(self):
+        for name, (script, markers) in openxr_offline.CHECKS.items():
+            argv = r.CATALOG["tests"][name]["argv"]
+            self.assertEqual(argv, ["python", "-I", "-S", "-B", worker.OFFLINE, name])
+            with patch.object(openxr_offline.shutil, "which", return_value=sys.executable), \
+                    patch.object(Path, "is_file", return_value=False), \
+                    patch.object(subprocess, "check_output", return_value=b"\n".join(markers)) as run:
+                openxr_offline.run(name)
+                self.assertEqual(run.call_args.args[0][1:],
+                                 ["-NoProfile", "-NonInteractive", "-File", f"scripts/{script}.ps1"])
+                run.return_value = b"success"
+                with self.assertRaises(ValueError):
+                    openxr_offline.run(name)
+        with self.assertRaises(KeyError):
+            openxr_offline.run("-RunPlayer")
+
     def test_reject_skips_failures_and_empty_runs(self):
         for raw, code in [(b"Ran 0 tests in 1s\nOK",0), (b"Ran 1 test in 1s\nOK (skipped=1)",0),
                           (b"Ran 1 test in 1s\nOK",1), (b"success",0)]:
@@ -204,7 +289,7 @@ class Worker(unittest.TestCase):
             git("init","-q")
             git("config","user.name","Fixture")
             git("config","user.email","fixture@example.invalid")
-            for name in ("worker.py","policy.py","replay.py","routing.py","single_app.py",
+            for name in ("worker.py","policy.py","replay.py","routing.py","single_app.py","openxr_offline.py",
                          "catalog.json","trial_exclusions.json"):
                 target = directory/"tools/pr_readiness"/name
                 target.parent.mkdir(parents=True,exist_ok=True)
@@ -213,6 +298,9 @@ class Worker(unittest.TestCase):
                 target = directory/name
                 target.parent.mkdir(parents=True,exist_ok=True)
                 target.write_bytes((worker.ROOT/name).read_bytes())
+            git("add","docs/validation.json")
+            git("commit","-qm","before policy files")
+            fork = git("rev-parse","HEAD")
             git("add",".")
             git("commit","-qm","trusted base")
             base = git("rev-parse","HEAD")
@@ -221,6 +309,7 @@ class Worker(unittest.TestCase):
                 return subprocess.run([sys.executable,"-I","-S","-B",str(worker.ROOT/"tools/pr_readiness/worker.py"),
                                        "--author","fixture","--head",head,"--pr","999990","--base",base,
                                        "--head-ref","worker/fixture"],capture_output=True,cwd=directory)
+            git("checkout","-q","--detach",fork)
             (directory/"docs/test.md").write_text("[result](validation.json)")
             git("add",".")
             git("commit","-qm","documentation")
@@ -231,6 +320,12 @@ class Worker(unittest.TestCase):
             self.assertEqual(set(data["outcomes"]["results"]),{"links","integrity"})
             (directory/"docs/test.md").write_text("[broken](missing.md)")
             self.assertNotEqual(run().returncode,0)
+            git("restore","docs/test.md")
+            git("checkout","-q","--detach",base)
+            git("rm","tools/pr_readiness/trial_exclusions.json")
+            git("commit","-qm","remove registry")
+            self.assertNotEqual(run().returncode,0)
+            git("checkout","-q","--detach",base)
             (directory/"tools/pr_readiness/catalog.json").write_text("{}")
             git("commit","-qam","attempt to exempt checks")
             rejected = run()

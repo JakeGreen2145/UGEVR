@@ -71,9 +71,10 @@ class SingleApp(unittest.TestCase):
         self.assertEqual(sets, ({987}, {"2"*40}, {"3"*64}, {"worker/isolated"}, {"docs/sandbox.md"}))
         old = encode([row])
         new = encode([dict(row, heads=["2"*40, "4"*40])])
-        with patch.object(replay, "git", side_effect=[new, "present", old]):
+        path = "tools/pr_readiness/trial_exclusions.json"
+        with patch.object(replay, "changes", return_value=[path]), patch.object(replay, "git", side_effect=[new, "present", old]):
             self.assertTrue(replay.retained_exclusions("base", "head"))
-        with patch.object(replay, "git", side_effect=[old, "present", new]):
+        with patch.object(replay, "changes", return_value=[path]), patch.object(replay, "git", side_effect=[old, "present", new]):
             self.assertFalse(replay.retained_exclusions("base", "head"))
         for raw in (b"[]", b"null", encode([row, row]), encode([dict(row, pr=True)]),
                     encode([dict(row, heads=[])]), encode([dict(row, evidence_sha256=["xyz"])]),
