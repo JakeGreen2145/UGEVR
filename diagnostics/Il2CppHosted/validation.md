@@ -91,4 +91,46 @@ native readback and exactly one successful drain. Preserve both logs on
 failure. Distinguish provider startup, interop generation, stripped wrappers,
 component registration, callback and cleanup failures. A provider failure
 before plugin load has no plugin refusal. Discard only the private copies
-after collecting evidence. Live validation remains pending.
+after collecting evidence.
+
+## Controlled result at 2e913cd
+
+One private Unity 2019.4.31f1 (bd5abf232a62) x64 Release IL2CPP build
+with MSVC 19.29.30143 took 105.36 s. All four cached inputs passed the
+pins outside Player. The four offline bridge cases and Python controls
+passed. Local evidence is under `X:\u41h2e913cd` with editor.log,
+compiler.txt, sources.json, staged.json and separate run receipts.
+
+* Pristine (0.73 s) emitted six truth rows and no plugin events.
+* Inactive (12.67 s) generated interop from the sibling player's metadata.
+  Its sole plugin event was `inactive=opt_in_required`.
+* Child-only exact-path opt-in (1.67 s) registered Ugevr.Hosted.Observer.
+  Native readback matched Unity frames 8, 13, 18, 23, 28 and 38 within
+  this process. Object and scene IDs can differ between processes.
+  All 40 LateUpdate samples were consecutive. Motion at 10, replacement
+  at 15, destruction and clearing at 20, reacquisition at 25 and scene
+  replacement with the second destruction at 31 produced four generations.
+  The only cleanup event was `cleanup=Ok read=Drained`.
+
+All exits were zero. Every copied player file matched before and after
+both staged runs. The complete original inventory including Unity's backup
+matched after baseline, staging and each hosted exit. Interop hashes
+matched across hosted exits. No Unity or HostedCamera process remained.
+This qualifies the controlled headless fixture only.
+
+| SHA-256 input | Digest |
+| --- | --- |
+| GameAssembly.dll | `5ece9d313e47b752dbc9ded73cc68fd1b8a7846fc5f30547b8c57f57fb1a6cef` |
+| global-metadata.dat | `29988d658339ea5ef5de204ef3b3f9eb79daf5af90665ecbf513cbbdbb55b387` |
+| winhttp.dll | `0f39399eba05dea9419781187ae2a6b0555afcdf1859f1319b6213be7729013b` |
+| Ugevr.Hosted.dll | `b2f37fe0e99462eb5e3bd8bd79e6a92ef08eaff71695a94ea49d8121bfdf2283` |
+| UgevrCamera.dll | `eed153f2934066d0eb1f48b73f721aea4f96ad09aa796a9ed6e4f1eb12f3c466` |
+| pristine.json | `ccefea4b618fa654fc891c7d640eda1b21139a35843589467d2d233d6e7d8097` |
+| active-interop.json | `31e48e739c1505f678f955aee1d1baa6605131e5309fd0aa2f41d6d9753dfec3` |
+
+Replay without launching the fixture from the repository root.
+
+~~~powershell
+$p = 'X:\u41h2e913cd'
+python diagnostics\Il2CppHosted\verify.py "$p\active.log" "$p\active-loader.log"
+~~~
