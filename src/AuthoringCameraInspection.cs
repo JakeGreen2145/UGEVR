@@ -35,15 +35,12 @@ namespace Ugevr
             var camera = selected.Target as Camera;
             if (ReferenceEquals(camera, null)) return AuthoringStatus.UnsupportedComponent;
 
-            var selector = selected.Selector;
-            AuthoringHandle owner;
-            status = Resolve(approvedRoots, new AuthoringSelector(selector.SceneName, selector.Path), out owner);
+            GameObject owner;
+            status = ValidateComponentOwner(approvedRoots, selected, camera, out owner);
             if (status != AuthoringStatus.Unique) return status;
             try
             {
-                if (camera == null) return AuthoringStatus.Destroyed;
-                if (!ReferenceEquals(camera.gameObject, owner.Target)) return AuthoringStatus.Stale;
-                info = new AuthoringCameraInfo(selector, (GameObject)owner.Target, camera);
+                info = new AuthoringCameraInfo(selected.Selector, owner, camera);
                 return AuthoringStatus.Complete;
             }
             catch (Exception) { return AuthoringStatus.Unavailable; }

@@ -122,6 +122,8 @@ The [session reset test](https://github.com/JakeGreen2145/UGEVR/pull/369) at `85
 
 The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04` recheck linear RGBA8 while the player owns the eye targets. Offline controls changed the reported format during rendering and while work was pending on each queue. A separate healthy-device player run verified 48 pairs, 96 draws, 8,192 pixels per eye, restoration and drain. Replay matched and all three exits were zero. The validator missed the player PID sample and verified cleanup using the direct child exit and a fresh process inventory. No live format transition or device fault was exercised.
 
+The publisher stopped after posting readiness for #393. The following results cover the tested revision only.
+
 The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged Unity player excludes this export and still requires single-sample eyes.
 
 A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained. Multisampled Unity rendering and external compositor delivery remain unverified.
@@ -133,6 +135,8 @@ A separate single-sample Mono player run at the same revision verified 48 pairs,
 Integrated [desktop controls](console-frontend.md), [profiles](profiles.md), [rollback](profile-packages.md), [reversible installation](persistent-installation.md) and [support export](support-bundle.md). Import can preserve selected shared settings and roll back the result. V2 packages disclose executable components.
 
 The [session view](console-frontend.md#check-unity-callback-progress) shows Unity callback state, epoch and thread from a fresh heartbeat. Refreshing compares update and end-of-frame counts within the same running epoch and thread. A repeated heartbeat alone cannot establish a stall.
+
+The [Lua action example](../sdk/lua/Actions.md) checks script approval at load and before each callback. Readers expire after one invocation, even when cancellation arrives on the same frame. Offline tests covered revocation and resource limits on both managed runtimes. The example uses synthetic input and requires explicit activation. Its limits do not sandbox untrusted code.
 
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
@@ -150,7 +154,11 @@ The [controlled player](openxr-local-player.md#controlled-component-delivery) at
 
 Offline tests covered [switching one player between OpenXR and cached gamepad input](openxr-local-player.md#explicit-local-source-handoff). [Menu capture](openxr-local-player.md#menu-capture) cancels local delivery and blocks new bindings until the last menu closes. The player must bind again and supply three fresh neutral samples. Live handoff and menu capture still need player verification.
 
+The [software feedback host](openxr-local-player.md#consume-feedback-with-a-software-host) consumes the latest accepted reply once and keeps its original 100 ms deadline. The host reports unassigned hands and stops output on menu capture or ownership loss. Tests used simulated outputs only.
+
 ### Panel interaction
+
+A host can send committed text and backspace to one [owned single-line input field](ugui-pointer.md#optional-committed-text). Offline checks covered neutral input, field selection and loss of capture. The host supplies text without activating a native keyboard.
 
 The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pass) passed 151 handler checks, including both replacement events.
 
@@ -176,6 +184,8 @@ A host can [render both eyes with an approved camera](camera-mount.md#render-wit
 
 [Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check.
 
+The [object browser](object-authoring.md#inspect-the-selected-camera) can inspect a selected camera on the Unity thread. It reports active and enabled state, projection mode, render depth and culling mask. The offline fixture rejects stale or ambiguous selections without returning partial data.
+
 An author can explicitly approve a [camera view reset](authoring-operations.md). The host rechecks the selected camera at execution. Reset discards the custom view matrix without editing the transform or projection. Offline checks covered ambiguity, destroyed targets and recycled object IDs. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
 This opt-in behavior has offline coverage. [Renderer and shadow overrides](renderer-scope.md) apply to one selected mesh during a draw. Offline tests with a Unity stand-in verified restoration after failure and protection against conflicting edits. Player visuals remain unverified. An author can [override one material slot](material-scope.md) during a draw or [reset one session offset](visual-attachment.md#reset-one-live-session-adjustment) after preview and confirmation.
@@ -191,6 +201,8 @@ The [reset fixture](https://github.com/JakeGreen2145/UGEVR/pull/366) at `4a67075
 [OpenVR eye controls](session-controller.md#eye-projection-and-near-clipping) report per-eye frusta and support a restart-only near clip limit. The profile CLI passed offline tests. [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
 
 The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only.
+
+Run `UGEVR eye-clip-controls` to [preview the effective near and far limits](session-controller.md#preview-the-near-and-far-planes-together) in game units at the declared tracking scale. The preview rejects a collapsed range. Its precision estimate does not measure image quality.
 
 An optional [far plane limit](session-controller.md#shorten-the-scene-far-plane) shortens the Built-in OpenVR scene range at the current tracking scale. Offline checks covered the asymmetric projection and restoration. Enabling the limit can hide distant geometry. Visual quality and performance still need game evidence.
 
