@@ -1,6 +1,8 @@
 """Shadow policy. All arguments except receipt bodies come from the trusted caller."""
 from dataclasses import dataclass
+from pathlib import Path
 import re
+import shutil
 import subprocess
 
 NAME = "UGEVR readiness"
@@ -16,7 +18,10 @@ EXTENSIONS = set("cs csproj props py ps1 cmd lua json cfg txt shader c cpp h hpp
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args]).decode("utf-8")
+    executable = shutil.which("git")
+    if not executable or Path(executable).resolve().is_relative_to(Path.cwd()):
+        raise ValueError("trusted Git installation required")
+    return subprocess.check_output([executable, "--no-replace-objects", *args]).decode("utf-8")
 
 
 def changes(base, head):
