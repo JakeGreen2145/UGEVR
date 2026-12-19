@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$OutputDirectory, [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
-    [switch]$MatchedDepth, [switch]$ActionClient, [switch]$ScaledDepth)
+    [switch]$MatchedDepth, [switch]$ActionClient, [switch]$ScaledDepth, [switch]$OfflineForwardDepth)
+if ($OfflineForwardDepth -and !$ScaledDepth) { throw 'Forward calibration requires the offline scaled depth contract.' }
 if ($ScaledDepth -and !$MatchedDepth) { throw 'Scaled depth requires the matched depth loader.' }
 if ($MatchedDepth -and $ActionClient) { throw 'Choose one scripted probe mode.' }
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,7 @@ try {
     $defines = @()
     if ($MatchedDepth) { $defines += '/DUGEVR_DEPTH_PROBE' }
     if ($ScaledDepth) { $defines += '/DUGEVR_SCALED_DEPTH_PROBE' }
+    if ($OfflineForwardDepth) { $defines += '/DUGEVR_OFFLINE_FORWARD_DEPTH' }
     if ($ActionClient) { $defines += '/DUGEVR_ACTION_PROBE' }
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /Feopenxr_loader.dll @defines $source /link /Brepro /NOIMPLIB
     if ($LASTEXITCODE) { throw 'Probe loader compilation failed.' }

@@ -14,6 +14,8 @@ try {
     & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $depthDir -MatchedDepth @PSBoundParameters
     $scaledDir = Join-Path $root.FullName 'scaled'
     & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $scaledDir -MatchedDepth -ScaledDepth @PSBoundParameters
+    $forwardDir = Join-Path $root.FullName 'forward'
+    & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $forwardDir -MatchedDepth -ScaledDepth -OfflineForwardDepth @PSBoundParameters
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
@@ -22,6 +24,18 @@ try {
         & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeProbe.exe d3d11.lib UGEVR.OpenXR.lib `
             (Join-Path $repo 'tests\native\OpenXRProbeContract.cpp')
         if ($LASTEXITCODE) { throw 'Probe contract compilation failed.' }
+        $forward = Join-Path $forwardDir 'openxr_loader.dll'
+        $recovery = & .\Probe.exe $forward depth-scale-recover (Join-Path $scaledDir 'openxr_loader.dll')
+        $recoveryExit = $LASTEXITCODE
+        $recovery
+        if ($recoveryExit -or $recovery -cnotcontains 'depth-scale-original: valid=8 error=0' -or
+            $recovery -cnotcontains 'depth-scale-recover: valid=8 error=0') {
+            throw 'Scaled depth owner recovery failed.'
+        }
+        foreach ($case in 'depth-scale-old-range','depth-scale-old-pixels','depth-scale-bad-clear') {
+            & .\Probe.exe $forward $case
+            if ($LASTEXITCODE) { throw "Forward depth negative control failed for $case." }
+        }
         foreach ($case in 'depth-scale-valid','depth-scale-identity','depth-scale-baked','depth-scale-no-skip') {
             & .\Probe.exe (Join-Path $scaledDir 'openxr_loader.dll') $case
             if ($LASTEXITCODE) { throw "Scaled WARP probe failed for $case." }

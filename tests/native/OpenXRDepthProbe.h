@@ -6,12 +6,24 @@ ComPtr<ID3D11Texture2D> depthImage, depthStaging;
 enum class DepthPhase { Idle, Acquired, Writable, Released, Destroyed };
 DepthPhase depthPhase;
 unsigned matchedPairs;
-#ifdef UGEVR_SCALED_DEPTH_PROBE
-constexpr float depthNear = .0625f, depthFar = 12.5f;
-unsigned emptyAfterScale, sampleCount, lastSample;
-float observedNear, observedFar;
+// Independent fixed calibrations. Only the CPU contract builds the second
+// loader. Never infer the expected convention from a submitted layer.
+#ifdef UGEVR_OFFLINE_FORWARD_DEPTH
+constexpr double cameraZero = .1, cameraOne = 8.;
+constexpr float layerZero = .125f, layerOne = 10.f;
+constexpr unsigned clearDepth = 0xffffff;
 #else
-constexpr float depthNear = .05f, depthFar = 10.f;
+constexpr double cameraZero = 10., cameraOne = .05;
+constexpr unsigned clearDepth = 0;
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+constexpr float layerZero = 12.5f, layerOne = .0625f;
+#else
+constexpr float layerZero = 10.f, layerOne = .05f;
+#endif
+#endif
+#ifdef UGEVR_SCALED_DEPTH_PROBE
+unsigned emptyAfterScale, sampleCount, lastSample;
+float observedZero, observedOne;
 #endif
 
 XrResult XRAPI_CALL DepthExtensions(const char* layer, uint32_t n, uint32_t* count, XrExtensionProperties* out) {
@@ -109,19 +121,19 @@ bool DepthPixels(unsigned eye) {
             auto bits = row[x] & 0xffffff;
             if (abs(x - center) <= 10 && abs(y - 128) <= 10) {
                 double z = bits / 16777215.0;
-                double distance = 1 / (z / .05 + (1 - z) / 10);
+                double distance = 1 / ((1 - z) / cameraZero + z / cameraOne);
                 if (distance < .3949 || distance > .3951) valid = false;
 #ifdef UGEVR_SCALED_DEPTH_PROBE
-                // Decode the actual reversed layer. A synthetic 16 mm lateral
+                // Decode the actual layer. A synthetic 16 mm lateral
                 // view change at f=128 px moves this plane by 4.148 pixels.
-                double submittedZ = 1 / (z / observedNear + (1 - z) / observedFar);
+                double submittedZ = 1 / ((1 - z) / observedZero + z / observedOne);
                 double shift = 128 * .016 / submittedZ;
                 if (submittedZ < .493625 || submittedZ > .493875 ||
                     shift < 4.146 || shift > 4.150) valid = false;
                 lastSample = bits;
                 ++sampleCount;
 #endif
-            } else if ((abs(x - center) > 15 || abs(y - 128) > 15) && bits != 0) valid = false;
+            } else if ((abs(x - center) > 15 || abs(y - 128) > 15) && bits != clearDepth) valid = false;
         }
     }
     context->Unmap(depthStaging.Get(), eye);
@@ -162,11 +174,11 @@ XrResult XRAPI_CALL DepthEnd(XrSession s, const XrFrameEndInfo* info) {
         if (!z || z->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR || z->next ||
             z->subImage.swapchain != depthChain || z->subImage.imageArrayIndex != eye ||
             memcmp(&z->subImage.imageRect, &pair[eye].subImage.imageRect, sizeof(XrRect2Di)) ||
-            z->minDepth != 0 || z->maxDepth != 1 || z->nearZ != depthFar || z->farZ != depthNear) return Fail(Projection);
+            z->minDepth != 0 || z->maxDepth != 1 || z->nearZ != layerZero || z->farZ != layerOne) return Fail(Projection);
 #ifdef UGEVR_SCALED_DEPTH_PROBE
         if (pair[eye].pose.position.x != (eye ? .032f : -.032f)) return Fail(Projection);
-        observedNear = z->farZ;
-        observedFar = z->nearZ;
+        observedZero = z->nearZ;
+        observedOne = z->farZ;
 #endif
         if (!DepthPixels(eye)) return Fail(eye ? RightPixels : LeftPixels);
         pair[eye].next = nullptr;
@@ -200,8 +212,9 @@ EXPORT int __cdecl ProbeDepthVerified() {
 EXPORT int __cdecl ProbeScaledDepth(float* nearMeters, float* farMeters, unsigned* raw, unsigned* samplesRead) {
     if (!ProbeDepthVerified() || emptyAfterScale != 2 || sampleCount != 8 * 2 * 21 * 21 ||
         !nearMeters || !farMeters || !raw || !samplesRead) return 0;
-    *nearMeters = observedNear;
-    *farMeters = observedFar;
+    // Keep the existing observer ABI in physical near/far order.
+    *nearMeters = observedZero < observedOne ? observedZero : observedOne;
+    *farMeters = observedZero < observedOne ? observedOne : observedZero;
     *raw = lastSample;
     *samplesRead = sampleCount;
     return 1;
