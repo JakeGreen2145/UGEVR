@@ -65,3 +65,24 @@ requires a separately pinned original visibility record from the compositor,
 the same session, exact observer and server identities, a matching IPC
 timeline, capture timestamp, clean shutdown and independent review. A
 client screenshot, generated eye image or reconstructed grid is insufficient.
+
+## Shutdown and refusal
+
+Only the issuer may call `V5ExitAfter`, using the final retired identity.
+The first call requests exit once and suppresses further predictions.
+Subsequent updates poll at most 16 events each. Require a matching
+`STOPPING` event and successful `xrEndSession` within 90 updates and the
+scene deadline before disabling the injector. Keep the original request
+and transition rows even if an independent trace selects fewer calls.
+
+An early failure attempts the same injector cleanup. If the owner cannot
+confirm detachment and target release, the scene logs
+`V5_EXTERNAL unresolved retirement` and deliberately does not request
+process exit. Treat this as a failed observation with custody still held.
+The validator must reconcile all processes before release. Never use a
+timeout as proof that the device, runtime or marker has drained.
+
+The CPU WARP Package test checks pending and stale exit refusal, then one
+successful request, an empty poll, STOPPING, session end and teardown.
+The direct D3D12 session test separately holds the private queue pending.
+Neither is an external runtime result.
