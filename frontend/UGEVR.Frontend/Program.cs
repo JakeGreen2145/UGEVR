@@ -99,7 +99,7 @@ internal static partial class Program
     static Identity Identify(Dictionary<string, string> view) =>
         new(view["run_id"], view["executable"], view["process_id"], view["process_start_utc_ticks"]);
 
-    static async Task<(int Exit, string Directory, Identity? Target)> WaitForSelection(string[] args)
+    static async Task<(int Exit, string Directory, Identity? Target)> WaitForSelection(string[] args, CallbackHistory? history = null)
     {
         var options = new Options(args[1..]);
         options.Allow("session-dir", "exe", "expected-run-id", "process-id", "process-start-utc-ticks",
@@ -149,7 +149,7 @@ internal static partial class Program
             MatchProcess(target, view["process_alive"]) != "matched")
             throw new IOException("Selection no longer matches a ready game session. Review the target and try again.");
         Console.WriteLine("Selected game session. Headset delivery requires a separate check.");
-        return (0, directory, ShowStatus(view));
+        return (0, directory, ShowStatus(view, history));
     }
 
     static async Task<Dictionary<string, string>> ReadStatus(string directory, Identity? selected)
@@ -162,7 +162,37 @@ internal static partial class Program
         return view;
     }
 
-    static Identity ShowStatus(Dictionary<string, string> view)
+    // One history per interactive read loop. ReadStatus pins the session and process.
+    sealed class CallbackHistory
+    {
+        record Sample(string Epoch, string Thread, long Updates, long Frames);
+        Sample? previous;
+
+        public void Clear() => previous = null;
+
+        public void Observe(Dictionary<string, string> view, string state)
+        {
+            if (state != "running") { Clear(); return; }
+            var current = new Sample(view["engine_callback_epoch"], view["engine_thread_id"],
+                long.Parse(view["engine_update_count"], System.Globalization.CultureInfo.InvariantCulture),
+                long.Parse(view["engine_end_frame_count"], System.Globalization.CultureInfo.InvariantCulture));
+            var prior = previous;
+            previous = current;
+            if (prior is null) return;
+            string change;
+            if (prior.Epoch != current.Epoch || prior.Thread != current.Thread)
+                change = "New epoch or thread. Starting a new comparison.";
+            else if (current.Updates < prior.Updates || current.Frames < prior.Frames)
+                change = "Counters decreased. Starting a new comparison.";
+            else if (current == prior)
+                change = "No change observed. Refresh after the next heartbeat.";
+            else
+                change = $"+{current.Updates - prior.Updates} updates, +{current.Frames - prior.Frames} end-of-frame callbacks";
+            preferences.Field("Since refresh", change, "Unity callbacks since the previous read");
+        }
+    }
+
+    static Identity ShowStatus(Dictionary<string, string> view, CallbackHistory? history = null)
     {
         var identity = Identify(view);
         bool provider = view.ContainsKey("provider_executable");
@@ -188,6 +218,17 @@ internal static partial class Program
         preferences.Field("Process", process, "Process identity");
         preferences.Field("Injector", Display(view["injector_status"]) + " (controller heartbeat)", "Injector status");
         preferences.Field("Engine ready", Field("engine_ready"), "Unity engine ready");
+        var callbacks = trusted ? view.GetValueOrDefault("engine_callback_state") : null;
+        if (callbacks != null)
+        {
+            preferences.Field("Callbacks", Field("engine_callback_state"), "Unity callback state");
+            preferences.Field("Epoch", Field("engine_callback_epoch"), "Unity callback epoch");
+            preferences.Field("Thread", Field("engine_thread_id"), "Unity callback thread identifier");
+            preferences.Field("Updates", Field("engine_update_count"), "Unity update callbacks");
+            preferences.Field("End of frame", Field("engine_end_frame_count"), "Unity end-of-frame callbacks");
+            history?.Observe(view, callbacks);
+        }
+        else history?.Clear();
         preferences.Field("Runtime ready", Field("runtime_ready"), "Virtual reality runtime ready");
         preferences.Field("Rendering", Field("rendering_active"), "Stereo rendering active");
         preferences.Field("Pairs so far", Field("submitted_pairs"), "Stereo pairs submitted");
@@ -237,6 +278,12 @@ internal static partial class Program
             Console.WriteLine("Check process identity and access. For a cooperative provider, review the handoff receipt. Late attachment is unavailable.");
         else if (process == "matched" && !trusted)
             Console.WriteLine("Check the selected run and injector log before refreshing.");
+        else if (callbacks == "suspended")
+            Console.WriteLine("Unity callbacks are suspended. Resume the player and refresh to check for a new epoch.");
+        else if (callbacks == "stopped")
+            Console.WriteLine("Unity callbacks have stopped. Review the session and cleanup before another launch.");
+        else if (callbacks == "running" && view["engine_ready"] != "true")
+            Console.WriteLine("Waiting for two Unity updates. Refresh to check startup progress.");
         else if (trusted && view["runtime_ready"] != "true")
             Console.WriteLine("Check the VR runtime and injector initialization log.");
         if (view["state"] is "failed" or "stopped" && view["cleanup_complete"] != "true")
@@ -541,6 +588,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
         }
+        var history = new CallbackHistory();
         Identity? selected = null;
         string? firstError = null;
         int result;
@@ -557,7 +605,7 @@ internal static partial class Program
                 if (launch) return await Launch(args[1..], args[0] == "retry-launch");
                 if (wait)
                 {
-                    var selection = await WaitForSelection(args);
+                    var selection = await WaitForSelection(args, history);
                     if (selection.Exit != 0) return selection.Exit;
                     selected = selection.Target;
                     args = ["session", selection.Directory];
@@ -568,7 +616,7 @@ internal static partial class Program
                     Console.WriteLine($"UGEVR   {Display(args[1])}");
                     if (args[0] is "disable" or "stop") return await Recover(args[1], args[0] == "stop");
                     if (args[0] == "inspect") await Inspect(args[1]);
-                    else selected = ShowStatus(await ReadStatus(args[1], selected));
+                    else selected = ShowStatus(await ReadStatus(args[1], selected), history);
                 }
                 result = 0;
             }
@@ -596,6 +644,7 @@ internal static partial class Program
                     Console.WriteLine($"{(args[0] == "stop" ? "Stop" : "Disable")} unconfirmed. {Display(e.Message)}");
                     return 2;
                 }
+                history.Clear();
                 firstError ??= Display(e.Message);
                 Console.WriteLine($"Read failed   {Display(e.Message)}");
                 result = 2;
