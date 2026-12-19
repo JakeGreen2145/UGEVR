@@ -5,17 +5,63 @@ It contains no loader and no launch command. No external observation is
 claimed. The [private scripted fixture](../UnityV5Mono/Validation.md)
 cannot supply compositor evidence.
 
+## Staging decision
+
+**Blocked for external delivery.** The shared driver and observation
+inventory belongs in `docs/openxr-steamvr-collector.md`. This section
+records the D3D12 inputs to that inventory. Neither staging nor replay
+authorizes a player build, a driver change or an external session.
+
+The 16 paths in `08c95b31...9fc96e6` require **triage** under the deployed
+`08c95b31` catalog. This is a path assessment before PR binding. The
+per-path rule in `routing._plan` rejects empty matches and matches limited
+to syntax and integrity, even when other files select functional suites.
+
+| Catalog match | Paths |
+| --- | --- |
+| None | `BuildExternal.cs`, `ExternalProbe.cs`, `FrameGrid.shader` in this directory |
+| None | `diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h`, `tests/native/OpenXRD3D12SessionContract.cpp` |
+| Syntax only | `Prepare.ps1`, `receipt.py`, `test_receipt.py` in this directory |
+
+The other eight paths select `controller`, `integrity`, `links`, `syntax`,
+`v5-mono-offline` and `v5-transport` plus exclusive `v5-mono` through
+`diagnostics/UnityV5Mono/Loader.inl`. That private scripted regression
+cannot exercise the external loader. Obtain trusted coverage for the
+eight paths above and recompute the exact plan before submission. Keep
+external delivery a separate obligation even if the scripted check passes.
+
 ## Offline preparation
 
-From a reviewed clean checkout use a new directory with
-`diagnostics/UnityV5External/Prepare.ps1 -Root <directory>` and run
-`python -B -m unittest diagnostics.UnityV5External.test_receipt`.
-Preparation compiles the scene references and stages the shipping overlay.
+From a reviewed clean checkout, use a fresh output directory. Run only
+when local compiler and CPU WARP work is permitted.
+
+```powershell
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:UseSharedCompilation = 'false'
+./scripts/Test-OpenXRD3D12Session.ps1
+python -B -m unittest diagnostics.UnityV5External.test_receipt diagnostics.UnityV5Mono.test_observe.Package
+./diagnostics/UnityV5External/Prepare.ps1 -Root ./build/v5-external-stage
+```
+
+Require each command to exit zero before proceeding. Preparation compiles
+the scene references and stages the shipping overlay without a loader.
+It does not compile the Unity shader or validate the compositor output.
 Keep the Project and Overlay directories separate. Retain the approved
 archive digest and bind the editor, the real external loader and the
 runtime installation to independently reviewed identities.
 
 ## Admission requirements
+
+The simulated HMD in `diagnostics/test-hmd-driver/source/test_hmd.cpp`
+exposes `IVRDisplayComponent`. Its default two 1024×1024 viewports describe
+a 2048×1024 output. They do not expose the final pixels. There is no
+`IVRVirtualDisplay::Present` producer here. Before any external attempt,
+require an independently reviewed source for one complete, top-down BGRA8
+compositor surface containing both eyes from the same presentation.
+Require proof of runtime isolation before the first API call, observed
+manifest selection and continuous client/server IPC identity through
+teardown. Configuration files and a server log alone cannot establish
+those facts. Keep the observation blocked while any source is missing.
 
 Only the exclusive validator with a separate external runtime grant can
 build or run the disposable player. Require an approved clean desktop,
@@ -65,6 +111,16 @@ requires a separately pinned original visibility record from the compositor,
 the same session, exact observer and server identities, a matching IPC
 timeline, capture timestamp, clean shutdown and independent review. A
 client screenshot, generated eye image or reconstructed grid is insufficient.
+
+Pass the **entire** ordered result of `receipt.submitted` to the shared
+collector verifier with the independently pinned session and journal.
+Require one unambiguous selected projection across all 96 eye masks,
+the same key from `receipt.match_witness` and the shared SteamXR replay,
+and both sampled eyes from the original compositor surface. Preserve the
+raw player log, surface, observer timeline, process and driver inventories,
+numeric exits and cleanup evidence. Report the selected frame only.
+Consistency of a replay cannot authenticate how the pixels were collected
+or prove that all 48 submissions were visible.
 
 ## Shutdown and refusal
 
