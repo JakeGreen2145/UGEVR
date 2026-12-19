@@ -153,6 +153,21 @@ For a trusted host, map `scene_name`, the ordered path strings and `component_ty
 
 Resolve scans the entire supplied scope before issuing a handle. Missing and Ambiguous both return no handle. Validate checks the issuing browser, Unity destruction, current uniqueness, managed wrapper identity for root and target, and runtime scene identity. Stale covers moved, replaced and out-of-scope selections. Destroyed indicates an observed destroyed wrapper or null root. Supply newly approved roots after scene recreation or respawn and explicitly Resolve again. A handle cannot follow a replacement. If a pool repurposes the same live wrappers with identical metadata between observations, the host must retire the browser at that lifetime boundary. A structural selector alone cannot detect that change.
 
+### Inspect a Transform or socket
+
+With an enabled browser on the Unity thread, resolve the GameObject or its exact
+built-in Transform component, then pass the handle and approved roots to
+`InspectTransform`. A socket or bone is a Transform explicitly selected in
+that hierarchy. A complete observation contains the selector, local and world
+positions in Unity units, and local and world rotation quaternions. It is a copy
+of the pose at inspection time. It grants no edit or attachment authority.
+
+The inspector checks the exact target and, for a typed Transform, its unique
+structural owner before reading pose fields. Moved, removed, ambiguous or
+replaced targets need a fresh selection. The managed camera fixture checks
+local and world observations against independent values as a parent moves
+and rotates around different axes.
+
 ### Select a nearby object
 
 An explicitly enabled Unity-thread host can call `AuthoringBrowser.ResolveNearby`

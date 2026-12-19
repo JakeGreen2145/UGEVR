@@ -18,6 +18,7 @@ namespace UnityEngine.SceneManagement
 
 namespace UnityEngine
 {
+    public class MissingReferenceException : Exception { }
     public class Object
     {
         public static int Reads;
@@ -41,10 +42,13 @@ namespace UnityEngine
     }
 
     public readonly record struct Vector3(float x, float y, float z);
+    public readonly record struct Quaternion(float x, float y, float z, float w);
 
     public sealed class Transform : Component
     {
         public Vector3 position;
+        public Vector3 localPosition;
+        public Quaternion rotation, localRotation;
         public readonly List<GameObject> Children = new();
         public int childCount => Children.Count;
         public static int ChildReads;
