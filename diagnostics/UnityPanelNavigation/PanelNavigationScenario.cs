@@ -15,6 +15,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     RecenterPanelStereo panelDrawer;
     RenderTexture[] eyes;
     Texture2D readback;
+    Action checkDisplayCleanup;
     string output;
     long frame;
 
@@ -30,6 +31,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
         {
             if (readback || Array.Exists(eyes, eye => eye))
                 throw new InvalidOperationException("Fixture render targets survived teardown.");
+            checkDisplayCleanup();
             foreach (var texture in Resources.FindObjectsOfTypeAll<Texture2D>())
                 if (texture.name == "UGEVR Recenter panel")
                     throw new InvalidOperationException("Panel texture survived teardown.");
@@ -100,6 +102,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             Snapshot(trace, optics, "committed-focus", PanelAction.None);
         }
         Injector.RunOwnedPlacement(eyes, head, output, CapturePair);
+        checkDisplayCleanup=FlatDisplayScenario.Run(eyes,PanelShader,output);
         CheckModules();
     }
 
