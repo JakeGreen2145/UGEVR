@@ -2,6 +2,7 @@
 param(
     [Parameter(ParameterSetName='Standalone')][switch]$Tests,
     [Parameter(ParameterSetName='Standalone')][switch]$Actions,
+    [Parameter(ParameterSetName='Standalone')][switch]$HandExample,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorArchive,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorOutput,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$Compiler,
@@ -47,6 +48,10 @@ try {
     & $Compiler @flags @nativeFlags /c "/I$lua" "$PSScriptRoot\Script.cpp"
     if ($LASTEXITCODE) { throw 'Client compilation failed' }
     $objects = (Get-ChildItem *.obj | Sort-Object Name).Name
+    if ($HandExample) {
+        & $Compiler @flags /LD "/I$lua" "/I$PSScriptRoot" "$root\sdk\examples\lua-hand\Hand.cpp" @objects "/Fe:$out\UGEVRLuaHand.dll"
+        if ($LASTEXITCODE) { throw 'Lua hand example compilation failed' }
+    }
     if ($Actions) {
         & $Compiler @flags /LD "/I$lua" "$PSScriptRoot\ActionAdapter.cpp" @objects "/Fe:$out\UGEVRLuaActions.dll"
         if ($LASTEXITCODE) { throw 'Lua action adapter compilation failed' }
