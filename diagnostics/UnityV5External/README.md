@@ -8,7 +8,8 @@ cannot supply compositor evidence.
 ## Staging decision
 
 **Blocked for external delivery.** The shared driver and observation
-inventory belongs in `docs/openxr-steamvr-collector.md`. This section
+inventory is in `docs/openxr-steamvr-collector.md` at OpenXR candidate
+`4d6ade4a1a24e18baec56ce2bf5803132bc3af1c`. This section
 records the D3D12 inputs to that inventory. Neither staging nor replay
 authorizes a player build, a driver change or an external session.
 
@@ -112,8 +113,13 @@ the same session, exact observer and server identities, a matching IPC
 timeline, capture timestamp, clean shutdown and independent review. A
 client screenshot, generated eye image or reconstructed grid is insufficient.
 
-Pass the **entire** ordered result of `receipt.submitted` to the shared
-collector verifier with the independently pinned session and journal.
+Pass the **entire** ordered result of `receipt.submitted` as `projections`
+to `steamxr_collector_evidence.verify_collection(base, pins_sha256,
+journal_sha256, projections)`. Pin the player log separately. The journal
+binds `present.bgra` to one compositor frame ID and adapter LUID. Require
+that LUID to equal the independently expected adapter and the submitted
+key's LUID. Call `receipt.match_witness` on the same 48 keys and the
+verified `visibility.json` object, not the collector's summary.
 Require one unambiguous selected projection across all 96 eye masks,
 the same key from `receipt.match_witness` and the shared SteamXR replay,
 and both sampled eyes from the original compositor surface. Preserve the
