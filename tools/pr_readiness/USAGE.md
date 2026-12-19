@@ -29,6 +29,10 @@ Git merge-base comparison includes additions, deletions and both rename endpoint
 Ambiguous history, links represented by special Git modes, missing objects and
 invalid input block replay. Unknown paths block even if other checks pass.
 The path allowlist and exact test commands live in policy.py and replay.py.
+Supply repository-relative Git names separated by forward slashes. Classification
+rejects empty or dot segments, trailing spaces or periods, .git components,
+Windows device names and forbidden punctuation, backslashes and C0/C1 or DEL
+controls. It never repairs an unsafe name into a recognized path.
 
 * Every change needs independent review, policy tests, repository-local inline
   Markdown file links, the historical validation.json Git blob and smoke,
@@ -66,6 +70,16 @@ trusted checkout. Missing verifier or rejected proof gives INVALID_EVIDENCE.
 No fallback trusts self-reported fields. Exact heads and dependencies are
 mandatory. Earlier bases qualify only for forward changes confined to unrelated
 docs Markdown files. Re-evaluate after any change to inputs or trust state.
+
+This base exception applies only to offline comparison. For each affected
+proof, `base_comparisons` records both base SHAs, changed paths grouped by
+category, the shadow base decision and the manual rebind requirement. Count
+these cases separately from approved parity. A compatible base still requires
+valid proof. Manual review and receipts must bind to the current base.
+Markdown under diagnostics still requires desktop evidence. For evidence-only
+updates, independently verified exact source receipts may support a fresh
+binding without another launch. Never substitute an old receipt for current
+PR proof or infer runtime authorization from this report.
 
 ## Dormant workflow
 
