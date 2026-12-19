@@ -1,5 +1,5 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
@@ -15,6 +15,10 @@ if ($RestartCycle) { $report.restartCycle = $null }
 $focusRecords = 0
 if ($FocusCycle) { $report.focusCycle = $null }
 $injections = 0
+$depthDevice = $null
+$depthSource = $null
+$depthPasses = @()
+$depthResult = $null
 $starts = 0
 $hostCleanup = $null
 $completed = 0
@@ -34,6 +38,33 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     } elseif ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR cleanup (phase=.+)$') {
         if ($hostCleanup -or $starts -ne 1 -or $injections) { $report.cleanupFailure = 'Invalid injector cleanup order' }
         $hostCleanup = 'OPENXR_PROBE_CLEANUP ' + $Matches[1].TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH_DEVICE\b') {
+        if (!$MatchedDepth -or $depthDevice -or $injections -or $hostCleanup -or
+            $line -cnotmatch '^OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver[ ]*$') {
+            $report.failure = 'Invalid or unexpected depth device'
+        }
+        $depthDevice = $line.TrimEnd()
+    } elseif ($line -cmatch '^UGEVR OpenXR depth source\b') {
+        if (!$MatchedDepth -or !$depthDevice -or $depthSource -or $hostCleanup -or $injections -or
+            $line -cnotmatch '^UGEVR OpenXR depth source DXGI left=(19|20|39|40|44|45) right=\1 writeRefusal=none[ ]*$') {
+            $report.failure = 'Invalid or refused depth source'
+        }
+        $depthSource = $line.TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH_PAIR\b') {
+        $pair = $depthPasses.Count + 1
+        if (!$MatchedDepth -or !$depthSource -or $hostCleanup -or $injections -or $cleanups -or $completed -or
+            $line -cnotmatch '^OPENXR_PROBE_DEPTH_PAIR pair=([1-8]) frame=([2-9]) time=([1-9][0-9]{7}) pass=([1-9][0-9]{0,2})[ ]*$' -or
+            [int]$Matches[1] -ne $pair -or [int]$Matches[2] -ne ($pair + 1) -or
+            [long]$Matches[3] -ne ($period * $pair) -or [int]$Matches[4] -lt ($pair + 2) -or
+            [int]$Matches[4] -gt 360 -or ($pair -gt 1 -and [int]$Matches[4] -le $depthPasses[-1])) {
+            $report.failure = 'Invalid or unexpected depth completion'
+        } else { $depthPasses += [int]$Matches[4] }
+    } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH\b') {
+        if (!$MatchedDepth -or !$depthDevice -or !$report.injected -or $depthResult -or $cleanups -or $completed -or
+            $line -cnotmatch '^OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0\.05 far=10 drain=yes[ ]*$') {
+            $report.failure = 'Invalid or unexpected matched depth observation'
+        }
+        $depthResult = $line.TrimEnd()
     } elseif ($line -cmatch '^OPENXR_PROBE_(COLOR|LOCAL)\b') {
         $report.failure = 'Use the dedicated probe evidence reader'
     } elseif ($line -cmatch '^OPENXR_PROBE_INJECTOR\b') {
@@ -94,6 +125,13 @@ if (!$cleanups -and !$report.cleanupFailure) { $report.cleanupFailure = 'Missing
 if ($ResizeCycle -and !$report.cleanupFailure -and (!$report.retired -or $report.tick -ne 6 -or
     $report.cleanup -cnotmatch ' outcome=Skipped ')) { $report.cleanupFailure = 'Incomplete resize drains' }
 $report.drained = !$report.cleanupFailure
+if ($MatchedDepth) {
+    $report.matchedDepth = [ordered]@{device=$depthDevice; source=$depthSource; marker=$depthResult; pairPasses=$depthPasses}
+    if (!$report.failure -and (!$Injected -or !$depthResult -or !$depthDevice -or !$depthSource -or
+        $depthPasses.Count -ne 8 -or $depthPasses[-1] -ne $report.passes)) {
+        $report.failure = 'Missing matched depth evidence'
+    }
+}
 # Frame numbers restart with each owner. The fixture display clock continues.
 $totalTicks = $report.tick
 if ($ResizeCycle -and $report.retired) { $totalTicks += 6 }

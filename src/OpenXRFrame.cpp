@@ -96,42 +96,51 @@ Report FrameLoop::Finish(const Frame& frame, bool submit) noexcept {
         retire();
         return reason;
     };
-    auto render = [&]() -> Outcome {
-        if (!submit) return Outcome::Skipped;
-        uint32_t index = 0;
-        report.acquire = runtime.Acquire(index);
-        if (*report.acquire < 0) return fail(Outcome::AcquireFailed, *report.acquire);
-        report.imageOutstanding = true;
+    auto waitForImage = [&](ImageAdapter& chain, auto& image, uint32_t& index) {
+        image.acquire = chain.Acquire(index);
+        if (*image.acquire < 0) return fail(Outcome::AcquireFailed, *image.acquire);
+        image.imageOutstanding = true;
 
-        // Timeout is a positive result. Retry the same acquisition once for
-        // cleanup only. Never release an image that hasn't become writable.
-        report.imageWait = runtime.WaitImage(ImageWaitNs);
-        int32_t waited = *report.imageWait;
+        // Retry a timeout on the same acquisition for cleanup only.
+        image.imageWait = chain.WaitImage(ImageWaitNs);
+        int32_t waited = *image.imageWait;
         if (waited == TimeoutExpired) {
-            report.retry = runtime.WaitImage(ImageWaitNs);
-            waited = *report.retry;
+            image.retry = chain.WaitImage(ImageWaitNs);
+            waited = *image.retry;
         }
         Outcome result = Outcome::Submitted;
-        if (*report.acquire == LossPending) result = Outcome::LossPending;
-        else if (report.retry) result = Outcome::Timeout;
+        if (*image.acquire == LossPending) result = Outcome::LossPending;
+        else if (image.retry) result = Outcome::Timeout;
         else if (waited == LossPending) result = Outcome::LossPending;
         if (waited != Success && waited != LossPending)
             return fail(result == Outcome::Submitted ? Outcome::ImageWaitFailed : result, waited);
         if (result == Outcome::LossPending || waited == LossPending) retire();
-        if (result == Outcome::Submitted && !runtime.WriteStereo(report.frame, index))
-            result = Outcome::WriteFailed;
-
-        report.release = runtime.Release();
-        report.imageOutstanding = *report.release < 0;
-        if (*report.release != Success) {
-            if (result == Outcome::Submitted)
-                result = *report.release == LossPending ? Outcome::LossPending : Outcome::ReleaseFailed;
-            return fail(result, *report.release);
-        }
         return result;
     };
+    auto release = [&](ImageAdapter& chain, auto& image) {
+        const auto waited = image.retry ? image.retry : image.imageWait;
+        if (!canEnd || !waited || (*waited != Success && *waited != LossPending)) return;
+        image.release = chain.Release();
+        image.imageOutstanding = *image.release < 0;
+        if (*image.release != Success) {
+            if (report.outcome == Outcome::Submitted)
+                report.outcome = *image.release == LossPending ? Outcome::LossPending : Outcome::ReleaseFailed;
+            fail(report.outcome, *image.release);
+        }
+    };
 
-    report.outcome = render();
+    if (!submit) report.outcome = Outcome::Skipped;
+    else {
+        uint32_t index = 0, depthIndex = 0;
+        report.outcome = waitForImage(runtime, report, index);
+        auto depth = runtime.Depth();
+        if (depth && report.outcome == Outcome::Submitted)
+            report.outcome = waitForImage(*depth, report.depth, depthIndex);
+        if (report.outcome == Outcome::Submitted && !runtime.WriteStereo(report.frame, index))
+            report.outcome = Outcome::WriteFailed;
+        if (depth) release(*depth, report.depth);
+        release(runtime, report);
+    }
     return End(report, canEnd);
 }
 

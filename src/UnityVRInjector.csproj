@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net35</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <DefineConstants>$(DefineConstants);UGEVR_OPENXR_DEPTH</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <GameManaged Condition="'$(GameManaged)' == ''">$(UGEVR_GAME_MANAGED)</GameManaged>

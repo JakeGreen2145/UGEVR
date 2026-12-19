@@ -21,11 +21,41 @@ internal static partial class Program
     private static async Task<int> ChartConnection(string operation, Options options, string root,
         Dictionary<string,string> session, Func<Dictionary<string,string>> read)
     {
-        bool status = operation == "status";
-        if (status) options.Allow("session-dir");
+        bool waiting = operation == "wait-invitation";
+        bool status = waiting || operation == "status";
+        bool restart = operation == "restart-attach";
+        bool attach = restart || operation == "attach";
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
+        var token = deadline.Token;
+        if (waiting)
+        {
+            options.Allow("session-dir", "expected-run-id", "timeout-seconds");
+            deadline.CancelAfter(TimeSpan.FromSeconds(options.Integer("timeout-seconds", 20, 1, 30)));
+            var expected = options.Required("expected-run-id");
+            var exe = session["executable"];
+            while (true)
+            {
+                if (session["run_id"] != expected || session["executable"] != exe ||
+                    session.GetValueOrDefault("receiver_sha256") != ChartFiles.Receiver)
+                    throw new IOException("Stale or replaced desktop invitation.");
+                if (session["state"] != "prepared") break;
+                if (session["process_id"] != "0" || session["process_start_utc_ticks"] != "0")
+                    throw new IOException("Inconsistent prepared desktop identity.");
+                try { await Task.Delay(50, token); }
+                catch (OperationCanceledException error)
+                {
+                    throw new IOException("Desktop invitation timeout or cancellation before startup.", error);
+                }
+                session = read();
+            }
+        }
+        else if (status) options.Allow("session-dir");
         else
         {
-            options.Allow("session-dir", "expected-run-id", "process-id", "process-start-utc-ticks");
+            if (restart)
+                options.Allow("session-dir", "expected-run-id", "process-id", "process-start-utc-ticks",
+                    "previous-session-dir", "previous-receipt-sha256");
+            else options.Allow("session-dir", "expected-run-id", "process-id", "process-start-utc-ticks");
             if (!Guid.TryParse(options.Required("expected-run-id"), out var expected) ||
                 expected.ToString("N") != session["run_id"] ||
                 options.Required("process-id") != session["process_id"] ||
@@ -48,12 +78,12 @@ internal static partial class Program
             if (identity != "matched") throw new IOException("Desktop process identity: " + identity);
         }
         Verify();
+        var previous = restart ? PreviousDesktop(options, session) : null;
+        int invitedCallbacks = 0, attachedCallbacks = 0;
         int pid = int.Parse(session["process_id"]);
         string name = ChartWire.Name(Guid.Parse(session["run_id"]), pid, long.Parse(session["process_start_utc_ticks"]));
         ChartFiles.VerifyReceiver(root);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(status ? 4 : operation == "attach" ? 35 : 10));
-        var token = deadline.Token;
+        if (!waiting) deadline.CancelAfter(TimeSpan.FromSeconds(status ? 4 : attach ? 35 : 10));
         NamedPipeClientStream? lease = null;
 
         async Task<State> Send(Verb verb)
@@ -63,7 +93,9 @@ internal static partial class Program
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, System.Security.Principal.TokenImpersonationLevel.Identification);
             try
             {
-                await pipe.ConnectAsync(2500, token);
+                // The PID can be published before the loader creates the pipe.
+                // Keep one deadline across both phases and send only one status.
+                await pipe.ConnectAsync(waiting ? System.Threading.Timeout.Infinite : 2500, token);
                 CheckServer(pipe, pid);
                 State result = await ChartWire.Request(pipe, verb, Verify, token);
                 Verify();
@@ -87,6 +119,13 @@ internal static partial class Program
                 ["process_identity"] = "matched", ["receiver_confirmed"] = "true",
                 ["cleanup_complete"] = state is State.Detached or State.ClientLost or State.LeaseExpired ? "true" : "false"
             };
+            if (previous != null)
+            {
+                foreach (var item in previous) receipt.Add(item.Key, item.Value);
+                receipt["invited_callbacks"] = Number(invitedCallbacks);
+                receipt["attached_callbacks"] = Number(attachedCallbacks);
+                receipt["restart_confirmed"] = state == State.Detached && attachedCallbacks >= 2 ? "true" : "false";
+            }
             FlatYaml.Print(receipt);
         }
         try
@@ -95,9 +134,18 @@ internal static partial class Program
             {
                 var observed = await Send(Verb.Status);
                 Print(observed);
+                if (waiting) return observed == State.Invited ? 0 : 3;
                 return observed is State.Unavailable or State.Expired or State.ClientLost or State.LeaseExpired ? 3 : 0;
             }
-            bool attach = operation == "attach";
+            if (restart)
+            {
+                // The pinned receiver handles at most one connection per
+                // LateUpdate. Each Send opens a new pipe and verifies its PID,
+                // challenge response and the full current creation identity.
+                for (; invitedCallbacks < 2; ++invitedCallbacks)
+                    if (await Send(Verb.Status) != State.Invited)
+                        throw new IOException("Replacement did not retain a fresh invitation.");
+            }
             var initial = await Send(attach ? Verb.Attach : Verb.Detach);
             if (initial != (attach ? State.Starting : State.Draining))
                 throw new IOException("Unexpected command acknowledgement.");
@@ -106,16 +154,19 @@ internal static partial class Program
             {
                 await Task.Delay(180, token);
                 var observed = await Send(Verb.Status);
-                if (observed == State.Attached && attach && !submitted)
+                if (observed == State.Attached) ++attachedCallbacks;
+                if (observed == State.Attached && attach && !submitted && (!restart || attachedCallbacks >= 2))
                 {
                     submitted = true;
-                    Console.Error.WriteLine("Attached after pair 1 and tick 3. Keep this client connected until detach.");
+                    Console.Error.WriteLine(restart
+                        ? "Replacement confirmed across two attached callbacks after pair 1 and tick 3. Ready to detach."
+                        : "Attached after pair 1 and tick 3. Keep this client connected until detach.");
                 }
                 if (observed == State.Draining || (attach && observed is State.Starting or State.Attached)) continue;
                 Print(observed);
                 // A fast detach can finish between status samples. The receiver
                 // accepts it only from Attached and confirms it only after drain.
-                return observed == State.Detached ? 0 : 3;
+                return observed == State.Detached && (!restart || submitted) ? 0 : 3;
             }
         }
         catch (Exception error) when (error is TimeoutException or OperationCanceledException)

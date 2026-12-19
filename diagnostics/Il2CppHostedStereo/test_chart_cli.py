@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -57,6 +58,8 @@ class Chart(unittest.TestCase):
         self.assertIn("payload", self.cli("prepare", *args)["error"])
         record = self.cli("prepare", *args, "--receiver", "true", code=0)
         self.assertIn("receiver_sha256", record)
+        subprocess.run([sys.executable, "-B", Path(__file__).with_name("test_capture_chart.py"),
+                        CLI, self.session], check=True, timeout=35)
         self.assertIn("opt-in", self.cli("desktop", "--allow-attach", "false")["error"])
         self.assertIn("matching", self.cli("launch", "--mode", "complete", "--enable-stereo", "true")["error"])
         self.assertFalse((self.session / "chart-owner").exists())
@@ -71,7 +74,7 @@ class Chart(unittest.TestCase):
 
         save()
         original = path.read_bytes()
-        for verb in ("attach", "detach"):
+        for verb in ("attach", "detach", "restart-attach"):
             self.assertIn("creation_time_mismatch", self.cli(verb, *select)["error"])
             for index in (1, 3, 5):
                 wrong = select.copy()

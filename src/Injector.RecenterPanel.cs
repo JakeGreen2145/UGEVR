@@ -11,6 +11,7 @@ namespace Ugevr
         public ulong Generation, Frame;
         public long Source, OriginEpoch;
         public RigidPose Aim;
+        public RigidPose? Wrist;
         public bool Exclusive, Down;
     }
 
@@ -24,33 +25,50 @@ public partial class Injector
     ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
-    long panelOrigin;
+    ControlledPanelPlacement panelPlacement;
+    ulong panelGeneration, panelRecoveryFrame;
+    long panelOrigin, panelSource;
     double panelTime;
-    bool readingPanel;
+    bool readingPanel, panelSuspended, panelRecoverySubmitted;
 
     void OnApplicationFocus(bool focused)
     {
         if (!focused && panelReader != null) ResetPanel();
     }
 
-    bool PanelEligible()
+    bool PanelEnvironmentEligible()
     {
-        return universal == null && highDefinition == null && ShortcutEligible() &&
+        return universal == null && highDefinition == null &&
             ViewmodelPass.BuiltIn && system.IsInputAvailable() &&
             compositor.GetTrackingSpace() == ETrackingUniverseOrigin.TrackingUniverseStanding;
     }
 
-    // Registration is a single explicit open request. Loss or dismissal retires it.
+    bool PanelEligible() { return ShortcutEligible() && PanelEnvironmentEligible(); }
+    bool PanelRegistrationEligible()
+    {
+        return panelSuspended ? ShortcutContextEligible() && PanelEnvironmentEligible() : PanelEligible();
+    }
+
     public bool OpenControlledPanel(ReadControlledPanelPointer reader)
+    {
+        return OpenControlledPanel(reader, ControlledPanelPlacement.Fixed);
+    }
+
+    // One explicitly selected placement for the lifetime of this registration.
+    public bool OpenControlledPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement)
     {
         if (Thread.CurrentThread != panelThread || reader == null || panelReader != null ||
             readingPanel || reader.GetInvocationList().Length != 1 || !PanelEligible()) return false;
+        if (placement != ControlledPanelPlacement.Fixed && placement != ControlledPanelPlacement.HeadFollow &&
+            placement != ControlledPanelPlacement.Wrist) return false;
         if (!RecenterPanelStereo.Supported)
         {
             Logger.LogWarning("CONTROLLED_PANEL unavailable: Unlit/Texture missing or unsupported.");
             return false;
         }
         panelTime = InputClock();
+        panelGeneration = generation;
+        panelPlacement = placement;
         panelReader = reader;
         return true;
     }
@@ -64,11 +82,43 @@ public partial class Injector
     void ResetPanel()
     {
         panelReader = null;
+        panelSuspended = false;
+        panelRecoveryFrame = 0;
+        panelRecoverySubmitted = false;
+        panelSource = panelOrigin = 0;
+        HidePanel();
+    }
+
+    void HidePanel()
+    {
         panelSample = null;
         panel.Close();
         var stereo = panelStereo;
         panelStereo = null;
         if (stereo != null) stereo.Dispose();
+    }
+
+    void SuspendPanelTracking()
+    {
+        if (panelReader == null) return;
+        if (panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
+            !PanelFresh(InputClock()) || !PanelRegistrationEligible() || poseCommands.HasShortcut)
+        {
+            ResetPanel();
+            return;
+        }
+        panelSuspended = true;
+        panelRecoveryFrame = 0;
+        panelRecoverySubmitted = false;
+        HidePanel();
+    }
+
+    // Called only after native acknowledgement and desktop camera validation.
+    void AcknowledgePanelSubmit()
+    {
+        if (panelSuspended && panelGeneration == generation && panelRecoveryFrame != 0 &&
+            panelRecoveryFrame == frameId)
+            panelRecoverySubmitted = true;
     }
 
     bool PanelFresh(double now)
@@ -80,11 +130,24 @@ public partial class Injector
     {
         var read = panelReader;
         if (read == null) return;
-        if (trackingResult != ETrackingResult.Running_OK || !PanelEligible() || poseCommands.HasShortcut)
+        if (panelGeneration != generation || !PanelRegistrationEligible() || poseCommands.HasShortcut || !PanelFresh(InputClock()))
         {
             ResetPanel();
             return;
         }
+        if (trackingResult != ETrackingResult.Running_OK || !RecenterPanel.Valid(head))
+        {
+            SuspendPanelTracking();
+            return;
+        }
+        // An Active render interval may include submissions from degraded HMD
+        // frames. Only an acknowledged, valid post-loss frame rearms this gate.
+        if (panelSuspended && !panelRecoverySubmitted)
+        {
+            panelRecoveryFrame = frameId;
+            return;
+        }
+        if (!PanelEligible()) return;
 
         ControlledPanelPointer pointer;
         readingPanel = true;
@@ -100,14 +163,15 @@ public partial class Injector
         // A host callback may have closed the panel or disabled the component.
         if (panelReader == null) return;
         double now = InputClock();
-        if (!pointer.Exclusive || pointer.Generation != generation || pointer.Frame != frameId ||
-            pointer.OriginEpoch <= 0 || !RecenterPanel.Valid(pointer.Aim) ||
+        if (!pointer.Exclusive || panelGeneration != generation || pointer.Generation != generation || pointer.Frame != frameId ||
+            pointer.Source <= 0 || pointer.OriginEpoch <= 0 ||
+            (panelSource != 0 && (pointer.Source != panelSource || pointer.OriginEpoch != panelOrigin)) ||
+            !RecenterPanel.Valid(pointer.Aim) ||
             !PanelFresh(now) || !PanelEligible() || poseCommands.HasShortcut)
         {
             ResetPanel();
             return;
         }
-        panelTime = now;
         panelSample = pointer;
     }
 
@@ -117,21 +181,37 @@ public partial class Injector
     {
         var pointer = panelSample.Value;
         panelSample = null;
-        if (selection != pendingCamera || !cameras.Valid(selection) ||
+        if (panelGeneration != generation || pointer.Frame != frameId || selection != pendingCamera || !cameras.Valid(selection) ||
             !CameraLifetime.DesktopCandidate(cameras.Current) || !PanelEligible() ||
             poseCommands.HasShortcut || !PanelFresh(InputClock()))
         {
             ResetPanel();
             return;
         }
+        panelSource = pointer.Source;
+        panelOrigin = pointer.OriginEpoch;
+        RigidPose anchor = panel.Anchor;
+        if (!panel.Visible || panelPlacement != ControlledPanelPlacement.Fixed)
+        {
+            var placementPose = panelPlacement == ControlledPanelPlacement.Wrist ? pointer.Wrist : head;
+            if (!placementPose.HasValue || !RecenterPanel.TryPlace(placementPose.Value,
+                panelPlacement == ControlledPanelPlacement.Wrist ? .12 : 1, out anchor))
+            {
+                SuspendPanelTracking();
+                return;
+            }
+        }
+        if (panelSuspended && pointer.Down) return;
+        panelTime = InputClock();
         if (!panel.Visible)
         {
-            panelOrigin = pointer.OriginEpoch;
-            if (!panel.Open((long)generation, pointer.Source, (long)frameId, head)) ResetPanel();
+            if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor, panelSuspended)) ResetPanel();
+            else panelSuspended = false;
             return;
         }
+        panel.Move(anchor);
         var action = panel.Sample((long)generation, pointer.Source, (long)frameId,
-            panelOrigin == pointer.OriginEpoch, pointer.Aim, pointer.Down, panelTime, poseCommands);
+            true, pointer.Aim, pointer.Down, panelTime, poseCommands);
         if (!panel.Visible)
         {
             ResetPanel();

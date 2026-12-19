@@ -806,7 +806,7 @@ public partial class Injector : BaseUnityPlugin
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
-        if(panelReader!=null && (cameraLost || !ShortcutEligible() || !PanelFresh(InputClock()))) ResetPanel();
+        if(panelReader!=null && (cameraLost || !PanelRegistrationEligible() || !PanelFresh(InputClock()))) ResetPanel();
         if(cameraLost)
         {
             poseCommands.CancelShortcut();
@@ -821,7 +821,8 @@ public partial class Injector : BaseUnityPlugin
         Publish(cameraLost);
     }
 
-    bool ShortcutEligible() { return pending==null && InputEnabled(true) && Application.isFocused; }
+    bool ShortcutContextEligible() { return pending==null && InputContextEnabled() && Application.isFocused; }
+    bool ShortcutEligible() { return ShortcutContextEligible() && renderActivity.AllowsInput(true,InputClock()); }
     void RequestShortcutRecenter() { poseCommands.RequestShortcut(InputClock(),false,ShortcutEligible()); }
 
     void AdjustCamera(int slot,int dx,int dy)
@@ -837,9 +838,12 @@ public partial class Injector : BaseUnityPlugin
 
     bool InputEnabled(bool started)
     {
-        return !quitting && active && runtimeReady && !draining && !tracking.Paused &&
-            cameras.Current!=null &&
-            renderActivity.AllowsInput(started,InputClock());
+        return InputContextEnabled() && renderActivity.AllowsInput(started,InputClock());
+    }
+
+    bool InputContextEnabled()
+    {
+        return !quitting && active && runtimeReady && !draining && !tracking.Paused && cameras.Current!=null;
     }
     double InputClock() {return Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;}
     void TickGamepadDiagnostic()
@@ -1214,7 +1218,11 @@ public partial class Injector : BaseUnityPlugin
             int bridgeStatus=GetBridgeStatus();
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
-            if(cameras.Submitted(pendingCamera,InputClock())) lastSubmittedAt=Time.realtimeSinceStartup;
+            if(cameras.Submitted(pendingCamera,InputClock()))
+            {
+                lastSubmittedAt=Time.realtimeSinceStartup;
+                AcknowledgePanelSubmit();
+            }
             phase=0;
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
@@ -1776,7 +1784,8 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
-        ResetPanel();
+        if (disposition==PoseCallbackDisposition.RetryPose) SuspendPanelTracking();
+        else ResetPanel();
         if(baseMotion!=null) baseMotion.Reset();
         poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;

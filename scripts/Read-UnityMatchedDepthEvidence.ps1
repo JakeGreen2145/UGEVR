@@ -7,6 +7,21 @@ function Read-MatchedDepthUnityIdentity([string]$Log) {
     [ordered]@{ version = $Matches.version; revision = $Matches.revision }
 }
 
+function Read-OpenXRDepthShader([string]$Log, [ValidateSet('editor','player')][string]$Stage) {
+    $records = @(Select-String -LiteralPath $Log -CaseSensitive -Pattern '^OPENXR_PROBE_DEPTH_SHADER\b')
+    $pattern = '^OPENXR_PROBE_DEPTH_SHADER stage=' + $Stage +
+        ' api=Direct3D11 shader=Unlit/Color passes=(?<passes>[1-9][0-9]{0,3}) renderer=(?<renderer>\S.*?)[ ]*$'
+    if ($records.Count -ne 1 -or $records[0].Line -cnotmatch $pattern) {
+        throw "Expected one supported D3D11 Unlit/Color pass record for $Stage in $Log"
+    }
+    $renderer = $Matches.renderer
+    $passes = [int]$Matches.passes
+    if ($Stage -eq 'player' -and $renderer -cne 'Microsoft Basic Render Driver') {
+        throw "Expected a WARP player shader record in $Log"
+    }
+    [ordered]@{renderer=$renderer; passes=$passes}
+}
+
 function Read-MatchedDepthPlayerEvidence([string]$Log) {
     $engine = Read-MatchedDepthUnityIdentity $Log
     $records = @(Select-String -LiteralPath $Log -CaseSensitive -Pattern '^MATCHED_DEPTH_DEVICE\b')

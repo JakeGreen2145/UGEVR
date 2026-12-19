@@ -10,7 +10,22 @@ enum class EyeEncoding { Typed, LinearRGBA8 };
 
 enum class TransferResult {
     CopiesIssued, MissingInput, AliasedTexture, WrongDevice, UnsupportedLayout,
-    UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost, ConversionFailed
+    UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost, ConversionFailed,
+    DepthIndex, DepthLayout, DepthFormat, DepthConversion
+};
+
+// Per-generation resources only. No borrowed Unity or swapchain views survive Draw.
+class FloatDepthTransfer {
+public:
+    bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
+              ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
+private:
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> write;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> scratch;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sample;
 };
 
 // One per running generation. Never cache a Unity eye or runtime image.

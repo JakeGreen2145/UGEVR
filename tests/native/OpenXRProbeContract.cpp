@@ -7,6 +7,11 @@ extern "C" {
 __declspec(dllimport) Event UgevrXr11Event();
 __declspec(dllimport) void* UgevrXr11Create(const wchar_t*, Texture*, DXGI_FORMAT);
 __declspec(dllimport) void* UgevrXr11CreateLinearScene(const wchar_t*, Texture*);
+__declspec(dllimport) void* UgevrXr11CreateWithDepth(const wchar_t*, Texture*, int);
+__declspec(dllimport) const char* UgevrXr11DepthWrite(void*, int*, int*);
+__declspec(dllimport) int UgevrXr11DepthState(void*, int*);
+__declspec(dllimport) int UgevrXr11QueueWithDepth(void*, const Frame*, Texture*, Texture*,
+    Texture*, Texture*, float, float, uint32_t);
 __declspec(dllimport) int UgevrXr11QueueLinearRGBA8(void*, const Frame*, Texture*, Texture*);
 __declspec(dllimport) int UgevrXr11Tick(void*);
 __declspec(dllimport) int UgevrXr11Take(void*, Prediction*);
@@ -50,6 +55,24 @@ ComPtr<Texture> Square(Warp& warp, int center, int height = 256, uint32_t marker
     return texture;
 }
 
+ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide) {
+    auto desc = Color(1, wide ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS);
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    desc.Width = desc.Height = 256;
+    const UINT stride = wide ? 2 : 1;
+    std::vector<uint32_t> pixels(256 * 256 * stride);
+    const float sample = static_cast<float>(.05 * (10 - .395) / (.395 * (10 - .05)));
+    uint32_t raw = static_cast<uint32_t>(sample * 16777215 + .5);
+    if (wide) memcpy(&raw, &sample, sizeof(raw));
+    for (int y = 115; y < 141; ++y)
+        for (int x = center - 12; x <= center + 13; ++x)
+            pixels[(y * 256 + x) * stride] = raw;
+    ComPtr<Texture> texture;
+    D3D11_SUBRESOURCE_DATA data{pixels.data(), 256 * stride * 4, 0};
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&desc, &data, &texture)), "depth marker");
+    return texture;
+}
+
 int wmain(int argc, wchar_t** argv) {
     Check(argc == 3, "absolute loader path and case");
     auto dll = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -89,7 +112,9 @@ int wmain(int argc, wchar_t** argv) {
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
-    auto host = color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
+    const bool depth = !wcsncmp(argv[2], L"depth-", 6);
+    auto host = depth ? UgevrXr11CreateWithDepth(argv[1], left.Get(), 0) :
+        color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
         UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     auto render = UgevrXr11Event();
     Check(host && render, "create host");
@@ -115,6 +140,52 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (depth) {
+        auto verified = Load<int (__cdecl *)()>(dll, "ProbeDepthVerified");
+        const bool swapped = !wcscmp(argv[2], L"depth-swapped");
+        const bool forward = !wcscmp(argv[2], L"depth-forward");
+        const bool expired = !wcscmp(argv[2], L"depth-expired");
+        const bool wide = !wcscmp(argv[2], L"depth-float");
+        const bool refused = !wcscmp(argv[2], L"depth-refused");
+        const bool mismatch = swapped || forward || expired || refused;
+        for (int i = 0; i < 8; ++i) {
+            predict();
+            left = Square(warp, 124 + 4*i);
+            right = Square(warp, 103 + 4*i);
+            auto dl = DepthSquare(warp, 124 + 4*i, wide);
+            auto dr = DepthSquare(warp, 103 + 4*i - (expired && i == 1 ? 4 : 0), wide || refused);
+            if (swapped) dl.Swap(dr);
+            int ticket = UgevrXr11QueueWithDepth(host, &p.frame, left.Get(), right.Get(),
+                dl.Get(), dr.Get(), .05f, 10.f, forward ? 0u : 1u);
+            Check(ticket > 0, "depth ticket");
+            render(ticket, host);
+            LossStatus state{};
+            Check(UgevrXr11Read(host, &state), "depth write state");
+            int lf{}, rf{};
+            auto reason = UgevrXr11DepthWrite(host, &lf, &rf);
+            Check(reason && !strcmp(reason, refused ? "depth-format" : "none") &&
+                lf == (wide ? 19 : 44) && rf == (wide || refused ? 19 : 44), "source formats and refusal");
+            Check((state.outcome == static_cast<int>(Outcome::WriteFailed)) == refused, "write outcome");
+            if (refused) Check(!state.failedCall && state.failure == INT_MIN &&
+                state.restart == static_cast<int>(Restart::Session), "empty end after released write refusal");
+            if (mismatch && i == (expired ? 1 : 0)) break;
+        }
+        Check(!verified() && UgevrXr11Stop(host), "depth stop");
+        render(0, host);
+        LossStatus final{};
+        int destroyed{};
+        Check(UgevrXr11Read(host, &final) && final.phase == 5 && !final.color && !final.space &&
+            !final.session && !final.instance && UgevrXr11DepthState(host, &destroyed) == 1 &&
+            !destroyed, "depth and color cleanup independent of observation");
+        uint64_t submitted{}, valid{}, time{};
+        int error{};
+        Check(UgevrXr11Release(host) && read(&submitted, &valid, &time, &error), "depth drain and read");
+        Check(verified() == !mismatch && error == (refused ? 4 : swapped ? 5 : forward ? 3 : expired ? 6 : 0) &&
+            valid == (expired ? 1u : mismatch ? 0u : 8u), "depth receipt");
+        std::printf("%ls: valid=%llu error=%d\n", argv[2], valid, error);
+        FreeLibrary(dll);
+        return 0;
+    }
     if (local) {
         submit();
         const auto old = p.frame;

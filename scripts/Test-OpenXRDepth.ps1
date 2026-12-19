@@ -1,0 +1,45 @@
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" @PSBoundParameters
+$oldInclude = $env:INCLUDE
+$oldLib = $env:LIB
+$output = New-Item -ItemType Directory -Path (Join-Path $repo ('build\depth-' + [guid]::NewGuid()))
+Push-Location $output.FullName
+try {
+    $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
+    $env:LIB = $tools.Lib
+    & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$output\production"
+    Copy-Item -LiteralPath "$output\production\UGEVR.OpenXR.dll" -Destination $output.FullName
+    $options = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/LD'
+    & $tools.Compiler @options /FeUgevrTestFixture.dll d3d11.lib "$repo\tests\native\OpenXRDepthContract.cpp"
+    if ($LASTEXITCODE) { throw 'WARP fixture compilation failed.' }
+    & $tools.Compiler @options /Feopenxr_loader.dll UgevrTestFixture.lib "$repo\tests\native\OpenXRTestLoader.cpp"
+    if ($LASTEXITCODE) { throw 'Scripted loader compilation failed.' }
+    $sources = 'OpenXRStartup','OpenXRBuiltInEyes','OpenXRD3D11Scheduler','OpenXRD3D11Host','OpenXRD3D11Depth',
+        'OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection','EngineCallbacks',
+        'CameraLifetime','RenderActivity' | ForEach-Object { Join-Path $repo "src\$_.cs" }
+    $sources += "$repo\tests\OpenXRBuiltInSurface.cs","$repo\tests\OpenXRDepthContract.cs"
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /platform:x64 /define:UGEVR_OPENXR_DEPTH /out:Depth.exe @sources
+    if ($LASTEXITCODE) { throw 'Managed depth contract compilation failed.' }
+    & .\Depth.exe
+    if ($LASTEXITCODE) { throw 'Default color-only contract failed.' }
+    & .\Depth.exe -ugevrDepth
+    if ($LASTEXITCODE) { throw 'Matched depth contract failed.' }
+    foreach ($fault in 'cascade','color-fault','session-fault') {
+        & .\Depth.exe -ugevrDepth $fault
+        if ($LASTEXITCODE) { throw "Depth cleanup contract failed for $fault." }
+    }
+} finally {
+    $env:INCLUDE = $oldInclude
+    $env:LIB = $oldLib
+    Pop-Location
+    foreach ($file in $output.GetFiles()) { Remove-Item -LiteralPath $file.FullName -Force }
+    $production = Join-Path $output.FullName 'production'
+    if (Test-Path -LiteralPath $production) {
+        foreach ($file in (Get-Item -LiteralPath $production).GetFiles()) { Remove-Item -LiteralPath $file.FullName -Force }
+        Remove-Item -LiteralPath $production
+    }
+    Remove-Item -LiteralPath $output.FullName
+}

@@ -18,6 +18,14 @@ internal static class ChartReceipt
     internal static string VerifyDesktop(string directory, string run)
     {
         var log = Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "");
+        const string marker = "CHART_RECEIVER ";
+        if (log.Where(line => line.Contains(marker)).Select(line => line[line.IndexOf(marker, StringComparison.Ordinal)..])
+            .SequenceEqual(new[] { $"{marker}{run} invited", $"{marker}{run} Expired" }) &&
+            !log.Any(line => line.Contains("HOST_STEREO ")))
+        {
+            VerifyPlayer(directory);
+            throw new IOException("Desktop invitation expired before attachment. No stereo or drain confirmed.");
+        }
         if (!log.Any(line => line.Contains("HOST_STEREO cancelled=before_barrier")))
         {
             Verify(directory, true);
