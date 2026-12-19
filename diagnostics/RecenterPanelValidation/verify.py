@@ -87,10 +87,18 @@ def check_pixels(image, sample, optical, scenario, phase):
 def verify(root, scenario):
     probe = json.loads((root/"simulator-probe.json").read_text(encoding="utf-8-sig"))
     isolation = json.loads((root/"simulator-isolation.json").read_text(encoding="utf-8-sig"))
+    final_audit = json.loads((root/"simulator-final-driver-audit.json").read_text(encoding="utf-8-sig"))
     require(probe["serial"]=="unityvr-diagnostic-simulated-hmd-001" and
             probe["valid"] is True and probe["connected"] is True and probe["focusProcess"]==0 and
             probe["trackingResult"]=="Running_OK" and isolation["serverPid"]>0,
             "missing isolated simulator admission")
+    initial_audit = isolation["driverAudit"]
+    for audit in (initial_audit, final_audit):
+        require(audit["serverVersion"] == "2.19.7" and audit["loadedDrivers"] == ["unityvrtest"] and
+                audit["serial"] == probe["serial"] and
+                audit["serverPid"] == isolation["serverPid"] and audit["config"] == initial_audit["config"] and
+                audit["driverPath"] == initial_audit["driverPath"] and audit["gracefulExit"] is False,
+                "server driver inventory does not match isolated simulator")
     outcome = json.loads((root/"exit.json").read_text(encoding="utf-8-sig"))
     require(outcome["scenario"] == scenario, "scenario receipt mismatch")
     require(outcome["exit"] == 0 and not outcome["timedOut"], f"player exit {outcome}")

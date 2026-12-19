@@ -7,6 +7,7 @@ import time
 import yaml
 
 from .hmd_profiles import IDS
+from .smoke_inventory import driver_isolation
 from .smoke_evidence import STANDARD_SWITCHES, headset_identity, profile_hash, route_hash
 from .run_smoke import GAMES, packaged_adapter, package_identity, verify_restored_payload
 from .smoke_scenarios import (check_input_lifecycle, check_title, firewatch_movement, outer_extension, outer_prompt,
@@ -58,6 +59,7 @@ def replay(run, package):
     identity, payload = package_identity(package)
     require(identity == worker["package"], "Package differs from original smoke run")
     headset = headset_identity(report)
+    drivers = driver_isolation(EVIDENCE, run, headset["profile"] if headset else "canted")
     if "playerShutdown" in worker or (headset and game == "OuterWilds"):
         verify_shutdown(worker.get("playerShutdown"), game, ordered=bool(headset))
     verify_restored_payload(folder, receipt, payload)
@@ -79,7 +81,7 @@ def replay(run, package):
         metrics["bodyFilterRestorations"] = check_body_filter(
             folder, (folder/"input-lifecycle.txt").read_text(encoding="utf8"))
     return dict(scope="postflight", scenario=game, saveIsolationVerified=isolated, originalPassed=report["passed"],
-                originalStage=worker["stage"], replayPassed=True, metrics=metrics,
+                originalStage=worker["stage"], replayPassed=True, metrics=metrics, driverIsolation=drivers,
                 elapsedMs=round((time.perf_counter()-started)*1000))
 
 
@@ -108,14 +110,16 @@ def replay_matrix(runs, package):
         profiles[headset["profile"]] = run
     elapsed = 0
     isolation = {}
+    drivers = {}
     for profile in IDS:
         result = replay(profiles[profile], package)
         require(result["replayPassed"] and result["originalPassed"], "Incomplete profile replay")
         isolation[profile] = result["saveIsolationVerified"]
+        drivers[profile] = result["driverIsolation"]
         elapsed += result["elapsedMs"]
     return dict(scope="simulated_gameplay_matrix", scenario=common[0], manifestSha256=common[3],
                 headsetFingerprint=common[4], runs=profiles, saveIsolationVerified=isolation,
-                replayPassed=True, elapsedMs=elapsed)
+                driverIsolation=drivers, replayPassed=True, elapsedMs=elapsed)
 
 
 if __name__ == "__main__":

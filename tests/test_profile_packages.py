@@ -62,6 +62,67 @@ class Packages(unittest.TestCase):
         self.assertEqual(plan["change"], "install")
         self.assertFalse(self.game_dir.exists())
 
+    def test_reviewed_replacement_keeps_selected_conflicts_and_rolls_back(self):
+        previous = (b"# UGEVR profile revision: 7\r\n# local comment\r\n[Tracking]\r\n"
+                    b"CameraSlot=1\r\nUnitsPerMeter=2\r\n")
+        self.config.write_bytes(previous)
+        personal = self.personal.read_bytes()
+        keep = ("--keep-shared", "Tracking.UnitsPerMeter,Tracking.CameraSlot")
+        args = ("--archive", self.archive, "--build-sha256", self.build)
+        self.cli("import", *args, *keep, success=False)
+        plan = self.cli("inspect-package", *args, *keep)
+        self.assertEqual(plan["change"], "replace")
+        self.assertEqual(plan["keep_shared"], "Tracking.CameraSlot,Tracking.UnitsPerMeter")
+        self.assertEqual(plan["incoming_Tracking_CameraSlot"], "unset")
+        self.assertEqual(plan["result_Tracking_CameraSlot"], "1")
+        self.assertEqual(plan["incoming_Tracking_UnitsPerMeter"], "3")
+        self.assertEqual(plan["result_Tracking_UnitsPerMeter"], "2")
+        self.assertEqual(plan["result_Tracking_RetainGamePitchAndRoll"], "true")
+        self.assertEqual(self.config.read_bytes(), previous)
+
+        expected = ("--expected-plan", plan["plan_sha256"])
+        self.cli("import", *args, *expected, success=False)
+        self.cli("import", *args, *expected, "--keep-shared", "Tracking.CameraSlot", success=False)
+        self.config.write_bytes(previous + b"# changed after review\r\n")
+        self.cli("import", *args, *expected, *keep, success=False)
+        self.config.write_bytes(previous)
+        self.assertFalse((self.game_dir / "rollback").exists())
+
+        # Change only the archived value that is being kept locally. The
+        # mixed result would be identical, but reviewing the source still matters.
+        alternate = self.root / "alternate.zip"
+        self.config.write_text("[Tracking]\nUnitsPerMeter=5\nRetainGamePitchAndRoll=true\n")
+        self.cli("export", "--build-sha256", self.build, "--archive", alternate)
+        self.config.write_bytes(previous)
+        self.cli("import", "--archive", alternate, "--build-sha256", self.build, *keep, *expected, success=False)
+        self.assertEqual(self.config.read_bytes(), previous)
+
+        receipt = self.cli("import", *args, *keep, *expected)
+        installed = (b"# UGEVR profile revision: 8\n[Tracking]\nCameraSlot=1\n"
+                     b"RetainGamePitchAndRoll=true\nUnitsPerMeter=2\n")
+        self.assertEqual(installed, self.config.read_bytes())
+        self.assertEqual(receipt["config_sha256"], plan["config_sha256"])
+        self.assertEqual(receipt["config_sha256"], hashlib.sha256(installed).hexdigest())
+        self.assertEqual(self.personal.read_bytes(), personal)
+        self.assertEqual(self.archive.read_bytes(), self.original)
+        self.rollback(receipt["rollback_id"])
+        self.assertEqual(self.config.read_bytes(), previous)
+
+    def test_keep_all_conflicts_preserves_exact_bytes(self):
+        previous = b"# keep this comment\r\n[Tracking]\r\nUnitsPerMeter=2\r\nRetainGamePitchAndRoll=true\r\n"
+        self.config.write_bytes(previous)
+        args = ("--archive", self.archive, "--build-sha256", self.build)
+        for invalid in ("Tracking.CameraSlot", "Tracking.RetainGamePitchAndRoll", "Tracking.UnitsPerMeter,Tracking.UnitsPerMeter"):
+            self.cli("inspect-package", *args, "--keep-shared", invalid, success=False)
+        keep = ("--keep-shared", "Tracking.UnitsPerMeter")
+        plan = self.cli("inspect-package", *args, *keep)
+        self.assertEqual(plan["change"], "unchanged")
+        receipt = self.cli("import", *args, *keep, "--expected-plan", plan["plan_sha256"])
+        self.assertNotIn("rollback_id", receipt)
+        self.assertEqual(self.config.read_bytes(), previous)
+        self.shared.rename(self.root / "author")
+        self.cli("inspect-package", *args, *keep, success=False)
+
     def test_export_and_first_install_then_update(self):
         self.assertIn("personal", self.receipt["omitted"])
         self.assertNotIn(b"private-note", self.original)

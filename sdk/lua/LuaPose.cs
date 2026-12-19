@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
@@ -20,11 +21,15 @@ namespace UGEVR.Examples
         static extern IntPtr LuaReport(IntPtr script, out ulong generation, out ulong frame, out double value);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void LuaRelease(IntPtr script);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern void LuaSettings(IntPtr script, int invert, int gain, int offset);
 
         readonly Thread owner = Thread.CurrentThread;
         readonly OpenVrPoseHost host;
         IntPtr script;
         ulong ticket;
+        LuaSettingsStore store;
+        public LuaSettings Settings { get { return store == null ? null : store.Current; } }
 
         public readonly string Name, Sha256;
 
@@ -45,6 +50,25 @@ namespace UGEVR.Examples
 
         public static PoseStatus TriggerTrusted(OpenVrPoseHost host, string profile, string file,
             byte[] source, string approvedSha256, out LuaPose registration, out string error)
+        {
+            return Trigger(host, profile, file, source, approvedSha256, null, out registration, out error);
+        }
+
+        public static PoseStatus TriggerWithSettings(OpenVrPoseHost host, string profile, string file,
+            byte[] source, string approvedSha256, string root, out LuaPose registration, out string error)
+        {
+            if (String.IsNullOrEmpty(root) || (profile != null && profile.EndsWith(".", StringComparison.Ordinal)) ||
+                (file != null && file.EndsWith(".", StringComparison.Ordinal)))
+            {
+                registration = null;
+                error = "Invalid settings selection.";
+                return PoseStatus.Invalid;
+            }
+            return Trigger(host, profile, file, source, approvedSha256, root, out registration, out error);
+        }
+
+        static PoseStatus Trigger(OpenVrPoseHost host, string profile, string file, byte[] source,
+            string approvedSha256, string root, out LuaPose registration, out string error)
         {
             registration = null;
             error = null;
@@ -73,6 +97,16 @@ namespace UGEVR.Examples
                 // Reserve the slot on the frame owner before running any Lua.
                 var status = (PoseStatus)host.Start(descriptor, out candidate.ticket);
                 if (status != PoseStatus.Ok) return status;
+                if (root != null)
+                {
+                    try { candidate.store = new LuaSettingsStore(root, name, digest); }
+                    catch (Exception e) when (StorageError(e))
+                    {
+                        error = name + " settings: " + e.Message;
+                        return PoseStatus.Invalid;
+                    }
+                    candidate.ApplySettings();
+                }
                 status = (PoseStatus)LuaLoad(candidate.script, copy, (uint)copy.Length, "@" + name);
                 if (status != PoseStatus.Ok)
                 {
@@ -88,6 +122,38 @@ namespace UGEVR.Examples
             {
                 if (registration == null) candidate.Disable();
             }
+        }
+
+        static bool StorageError(Exception e)
+        {
+            return e is IOException || e is UnauthorizedAccessException || e is ArgumentException ||
+                   e is NotSupportedException || e is System.Security.SecurityException;
+        }
+
+        void ApplySettings()
+        {
+            LuaSettings(script, Settings.Invert ? 1 : 0, Settings.GainPercent, Settings.OffsetMm);
+        }
+
+        public PoseStatus SaveSettings(LuaSettings next, out string error)
+        {
+            error = null;
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            if (script == IntPtr.Zero) return PoseStatus.Stopped;
+            if (store == null) return PoseStatus.Unsupported;
+            if (next == null) return PoseStatus.Invalid;
+            ulong generation, frame;
+            double value;
+            if (Read(out generation, out frame, out value, out error) == PoseStatus.CallbackFailed)
+                return PoseStatus.CallbackFailed;
+            try { store.Save(next); }
+            catch (Exception e) when (StorageError(e))
+            {
+                error = Name + " settings: " + e.Message;
+                return PoseStatus.Invalid;
+            }
+            ApplySettings();
+            return PoseStatus.Ok;
         }
 
         // Last observation only. The host can close or detach without notification.
@@ -119,6 +185,7 @@ namespace UGEVR.Examples
             }
             LuaRelease(script);
             script = IntPtr.Zero;
+            store = null;
             return PoseStatus.Ok;
         }
 
@@ -127,11 +194,18 @@ namespace UGEVR.Examples
         {
             replacement = null;
             error = null;
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            string root = store == null ? null : store.Root;
             var status = Disable();
             if (status != PoseStatus.Ok) return status;
+            if (root != null && !String.Equals(approvedSha256, Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                error = Name + " settings require the original approved source.";
+                return PoseStatus.Invalid;
+            }
             int slash = Name.IndexOf('/');
-            return TriggerTrusted(host, Name.Substring(0, slash), Name.Substring(slash + 1),
-                source, approvedSha256, out replacement, out error);
+            return Trigger(host, Name.Substring(0, slash), Name.Substring(slash + 1),
+                source, approvedSha256, root, out replacement, out error);
         }
     }
 }

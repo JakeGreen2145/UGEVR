@@ -258,8 +258,9 @@ internal static class ProfileCli
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
         if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive");
         else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan");
-        else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan");
-        else if (action is "export" or "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan", "keep-shared");
+        else if (action == "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive", "keep-shared");
+        else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
@@ -279,7 +280,8 @@ internal static class ProfileCli
         else if (action is "export" or "inspect-package" or "import")
         {
             ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output,
-                o.Has("expected-plan") ? o.Required("expected-plan") : null);
+                o.Has("expected-plan") ? o.Required("expected-plan") : null,
+                o.Has("keep-shared") ? o.Required("keep-shared") : null);
         }
         else if (action == "rollback")
         {

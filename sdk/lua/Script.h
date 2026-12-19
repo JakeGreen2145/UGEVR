@@ -19,6 +19,12 @@ public:
     double result() const { return result_; }
     uint64_t generation() const { return generation_; }
     uint64_t frame() const { return frame_; }
+    void settings(bool invert, int gain, int offset) noexcept {
+        configured_ = true;
+        invert_ = invert;
+        gain_ = gain;
+        offset_ = offset;
+    }
 
 private:
     static void* allocate(void*, void*, size_t, size_t);
@@ -31,6 +37,8 @@ private:
     size_t used_ = 0;
     char error_[256]{};
     double result_ = 0;
+    bool configured_ = false, invert_ = false;
+    int gain_ = 100, offset_ = 0;
     uint64_t generation_ = 0, frame_ = 0;
     const ugevr_pose_api* api_ = nullptr;
     ugevr_pose_handle handle_{};

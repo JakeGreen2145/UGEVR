@@ -16,9 +16,15 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         throw 'RecordHandHaptics requires SimulateHands without a named profile.'
     }
     $repo = Split-Path $PSScriptRoot -Parent
+    . "$PSScriptRoot/IsolatedSteamVRDriverSettings.ps1"
+    if ($StartMonitorWithSlowShutdown -and
+        !(Test-Path -LiteralPath "$PSScriptRoot/Assert-SteamVRDriverInventory.ps1" -PathType Leaf)) {
+        throw 'The independent SteamVR server driver audit is required before startup.'
+    }
     if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
     $driver = Join-Path $repo 'diagnostics\test-hmd-driver\driver'
     $runtimePath = (Resolve-Path -LiteralPath $Runtime).ProviderPath
+    $disabledDrivers = @(Get-IsolatedSteamVRDisabledDrivers $runtimePath)
     if ($SimulateHands) {
         $bindings = @('unityvrtest_profile.json','legacy.json')
         if ($RecordHandHaptics) { $bindings += 'haptic_profile.json','haptic_legacy.json' }
@@ -47,9 +53,10 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
     $settings = @{
         # The controller owns game shutdown. Keep SteamVR from forcibly
         # terminating processes when the simulator is asked to quit.
-        steamvr=@{forcedDriver='unityvrtest'; requireHmd=$true; enableHomeApp=$false; showMirrorView=$false; neverKillProcesses=$true}
+        steamvr=@{forcedDriver='unityvrtest'; activateMultipleDrivers=$false; requireHmd=$true; enableHomeApp=$false; showMirrorView=$false; neverKillProcesses=$true}
         driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
     }
+    foreach ($name in $disabledDrivers) { $settings["driver_$name"] = @{enable=$false} }
     if ($RecordHandHaptics) { $settings.driver_unityvrtest.recordHandHaptics = $true }
     if ($HmdProfile) {
         if ($CantedEyes -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }
@@ -66,7 +73,9 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         $settings.power=@{turnOffControllersTimeout=3600.0}
     }
     [IO.File]::WriteAllText($paths, ($registry | ConvertTo-Json))
-    [IO.File]::WriteAllText((Join-Path $config 'steamvr.vrsettings'), ($settings | ConvertTo-Json))
+    $initialSettings = $settings | ConvertTo-Json
+    [IO.File]::WriteAllText((Join-Path $base 'bootstrap-settings.json'), $initialSettings)
+    [IO.File]::WriteAllText((Join-Path $config 'steamvr.vrsettings'), $initialSettings)
     # Only the disposable universe used by SimulatedHmd. Never write real room calibration.
     Copy-Item -LiteralPath (Join-Path $repo 'diagnostics/test-hmd-driver/chaperone_info.vrchap') -Destination $config
     $env:VR_PATHREG_OVERRIDE = $paths

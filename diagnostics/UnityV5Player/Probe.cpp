@@ -11,11 +11,17 @@ using Microsoft::WRL::ComPtr;
 using namespace v5copy;
 
 namespace {
+#ifdef UGEVR_V5_CAMERA
+#include "../UnityV5Camera/Chart.inl"
+#else
 constexpr UINT width = 13, height = 7;
+constexpr unsigned pairNumber = 1;
+#endif
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
 std::atomic<IUnityInterfaces*> registry{};
 std::atomic<DWORD> issuer{}, bootstrap{}, render{}, marker{};
-std::atomic<bool> armed{}, invalidEvent{};
+std::atomic<bool> invalidEvent{};
+std::atomic<unsigned> armed{};
 std::atomic<unsigned> deliveries{};
 std::atomic<UINT64> before{}, submitted{}, observed{};
 UINT64 epoch;
@@ -107,9 +113,13 @@ struct Readback {
             for (UINT y = 0; y < height; ++y) {
                 auto* row = static_cast<const BYTE*>(mapped) + y * pitch[i];
                 for (UINT x = 0; x < width; ++x) {
+#ifdef UGEVR_V5_CAMERA
+                    bool match = Match(row + x * 4, x, y, i);
+#else
                     bool match = true;
                     for (UINT c = 0; c < 4; ++c)
                         if (row[x * 4 + c] != ((c == i || c == 3) ? 255 : 0)) match = false;
+#endif
                     if (match) ++pixels[i];
                 }
             }
@@ -129,8 +139,10 @@ void UNITY_INTERFACE_API Bootstrap(int) {
 
 // GL.IssuePluginEvent has no data parameter. Publish one immutable ticket,
 // then forward the reserved ID and original token exactly once.
+template<unsigned Number>
 void UNITY_INTERFACE_API Copy(int id) {
-    if (!armed.exchange(false) || id != ticket.eventId) {
+    unsigned expected = Number;
+    if (!armed.compare_exchange_strong(expected, 0) || id != ticket.eventId) {
         invalidEvent = true;
         return;
     }
@@ -158,7 +170,7 @@ bool scripted::Read(ID3D12CommandQueue* queue, ID3D12Resource* image) {
 
 bool probe::Delivered() {
     render = GetCurrentThreadId();
-    return ++deliveries == 1 && !sealed && !unloaded && render.load() == bootstrap.load();
+    return ++deliveries == pairNumber && !sealed && !unloaded && render.load() == bootstrap.load();
 }
 void probe::Submitted(UINT64 prior, UINT64 value) { before = prior; submitted = value; }
 void probe::Observed(UINT64 value) { observed = value; }
@@ -202,9 +214,31 @@ EXPORT UnityRenderingEvent ProbeStage(ID3D12Resource* left, ID3D12Resource* righ
 #endif
     if (!ticket.token || !ticket.callback) return nullptr;
     *eventId = ticket.eventId;
-    armed = true;
-    return Copy;
+    const unsigned number = pairNumber;
+    armed = number;
+#ifdef UGEVR_V5_CAMERA
+    if (number == 2) return Copy<2>;
+    if (number == 3) return Copy<3>;
+#endif
+    return Copy<1>;
 }
+
+#ifdef UGEVR_V5_CAMERA
+EXPORT int CameraAdvance(UINT64 number) {
+    if (GetCurrentThreadId() != issuer || sealed || unloaded || invalidEvent || !verified ||
+        number != pairNumber || number >= 3 || deliveries != number || V5Generation() != epoch ||
+        privateDone != 1 || armed) return 0;
+    flight = {};
+    ticket = {};
+    result = Result::Unknown;
+    verified = false;
+    pixels[0] = pixels[1] = 0;
+    privateDone = 0;
+    before = submitted = observed = 0;
+    ++pairNumber;
+    return 1;
+}
+#endif
 
 EXPORT int ProbePoll() {
     if (!ticket.token || sealed || verified || invalidEvent) return -4;
@@ -259,7 +293,7 @@ EXPORT int ProbeFinished() {
         flight = {};
     }
 #endif
-    return verified && sameEpoch && drained && !invalidEvent && deliveries == 1 &&
+    return verified && sameEpoch && drained && !invalidEvent && deliveries == pairNumber &&
            marker.load() == bootstrap.load() ? 1 : -1;
 }
 

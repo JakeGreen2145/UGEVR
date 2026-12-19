@@ -17,7 +17,11 @@ The offline checks cover known pixel bounds, asymmetric canted projection, verti
 
 ## Exclusive runtime replay
 
+SteamVR-backed work is held pending review of the private driver allowlist and fresh authorization. The prior package-resolution failure and the later simulator isolation refusal remain separate attempts. The retained server log for the second attempt records both unityvrtest and SlimeVR.
+
 For the authorized validation worker, use a licensed Unity 2019.4.31f1 editor with Windows Mono support, a clean development distribution ZIP with disk logging enabled, its SHA-256 from a trusted build receipt, and the repository VRProbe Release build. Use a dedicated PowerShell with all SteamVR processes stopped before starting the isolated test headset. The runner checks the registry and settings, fresh runtime process identity and exact simulator serial before each launch. Use a clean shell without controller session or profile settings, keep the player foreground and avoid gameplay inputs. The editor build may take up to four minutes and each attempt has a 65-second cap. Budget roughly 6 to 10 minutes including SteamVR startup, movement and evidence handling.
+
+The private bootstrap registry lists only unityvrtest. The private settings disable multiple-driver activation and disable the drivers discovered under the selected SteamVR installation. The independent SteamVR 2.19.7 server-log audit must find exactly the expected simulator provider. The panel runner checks it before probing, after probing, before writing the simulator pose and after player exit. The private bootstrap snapshot, path-registry hash and simulator DLL hash remain pinned. The settings comparison allows only the recorded DesktopUI, GpuSpeed, LastKnown and six SteamVR UI persistence fields to change.
 
 ~~~powershell
 .\diagnostics\RecenterPanelValidation\Prepare.ps1 -BuildPlayer
@@ -33,7 +37,7 @@ foreach ($case in 'off','recenter','close','loss','epoch') {
 
 Wait for the isolated monitor, server and compositor before beginning the attempts. For recenter, begin with a static simulator pose and keep the player foreground. At PANEL_MOVE the runner verifies the current isolated server and its worktree pose-file receipt, commands one 8 cm lateral translation, and restores the original pose bytes after the player exits. The driver must be built in the validation worktree. Keep the motion and restoration receipts alongside the measured hover, press and terminal poses. On refusal or timeout, preserve the first failing attempt directory. Each attempt verifies the trusted archive hash and manifest inventory, rejects fixture path collisions and hashes the staged files. A timeout stops only the owned player and records a failure. The exclusive worker owns SteamVR teardown and reports it separately.
 
-Archive the staged hashes, simulator probe and isolation receipts, player exit receipt, player.log, BepInEx/LogOutput.log, injector configuration and UnityVR-evidence. Keep the matching editor log and distribution manifest. Replay any attempt with the pure evidence reader.
+Archive the staged hashes, simulator probe and isolation receipts, per-case final driver audit, player exit receipt, player.log, BepInEx/LogOutput.log, injector configuration and UnityVR-evidence. Keep the matching editor log and distribution manifest. After isolated shutdown, retain the completed private vrserver.txt and its SHA-256. Run the shared audit with the recorded server PID, config directory, runtime directory and simulator DLL path, and pass `-RequireExit -ExpectedSha256 <retained digest>`. Preserve the completed audit beside the shutdown receipt. Replay any attempt with the pure evidence reader.
 
 ~~~powershell
 python -B diagnostics/RecenterPanelValidation/verify.py '<attempt directory>' recenter

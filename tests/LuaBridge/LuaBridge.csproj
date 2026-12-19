@@ -9,6 +9,6 @@
   <ItemGroup>
     <ProjectReference Include="Host/Host.csproj" />
     <ProjectReference Include="../../sdk/managed/UGEVR.Pose.csproj" />
-    <Compile Include="../../sdk/lua/LuaPose.cs;Program.cs" />
+    <Compile Include="../../sdk/lua/LuaPose.cs;../../sdk/lua/LuaSettings.cs;Program.cs;SettingsChecks.cs" />
   </ItemGroup>
 </Project>
