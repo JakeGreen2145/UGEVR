@@ -694,8 +694,11 @@ internal static partial class Program
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
-        if (o.Has("expected-command-revision") && (!o.Has("expected-run-id") || enabled))
-            throw new ArgumentException("A disable revision guard requires --expected-run-id and disabled rendering.");
+        bool guarded = o.Has("expected-command-revision");
+        if (guarded && (!o.Has("expected-run-id") || (enabled &&
+            (!o.Has("retain-game-tilt") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
+             o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
+            throw new ArgumentException("A revision guard requires --expected-run-id and either disable or a tilt-only configuration.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
@@ -727,8 +730,15 @@ internal static partial class Program
                 locked["executable"] != session["executable"])
                 throw new InvalidOperationException("Session process changed before command.");
             var prior = LastCommand(path);
-            if (o.Has("expected-command-revision") && o.Required("expected-command-revision") != Number(prior.Revision))
+            if (guarded && o.Required("expected-command-revision") != Number(prior.Revision))
                 throw new InvalidOperationException("Command changed. Review current status before retrying.");
+            if (guarded && enabled)
+            {
+                var view = View(directory, locked);
+                if (prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Tilt changes require active rendering and no pending command.");
+            }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
