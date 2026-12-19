@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask }
+    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask, ResetView }
 
     public enum AuthoringOperationStatus
     {
@@ -27,9 +27,15 @@ namespace Ugevr
         {
             get
             {
-                return Kind == AuthoringOperationKind.ResetProjection
-                    ? "void UnityEngine.Camera.ResetProjectionMatrix()"
-                    : "UnityEngine.Camera.cullingMask = System.Int32";
+                switch (Kind)
+                {
+                    case AuthoringOperationKind.ResetProjection:
+                        return "void UnityEngine.Camera.ResetProjectionMatrix()";
+                    case AuthoringOperationKind.ResetView:
+                        return "void UnityEngine.Camera.ResetWorldToCameraMatrix()";
+                    default:
+                        return "UnityEngine.Camera.cullingMask = System.Int32";
+                }
             }
         }
 
@@ -89,6 +95,13 @@ namespace Ugevr
                 AuthoringOperationKind.ResetProjection, null, frame));
         }
 
+        public AuthoringOperationResult PreviewResetView(GameObject[] roots, string owner,
+            AuthoringHandle target, long frame)
+        {
+            return Preview(roots, new AuthoringOperation(owner, target,
+                AuthoringOperationKind.ResetView, null, frame));
+        }
+
         public AuthoringOperationResult PreviewRestore(GameObject[] roots, AuthoringOperation edit, long frame)
         {
             if (Thread.CurrentThread != thread) return Result(edit, AuthoringOperationStatus.WrongThread);
@@ -106,7 +119,7 @@ namespace Ugevr
                 return Result(command, AuthoringOperationStatus.InvalidRequest);
             if (executing || pending != null || (applied != null && command.Kind != AuthoringOperationKind.RestoreMask))
                 return Result(command, AuthoringOperationStatus.Busy);
-            var validation = browser.Validate(roots, command.Target);
+            var validation = ValidateTarget(roots, command);
             if (validation != AuthoringStatus.Unique)
                 return InvalidTarget(command, validation);
             if (!(command.Target.Target is Camera)) return Result(command, AuthoringOperationStatus.Unsupported);
@@ -146,13 +159,25 @@ namespace Ugevr
             executing = true;
             try
             {
-                var validation = browser.Validate(roots, command.Target);
+                var validation = ValidateTarget(roots, command);
                 if (validation != AuthoringStatus.Unique)
                     return InvalidTarget(command, validation);
                 return Apply((Camera)command.Target.Target, command);
             }
             catch (Exception) { return Result(command, AuthoringOperationStatus.EffectUnknown); }
             finally { executing = false; }
+        }
+
+        AuthoringStatus ValidateTarget(GameObject[] roots, AuthoringOperation command)
+        {
+            var status = browser.Validate(roots, command.Target);
+            if (status != AuthoringStatus.Unique || command.Kind != AuthoringOperationKind.ResetView)
+                return status;
+
+            // The camera type must not silently disambiguate two objects with the same path.
+            var selector = command.Target.Selector;
+            AuthoringHandle owner;
+            return browser.Resolve(roots, new AuthoringSelector(selector.SceneName, selector.Path), out owner);
         }
 
         AuthoringOperationResult InvalidTarget(AuthoringOperation command, AuthoringStatus validation)
@@ -164,6 +189,12 @@ namespace Ugevr
 
         AuthoringOperationResult Apply(Camera camera, AuthoringOperation command)
         {
+            if (command.Kind == AuthoringOperationKind.ResetView)
+            {
+                camera.ResetWorldToCameraMatrix();
+                return Result(command, AuthoringOperationStatus.Applied);
+            }
+
             if (command.Kind == AuthoringOperationKind.ResetProjection)
             {
                 camera.ResetProjectionMatrix();
