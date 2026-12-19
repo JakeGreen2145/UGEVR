@@ -156,6 +156,8 @@ Resolution applies built-in defaults, global defaults, the shared game profile, 
 
 Only `global` and `personal` are editable scopes. Save changes one setting; reset removes one setting or, when `--setting` is omitted, all overrides in that scope. Removing an override reveals the next lower value. Shared profiles remain separate and read-only through this CLI. Reset does not reverse game calls or change another scope.
 
+Personal resets use the selected game ID. Global resets affect the whole store, so games with no higher-priority override see the new fallback on their next resolution. A separately selected session configuration can still override that value.
+
 Writers require the current `--expected-revision`, take a per-file exclusive lease, validate the whole prior layer, stage a complete UTF-8 replacement and atomically replace the selected file. A successful edit increments that scope's revision. Stale revisions, invalid data and replacement failures preserve the prior config. Failed replacement removes its temporary staging file. This is an offline persistence contract; it is not a game-applied revision acknowledgment or a guarantee against machine power loss or hostile filesystem races.
 
 ## File formats and identity

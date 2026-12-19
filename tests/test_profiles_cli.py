@@ -120,6 +120,44 @@ class Profiles(unittest.TestCase):
         self.assertEqual(shared_before, {p.name: p.read_bytes() for p in self.shared.iterdir()})
         self.assertEqual(self.cli("resolve")["runtime_applied"], "false")
 
+    def test_reset_scope_across_games_preserves_other_files_and_session_overlay(self):
+        other = "assigned:17435f89-2652-4377-8f13-fcb2f8dcd584"
+        other_file = self.root / "games" / hashlib.sha256(other.encode()).hexdigest() / "personal/config.txt"
+        global_file = self.root / "global/config.txt"
+        overlay = self.root / "explicit-session.txt"
+        overlay.write_bytes(b"[Tracking]\nUnitsPerMeter=5\n")
+        key = "Tracking.UnitsPerMeter"
+        self.save("global", 0, key, "2")
+        self.save("personal", 0, key, "3")
+        self.save("personal", 0, key, "4", game=other)
+        global_before, other_before, overlay_before = (p.read_bytes() for p in (global_file, other_file, overlay))
+
+        def expect(value, source, *args, game=None):
+            state = self.cli("resolve", *args, game=game)
+            self.assertEqual((state["Tracking_UnitsPerMeter"], state["Tracking_UnitsPerMeter_source"]), (value, source))
+            return state
+
+        expect("3", "personal")
+        expect("4", "personal", game=other)
+        expect("5", "session", "--session-config", overlay)
+        cleared = self.cli("reset", "--scope", "personal", "--expected-revision", 1)
+        self.assertEqual(cleared["revision"], "2")
+        self.assertEqual(expect("2", "global")["personal_revision"], "2")
+        expect("4", "personal", game=other)
+        self.assertEqual(global_file.read_bytes(), global_before)
+        personal_after = self.personal.read_bytes()
+
+        self.cli("reset", "--scope", "global", "--expected-revision", 0, game=other, success=False)
+        self.assertEqual(global_file.read_bytes(), global_before)
+        cleared = self.cli("reset", "--scope", "global", "--expected-revision", 1, game=other)
+        self.assertEqual(cleared["revision"], "2")
+        self.assertEqual(expect("1", "built_in")["global_revision"], "2")
+        self.assertEqual(expect("4", "personal", game=other)["global_revision"], "2")
+        expect("5", "session", "--session-config", overlay)
+        self.assertEqual(self.personal.read_bytes(), personal_after)
+        self.assertEqual(other_file.read_bytes(), other_before)
+        self.assertEqual(overlay.read_bytes(), overlay_before)
+
     def test_camera_slots_survive_invalid_and_stale_edits(self):
         self.save("global", 0, "Tracking.CameraPreset1", "0,50,0")
         self.save("personal", 0, "Tracking.CameraPreset1", "20,0,-10")
