@@ -67,19 +67,29 @@ Supply a fresh authenticated receipt digest to pinned App, installation and
 repository ID tuple mapping and current revocation set from outside PR control.
 If unavailable, withhold proof. The publisher verifier must be installed in the
 trusted checkout. Missing verifier or rejected proof gives INVALID_EVIDENCE.
-No fallback trusts self-reported fields. Exact heads and dependencies are
-mandatory. Earlier bases qualify only for forward changes confined to unrelated
-docs Markdown files. Re-evaluate after any change to inputs or trust state.
+Exact heads, bases and dependencies are mandatory. Any required Proof whose
+request base differs from the subject base blocks with REBIND_REQUIRED, even
+for unrelated documentation changes. Replacing only the request base leaves
+an invalid receipt. Re-evaluate after every change to inputs or trust state.
+The manual gate remains in force.
 
-This base exception applies only to offline comparison. For each affected
-proof, `base_comparisons` records both base SHAs, changed paths grouped by
-category, the shadow base decision and the manual rebind requirement. Count
-these cases separately from approved parity. A compatible base still requires
-valid proof. Manual review and receipts must bind to the current base.
-Markdown under diagnostics still requires desktop evidence. For evidence-only
-updates, independently verified exact source receipts may support a fresh
-binding without another launch. Never substitute an old receipt for current
-PR proof or infer runtime authorization from this report.
+## Optional comparison and re-attestation
+
+Call `policy.compare_base_reuse(previous_base, current_base, paths)` separately
+for offline analysis. It reports both base SHAs and categorized paths only for
+a forward change confined to unrelated docs Markdown with known candidate
+paths. Treat None or Git errors as unavailable. This report has no authority
+and never enters `evaluate`. Markdown under diagnostics still requires desktop
+evidence.
+
+Obtain fresh independent review for the current binding. The independent
+desktop publisher can attest unchanged artifacts again without a new run
+after verifying eligibility, original ownership and current trust. Supply a
+fresh v1 receipt with the new base and independently authenticated digest.
+Keep the same repository, PR, head, dependencies, scope, request hash,
+attempt and evidence hashes. The policy consumes this through the existing
+Proof interface. It cannot issue a receipt, transfer ownership or authorize
+a launch. A changed dependency requires separate assessment.
 
 ## Dormant workflow
 
