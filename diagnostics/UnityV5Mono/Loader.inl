@@ -1,6 +1,7 @@
 // Test-only openxr_loader.dll. Never linked to the production plugin.
 #include <string>
 #include <io.h>
+#include <shellapi.h>
 namespace negotiation {
 constexpr auto graphicsExtension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
 const auto instance = scripted::instance;
@@ -39,13 +40,22 @@ bool Proof() {
     if (!proof) _close(desc);
     return proof != nullptr;
 }
+bool ResizeRequested() {
+    int count{};
+    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args) return false;
+    int matches{};
+    for (int n = 1; n < count; ++n)
+        if (!wcscmp(args[n], L"-v5FixtureResize")) ++matches;
+    LocalFree(args);
+    return matches == 1;
+}
 XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationType type,
                           UINT capacity, UINT* count, XrViewConfigurationView* out) {
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
-    if (GetModuleHandleW(L"WarpHost.dll") && tag.number == 60 &&
-        GetEnvironmentVariableW(L"UGEVR_TEST_RESIZE", nullptr, 0)) {
+    if (tag.number == 60 && ResizeRequested()) {
         imageWidth = 256;
         imageHeight = 128;
     }

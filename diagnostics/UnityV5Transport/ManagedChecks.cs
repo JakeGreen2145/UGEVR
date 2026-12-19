@@ -94,6 +94,9 @@ class ManagedChecks
         {
             finish();
             for (int n = 2; n <= 60; ++n) { Check(!binding.Tick() && serial() == n); finish(); }
+            stale = transport.Current;
+            oldCallback = transport.LastCopy;
+            Check(transport.LastSerial == 60 && oldCallback != IntPtr.Zero);
         }
         else if (mode == "private")
         {
@@ -171,9 +174,20 @@ class ManagedChecks
             Check(fresh.Revision == binding.Revision && fresh.Frame.Generation > stale.Frame.Generation &&
                   fresh.Frame.Number > stale.Frame.Number && fresh.Frame.DisplayTime > stale.Frame.DisplayTime &&
                   (fresh.Epoch != stale.Epoch) == reset);
-            WarpIssue(oldCallback, 1);
+            WarpIssue(oldCallback, resize ? 60 : 1);
             Check(V5Retired(ref stale) < 0 && !binding.Tick());
             finish();
+            if (resize)
+            {
+                Check(fresh.Frame.Generation == 2 && fresh.Revision == 2 && fresh.Frame.Number == 61);
+                for (int n = 62; n <= 63; ++n)
+                {
+                    Check(!binding.Tick() && serial() == n && transport.LastSerial == n);
+                    Check(transport.Current.Frame.Generation == 2 && transport.Current.Epoch == stale.Epoch);
+                    finish();
+                }
+                Check(draws == 6 && allocations == 4);
+            }
         }
         Check(!binding.Stop() && serial() == 0 && releases == allocations - 2);
         deliver();
