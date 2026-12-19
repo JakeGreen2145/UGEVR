@@ -4,6 +4,8 @@ The x64 development package can include this host with `-IncludeOpenXRHost`.
 The optional package places `payload/UGEVR.OpenXR.dll` beside the player
 and shares the same managed injector as OpenVR. The build checks the eight
 base host exports without loading the DLL. No OpenXR loader is bundled.
+See [pose SDK v1](openxr-d3d11-pose.md) for optional delivery of the
+tracking-space head used by each scheduled stereo pair.
 
 ## Standalone injector startup
 

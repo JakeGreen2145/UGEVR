@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $stamp = 'Fri Dec 18 2026 22:09:47.001'
 $prefix = "$stamp [Info] - "
 $ticks = [datetime]::ParseExact($stamp,'ddd MMM dd yyyy HH:mm:ss.fff',[cultureinfo]::InvariantCulture).ToUniversalTime().Ticks
+$observed = $ticks + 10*[TimeSpan]::TicksPerSecond
 $runtime = 'C:\fixture\SteamVR'
 $config = 'C:\fixture\config'
 $boot = @{
@@ -21,8 +22,12 @@ foreach ($name in 'vrmonitor','vrserver','vrcompositor','steam','vrwebhelper','s
     $path = "$runtime\$name.exe"
     $boot.Images[$name]=$path
     $id = 10 + $items.Count
-    $p = @{Id=$id;Path=$path;Name=$name;Sid=$boot.Sid;Session=1;Ticks=$ticks-20000}
-    if ($name -in 'steam','steamwebhelper') { $p.Ticks=$ticks-500000; $boot.Before += $p.Clone() }
+    if ($name -eq 'steam') { $id=17340 }
+    if ($name -eq 'steamwebhelper') { $id=48164 }
+    $p = @{Id=$id;Path=$path;Name=$name;Sid=$boot.Sid;Session=1;Ticks=$ticks-20000;ParentId=0}
+    if ($name -eq 'steam') { $p.Ticks=$ticks-900000 }
+    if ($name -eq 'steamwebhelper') { $p.Ticks=$ticks-500000; $p.ParentId=17340 }
+    if ($name -in 'steam','steamwebhelper') { $boot.Before += $p.Clone() }
     $role = $roles[$items.Count]
     if ($role) {
         $lines += $prefix+"New Connect message from $path (VRApplication_$role) (Args: ) $id "
@@ -38,18 +43,57 @@ foreach ($name in 'vrmonitor','vrserver','vrcompositor','steam','vrwebhelper','s
 }
 $boot.Core = @($items[1,2] | Select-Object Id,@{n='ProcessName';e={$_.Name}},Ticks)
 $partial = ($lines -join [Environment]::NewLine) + [Environment]::NewLine
-$mixed = $partial + $prefix + 'Loaded server driver unityvrtest (IServerTrackedDeviceProvider_004) from simulator' + [Environment]::NewLine +
-    $prefix + 'Loaded server driver SlimeVR (IServerTrackedDeviceProvider_004) from extra' + [Environment]::NewLine
+$normal = $partial + $prefix + "Driver 'unityvrtest' started activation of tracked device with serial number 'unityvr-diagnostic-simulated-hmd-001'" + [Environment]::NewLine +
+    $prefix + 'Loaded server driver unityvrtest (IServerTrackedDeviceProvider_004) from simulator' + [Environment]::NewLine +
+    $prefix + 'Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001' + [Environment]::NewLine
+$mixed = $normal + $prefix + 'Loaded server driver SlimeVR (IServerTrackedDeviceProvider_004) from extra' + [Environment]::NewLine
 function Assert-Refused([scriptblock]$Action) {
     try { & $Action | Out-Null } catch { return }
     throw "Unsafe acceptance: $Action"
 }
 function Test-Clients($Text=$mixed,$Rows=$items) {
-    if ((Assert-BootClients $boot $Rows $Text) -ne 11) { throw 'Wrong server.' }
+    if ((Assert-BootClients $boot $Rows $Text -ObservedTicks $observed) -ne 11) { throw 'Wrong server.' }
 }
 Test-Clients
 Test-Clients $partial
-Test-Clients ($mixed+$prefix+"Creating Builtin AppInfo for $runtime\steam.exe (VRApplication_Background). steam.client, , 13")
+# Retained 084d8b4 Steam PID chain and client roles, synthetic times and paths.
+$extra=[pscustomobject]@{Name='steamwebhelper';Id=31848;Path=$boot.Images.steamwebhelper
+    ParentId=48164;Ticks=$ticks+500000;Sid=$boot.Sid;Session=1}
+Test-Clients $partial ($items + $extra)
+Test-Clients $mixed ($items + $extra)
+$extra.ParentId=17340
+Test-Clients $partial ($items + $extra)
+$extra.ParentId=48164
+foreach ($change in @(
+    @{k='Name';v='steam'},@{k='Sid';v='foreign'},@{k='Session';v=2},
+    @{k='Path';v='C:\other\steamwebhelper.exe'},@{k='Ticks';v=$boot.MonitorTicks},
+    @{k='ParentId';v=0},@{k='ParentId';v=31848},@{k='ParentId';v=10},@{k='ParentId';v=999}
+)) {
+    $key=$change.k; $old=$extra.$key; $extra.$key=$change.v
+    Assert-Refused { Test-Clients $mixed ($items + $extra) }
+    $extra.$key=$old
+}
+foreach ($change in @(
+    @{i=3;k='Ticks';v=$ticks-800000},@{i=5;k='ParentId';v=10},@{i=5;k='Ticks';v=$ticks-499999}
+)) {
+    $row=$items[$change.i]; $key=$change.k; $old=$row.$key; $row.$key=$change.v
+    Assert-Refused { Test-Clients $mixed ($items + $extra) }
+    $row.$key=$old
+}
+$items[5].ParentId=$boot.Before[1].ParentId=48164
+Assert-Refused { Test-Clients $mixed ($items + $extra) }
+$items[5].ParentId=$boot.Before[1].ParentId=17340
+$items[5].Ticks=$boot.Before[1].Ticks=$ticks-950000
+Assert-Refused { Test-Clients $mixed ($items + $extra) }
+$items[5].Ticks=$boot.Before[1].Ticks=$ticks-500000
+$newSteam=[pscustomobject]@{Name='steam';Path=$boot.Images.steam;Id=405;ParentId=0;Ticks=$ticks;Session=1;Sid=$boot.Sid}
+Assert-Refused { Test-Clients $mixed ($items + $extra + $newSteam) }
+Assert-Refused { Test-Clients $mixed (($items | Where-Object Id -ne 17340) + $extra) }
+$connectedHelper=$mixed.Replace(') 48164 ',') 31848 ').Replace('BEGIN 48164 ','BEGIN 31848 ')
+foreach ($unsafe in $connectedHelper,($mixed+$disconnects),($mixed+$prefix+'AppInfoManager.ProcessConnected BEGIN 999 C:\other.exe 1 game')) {
+    Assert-Refused { Test-Clients $unsafe ($items + $extra) }
+}
+Test-Clients ($mixed+$prefix+"Creating Builtin AppInfo for $runtime\steam.exe (VRApplication_Background). steam.client, , 17340")
 $fixture = [IO.Path]::GetTempFileName()
 try {
     $source = @{Log=$fixture;Earliest=0}
@@ -72,7 +116,7 @@ foreach ($bad in @(
     $mixed.Replace('vrmonitor.exe','wrong.exe'),$mixed.Replace('message from','message ???'),
     $mixed.Replace('22:09','22:08'),($mixed+$lines[0]),($mixed+$lines[1]),
     ($mixed+'New Connect message from game'),($mixed+'scene process'),($mixed+'has initiated a quit all'),
-    ($mixed+'Creating Builtin AppInfo for unknown.exe (VRApplication_Background). , , 13'),
+    ($mixed+'Creating Builtin AppInfo for unknown.exe (VRApplication_Background). , , 17340'),
     ($mixed+$prefix+'New Connect message from C:\game.exe (VRApplication_Background) (Args: ) 999')
 )) { Assert-Refused { Test-Clients $bad } }
 Assert-Refused { Test-Clients $mixed $items[0,1] }
@@ -96,7 +140,7 @@ $exit = $prefix+'[vrserver] Graceful exit'+[Environment]::NewLine
 function Get-BootSnapshot($Boot) {
     $script:reads++
     $connected = @{}
-    $id = Assert-BootClients $Boot $items $inputLog $connected
+    $id = Assert-BootClients $Boot $items $inputLog $connected $observed
     @{Processes=$items;ServerId=$id;Connected=$connected;Log=@{Text=$inputLog;Hash=if ($drift) {$script:reads} else {'before'}}}
 }
 function Request-BootQuit($Boot,$Snapshot) { $script:requests++ }
@@ -104,7 +148,26 @@ function Read-BootLog($Boot) { @{Text=$inputLog+$tail;Hash='after'} }
 $script:requests=0
 $drift=$false
 $tail=$quit+$disconnects+$exit
-foreach ($inputLog in $partial,$mixed) {
+# A later vrwebhelper with an identical image and PID cannot borrow the
+# earlier process's connection, even when both cleanup snapshots agree.
+$inputLog=$normal
+$original=$items[4].Ticks
+$items[4].Ticks=$ticks
+Test-Clients $normal
+foreach ($late in 1L,10000L,50000000L) {
+    $items[4].Ticks=$ticks+$late
+    try { Invoke-BootShutdown $boot; throw 'Accepted stale helper connection.' }
+    catch { if ($_.Exception.Message -ne 'Client connection predates verified process creation.') { throw } }
+}
+$items[4].Ticks=$original
+foreach ($invalid in 'Fri Feb 30 2026 22:09:47.001','Fri Dec 18 2026 22:09:47.000','Fri Dec 18 2026 22:10:47.001') {
+    foreach ($record in $lines[1..3]) {
+        $inputLog=$normal.Replace($record,$record.Replace($stamp,$invalid))
+        Assert-Refused { Invoke-BootShutdown $boot }
+    }
+}
+if ($script:requests) { throw 'Unverified connection caused a quit request.' }
+foreach ($inputLog in $partial,$normal,$mixed) {
     $result=Invoke-BootShutdown $boot
     if (!$result.GracefulExit -or $result.FinalSha256 -ne 'after') { throw 'Missing graceful proof.' }
 }
@@ -115,7 +178,7 @@ Assert-Refused { Invoke-BootShutdown $boot }
 $inputLog=$mixed
 $drift=$true
 Assert-Refused { Invoke-BootShutdown $boot }
-if ($script:requests -ne 2) { throw 'Unexpected quit count.' }
+if ($script:requests -ne 3) { throw 'Unexpected quit count.' }
 $drift=$false
 foreach ($tail in $quit,$exit,($quit.Replace('10:','20:')+$disconnects+$exit),($quit+'Failed Watchdog timeout'),
     ($quit+$disconnects+$exit+'New Connect message'),($quit+$unknown+$disconnects+$exit),
@@ -123,4 +186,21 @@ foreach ($tail in $quit,$exit,($quit.Replace('10:','20:')+$disconnects+$exit),($
     ($quit+$disconnects.Replace('system.systemui','other')+$exit),($quit+$disconnects+$disconnects+$exit),($quit+$exit)) {
     Assert-Refused { Invoke-BootShutdown $boot }
 }
-'PASS owned partial and mixed boots, process/client refusals, log drift and graceful-only shutdown'
+$items += $extra
+$beforeQuit=$script:requests
+$tail=$quit+$disconnects+$exit
+$inputLog=$connectedHelper
+Assert-Refused { Invoke-BootShutdown $boot }
+$inputLog=$mixed+$unknown
+Assert-Refused { Invoke-BootShutdown $boot }
+$inputLog=$mixed+$disconnects
+Assert-Refused { Invoke-BootShutdown $boot }
+$inputLog=$normal
+$extra.ParentId=999
+Assert-Refused { Invoke-BootShutdown $boot }
+$extra.ParentId=48164
+$result=Invoke-BootShutdown $boot
+if (!$result.GracefulExit -or $script:requests -ne $beforeQuit+1) { throw 'Expected exactly one owned quit.' }
+$tail=$quit+$disconnects.Replace('processid=48164 ','processid=31848 ')+$exit
+Assert-Refused { Invoke-BootShutdown $boot }
+'PASS owned partial and mixed boots, vetted helper ancestry, process/client refusals, log drift and graceful-only shutdown'

@@ -59,7 +59,7 @@ $dirty=$dirty -or [bool](& git -C $repo status --porcelain --untracked-files=nor
 $null=New-Item -ItemType Directory -Path $package
 if ($IncludeOpenXRHost) {
     $hostBuild = Join-Path $stage 'openxr'
-    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild -IncludePoseSdk
 }
 $payload=Join-Path $package 'payload'
 $null=New-Item -ItemType Directory -Path $payload,(Join-Path $package 'controller'),(Join-Path $package 'scripts'),(Join-Path $package 'docs'),(Join-Path $package 'vendor')

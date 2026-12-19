@@ -1,0 +1,39 @@
+# Dormant shadow template. No authenticated proof source is configured.
+name: Portable shadow
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run offline checks
+        shell: pwsh
+        env:
+          PR_NUMBER: ${{ github.event.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python -m tools.pr_readiness.replay --pr "$env:PR_NUMBER" --base "$env:BASE_SHA" --head "$env:HEAD_SHA" --run-portable --portable-only
+  readiness:
+    name: UGEVR readiness
+    if: ${{ always() }}
+    needs: portable
+    permissions: {}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - shell: pwsh
+        env:
+          PORTABLE: ${{ needs.portable.result }}
+        run: |
+          if ($env:PORTABLE -ne 'success') { Write-Output 'PORTABLE_FAILED' }
+          Write-Output 'REVIEW_REQUIRED (shadow only, no trusted evidence adapter)'
+          exit 1

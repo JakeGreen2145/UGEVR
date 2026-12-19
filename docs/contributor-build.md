@@ -132,3 +132,13 @@ pointing to the two private outputs from the build comparison. It verifies
 detached copies, runs controller help, and exercises mismatched symbols,
 modified payloads, modified manifests and bad build input. The development
 distribution remains the route for deployment and runtime dependencies.
+
+## Optional console frontend
+
+Add -IncludeFrontend to Build-Contributor.ps1 to build the console alongside
+the exact controller from the same source snapshot and SDK. The build checks
+that the controller DLL copied beside the frontend matches the contributor
+controller byte for byte. The exporter puts the frontend DLL and .NET runtime
+metadata in the public set and its managed PDB in the matching private set.
+Use dotnet UGEVR.Frontend.dll preferences show from an extracted
+[release candidate](release-candidate.md) with the installed .NET 10 runtime.
