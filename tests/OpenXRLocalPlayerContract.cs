@@ -145,6 +145,7 @@ internal sealed class LocalPlayerContract
     readonly string mode;
     IDisposable menu;
     OpenXRLocalFeedback feedback;
+    OpenXRLocalFeedback.SoftwareHost consumer;
     internal readonly OpenXRActionRoute Route;
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -210,6 +211,7 @@ internal sealed class LocalPlayerContract
             Refuses(() => other.RecordFeedback(peer));
             Refuses(() => local.RecordFeedback(peer));
             feedback = local.RecordFeedback(player);
+            consumer = feedback.OpenSoftwareHost(player, OpenXRLocalHands.Both);
             Refuses(() => local.RecordFeedback(player));
             player.During = Reply;
         }
@@ -222,7 +224,9 @@ internal sealed class LocalPlayerContract
         Check(feedback.TryRumble(player, input, .25f, .75f) == (input.Phase == OpenXRLocalPhase.Sample),
               "feedback outside a selected sample");
         Check(!feedback.TryRumble(player, input, 1, 1), "duplicate feedback");
-        if (input.Phase == OpenXRLocalPhase.Cancelled) Check(feedback.Closed, "late feedback cleanup");
+        if (input.Phase == OpenXRLocalPhase.Cancelled)
+            Check(feedback.Closed && consumer.Closed && consumer.Left.Intensity == 0 &&
+                  consumer.Right.Intensity == 0, "late feedback cleanup");
     }
 
     internal void BeforeFrame(int sample)
@@ -265,7 +269,11 @@ internal sealed class LocalPlayerContract
         if (mode == "menu-pending" && Time.frameCount == 4)
             menu = injector.CaptureLocalInputForMenu();
         injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, frame);
+        if (consumer != null)
+            Check(consumer.TryConsume() == (Time.frameCount == 4 && mode != "menu-held"),
+                  "host missed accepted feedback or consumed a cancelled offer");
         injector.Pass(OpenXRD3D11Scheduler.Pass.Pending, frame);
+        if (consumer != null) Check(!consumer.TryConsume(), "duplicate pending feedback");
     }
 
     internal void CheckFrame(int sample)
@@ -407,8 +415,100 @@ internal sealed class LocalPlayerContract
         Check(Route.Receipts.Length == 0, "simultaneous recording route");
         if (mode.StartsWith("menu-")) Console.WriteLine("PASS local ownership " + mode);
         CheckLifetime();
-        if (mode == "pad") { CheckGamepad(); CheckFeedback(); }
+        if (mode == "pad") { CheckGamepad(); CheckFeedback(); CheckFeedbackHost(); }
         Console.WriteLine("PASS local component admission, accepted native pair, peer isolation and neutral release");
+    }
+
+    // Separate managed-only entry. Never constructs a graphics or action host.
+    static void Main()
+    {
+        CheckFeedback();
+        CheckFeedbackHost();
+    }
+
+    static void CheckFeedbackHost()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var receiver = new Player();
+        var pair = new ActionPair { Generation=1, Number=1, DisplayTime=10, Profile=1 };
+        var zero = new OwnedDualPadState();
+        bool eligible = true;
+        long time = 0;
+        var link = slot.Bind(receiver, () => eligible);
+        var feedback = link.RecordFeedback(receiver, () => time);
+        Refuses(() => feedback.OpenSoftwareHost(new Player(), OpenXRLocalHands.Left));
+        Refuses(() => feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.None));
+        Refuses(() => feedback.OpenSoftwareHost(receiver, (OpenXRLocalHands)5));
+        slot.Publish(pair, 0, zero);
+        float low = .125f, high = .75f;
+        OpenXRLocalFeedback.SoftwareHost host = null;
+        receiver.During = () => {
+            var input = receiver.Events[receiver.Events.Count-1];
+            if (input.Phase == OpenXRLocalPhase.Cancelled) {
+                Check(host.Closed && host.Left.Intensity == 0 && host.Right.Intensity == 0, "late host stop");
+                return;
+            }
+            Check(feedback.TryRumble(receiver, input, low, high), "host offer");
+            if (host != null) Check(!host.TryConsume(), "host consumed during delivery");
+        };
+        Action send = () => { ++pair.Number; pair.DisplayTime += 10; slot.Publish(pair, 0, zero); };
+        send();
+        host = feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.Right);
+        Check(!host.ActuatorAvailable && !host.TryConsume(), "actuator claim or historical playback");
+        Refuses(() => feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.Left));
+        send();
+        bool rejected = false;
+        var worker = new System.Threading.Thread(() => {
+            if (host.TryConsume()) return;
+            try { host.Dispose(); } catch (InvalidOperationException) { rejected = true; }
+        });
+        worker.Start();
+        worker.Join();
+        time = 90;
+        Check(rejected && host.TryConsume() && !host.TryConsume() &&
+              host.LastUnassigned == OpenXRLocalHands.Left && host.Left.Pulses == 0 &&
+              host.Right.Pulses == 1 && host.Right.Intensity == .75f && host.Right.FrequencyHz == 160,
+              "wrong hand, duplicate or missing command");
+        time = 100;
+        Check(host.Right.Intensity == 0, "late consumption extended the deadline");
+        send();
+        time += 101;
+        Check(host.TryConsume() && host.Right.Pulses == 1, "expired command replay");
+        send();
+        Check(host.TryConsume(), "fresh right");
+        host.Dispose();
+        var stale = host;
+        Check(stale.Right.Stops == 1 && !stale.TryConsume() && !feedback.Closed, "detach");
+        host = feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.Both);
+        send();
+        low = .5f;
+        send();
+        Check(host.TryConsume() && host.Left.Pulses == 1 && host.Left.Intensity == .5f &&
+              host.Left.FrequencyHz == 80 && host.Right.Intensity == .75f &&
+              host.LastUnassigned == OpenXRLocalHands.None, "latest pair");
+        stale.Dispose();
+        high = 0;
+        send();
+        Check(host.Right.Stops == 1 && host.Left.Stops == 0 && host.Left.Intensity == .5f,
+              "explicit stop waited for host or disturbed peer hand");
+        slot.Revoke();
+        Check(host.Left.Stops == 1 && host.Right.Stops == 1 && !host.TryConsume(), "menu stop");
+        Refuses(() => feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.Both));
+
+        link = slot.Bind(receiver, () => eligible);
+        feedback = link.RecordFeedback(receiver, () => time);
+        host = feedback.OpenSoftwareHost(receiver, OpenXRLocalHands.Left);
+        receiver.During = null;
+        send();
+        receiver.During = () => {
+            var input = receiver.Events[receiver.Events.Count-1];
+            if (input.Phase == OpenXRLocalPhase.Sample)
+                Check(feedback.TryRumble(receiver, input, 1, 1), "replacement offer");
+        };
+        send();
+        eligible = false;
+        Check(!host.TryConsume() && host.Closed && host.Left.Pulses == 0, "owner lost before consumption");
+        Console.WriteLine("PASS bounded cooperative host, assigned software hands, expiry and output loss");
     }
 
     static void CheckFeedback()

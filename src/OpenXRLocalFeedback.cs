@@ -4,6 +4,9 @@ using System.Threading;
 
 namespace Ugevr
 {
+    [Flags]
+    public enum OpenXRLocalHands { None = 0, Left = 1, Right = 2, Both = Left | Right }
+
     // Software observations only. Pulse replacement restarts the bounded interval.
     public struct OpenXRLocalHand
     {
@@ -29,7 +32,7 @@ namespace Ugevr
         }
     }
 
-    // One recorder per explicit local selection. No device, runtime or output hook.
+    // One recorder per explicit local selection. No device or runtime hooks.
     public sealed class OpenXRLocalFeedback
     {
         public const int DurationMilliseconds = 100;
@@ -49,6 +52,8 @@ namespace Ugevr
         // Retaining a value snapshot must not keep the player or recorder alive.
         readonly object selection = new object();
         readonly Func<long> now;
+        Func<bool> ready;
+        SoftwareHost host;
         IOpenXRLocalPlayer player;
         OpenXRLocalHand left = new OpenXRLocalHand { FrequencyHz = 80 };
         OpenXRLocalHand right = new OpenXRLocalHand { FrequencyHz = 160 };
@@ -57,9 +62,10 @@ namespace Ugevr
         bool receiving, pending;
         float low, high;
 
-        internal OpenXRLocalFeedback(IOpenXRLocalPlayer selected, Func<long> clock = null)
+        internal OpenXRLocalFeedback(IOpenXRLocalPlayer selected, Func<long> clock, Func<bool> ready)
         {
             player = selected;
+            this.ready = ready;
             if (clock == null) {
                 var timer = Stopwatch.StartNew();
                 clock = () => timer.ElapsedMilliseconds;
@@ -101,15 +107,93 @@ namespace Ugevr
             left.Update(low, time);
             right.Update(high, time);
             ++Accepted;
+            if (host != null) host.CancelSilentHands(low, high, time);
         }
 
         internal void Close()
         {
             receiving = pending = false;
             player = null;
+            ready = null;
+            if (host != null) host.Dispose();
             long time = now();
             left.Update(0, time);
             right.Update(0, time);
+        }
+
+        public SoftwareHost OpenSoftwareHost(IOpenXRLocalPlayer sender, OpenXRLocalHands hands)
+        {
+            if (Thread.CurrentThread != thread || Closed || host != null || !ReferenceEquals(sender, player) ||
+                hands == OpenXRLocalHands.None || (hands & ~OpenXRLocalHands.Both) != 0 || !ready())
+                throw new InvalidOperationException("Expected the selected player and explicit software hands");
+            return host = new SoftwareHost(this, hands);
+        }
+
+        // A single consumer with two private simulated outputs. Never forwards to
+        // an SDK observer, an Input System device or a runtime vibration command.
+        public sealed class SoftwareHost : IDisposable
+        {
+            OpenXRLocalFeedback owner;
+            int seen;
+            OpenXRLocalHand left, right;
+            public OpenXRLocalHands Assigned { get; private set; }
+            public OpenXRLocalHands LastUnassigned { get; private set; }
+            public bool ActuatorAvailable { get { return false; } }
+            public bool Closed { get { return owner == null; } }
+            public OpenXRLocalHand Left { get { return Closed ? left : owner.Snapshot(left); } }
+            public OpenXRLocalHand Right { get { return Closed ? right : owner.Snapshot(right); } }
+
+            internal SoftwareHost(OpenXRLocalFeedback source, OpenXRLocalHands hands)
+            {
+                owner = source;
+                Assigned = hands;
+                seen = source.Accepted; // No playback of pre-attachment commands.
+                left.FrequencyHz = source.left.FrequencyHz;
+                right.FrequencyHz = source.right.FrequencyHz;
+            }
+
+            // A zero is a stop even if the next host tick is delayed or skipped.
+            internal void CancelSilentHands(float low, float high, long time)
+            {
+                if (low == 0) left.Update(0, time);
+                if (high == 0) right.Update(0, time);
+            }
+
+            public bool TryConsume()
+            {
+                var source = owner;
+                if (source == null || Thread.CurrentThread != source.thread || !source.ready() ||
+                    seen == source.Accepted) return false;
+                seen = source.Accepted;
+                long time = source.now();
+                LastUnassigned = OpenXRLocalHands.None;
+                Apply(OpenXRLocalHands.Left, source.left, ref left, time);
+                Apply(OpenXRLocalHands.Right, source.right, ref right, time);
+                return true;
+            }
+
+            void Apply(OpenXRLocalHands hand, OpenXRLocalHand input, ref OpenXRLocalHand output, long time)
+            {
+                input.Expire(time);
+                if (input.Intensity == 0) return;
+                if ((Assigned & hand) == 0) {
+                    LastUnassigned |= hand;
+                    return;
+                }
+                output.Update(input.Intensity, time);
+                output.Deadline = input.Deadline;
+            }
+
+            public void Dispose()
+            {
+                if (Closed) return;
+                if (Thread.CurrentThread != owner.thread)
+                    throw new InvalidOperationException("Wrong feedback host thread");
+                long time = owner.now();
+                owner.host = null;
+                owner = null;
+                CancelSilentHands(0, 0, time);
+            }
         }
     }
 }
