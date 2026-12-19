@@ -26,6 +26,8 @@ PUBLIC = {
     **{name: f"examples/{name}" for name in ("pose-client.obj", "PoseRegistration.dll", "UGEVR.Pose.dll")},
 }
 LUA = {name: f"examples/lua/{name}" for name in ("lua-pose.exe", "height.lua", "Lua-5.4.8-notices.html")}
+FRONTEND = {f"UGEVR.Frontend.{suffix}": f"controller/UGEVR.Frontend.{suffix}"
+            for suffix in ("dll", "deps.json", "runtimeconfig.json")}
 COMMITTED = {
     "vendor/openvr_api.dll": "payload/openvr_api.dll",
     "scripts/templates/BepInEx-5.4.23.5.cfg": "payload/BepInEx/config/BepInEx.cfg",
@@ -47,7 +49,7 @@ LOADER_FILES = {
         "MonoMod.Utils.dll", "MonoMod.Utils.xml")),
 }
 OMISSIONS = ["private PDBs and original build provenance", "Unity and game assemblies or assets",
-             "SDK controller apphost and console frontend", "OpenXR host and loader",
+             "SDK apphosts", "OpenXR host and loader",
              "persistent installer", "captures, runtime evidence and Frame Testbench"]
 
 
@@ -72,7 +74,8 @@ def verify_artifacts(public, symbols, expected):
 
 
 def mapping(manifest):
-    return {**PUBLIC, **(LUA if "luaOfflineExample" in manifest else {})}
+    return {**PUBLIC, **(LUA if "luaOfflineExample" in manifest else {}),
+            **(FRONTEND if manifest.get("consoleFrontend") is True else {})}
 
 
 def flat_snapshot(source, dest):
@@ -165,16 +168,20 @@ def pack(artifacts, expected, loader, version, destination):
         if "luaOfflineExample" in manifest:
             require(re.fullmatch(r"(?:[A-Za-z0-9 ._()+,-]|(?<=[A-Za-z0-9])/(?=[A-Za-z0-9]))+", manifest["luaOfflineExample"]["tarVersion"]),
                     "Unexpected Lua archive tool version")
+        include_frontend = manifest.get("consoleFrontend") is True
+        frontend_help = ("Run dotnet controller/UGEVR.Frontend.dll for console usage.\n"
+                         if include_frontend else "")
         files["README.txt"] = (
             "UGEVR release candidate. Offline packaging evidence only.\n"
             "Use dotnet controller/UGEVR.Controller.dll help with the x64 .NET 10 runtime.\n"
             "Transient deployment uses scripts/Deploy-Session.ps1 and PowerShell 7.\n"
-            "Pose examples are separate from the game payload.\n"
+            "Pose examples are separate from the game payload.\n" + frontend_help
         ).encode("ascii")
         dist = dict(schema_version=1, package_version=version, source_revision=revision, source_dirty=False,
                     stage="release-candidate", support_state="unverified", physical_gameplay="unvalidated",
                     game_payload="payload", manifest_self_hash="excluded", bep_inex_version="5.4.23.5",
-                    bepinex_archive_sha256=BEPINEX, project_license="not-declared", omissions=OMISSIONS,
+                    bepinex_archive_sha256=BEPINEX, project_license="not-declared",
+                    omissions=OMISSIONS + ([] if include_frontend else ["console frontend"]),
                     contributor_manifest_sha256=digest(manifest_bytes),
                     private_symbol_manifest_sha256=manifest["symbolManifestSha256"],
                     toolchain=toolchain(provenance),

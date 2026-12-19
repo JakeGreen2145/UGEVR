@@ -9,11 +9,13 @@ namespace Ugevr
     {
         const int WrongThread = -5, Stopped = -7, Busy = -8, Exhausted = -10;
         readonly Thread owner = Thread.CurrentThread;
+        readonly bool openXR;
         IntPtr publisher;
         ulong registration;
         bool closed, publishing;
 
         internal OpenVrPoseHost() { }
+        internal OpenVrPoseHost(bool openXR) { this.openXR = openXR; }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct Client
@@ -32,6 +34,19 @@ namespace Ugevr
         [DllImport("UnityVRRenderBridge", CallingConvention = CallingConvention.Cdecl)]
         static extern int DestroyPosePublisher(IntPtr handle);
 
+        // Same publisher implementation and ABI in the packaged D3D11 host.
+        // Never resolve UnityVRRenderBridge or its OpenVR import on this route.
+        static class Xr
+        {
+            [DllImport("UGEVR.OpenXR.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern int CreatePosePublisher(ref Client client, out IntPtr handle);
+            [DllImport("UGEVR.OpenXR.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern int PublishTrackingHead(IntPtr handle, ulong generation, ulong frame,
+                ref RigidPose head, out int code, out long elapsed);
+            [DllImport("UGEVR.OpenXR.dll", CallingConvention = CallingConvention.Cdecl)]
+            internal static extern int DestroyPosePublisher(IntPtr handle);
+        }
+
         public int Start(Client client, out ulong ticket)
         {
             ticket = 0;
@@ -39,7 +54,8 @@ namespace Ugevr
             if (closed) return Stopped;
             if (publisher != IntPtr.Zero) return Busy;
             if (registration == ulong.MaxValue) return Exhausted;
-            int status = CreatePosePublisher(ref client, out publisher);
+            int status = openXR ? Xr.CreatePosePublisher(ref client, out publisher) :
+                                  CreatePosePublisher(ref client, out publisher);
             if (status == 0) ticket = ++registration;
             return status;
         }
@@ -50,7 +66,7 @@ namespace Ugevr
             if (ticket == 0 || ticket > registration) return -1;
             if (ticket != registration || publisher == IntPtr.Zero) return 0;
             if (publishing) return Busy;
-            int status = DestroyPosePublisher(publisher);
+            int status = openXR ? Xr.DestroyPosePublisher(publisher) : DestroyPosePublisher(publisher);
             if (status == 0) publisher = IntPtr.Zero;
             return status;
         }
@@ -68,7 +84,8 @@ namespace Ugevr
             try
             {
                 long elapsed;
-                status = PublishTrackingHead(publisher, generation, frame, ref head, out code, out elapsed);
+                status = openXR ? Xr.PublishTrackingHead(publisher, generation, frame, ref head, out code, out elapsed) :
+                                  PublishTrackingHead(publisher, generation, frame, ref head, out code, out elapsed);
                 LastCallbackNanoseconds = elapsed;
             }
             finally

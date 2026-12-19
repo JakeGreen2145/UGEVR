@@ -106,6 +106,28 @@ rows [24,40) with horizontal centers cycling (70,58), (62,50), (78,66).
 Preserve logs, run, build, exits, replay and zero-residual process cleanup
 evidence separately, including on failure. No retries. Report first divergence.
 
+## Controlled transport refusal at ff4e978
+
+The validator rebuilt the preflight from the exact checkout because the
+owner stage's source bytes differed in line endings. The fresh stage
+passed the managed owner, 18 receipt and 20 WARP checks, including the
+host-only import and export check. Preflight took 31.69 s.
+
+One D3D12 scripted player exited 1 in a 41.36 s observation. The first
+receipt was Invalid v5 camera transport state unloaded. No pair or native
+drain receipt was produced. Bound offline replay reproduced the failure.
+The checkout remained clean, no owned process remained, and the queue
+recorded failure. The 48-pair transport gate remains unverified.
+
+The original files are retained in X:\v5-transport-ff4e978-validator.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| preflight.json | 313c9ca1f3d2b94be19e515aa09069cd071d9e90435535f45da0f83f7ea47b30 |
+| run.json | c168925836fc3084cae90f3c0074fce4e7ff196a92d2d9e87e20efc35aa69aa1 |
+| player.log | 450ad9ee130ccd2d1613f12b668db36d119923f93e8b81f3cdfc8c598d28c149 |
+| replay.json | 046e46036a77561589454d2e0006e47e73e5f0c8366c2c4cbfb17a6ae2225a5d |
+
 ## Controlled issuer result at 746c820
 
 A fresh exact-checkout preflight passed the managed owner, 18 receipt,

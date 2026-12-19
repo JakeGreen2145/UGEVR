@@ -45,6 +45,9 @@ A missing or inconsistent selected timeline stops export. A nonzero drop count
 means earlier events are missing. A zero count cannot establish continuous
 tracking or the absence of errors between transitions.
 
+Select [`retained-timeline`](retained-timeline-support.md) to review a separate
+summary with frame and pose-capture associations and independent timing sources.
+
 The v1 format is unchanged. A receipt can still quote its decimal process ID.
 The status and snapshot must use integer process IDs and timeline counters,
 including sequence numbers. Boolean and floating-point substitutes are rejected.

@@ -104,31 +104,26 @@ class Proof:
     receipt: dict
 
 
-def compatible(old, current, paths, comparison=None):
-    if old == current:
-        return True
-    if not SHA.fullmatch(old):
-        return False
-    # A forward-only Markdown change outside runtime trees preserves earlier proof.
+def compare_base_reuse(old, current, paths):
+    """Optional Git context for an authority considering desktop re-attestation only."""
+    if (not paths or "unknown" in plan(paths)[0] or old == current
+            or not SHA.fullmatch(old) or not SHA.fullmatch(current)):
+        return None
     if git("merge-base", old, current).strip() != old:
-        return False
+        return None
     delta = changes(old, current)
     if not delta or not all(p not in paths and p.startswith("docs/") and p.endswith(".md")
                             and category(p) == "docs" for p in delta):
-        return False
-    if comparison is not None:
-        comparison.update(previous_base=old, current_base=current, paths={"docs": sorted(delta)},
-                          manual="rebind_required", shadow="base_compatible", parity=False)
-    return True
+        return None
+    return dict(previous_base=old, current_base=current, paths={"docs": sorted(delta)},
+                authoritative=False, rebind_required=True)
 
 
-def verified(subject, paths, kind, proof, trusted, revoked, comparison):
-    if not compatible(proof.base, subject.base, paths, comparison):
-        return False
+def verified(subject, kind, proof, trusted, revoked):
     scopes = {"review"} if kind == "review" else {"controlled", "simulated", "gameplay"}
     if proof.scope not in scopes:
         return False
-    expected = dict(repo=subject.repo, pr=subject.pr, head=subject.head, base=proof.base,
+    expected = dict(repo=subject.repo, pr=subject.pr, head=subject.head, base=subject.base,
                     dependencies=subject.dependencies, kind=kind, scope=proof.scope,
                     request_sha256=proof.request_sha256, attempt=proof.attempt)
     from tools.validation_queue.publisher import verify
@@ -147,7 +142,6 @@ def evaluate(subject, paths, results, proofs, *, trusted, revoked):
     if failed:
         reasons.append("PORTABLE_FAILED")
     statuses = {"desktop": "not_required"}
-    comparisons = {}
     for kind in ("review", "desktop"):
         if kind == "desktop" and "runtime" not in groups:
             continue
@@ -156,17 +150,17 @@ def evaluate(subject, paths, results, proofs, *, trusted, revoked):
             statuses[kind] = "missing"
             reasons.append(kind.upper() + "_REQUIRED")
             continue
-        comparison = {}
         try:
-            passed = verified(subject, paths, kind, proof, trusted, revoked, comparison)
+            if proof.base != subject.base:
+                statuses[kind] = "rebind_required"
+                reasons.append("REBIND_REQUIRED")
+                continue
+            passed = verified(subject, kind, proof, trusted, revoked)
         except Exception:
-            # Includes absent publisher, malformed input and incomplete Git history.
+            # Includes absent publisher and malformed proof data.
             passed = False
         statuses[kind] = "passed" if passed else "invalid"
-        if comparison:
-            comparisons[kind] = comparison
         if not passed:
             reasons.append("INVALID_EVIDENCE")
     return dict(name=NAME, shadow=True, ready=not reasons, reasons=sorted(set(reasons)),
-                groups=sorted(groups), portable=sorted(checks), failed=failed,
-                base_comparisons=comparisons, **statuses)
+                groups=sorted(groups), portable=sorted(checks), failed=failed, **statuses)

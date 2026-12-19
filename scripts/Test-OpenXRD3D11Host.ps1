@@ -1,7 +1,8 @@
-param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$IncludeScheduler)
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$IncludeScheduler, [switch]$IncludePoseSdk)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 [void]$PSBoundParameters.Remove('IncludeScheduler')
+[void]$PSBoundParameters.Remove('IncludePoseSdk')
 $tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') @PSBoundParameters
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
@@ -12,7 +13,7 @@ try {
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
-    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory (Join-Path $output.FullName 'production')
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory (Join-Path $output.FullName 'production') -IncludePoseSdk:$IncludePoseSdk
     Copy-Item -LiteralPath (Join-Path $output.FullName 'production\UGEVR.OpenXR.dll') -Destination $output.FullName
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUgevrTestFixture.dll d3d11.lib `
         (Join-Path $repo 'tests\native\OpenXRD3D11HostContract.cpp')

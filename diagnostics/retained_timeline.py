@@ -5,12 +5,18 @@ import json
 import math
 from pathlib import Path
 import re
+import stat
 
 import yaml
 
-from .measure_simulated_eyes import correlated_captures
-from .support_bundle import load_report, read_local, session_records
-from .verify_simulated_gameplay import audit_timeline_snapshot, timing_sample
+if __package__:
+    from .measure_simulated_eyes import correlated_captures
+    from .support_bundle import load_report, local_stat, read_local, session_records
+    from .verify_simulated_gameplay import audit_timeline_snapshot, timing_sample
+else:
+    from measure_simulated_eyes import correlated_captures
+    from support_bundle import load_report, local_stat, read_local, session_records
+    from verify_simulated_gameplay import audit_timeline_snapshot, timing_sample
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,11 @@ def vector(value, size):
 
 def capture_rows(root, folder, receipt, snapshot):
     images = folder / "UnityVR-evidence"
+    try:
+        if not stat.S_ISDIR(local_stat(root, images).st_mode):
+            raise ValueError("Expected a capture evidence directory")
+    except FileNotFoundError:
+        return [], "No capture metadata retained."
     files = sorted(p for p in images.glob("capture-*.json") if re.fullmatch("capture-[0-9]+.json", p.name))
     if len(files) > 128:
         raise ValueError("Capture count exceeds viewer limit")
@@ -59,6 +70,10 @@ def capture_rows(root, folder, receipt, snapshot):
         position = vector(data.get("headPosition"), 3)
         rotation = vector(data.get("headRotation"), 4)
         c = data.get("correlation")
+        ticks = counter(c["ticks"]) if c else None
+        revision = counter(c["revision"]) if c else None
+        if c and (ticks is None or revision is None):
+            return [], "Capture clock or revision exceeds viewer limit. Captures withheld."
         requested, game = counter(data.get("poseRequestFrame")), counter(data.get("gameFrame"))
         flags = [] if c else ["uncorrelated"]
         if requested is not None and game is not None and data.get("earlyPose") is True and requested < game:
@@ -66,9 +81,10 @@ def capture_rows(root, folder, receipt, snapshot):
         if not position or not rotation:
             flags.append("pose gap")
         rows.append(dict(source="Capture", generation=generation, frame=frame,
-                         elapsedMs=1000*c["ticks"]/snapshot["ticks_per_second"] if c else None,
+                         elapsedMs=1000*ticks/snapshot["ticks_per_second"] if c else None,
                          detail=dict(headPosition=position, headRotation=rotation,
-                                     requestUnityFrame=requested, renderUnityFrame=game),
+                                     captureFrame=data["frame"], requestUnityFrame=requested,
+                                     renderUnityFrame=game, ticks=ticks, revision=revision),
                          flags=flags))
     return rows, None if rows else "No capture metadata retained."
 

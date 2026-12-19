@@ -12,7 +12,9 @@ installation is required.
 In the following commands, supply the installed editor and official pinned
 BepInEx archive as documented for the contributor build. Use a fresh private
 directory root. Optional offline Lua examples follow the contributor build
-opt-in and stay outside the payload.
+opt-in and stay outside the payload. Add -IncludeFrontend to the contributor
+build to include the console in the candidate. The default still produces the
+controller-only layout.
 
     $work = Join-Path $env:TEMP ("ugevr-rc-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $work
@@ -29,7 +31,7 @@ configuration pins. The versioned ZIP includes the development payload layout,
 a framework-dependent controller, a transient deployment script, pose examples
 and a manifest with component hashes, source revision, tool and dependency
 identities, and omissions. It has no PDBs, original private provenance, game
-or Unity files, controller apphost, persistent installation tools, or runtime
+or Unity files, SDK apphosts, persistent installation tools, or runtime
 evidence. Candidate files are screened for private paths. The pinned, unmodified
 BepInEx and OpenVR binaries may still contain their upstream build paths. Keep the separate private-symbols directory and the build workspace
 private. The project license remains undeclared.
@@ -41,6 +43,13 @@ Verify the exact pinned ZIP and its matching symbols into a new destination.
     python -m diagnostics.release_candidate verify --archive $zip --sha256 $candidate.archiveSha256 --symbols "$work\candidate\private-symbols" --extract-to "$work\extracted"
     dotnet "$work\extracted\controller\UGEVR.Controller.dll" --help
 
+For an opt-in console build, run the frontend DLL beside the paired controller
+and their runtime metadata. A preferences read uses built-in defaults until a
+preference is explicitly saved. To read a disposable console home, set
+UGEVR_FRONTEND_HOME to an absolute temporary path first.
+
+    dotnet "$work\extracted\controller\UGEVR.Frontend.dll" preferences show
+
 The verifier checks archive membership, component hashes and the exact private
 symbol association before writing extracted files. An interrupted operation
 can leave private partial output. Retry in a fresh destination. For the
@@ -51,7 +60,10 @@ To check the detached controller and deployment files, run the synthetic
 fixture test below. It generates data-only PE and managed metadata, performs
 read-only controller inspection, checks conflict refusal, explicitly deploys
 to the temporary fixture with the extracted script, then compares the complete
-relative inventory and hashes after rollback. The fixture is never launched.
+relative inventory and hashes after rollback. For a console candidate the same
+check also opens read-only frontend inspection, reads preferences from an
+isolated home, previews a profile change and cancels before writing. The
+fixture is never launched.
 
     python tests/check_release_candidate.py --archive $zip --sha256 $candidate.archiveSha256 --symbols "$work\candidate\private-symbols"
 

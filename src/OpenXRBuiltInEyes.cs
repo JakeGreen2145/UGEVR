@@ -10,7 +10,7 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 namespace Ugevr
 {
     // The controlled player owns the route reservation and drives this on the Unity thread.
-    internal sealed class OpenXRBuiltInOwner
+    internal sealed partial class OpenXRBuiltInOwner
     {
         readonly Thread thread = Thread.CurrentThread;
         readonly Func<bool> exclusive;
@@ -164,6 +164,7 @@ namespace Ugevr
                     CheckLease(p);
                     if (!rendered) return false;
                     scheduled = p.Id;
+                    CapturePose(pair);
                     l = left;
                     r = right;
                     return true;
@@ -188,6 +189,9 @@ namespace Ugevr
             }
             finally { active = false; }
         }
+
+        // Erased in standalone and hosted copies without the Mono injector.
+        partial void CapturePose(OpenXRStereo pair);
 
         internal bool TryDrain()
         {
