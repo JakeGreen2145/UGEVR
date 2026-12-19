@@ -4,7 +4,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 
 // No injector or transport reference. Only the installed BepInEx plugin
-// can create the actual route. Resize also replays a retired serial and
+// can create the actual route. Recovery also replays a retired serial and
 // queries the old identity without mutating the installed dispatcher.
 public sealed class V5PlayerProbe : MonoBehaviour
 {
@@ -17,7 +17,9 @@ public sealed class V5PlayerProbe : MonoBehaviour
     string failure;
     float deadline;
     bool done;
-    bool resize, posted, rejected;
+    bool resize, targetLoss, posted, rejected;
+    int boundary;
+    RenderTexture[] originals;
     object stale;
     IntPtr oldCopy;
     int oldSerial;
@@ -35,7 +37,14 @@ public sealed class V5PlayerProbe : MonoBehaviour
                   IntPtr.Size == 8 && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
                   Application.unityVersion == "2019.4.31f1" && GraphicsSettings.renderPipelineAsset == null, "player");
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
-            resize = Array.IndexOf(Environment.GetCommandLineArgs(), "-v5FixtureResize") >= 0;
+            foreach (string arg in Environment.GetCommandLineArgs())
+            {
+                if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss") continue;
+                Check(boundary == 0, "mixed recovery profiles");
+                resize = arg == "-v5FixtureResize";
+                targetLoss = !resize;
+                boundary = resize ? 60 : 3;
+            }
             Application.runInBackground = true;
             desktop = new GameObject("Desktop").AddComponent<Camera>();
             desktop.tag = "MainCamera";
@@ -74,17 +83,21 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Mathf.Abs(matrix.m00 - 1) > .0001f || Mathf.Abs(matrix.m11 - 2) > .0001f ||
             Mathf.Abs(matrix.m02 - (eye == 0 ? -.0625f : .0625f)) > .0001f ||
             Mathf.Abs(matrix.m12) > .0001f) { failure = "camera oracle"; return; }
-        if (resize)
+        if (boundary != 0)
         {
-            if (pairs == 0 || pairs == 60)
+            if (pairs == 0 || pairs == boundary)
             {
-                if (pairs == 60 && (ReferenceEquals(targets[eye], target) ||
-                    (targets[eye] && targets[eye].IsCreated()))) { failure = "old target"; return; }
+                if (pairs == boundary)
+                {
+                    foreach (var old in originals)
+                        if (ReferenceEquals(old, target) || (old && old.IsCreated()))
+                        { failure = "old target"; return; }
+                }
                 targets[eye] = target;
             }
             if (!ReferenceEquals(targets[eye], target) || (eye == 1 && targets[0] == target))
             { failure = "eye alias or drift"; return; }
-            if (pairs == 60 && eye == 1)
+            if (pairs == boundary && eye == 1)
             {
                 // GL receives this before the new Stage call. WARP separately
                 // forces delivery while the replacement ticket is armed.
@@ -93,6 +106,27 @@ public sealed class V5PlayerProbe : MonoBehaviour
             }
         }
         ++draws;
+    }
+
+    // Update sees Pairs advance only after V5Retired completed both fences.
+    // Never release a camera attachment or a resource from another binding.
+    void LoseRightEye()
+    {
+        var binding = Field(lease, "eyes");
+        var owner = Field(binding, "eyes");
+        var camera = (Camera)Field(owner, "eye");
+        Check(pairs == 3 && draws == 6 && !(bool)Field(owner, "pending") &&
+            camera && !camera.enabled && !camera.targetTexture &&
+            !(bool)Field(owner, "busy") && !(bool)Field(binding, "busy") &&
+            (ulong)Property(binding, "Revision") == 1 &&
+            ReferenceEquals(Field(binding, "left"), targets[0]) &&
+            ReferenceEquals(Field(binding, "right"), targets[1]) &&
+            targets[0] && targets[1] && targets[0] != targets[1] &&
+            targets[0].IsCreated() && targets[1].IsCreated() &&
+            RenderTexture.active != targets[1], "unsafe target loss");
+        targets[1].Release();
+        Check(targets[0].IsCreated() && !targets[1].IsCreated(), "loss not isolated");
+        Debug.Log("UGEVR_MONO loss retired=3 right=lost left=created");
     }
 
     void Restored()
@@ -128,10 +162,11 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Restored();
             ulong completed = (ulong)Field(lease, "Pairs");
             object transport = Field(lease, "Transport");
-            if (resize && pairs == 60 && draws == 122 && !rejected)
+            if (boundary != 0 && pairs == boundary && draws == 2 * (boundary + 1) && !rejected)
             {
                 // Update precedes the issuer's next LateUpdate retirement poll.
-                Check(posted && completed == 60 && (int)Property(transport, "LastSerial") == 61, "replacement schedule");
+                Check(posted && completed == (ulong)boundary && (int)Property(transport, "LastSerial") == boundary + 1,
+                    "replacement schedule");
                 var retired = transport.GetType().GetMethod("V5Retired", BindingFlags.NonPublic | BindingFlags.Static);
                 Check((int)retired.Invoke(null, new object[] { stale }) == -1, "stale retirement accepted");
                 rejected = true;
@@ -142,12 +177,13 @@ public sealed class V5PlayerProbe : MonoBehaviour
             object id = Field(transport, "current");
             object frame = Field(id, "Frame");
             string receipt = "";
-            if (resize)
+            if (boundary != 0)
             {
                 int serial = (int)Property(transport, "LastSerial");
-                Check(serial == pairs && (pairs <= 60 || rejected), "GL serial");
-                if (pairs == 60)
+                Check(serial == pairs && (pairs <= boundary || rejected), "GL serial");
+                if (pairs == boundary)
                 {
+                    originals = (RenderTexture[])targets.Clone();
                     stale = id;
                     oldCopy = (IntPtr)Property(transport, "LastCopy");
                     oldSerial = serial;
@@ -157,13 +193,14 @@ public sealed class V5PlayerProbe : MonoBehaviour
             }
             Debug.Log("UGEVR_MONO pair " + Field(frame, "Generation") + " " + Field(frame, "Number") + " " +
                 Field(frame, "DisplayTime") + " " + Field(id, "Revision") + " " + Field(id, "Epoch") + receipt);
-            if (pairs != (resize ? 63 : 48)) return;
+            if (targetLoss && pairs == boundary) LoseRightEye();
+            if (pairs != (boundary != 0 ? boundary + 3 : 48)) return;
             injector.enabled = false;
             Check((bool)Field(lease, "Closed") && Field(injector, "v5") == null &&
                 injector.GetType().GetField("retainedV5", BindingFlags.Static | BindingFlags.NonPublic)
                     .GetValue(null) == null, "shutdown");
             Restored();
-            if (resize)
+            if (boundary != 0)
                 foreach (var target in targets) Check(!target || !target.IsCreated(), "target retained");
             End(null);
         }
@@ -175,7 +212,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         done = true;
         Camera.onPreRender -= Observe;
         if (why == null) Debug.Log("UGEVR_MONO pass draws=" + draws + " restored=1 closed=1" +
-            (resize ? " stalePosted=" + oldSerial + " staleRejected=1 released=1" : ""));
+            (boundary != 0 ? " stalePosted=" + oldSerial + " staleRejected=1 released=1" : ""));
         else Debug.LogError("UGEVR_MONO refused=" + why);
         Application.Quit(why == null ? 0 : 1);
     }

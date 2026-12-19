@@ -31,6 +31,7 @@ public sealed class OpenXRProbe : MonoBehaviour
     delegate int ReadLoss(out uint created, out uint lost, out uint retired);
     ReadLoss loss;
     ReadLoss actionCounts;
+    Action<ulong, ulong, ulong, ulong, RenderTexture, RenderTexture> localPlayer;
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int EnableColor(uint offer);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -360,6 +361,14 @@ public sealed class OpenXRProbe : MonoBehaviour
                 owner = Field(injector, "openXR");
                 if (owner == null) throw new InvalidOperationException("OpenXR startup refused");
                 exclusive = true;
+                if (Array.IndexOf(args, "-ugevrLocalActionClient") >= 0)
+                {
+                    if (actionCounts == null) throw new InvalidOperationException("Missing paired action source");
+                    var observer = Assembly.LoadFrom(Path.Combine(root, "LocalActionObserver.dll"));
+                    localPlayer = (Action<ulong, ulong, ulong, ulong, RenderTexture, RenderTexture>)observer.GetType("LocalActionObserver", true)
+                        .GetMethod("Attach", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { injector });
+                    if (localPlayer == null) throw new InvalidOperationException("Missing local player observer");
+                }
                 marker.transform.position = new Vector3(-14 * .4f / 128, 0, .4f);
             }
             else assembly = Assembly.LoadFrom(Path.Combine(root, "UnityVRInjector.dll"));
@@ -504,6 +513,8 @@ public sealed class OpenXRProbe : MonoBehaviour
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
+                        if (localPlayer != null) localPlayer(scheduled, (ulong)Field(frame, "Generation"), number, time,
+                            (RenderTexture)Field(owner, "left"), (RenderTexture)Field(owner, "right"));
                         if (edgeOcclusion) edgeOcclusion.VerifyPair(scheduled, number, time);
                         if (injected)
                         {
@@ -571,7 +582,13 @@ public sealed class OpenXRProbe : MonoBehaviour
                 if (actionCounts != null)
                 {
                     var route = owner.GetType().GetProperty("ActionRoute", Instance).GetValue(owner, null);
-                    foreach (var line in (string[])route.GetType().GetProperty("Receipts", Instance).GetValue(route, null))
+                    var receipts = (string[])route.GetType().GetProperty("Receipts", Instance).GetValue(route, null);
+                    if (localPlayer != null)
+                    {
+                        if (receipts.Length != 0) throw new InvalidOperationException("Mixed action recipients");
+                        localPlayer(0, 0, 0, 0, null, null);
+                    }
+                    foreach (var line in receipts)
                         Debug.Log("OPENXR_ACTION " + line);
                     uint syncs, poses, spaces;
                     if (!injected || actionCounts(out syncs, out poses, out spaces) != 1 ||

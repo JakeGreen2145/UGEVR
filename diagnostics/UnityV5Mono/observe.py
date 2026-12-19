@@ -16,6 +16,9 @@ LOADER = "Scripted/openxr_loader.dll"
 PROOF = "Scripted/loader.receipt"
 RESIZE = "v5-mono-resize"
 SWITCH = "-v5FixtureResize"
+LOSS = "v5-mono-target-loss"
+LOSS_SWITCH = "-v5FixtureTargetLoss"
+PROFILE_ARGS = {"v5-mono": [], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH]}
 
 
 def inventory(folder):
@@ -25,7 +28,7 @@ def inventory(folder):
 def inputs(root, expected):
     info = load(root / "preflight.json", expected)
     files = info["files"]
-    require(info["profile"] in ("v5-mono", RESIZE) and LOADER in files, "Wrong profile")
+    require(info["profile"] in PROFILE_ARGS and LOADER in files, "Wrong profile")
     require({k for k in files if k.startswith("Scripted/")} == {LOADER}, "Unexpected loader inputs")
     for name in (PLUGIN, INJECTOR, "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.dll"):
         require("Overlay/" + name in files, "Missing packaged " + name)
@@ -79,10 +82,11 @@ def commands(root, info):
                         "Win64", "-executeMethod", "BuildV5Player.Build"],
                 player=[str(project / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
                         "-screen-width", "640", "-screen-height", "480",
-                        *([SWITCH] if info["profile"] == RESIZE else []), "-ugevrOpenXRV5", str(root / LOADER)])
+                        *PROFILE_ARGS[info["profile"]], "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def verify(log, proof, resize=False):
+def verify(log, proof, resize=False, loss=False):
+    require(not (resize and loss), "Mixed profiles")
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -92,29 +96,39 @@ def verify(log, proof, resize=False):
                     for s in lines), "Player error")
     pairs = [s for s in lines if s.startswith("UGEVR_MONO")]
     native = proof.splitlines()
-    count = 63 if resize else 48
+    boundary = 3 if loss else 60 if resize else 0
+    count = boundary + 3 if boundary else 48
+    if loss:
+        require(len(pairs) == 8 and pairs[3] == "UGEVR_MONO loss retired=3 right=lost left=created",
+                "Missing isolated target loss")
+        require(len(native) == 9 and native[3] == "session retired=3 128x64 CCLS" and
+                native[7] == "session retired=6 128x64 CCLSCLS", "Wrong session retirement")
+        pairs = pairs[:3] + pairs[4:]
+        native = native[:3] + native[4:7] + native[8:]
     end = f"UGEVR_MONO pass draws={count*2} restored=1 closed=1"
-    if resize:
-        end += " stalePosted=60 staleRejected=1 released=1"
+    if boundary:
+        end += f" stalePosted={boundary} staleRejected=1 released=1"
     require(len(pairs) == len(native) == count+1 and pairs[-1] == end and
-            native[-1] == ("close CCLSCLSI" if resize else "close CCLSI"), "Missing ordered shutdown")
+            native[-1] == ("close CCLSCLSI" if boundary else "close CCLSI"), "Missing ordered shutdown")
     binding = None
     for n in range(1, count+1):
         time = 123456789 + (n - 1) * 11111111
-        generation = 1 if n <= 60 else 2
-        pixels = 8192 if n <= 60 else 32768
-        size = "128x64" if n <= 60 else "256x128"
-        suffix = f" {size} serial={n}" if resize else ""
+        generation = 2 if boundary and n > boundary else 1
+        pixels, size = (32768, "256x128") if resize and n > boundary else (8192, "128x64")
+        suffix = f" {size} serial={n}" if boundary else ""
         match = re.fullmatch(rf"UGEVR_MONO pair {generation} {n} {time} (\d+) (\d+){suffix}", pairs[n-1])
         require(match and native[n-1] == f"pair {n} {time} {pixels} {pixels}", "Stereo mismatch " + str(n))
         values = [int(v) for v in match.groups()]
         if not binding:
             binding = values
-        expected = [generation, binding[1]] if resize else binding
+        expected = [generation, binding[1]] if boundary else binding
         require(values == expected and all(0 < v < 2**64 for v in values), "Binding drift")
     result = dict(status="passed", pairs=count, draws=count*2, binding=binding, restored=True, drained=True, dispatch="scripted")
     if resize:
         result.update(profile=RESIZE, replacement=values, firstResizedPair=61, stalePosted=60, staleRejected=True)
+    if loss:
+        result.update(profile=LOSS, replacement=values, lostEye="right", firstReplacedPair=4,
+                      stalePosted=3, staleRejected=True, released=True)
     return result
 
 
@@ -128,7 +142,7 @@ def outcome(root, stage, identity, args):
         return None
     try:
         require((root / PROOF).is_file(), "Missing loader receipt")
-        return verify(log, (root / PROOF).read_text(), SWITCH in args["player"])
+        return verify(log, (root / PROOF).read_text(), SWITCH in args["player"], LOSS_SWITCH in args["player"])
     except ValueError as error:
         return dict(result, reason=str(error))
 

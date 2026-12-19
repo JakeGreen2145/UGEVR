@@ -119,6 +119,13 @@ HOST void WarpReplace(UINT eyeWidth, UINT eyeHeight, ID3D12Resource** a, ID3D12R
     *b = targets[1].Get();
 }
 HOST int WarpLeased() { return References(targets[0].Get()) > 1 && References(targets[1].Get()) > 1; }
+// A delayed event must not submit the replacement ticket. Checking the
+// fence alone cannot distinguish which of two callbacks submitted the list.
+HOST void WarpIssueStale(UnityRenderingEvent callback, int id) {
+    CHECK(!work);
+    renderer->Issue(callback, id);
+    CHECK(!work);
+}
 #endif
 HOST void WarpIssue(UnityRenderingEvent callback, int id) {
 #ifdef UGEVR_V5_MONO

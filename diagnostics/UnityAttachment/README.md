@@ -90,3 +90,45 @@ pose and the changed flag after cleanup. Run
 `python -B diagnostics/UnityAttachment/stored_probe.py --replay <evidence-folder>`
 to check the retained controller output, player markers and exact RGB images.
 Player and graphics results require a successful authorized run.
+
+## Stored attachment reset fixture v2
+
+Compile and check the version 2 fixture offline with:
+
+```powershell
+python -B diagnostics/UnityAttachment/stored_probe.py --reset-v2
+python -B -m unittest discover -s diagnostics/UnityAttachment -p test_stored_replay.py
+```
+
+Version 2 keeps the six version 1 captures and adds a reset sequence after
+scene replacement, while the reviewed rule and both personal calibrations
+are still current. It confirms a new live handle, previews a reset, and
+changes the temporary offset. Confirmation of the old preview must refuse.
+The temporary draw then shows that the later adjustment is still active.
+After a fresh preview, the fixture changes the ordinary local pose and
+confirms reset. The next frame uses the saved calibration. Reusing the
+temporary frame refuses, and neither reset nor draw cleanup overwrites the
+ordinary pose. The fixture also verifies cleanup after a subsequent throwing
+draw and re-reads the pinned stored rule and independent aim calibration.
+
+The camera is 320 by 240 with 40 pixels per world unit. The RGB24 oracle
+compares the complete bottom-up image to these green rectangles on black.
+
+| Capture | World center (x, y) | Green rectangle (x, y, width, height) |
+| --- | --- | --- |
+| `reset-adjusted` after stale reset refusal | (0, 1) | 140, 150, 40, 20 |
+| `reset-baseline` after the ordinary pose edit | (0.75, -0.5) | 170, 90, 40, 20 |
+| `reset-saved` after confirmed reset | (1, 0.75) | 190, 130, 20, 40 |
+| `reset-restored` after the saved-calibration draw | (0.75, -0.5) | 170, 90, 40, 20 |
+| `reset-fault-restored` after a throwing draw | (0.75, -0.5) | 170, 90, 40, 20 |
+
+For the exclusive validator, after separate one-run authorization and
+preflight, the command is
+`python -B diagnostics/UnityAttachment/stored_probe.py --reset-v2 --run-player`.
+Use the same version-agnostic `--replay <evidence-folder>` command afterward.
+The receipt schema selects the image set and marker sequence. Version 2
+requires all eleven images, the ordered reset markers, and matching
+post-reset controller records. Version 1 still expects six images. The
+original #239 run remains recorded as failed, and #324's retained replay
+still describes the version 1 evidence only. No version 2 player run is
+claimed by the offline checks.

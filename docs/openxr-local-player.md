@@ -79,3 +79,17 @@ and recipient loss, cancellation versus normal release, stale disposal and
 callback refusal. The injector also compiles against Unity references.
 These checks do not establish live Unity callbacks, Input System delivery,
 shipped game consumption or hardware support.
+
+## Controlled component delivery
+
+The [scripted Mono D3D11 player](https://github.com/JakeGreen2145/UGEVR/pull/360)
+at `3ba5921` rendered eight stereo pairs. The selected component saw the same
+held state in both eyes of pair five. Focus loss and restart produced one
+neutral cancellation. The peer received no input, the component emitted no
+ordinary release, and delivery stayed unbound through pair eight.
+
+Independent replay matched 16 eye callbacks and 14 ordered markers. The
+player drained at tick 10, all four graphics resources were destroyed, and
+cleanup found no remaining processes from the run. The fixture used a
+scripted source and a cooperating component. Game bindings, Unity Input
+System delivery and physical controllers remain unverified.
