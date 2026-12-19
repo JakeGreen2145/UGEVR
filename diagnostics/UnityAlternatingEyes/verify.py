@@ -19,13 +19,20 @@ def expected_eyes(step):
 
 def check_log(lines, opt_in):
     events = [line.split() for line in lines if line.startswith("ALT_")]
-    require(events and events[0][:4] == [
+    require(len(events) >= 3 and events[0][:4] == [
+        "ALT_PLAYER_SHADER", "Direct3D11", "Unlit/Color", "True"
+    ] and len(events[0]) == 5 and int(events[0][4]) > 0, "Player marker shader unqualified")
+    for line in lines:
+        require("Shader Unsupported" not in line or
+                not any(name in line for name in ("Unlit/Color", "Hidden/BlitCopy")),
+                "Required player shader unsupported")
+    require(events[1][:4] == [
         "ALT_BEGIN", "2019.4.31f1", "Direct3D11", str(opt_in)
     ] and events[-1] == ["ALT_END", "0"], "Unexpected runtime or unsuccessful run")
-    frequency = int(events[0][4])
+    frequency = int(events[1][4])
     require(frequency > 0, "Invalid clock")
     draws, mirrors = {}, {}
-    for event, step, *fields in events[1:-1]:
+    for event, step, *fields in events[2:-1]:
         step = int(step)
         if event == "ALT_DRAW":
             draws.setdefault(step, []).append(tuple(map(int, fields)))
@@ -101,6 +108,7 @@ def replay(folder, opt_in):
 
 def self_test():
     baseline = [
+        "ALT_PLAYER_SHADER Direct3D11 Unlit/Color True 1",
         "ALT_BEGIN 2019.4.31f1 Direct3D11 False 1000",
         "ALT_DRAW 0 0 1 10 5", "ALT_DRAW 0 1 1 10 5",
         "ALT_MIRROR 0 Sequential 0 1 1 1 10 20 1 10 30",
@@ -110,11 +118,13 @@ def self_test():
     ]
     check_log(baseline, False)
     for index, replacement in (
-        (2, "ALT_DRAW 0 1 1 11 5"),
-        (3, "ALT_MIRROR 0 Sequential 0 1 1 1 10 20 1 11 30"),
-        (6, "ALT_MIRROR 1 Sequential 0 2 1 1 40 50 2 40 60"),
-        (6, "ALT_MIRROR 1 Sequential 0 2 2 2 40 50 2 40 60"),
-        (7, "ALT_END 1"),
+        (0, "ALT_PLAYER_SHADER Direct3D11 Unlit/Color False 0"),
+        (0, "ALT_PLAYER_SHADER Null Unlit/Color True 1"),
+        (3, "ALT_DRAW 0 1 1 11 5"),
+        (4, "ALT_MIRROR 0 Sequential 0 1 1 1 10 20 1 11 30"),
+        (7, "ALT_MIRROR 1 Sequential 0 2 1 1 40 50 2 40 60"),
+        (7, "ALT_MIRROR 1 Sequential 0 2 2 2 40 50 2 40 60"),
+        (8, "ALT_END 1"),
     ):
         mutated = baseline[:]
         mutated[index] = replacement
@@ -134,5 +144,10 @@ if __name__ == "__main__":
     if args.self_test:
         self_test()
     else:
+        editor_lines = (args.evidence / "editor.log").read_text(encoding="utf-8-sig").splitlines()
+        builds = [line.split() for line in editor_lines if line.startswith("ALT_BUILD_SHADER ")]
+        require(len(builds) == 1 and len(builds[0]) == 4 and
+                builds[0][1:3] == ["Direct3D11", "Unlit/Color"] and int(builds[0][3]) > 0,
+                "Editor marker shader unqualified")
         print(f"Verified baseline presentations: {replay(args.evidence / 'baseline', False)}")
         print(f"Verified opt-in presentations: {replay(args.evidence / 'opt-in', True)}")

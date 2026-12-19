@@ -19,6 +19,7 @@ Run in Windows PowerShell from the pinned checkout.
 & ./diagnostics/RecenterPanelValidation/Test-Preflight.ps1
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
+& ./scripts/Test-BootOwnership.ps1
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
@@ -56,7 +57,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-IsolatedB
 Allow 240 seconds for planning. Never time out by killing a process. Retain
 the complete new evidence/openvr-* directory including start.log, path
 registry, bootstrap, persisted policy, logs/vrserver.txt, boot-inventory.json,
-boot-shutdown.json and boot-complete.json, or boot-refusal.txt on refusal.
+boot-ownership.json, boot-shutdown.json and boot-complete.json, or
+boot-refusal.txt for admission failure and boot-cleanup-refusal.json for
+cleanup failure. The ownership receipts are private diagnostic evidence.
+They include user SID, Windows session, exact process times, parent PIDs,
+paths and hashes. Keep them local and redact before sharing. The cleanup
+receipt includes the latest available process snapshot and log digest.
+Neither receipt grants authority to retry or reconstruct the one-use token.
 Pin the final log independently. Verify the registered paths and exact
 disabled sections, one simulator provider, exact activation and serial at
 both audits, unchanged startup identity, monitor-attributed quit, graceful
@@ -80,14 +87,60 @@ The one-use token expires after two minutes. Recovery requires the original
 monitor and initial server/compositor pair, exact process times, paths, user
 and Windows session, stable bootstrap and registry, and matching private
 startup and connection records. Only the installed monitor, compositor,
-VR web helpers and preexisting same-user Steam and Steam web helpers are
-eligible. Each New Connect record must match one completed ProcessConnected
-pair by PID, executable, numeric role and application key. A disconnect before
+VR web helpers and preexisting same-user Steam and Steam web helpers may
+connect. Each New Connect record must match one completed ProcessConnected
+pair by PID, executable, numeric role and application key. The live client's
+creation time must be at or before the start of the logged connection
+millisecond. A later start within that millisecond is ambiguous and prevents
+quit. Startup, connection and lifecycle times must be valid, unambiguous
+local dates in nondecreasing order through the snapshot. A disconnect before
 quit prevents the request. A new connection during shutdown or a missing,
 unknown or repeated disconnect invalidates the final evidence.
-Missing ownership records, process churn, a changing log or unknown
+The original 084d8b4 boot failed automatic cleanup. The retained recovery
+ownership record identified a new unconnected steamwebhelper (31848) under
+the original web helper (48164) and Steam (17340). Only the latter two
+connected. Separately authorized recovery does not turn this into a pass.
+
+One preexisting Steam process is required. A new steamwebhelper can coexist
+with cleanup only if it started after the monitor and never connected.
+Its exact installed image, SID and session must match. Every ancestor back
+to Steam must still match its preboot PID, parent, image, start time, SID
+and session, with strictly increasing creation times toward the child.
+Missing ownership records, changes between cleanup snapshots, a changing log or unknown
 clients prevent quit. Incomplete driver activation may still permit cleanup
 when all ownership evidence is intact. A missing server or compositor does
 not. The helper requests one graceful quit through the installed monitor.
 It never force-closes or retries. Process and log checks cannot atomically
 exclude a concurrent external launch, so desktop exclusivity is required.
+
+## Controlled boot and cleanup refusal at 084d8b4
+
+One leased boot used the case-exact private driver policy. SlimeVR
+remained installed. The initial audit recorded SteamVR 2.19.7, only
+unityvrtest and the expected simulated serial. The reviewed same-shell
+cleanup refused a new Steam client. The command exited 1 after
+30.03 s. No panel, probe, player or game ran.
+
+A separately authorized no-probe recovery verified the original runtime
+processes and the later Steam web helper's lineage to the existing
+Steam session. That helper did not appear in the private server's
+connection records. One quit through the matched monitor took 41.56 s.
+The server recorded graceful exit, the full log audit still found only
+unityvrtest, and no owned runtime process remained. Global settings,
+pose and checkout matched their original state. The queue recorded the
+original attempt as failed and released its lease after recovery.
+
+The full log is retained in evidence/openvr-78e03b337f654cf9b955f65d3e65dc88.
+Recovery receipts are under X:\isolated-boot-084d8b4-offline.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full vrserver.txt | f55da520ec3f244adc2b78f49a6359c8c9bb4c7a489177783b43e2bb2df6896c |
+| recovery-ownership.json | c0edc17682a45e5c842cc118e7e4822cd760ff2b49310ebe048830f35a1ba45f |
+| recovery-complete.json | 3ea33b87f2bba557e4a94e7e7a51d06b622038e4bdedbb2ff0f078537c34efc5 |
+| recovery-final-audit.json | 3873470c3cc1624d2cf01f1edf68c324f0101d649376b5baad5e62382b6e0333 |
+
+The observed loaded-driver inventory applies to this private boot.
+The reviewed same-shell cleanup path remains unverified for the observed
+helper churn. This evidence conveys no authorization for another boot
+or any simulator client.

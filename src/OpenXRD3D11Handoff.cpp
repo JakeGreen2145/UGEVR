@@ -30,7 +30,7 @@ StereoReport D3D11Handoff::Predict(uint64_t generation, uint64_t number) noexcep
     auto& session = instance.session;
     if (!session || !session->frame) return refused;
     std::array<XrView, 2> views{};
-    auto report = session->frame->Predict(generation, number, views);
+    auto report = session->Predict(generation, number, views);
     if (report.outcome != Outcome::Predicted)
         return last = session->Observe({report, {}, {}});
 

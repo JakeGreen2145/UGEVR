@@ -9,9 +9,11 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from UnityD3D12.observe import VERSION, digest, load, read_bound, require, save
+from UnityV5Transport.receipt import verify_transport
 from UnityV5Camera.receipt import SOURCES as CAMERA_SOURCES, verify_camera
 
 PLUGIN = "Assets/Plugins/x86_64/UgevrV5Player.dll"
+TRANSPORT = PLUGIN.replace("V5Player.dll", "V5Transport.dll")
 EXE = "UnityV5PlayerProbe.exe"
 PLAYER_PLUGIN = "UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll"
 SOURCES = ("Assets/V5PlayerProbe.cs", "Assets/Editor/BuildV5Player.cs")
@@ -20,14 +22,17 @@ PREDICTION = "Assets/Prediction.cs"
 
 def inputs(root, expected):
     info = load(root / "preflight.json", expected)
-    require(info["editor"] == VERSION and info["probe"] in ("v5-player", "v5-scripted", "v5-camera") and
+    require(info["editor"] == VERSION and info["probe"] in ("v5-player", "v5-scripted", "v5-camera", "v5-transport") and
             info["submitted"] is False, "Unexpected preflight")
     files = {p.replace("\\", "/"): h.lower() for p, h in info["inputs"].items()}
-    required = {*SOURCES, PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"}
+    transport = info["probe"] == "v5-transport"
+    required = {*SOURCES, TRANSPORT if transport else PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"}
     if info["probe"] == "v5-scripted":
         required.add(PREDICTION)
-    if info["probe"] == "v5-camera":
+    if info["probe"] in ("v5-camera", "v5-transport"):
         required.update("Assets/" + source + ".cs" for source in CAMERA_SOURCES)
+    if transport:
+        required.add("Assets/V5RenderTransport.cs")
     require(set(files) == required, "Unexpected inputs")
     return info, files
 
@@ -37,13 +42,18 @@ def preflight(root, expected, editor):
     require(editor == Path(info["editorPath"]) and digest(editor) == info["editorHash"].lower(),
             "Editor drift")
     fixture = HERE
-    if info["probe"] == "v5-camera":
+    if info["probe"] in ("v5-camera", "v5-transport"):
         fixture = HERE.parent / "UnityV5Camera"
         for source in CAMERA_SOURCES:
             name = source + ".cs"
             require(digest(HERE.parents[1] / "src" / name) == files["Assets/" + name], "Camera source changed")
+    transport = info["probe"] == "v5-transport"
+    if transport:
+        require(digest(HERE.parents[1] / "src/V5RenderTransport.cs") == files["Assets/V5RenderTransport.cs"],
+                "Transport source changed")
     for name in SOURCES:
-        require(digest(fixture / Path(name).name) == files[name], "Probe source changed")
+        folder = HERE.parent / "UnityV5Transport" if transport and name == SOURCES[0] else fixture
+        require(digest(folder / Path(name).name) == files[name], "Probe source changed")
     if PREDICTION in files:
         require(digest(HERE.parent / "UnityV5Scripted/Prediction.cs") == files[PREDICTION], "Prediction drift")
     for name, sha in files.items():
@@ -54,30 +64,33 @@ def preflight(root, expected, editor):
     require(not any((root / p).exists() for p in ("Player", "Library", "editor.log", "player.log",
                 "editor-request.json", "player-request.json", "editor-exit.json", "player-exit.json",
                 "build.json", "run.json")), "Project already used")
-    return files[PLUGIN]
+    return files[TRANSPORT if transport else PLUGIN]
 
 
-def inventory(player, plugin):
+def inventory(player, plugin, transport=False):
+    expected = PLAYER_PLUGIN.replace("V5Player.dll", "V5Transport.dll") if transport else PLAYER_PLUGIN
     files = {p.relative_to(player).as_posix(): digest(p) for p in player.rglob("*") if p.is_file()}
     for name in (EXE, "UnityPlayer.dll", "UnityV5PlayerProbe_Data/Managed/Assembly-CSharp.dll"):
         require(name in files and (player / name).stat().st_size, "Missing " + name)
-    basename = Path(PLAYER_PLUGIN).name.casefold()
+    basename = Path(expected).name.casefold()
     matches = [p for p in files if Path(p).name.casefold() == basename]
     plugins = [p for p in files if "plugins" in p.casefold().split("/") and p.casefold().endswith(".dll")]
-    require(matches == [PLAYER_PLUGIN] and plugins == matches and files[PLAYER_PLUGIN] == plugin,
+    require(matches == [expected] and plugins == matches and files[expected] == plugin,
             "Player plugin mismatch")
     require(not any(Path(name).name.lower() in {"openvr_api.dll", "openxr_loader.dll", "winhttp.dll",
                 "unityvrrenderbridge.dll", "ugevr.openxr.dll"} for name in files), "Unexpected runtime")
     return files
 
 
-def verify(log, scripted=False, camera=False):
+def verify(log, scripted=False, camera=False, transport=False):
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Player version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
     require(len(versions) == 1 and re.match(r"Version:\s+Direct3D 12\b", versions[0]), "Renderer")
     require(not any(re.search(r"^\S*Exception:|^Shader error|^Crash!!!|D3D12.*(?:error|device removed)",
                               s, re.I) for s in lines), "Player error")
+    if transport:
+        return dict(unity=VERSION, renderer=versions[0], **verify_transport(lines, require))
     if camera:
         return dict(unity=VERSION, renderer=versions[0], **verify_camera(lines, require))
     events = [s for s in lines if s.startswith("UGEVR_V5")]
@@ -142,15 +155,15 @@ def read_stage(root, name, identity, args):
     return receipt, read_bound(path, receipt["log"]).decode("utf-8-sig", errors="replace")
 
 
-def outcome(stage, receipt, log, scripted=False, camera=False):
+def outcome(stage, receipt, log, scripted=False, camera=False, transport=False):
     code = receipt.get("exit")
     if code != 0 or not log:
-        events = [s.strip() for s in log.splitlines() if s.strip().startswith(("UGEVR_V5", "UGEVR_CAMERA"))]
+        events = [s.strip() for s in log.splitlines() if s.strip().startswith(("UGEVR_V5", "UGEVR_CAMERA", "UGEVR_TRANSPORT"))]
         return dict(status="failed", stage=stage, exit=code, timeout=code is None, observations=events)
     if stage == "editor":
         return None
     try:
-        return dict(status="passed", stage=stage, exit=0, **verify(log, scripted, camera))
+        return dict(status="passed", stage=stage, exit=0, **verify(log, scripted, camera, transport))
     except ValueError as error:
         return dict(status="failed", stage=stage, exit=0, reason=str(error))
 
@@ -164,13 +177,14 @@ def observe(root, expected, editor):
         save(root / "run.json", dict(preflight=expected.lower(), editor=editor_id, outcome=failure))
         return
     player = root / "Player"
-    files = inventory(player, plugin)
+    files = inventory(player, plugin, inputs(root, expected)[0]["probe"] == "v5-transport")
     identity = save(root / "build.json", dict(preflight=expected.lower(), plugin=plugin, files=files,
                     editor=editor_id))
     player_id = capture(root, "player", args["player"], player, 60)
     info, _ = inputs(root, expected)
     result = outcome("player", *read_stage(root, "player", player_id, args["player"]),
-                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera")
+                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera",
+                     transport=info["probe"] == "v5-transport")
     save(root / "run.json", dict(build=identity, player=player_id, outcome=result))
 
 
@@ -188,11 +202,13 @@ def replay(root, expected, failed_build=None, failed_exit=None):
         require(result and result == run["outcome"] and run["preflight"] == expected.lower(), "Editor outcome drift")
         return result
     build = load(root / "build.json", run["build"])
-    require(build["preflight"] == expected.lower() and build["plugin"] == files[PLUGIN] and
-            inventory(root / "Player", files[PLUGIN]) == build["files"], "Player drift")
+    transport = info["probe"] == "v5-transport"
+    require(build["preflight"] == expected.lower() and build["plugin"] == files[TRANSPORT if transport else PLUGIN] and
+            inventory(root / "Player", build["plugin"], transport) == build["files"], "Player drift")
     require(not outcome("editor", *read_stage(root, "editor", build["editor"], args["editor"])), "Editor failed")
     result = outcome("player", *read_stage(root, "player", run["player"], args["player"]),
-                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera")
+                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera",
+                     transport=info["probe"] == "v5-transport")
     if legacy:
         require(result["exit"] not in (0, None), "Only failed player exits can be recovered")
     else:
@@ -207,11 +223,15 @@ if __name__ == "__main__":
     parser.add_argument("--preflight-sha256", required=True)
     parser.add_argument("--editor", type=Path)
     parser.add_argument("--scripted-xr", action="store_true")
+    parser.add_argument("--transport", action="store_true")
     parser.add_argument("--camera", action="store_true")
     parser.add_argument("--failed-build-sha256")
     parser.add_argument("--failed-exit-sha256")
     options = parser.parse_args()
     folder = options.root.resolve()
+    if options.transport:
+        profile, _ = inputs(folder, options.preflight_sha256)
+        require(profile["probe"] == "v5-transport", "Expected transport preflight")
     if options.camera:
         profile, _ = inputs(folder, options.preflight_sha256)
         require(profile["probe"] == "v5-camera", "Expected repeated camera preflight")

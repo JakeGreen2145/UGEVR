@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/CameraOffset.cs;../../src/TrackingMath.cs;../../src/EyeProjection.cs;../../src/OverlayPanelGeometry.cs" />
+    <Compile Include="../../adapters/UguiPointer/*.cs" />
+  </ItemGroup>
+</Project>

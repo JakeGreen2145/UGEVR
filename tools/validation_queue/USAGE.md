@@ -24,10 +24,13 @@ omit the token.
 
 ## Review and validation handoffs
 
-1. The author opens the PR and requests review directly. Include the full commit SHA, focused test results and any runtime needs. Send fixes back to the same reviewer.
-2. The reviewer sends findings and the exact approved SHA directly to the author. Copy the coordinator on merge readiness or escalate unresolved blockers. Approval alone does not authorize a launch.
-3. The author sends the approved request and runbook directly to the queue operator. The operator verifies evidence for each prerequisite, retires superseded requests and tells the author and validator the request ID and any remaining gates.
-4. The sole runtime validator claims authorized work, records the outcome and sends the result and evidence directly to the author and queue operator. Send evidence PRs to an independent reviewer.
+Follow [PR readiness and validation](../../docs/agents/pr-validation.md) for review and merge gates.
+
+1. After independent review, the author sends the queue operator the PR, exact SHA and reviewer READY evidence, pinned prerequisites, runtime target, estimate, priority, runbook, acceptance criteria and expected retained and cleanup evidence.
+2. The queue operator verifies each prerequisite with the trusted merged CLI, records separate exact-SHA review, authorization and staging gates, and retires superseded work. Only the operator records authorization and notifies the exclusive validator. If review or authorization is withdrawn, revoke the affected gate and stop the run safely if one is active.
+3. The sole validator claims the authorized request in a clean pinned checkout and keeps the token local. Record the attempt, result, first divergence on failure, replay and cleanup evidence. Send the outcome to the author and queue operator. Send evidence PRs to an independent reviewer.
+
+Standing authorization covers exact-SHA independently reviewed, isolated and disposable primary-desktop Unity editor and player fixtures using `-batchmode -nographics` for both. Verify staging and conflicts before claim. This scope excludes GPU, VR, games, changes to installs or shared settings, personal data and saves. Other runs require an exact exception. The [SteamVR hold](../../docs/isolated-boot-check.md) remains in effect, with a separate boot-only exception that grants no subsequent client or gameplay permission. Preserve any narrower title, save or deployment restrictions.
 
 Use the shared CLI for state changes. Thread messages carry notifications. The coordinator handles integration, priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
 
@@ -151,6 +154,19 @@ attestation and recheck replay, matrix, session receipts and server log digests.
 checks also require this evidence. Older replay stays available for
 diagnosis. A legacy gameplay pass without driver proof cannot satisfy a
 dependency.
+
+## Block reasons
+
+| Queue code | Operator action |
+| --- | --- |
+| `physical_deferred` | Keep the physical request on hold. |
+| `runtime_leased` | Leave the existing lease in place through cleanup. |
+| `stale_commit` | Check the staged checkout and request identity. A replacement SHA needs a new reviewed request. |
+| `gate_unverified` | Verify and attest the pinned prerequisite. A revoked gate also returns this code. |
+| `dependency_not_passed` | Check the pinned request and SHA for an admitted passing result. |
+
+For an item outside the queued state, the CLI also reports its current state
+as a reason code.
 
 ## Interrupted work
 

@@ -22,6 +22,17 @@ $symbolFiles = @('UnityVRInjector.pdb','UnityVRRenderBridge.pdb','UGEVR.Controll
 $luaPublicFiles = @('lua-pose.exe','height.lua','Lua-5.4.8-notices.html')
 $luaSymbolFiles = @('lua-pose.pdb')
 
+$frontendPublicFiles = @('UGEVR.Frontend.dll','UGEVR.Frontend.deps.json','UGEVR.Frontend.runtimeconfig.json')
+$frontendSymbolFiles = @('UGEVR.Frontend.pdb')
+
+function Test-FrontendVariant($Record) {
+    if (!$Record.PSObject.Properties['consoleFrontend']) { return $false }
+    if ($Record.consoleFrontend -isnot [bool] -or !$Record.consoleFrontend) {
+        throw 'Invalid console frontend provenance.'
+    }
+    return $true
+}
+
 function Test-LuaVariant($Record) {
     if (!$Record.PSObject.Properties['luaOfflineExample']) { return $false }
     $lua = $Record.luaOfflineExample
@@ -74,6 +85,7 @@ function Test-Symbols($Directory, $ExpectedHash) {
     if ((Get-PlainFileHash $path) -ne $record.sha256.'provenance.json') { throw 'Checksum mismatch: provenance.json' }
     $original = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     if (Test-LuaVariant $original) { $symbolFiles = $symbolFiles + $luaSymbolFiles }
+    if (Test-FrontendVariant $original) { $symbolFiles = $symbolFiles + $frontendSymbolFiles }
     $names = $symbolFiles + 'provenance.json'
     Assert-Inventory $Directory ($names + 'manifest.json')
     Assert-Hashes $Directory $names $record.sha256
@@ -89,6 +101,7 @@ function Test-Public($Directory, $ExpectedHash) {
         throw 'Expected a contributor build manifest.'
     }
     if (Test-LuaVariant $record) { $publicFiles = $publicFiles + $luaPublicFiles }
+    if (Test-FrontendVariant $record) { $publicFiles = $publicFiles + $frontendPublicFiles }
     Assert-Inventory $Directory ($publicFiles + 'manifest.json')
     Assert-Hashes $Directory $publicFiles $record.sha256
     $record
@@ -112,6 +125,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Verify') {
         if (($original.luaOfflineExample | ConvertTo-Json -Compress) -cne ($record.luaOfflineExample | ConvertTo-Json -Compress)) {
             throw 'Build and symbol Lua provenance differ.'
         }
+        if ((Test-FrontendVariant $original) -ne (Test-FrontendVariant $record)) {
+            throw "Build and symbol frontend provenance differ."
+        }
         foreach ($name in $record.sha256.PSObject.Properties.Name) {
             if ($original.outputSha256.$name -ne $record.sha256.$name) {
                 throw "Build and symbol provenance differ: $name"
@@ -133,6 +149,10 @@ if (Test-LuaVariant $original) {
     $exportPublicFiles += $luaPublicFiles
     $exportSymbolFiles += $luaSymbolFiles
 }
+if (Test-FrontendVariant $original) {
+    $exportPublicFiles += $frontendPublicFiles
+    $exportSymbolFiles += $frontendSymbolFiles
+}
 $buildFiles = $exportPublicFiles + $exportSymbolFiles + $buildOnlyFiles
 Assert-Inventory $source $buildFiles
 Assert-Hashes $source $buildFiles $original.outputSha256
@@ -142,7 +162,7 @@ foreach ($name in $exportPublicFiles) {
     $views = @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
     if ($bytes.Length -gt 1) { $views += [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
     foreach ($view in $views) {
-        if ($view -match '(?i)(?:[a-z]:[\\/]|\\\\)[a-z0-9_$-][a-z0-9_. $-]*[\\/]') {
+        if ($view -match '(?i)(?:[a-z]:[\\/][a-z0-9_$-][a-z0-9_. $-]*[\\/]|(?<!\\)\\\\[a-z0-9_$-][a-z0-9_. $-]*\\[a-z0-9_$-])') {
             throw "Possible absolute Windows path in public artifact: $name"
         }
     }
@@ -178,6 +198,7 @@ $publicManifest = [ordered]@{
     sha256 = $publicHashes
 }
 if ($original.luaOfflineExample) { $publicManifest.luaOfflineExample = $original.luaOfflineExample }
+if ($original.consoleFrontend) { $publicManifest.consoleFrontend = $true }
 $publicHash = Write-Manifest $public $publicManifest
 $null = Test-Public $public $publicHash
 $null = Test-Symbols $symbols $symbolHash

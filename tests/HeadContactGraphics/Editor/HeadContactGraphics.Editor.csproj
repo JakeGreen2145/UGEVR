@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Assembly-CSharp-Editor</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>7.3</LangVersion>
+    <UnityEditorDir Condition="'$(UnityEditorDir)' == ''">C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor</UnityEditorDir>
+    <UnityManaged>$(UnityEditorDir)/Data/Managed</UnityManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../HeadContactGraphics.csproj" />
+    <Compile Include="../../../diagnostics/UnityHeadContactGraphics/BuildHeadContactGraphics.cs" />
+    <Reference Include="UnityEditor" HintPath="$(UnityManaged)/UnityEditor.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(UnityManaged)/UnityEngine.dll" Private="false" />
+  </ItemGroup>
+</Project>

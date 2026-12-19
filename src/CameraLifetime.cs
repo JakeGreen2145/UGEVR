@@ -6,7 +6,7 @@ namespace Ugevr
 {
     // Main-thread only. Unity can recycle instance IDs, and a persistent camera
     // can survive a scene change. Neither implies continuity of a stereo pair.
-    internal sealed class CameraLifetime : IDisposable
+    internal sealed partial class CameraLifetime : IDisposable
     {
         readonly RenderActivity activity;
         Camera camera;

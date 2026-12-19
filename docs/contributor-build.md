@@ -69,6 +69,11 @@ This is compile evidence for [#58](https://github.com/JakeGreen2145/UGEVR/issues
 Release packaging, in-game activation, deployment and runtime compatibility
 require separate validation.
 
+For PRs, send the exact commit and scoped build results to the assigned
+reviewer. Keep private build directories, symbols and input paths local.
+See [PR readiness and validation](agents/pr-validation.md) for evidence
+bindings, the shadow rollout and the desktop queue handoff.
+
 ## Include the offline Lua SDK example
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
@@ -127,3 +132,13 @@ pointing to the two private outputs from the build comparison. It verifies
 detached copies, runs controller help, and exercises mismatched symbols,
 modified payloads, modified manifests and bad build input. The development
 distribution remains the route for deployment and runtime dependencies.
+
+## Optional console frontend
+
+Add -IncludeFrontend to Build-Contributor.ps1 to build the console alongside
+the exact controller from the same source snapshot and SDK. The build checks
+that the controller DLL copied beside the frontend matches the contributor
+controller byte for byte. The exporter puts the frontend DLL and .NET runtime
+metadata in the public set and its managed PDB in the matching private set.
+Use dotnet UGEVR.Frontend.dll preferences show from an extracted
+[release candidate](release-candidate.md) with the installed .NET 10 runtime.

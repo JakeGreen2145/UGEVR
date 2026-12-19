@@ -202,6 +202,17 @@ internal static partial class Program
             preferences.Field("Camera (mm)", Field("camera_offset"), "Camera offset in millimeters");
             preferences.Field("Command ack", Field("acknowledged_revision"), "Acknowledged command revision");
         }
+        if (trusted && view.GetValueOrDefault("calibration_state") == "calibrated")
+        {
+            preferences.Field("Origin X/Z (m)", Field("calibration_horizontal_m"), "Horizontal tracking origin in meters");
+            preferences.Field("Height (m)", Field("calibration_height_m"), "Tracking origin height in meters");
+            preferences.Field("Yaw (degrees)", Field("calibration_yaw_deg"), "Tracking origin yaw in degrees");
+            preferences.Field("Horizon XYZW", Field("calibration_horizon_xyzw"), "Tracking horizon quaternion");
+            preferences.Field("Calibration source", Field("calibration_source"));
+            if (view.GetValueOrDefault("calibration_revision") != "0")
+                preferences.Field("Calibration command", $"{Field("calibration_operation")} (revision {Field("calibration_revision")})");
+            preferences.Field("Camera selection", Field("calibration_camera_selection"));
+        }
         preferences.Field("Stream", Display(view["stream_status"]), "Headset stream status");
         preferences.Field("Headset image", "unverified");
         foreach (var reason in new[] { view["last_error"], view.GetValueOrDefault("injector_error") }.Distinct())
