@@ -16,6 +16,7 @@
     <Compile Include="../../src/RecenterPanel.cs;../../src/RecenterPanelTexture.cs;../../src/RecenterPanelStereo.cs;../../src/PoseCommands.cs;../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs;../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs;../../src/PanelPlacementSettings.cs;../../src/CameraOffset.cs" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="UnityEngine.VRModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.VRModule.dll" Private="false" />
+    <Reference Include="UnityEngine.IMGUIModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.IMGUIModule.dll" Private="false" />
     <Reference Include="UnityEngine.UIModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.UIModule.dll" Private="false" />
   </ItemGroup>
 </Project>
