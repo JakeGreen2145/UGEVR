@@ -36,6 +36,32 @@ apply-release-left Apply HeadFollow Fixed None
 apply None HeadFollow HeadFollow Apply
 committed-focus PreviewFollow HeadFollow HeadFollow None
 """
+OWNED_TRACE = """owned-gameplay None None fixed 0 1
+owned-neutral None None fixed 0 1
+owned-open-held PreviewFixed Fixed fixed 0 2
+owned-still-held PreviewFixed Fixed fixed 0 2
+owned-release PreviewFixed Fixed fixed 0 2
+owned-right PreviewFollow Fixed fixed 0 2
+owned-preview-neutral PreviewFollow Fixed fixed 0 2
+owned-preview PreviewFollow HeadFollow fixed 0 2
+owned-loss None None fixed 0 2
+owned-unarmed None None fixed 0 2
+owned-rearm None None fixed 0 2
+owned-open PreviewFixed Fixed fixed 0 2
+owned-apply-neutral PreviewFixed Fixed fixed 0 2
+owned-apply-right PreviewFollow Fixed fixed 0 2
+owned-apply-preview-neutral PreviewFollow Fixed fixed 0 2
+owned-apply-preview PreviewFollow HeadFollow fixed 0 2
+owned-down-neutral PreviewFollow HeadFollow fixed 0 2
+owned-down Cancel HeadFollow fixed 0 2
+owned-left-neutral Cancel HeadFollow fixed 0 2
+owned-left Apply HeadFollow fixed 0 2
+owned-submit-neutral Apply HeadFollow fixed 0 2
+owned-applied None None head-follow 0 2
+owned-reopen-neutral None None head-follow 0 2
+owned-reopen PreviewFollow HeadFollow head-follow 0 2
+"""
+OWNED_PAIRS = {"owned-preview", "owned-loss", "owned-applied", "owned-reopen"}
 
 
 def center(eye):
@@ -84,12 +110,30 @@ def inspect_eye(image, eye, focus, preview):
             raise ValueError("Wrong focus or preview color for " + button)
 
 
+def check_owned_trace(trace, status):
+    if trace != OWNED_TRACE:
+        raise ValueError("Owned navigation, gameplay or session trace mismatch")
+    fields = [line for line in status.splitlines() if line.startswith("panel_placement:")]
+    if fields != ["panel_placement: 'head-follow'"]:
+        raise ValueError("Final placement heartbeat mismatch")
+
+
 def verify(root):
-    expected = {"trace.txt", "released.txt"}
+    expected = {"trace.txt", "released.txt", "owned-trace.txt", "owned-session"}
     if (root / "trace.txt").read_text() != TRACE or (root / "released.txt").read_text() != "released\n":
         raise ValueError("Trace or teardown mismatch")
-    for row in TRACE.splitlines():
-        name, focus, preview, _, _ = row.split()
+    session = root / "owned-session"
+    if session.is_symlink() or not session.is_dir():
+        raise ValueError("Missing owned session evidence directory")
+    session_files = list(session.iterdir())
+    if {entry.name for entry in session_files} != {"injector-status.yaml", "injector-timeline.yaml"} or any(
+            not entry.is_file() or entry.is_symlink() for entry in session_files):
+        raise ValueError("Unexpected owned session evidence inventory")
+    check_owned_trace((root / "owned-trace.txt").read_text(),
+                      (session / "injector-status.yaml").read_text())
+    model_rows = [row.split()[:3] for row in TRACE.splitlines()]
+    owned_rows = [row.split()[:3] for row in OWNED_TRACE.splitlines()]
+    for name, focus, preview in model_rows + [row for row in owned_rows if row[0] in OWNED_PAIRS]:
         for eye in range(2):
             filename = f"{name}-{eye}.rgb"
             expected.add(filename)
@@ -97,8 +141,8 @@ def verify(root):
                 inspect_eye((root / filename).read_bytes(), eye, focus, preview)
             except ValueError as error:
                 raise ValueError(f"{filename}: {error}") from error
-    if {entry.name for entry in root.iterdir() if entry.is_file()} != expected or any(
-            not entry.is_file() or entry.is_symlink() for entry in root.iterdir()):
+    if {entry.name for entry in root.iterdir()} != expected or any(
+            entry != session and (not entry.is_file() or entry.is_symlink()) for entry in root.iterdir()):
         raise ValueError("Unexpected evidence inventory")
 
 

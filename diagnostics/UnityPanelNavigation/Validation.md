@@ -4,7 +4,9 @@ The private Unity 2019.4.31f1 Built-in Mono scene feeds authored navigation samp
 
 The trace covers a held direction at open, neutral rearm, directional focus, staged preview, Back rollback, source-token loss, held Submit on reopen, Apply and focus from the committed choice. An independent replay expects exact trace rows and compares both eyes for panel geometry, four button states, unchanged background outside the panel and byte-identical hidden frames. The scenario compares caller GL state across each draw and checks texture retirement after the deferred destruction frame.
 
-The fixture owns the preview and committed placement records. It covers production model and renderer behavior. Injector registration, gameplay routing and session commits are covered by the managed `tests/RecenterPanelStereo` host harness. This fixture does not exercise runtime tracking, game input, desktop commands, compositor submission or canted eyes.
+The original model trace owns its preview and committed placement records. A separate owned route calls the production injector panel partial with an authored action feed, real Unity camera selection and a private `InjectorSession`. It keeps an independent gameplay sink that receives only the menu-filtered shared button levels. An unreserved stick click reaches the sink both before and during menu activation, while the reserved keyboard button produces no gameplay edge. Direction, Submit and Back remain on the dedicated panel feed. The owned trace checks held input, preview, ownership loss, neutral rearm, explicit Apply and a reopen from the committed default. Replay also checks the persisted placement heartbeat and both eyes at preview, loss, Apply and reopen.
+
+The fixture supplies eligibility and optics locally and starts no game or runtime. Its gameplay proof is scoped to the cooperative shared-button sink. It does not cover OS input, physical input, game routing, desktop commands, compositor submission or canted eyes.
 
 ## Offline commands
 

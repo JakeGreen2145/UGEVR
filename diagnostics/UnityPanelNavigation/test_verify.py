@@ -1,9 +1,25 @@
 import unittest
 
-from verify import ACCENT, BACKGROUNDS, HEIGHT, WHITE, WIDTH, inspect_eye
+from verify import ACCENT, BACKGROUNDS, HEIGHT, OWNED_TRACE, WHITE, WIDTH, check_owned_trace, inspect_eye
 
 
 class OracleChecks(unittest.TestCase):
+    def test_owned_trace_requires_session_commit_and_gameplay_isolation(self):
+        status = "panel_placement: 'head-follow'\n"
+        check_owned_trace(OWNED_TRACE, status)
+        for changed in (
+            OWNED_TRACE.replace("owned-applied None None head-follow", "owned-applied None None fixed"),
+            OWNED_TRACE.replace("owned-loss None None fixed", "owned-loss None None head-follow"),
+            OWNED_TRACE.replace("owned-open-held PreviewFixed Fixed fixed 0 2",
+                                "owned-open-held PreviewFixed Fixed fixed 1 2"),
+            OWNED_TRACE.replace("owned-open-held PreviewFixed Fixed fixed 0 2",
+                                "owned-open-held PreviewFixed Fixed fixed 0 1"),
+        ):
+            with self.assertRaisesRegex(ValueError, "trace mismatch"):
+                check_owned_trace(changed, status)
+        with self.assertRaisesRegex(ValueError, "heartbeat mismatch"):
+            check_owned_trace(OWNED_TRACE, "panel_placement: 'fixed'\n")
+
     def test_hidden_exact_and_changed_pixel(self):
         before = BACKGROUNDS[0] * (WIDTH * HEIGHT)
         inspect_eye(before, 0, "None", "Fixed")

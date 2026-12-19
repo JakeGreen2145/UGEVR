@@ -59,6 +59,17 @@ def check_unity_modules(stage, runtime_project):
         raise RuntimeError("Reference compile must explicitly bind the staged Unity VR module.")
 
 
+def check_fixture_sources(directory, compile_sources):
+    declared = set(compile_sources)
+    missing = sorted(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*.cs")
+        if path.is_file() and path.resolve() not in declared
+    )
+    if missing:
+        raise RuntimeError("Fixture sources omitted from both compile projects: " + ", ".join(missing))
+
+
 def check_stage(stage):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if (stage / "source-commit.txt").read_text().strip() != commit:
@@ -74,6 +85,7 @@ def check_stage(stage):
                 if target in expected:
                     raise RuntimeError(f"Duplicate compile target: {target}")
                 expected[target] = (source, file_hash(source))
+    check_fixture_sources(HERE, (source for source, _ in expected.values()))
     manifest = json.loads((stage / "source-hashes.json").read_text(encoding="utf-8-sig"))
     if not expected or not isinstance(manifest, list) or len(manifest) != len(expected):
         raise RuntimeError("Incomplete staging provenance.")

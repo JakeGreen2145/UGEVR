@@ -7,7 +7,8 @@
     <UnityManaged>$(UnityEditorDir)/Data/Managed</UnityManaged>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../diagnostics/UnityPanelNavigation/PanelNavigationScenario.cs;../../diagnostics/UnityPanelNavigation/FixtureOptics.cs" />
+    <Compile Include="../../diagnostics/UnityPanelNavigation/PanelNavigationScenario.cs;../../diagnostics/UnityPanelNavigation/FixtureOptics.cs;../../diagnostics/UnityPanelNavigation/PanelNavigationHost.cs" />
+    <Compile Include="../../src/Injector.RecenterPanel.cs;../../src/CameraLifetime.cs;../../src/RenderActivity.cs" />
     <Compile Include="../../src/TrackingMath.cs;../../src/EyeProjection.cs;../../src/EyeCameraProjection.cs;../../src/CameraFieldOfViewScope.cs;../../src/OverlayPanelGeometry.cs;../../src/StereoOptics.cs" />
     <Compile Include="../../src/RecenterPanel.cs;../../src/RecenterPanelTexture.cs;../../src/RecenterPanelStereo.cs;../../src/PoseCommands.cs;../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs;../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs;../../src/PanelPlacementSettings.cs;../../src/CameraOffset.cs" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.CoreModule.dll" Private="false" />
