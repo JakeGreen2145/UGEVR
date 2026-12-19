@@ -3,6 +3,7 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$RunPlayer,
     [switch]$SessionLoss,
+    [ValidateSet('change','overlap')][string]$LocalSpace,
     [ValidateSet('Linear','Gamma')][string]$ColorSpace,
     [string]$InjectorArchive,
     [string]$ArchiveSha256,
@@ -13,6 +14,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
 if ($SessionLoss -and !$InjectorArchive) { throw 'Session loss requires the packaged injector.' }
+if ($LocalSpace -and (!$InjectorArchive -or $SessionLoss -or $ColorSpace)) {
+    throw 'LOCAL checks require a separate packaged injector run.'
+}
 if ($ColorSpace) {
     if ($SessionLoss -or !$InjectorArchive) { throw 'Color checks require a separate packaged injector run.' }
     $ColorSpace = if ($ColorSpace -eq 'Linear') { 'Linear' } else { 'Gamma' }
@@ -52,10 +56,12 @@ if (!$RunPlayer) {
     $refs = @("$managed\UnityEditor.dll", "$managed\UnityEngine\UnityEngine.CoreModule.dll",
         "$managed\UnityEngine\UnityEngine.PhysicsModule.dll", "$managed\UnityEngine\UnityEngine.dll") |
         ForEach-Object { "/reference:$_" }
-    $out = Join-Path ([IO.Path]::GetTempPath()) "$run.dll"
+    $out = Join-Path ([IO.Path]::GetTempPath()) "$run.exe"
     try {
-        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /warnaserror "/out:$out" @refs "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs"
+        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror "/out:$out" @refs "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs" "$repo\tests\OpenXRProbeRefusalContract.cs"
         if ($LASTEXITCODE) { throw 'Probe reference compilation failed' }
+        & $out
+        if ($LASTEXITCODE) { throw 'Probe refusal observation check failed' }
         Write-Output 'Editor and player references compiled. No Unity execution.'
     } finally {
         if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out }
@@ -114,8 +120,9 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace) {
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
+        if ($LocalSpace) { $options += @('-ugevrLocal',$LocalSpace) }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
             (Get-ChildItem -LiteralPath $player -Recurse -File | Where-Object Name -in 'openvr_api.dll','UnityVRRenderBridge.dll')) {
             throw 'Archive changed or an OpenVR binary is present.'
@@ -171,9 +178,13 @@ try {
     if (Test-Path -LiteralPath "$player\BepInEx\LogOutput.log") {
         Copy-Item -LiteralPath "$player\BepInEx\LogOutput.log" -Destination $logs
     }
-    if ($SessionLoss) {
-        $report = & "$PSScriptRoot\Read-UnityOpenXRLoss.ps1" -Log $log -ExitCode $playerExit
-        $report.sessionLoss = $true
+    if ($SessionLoss -or $LocalSpace) {
+        if ($LocalSpace) {
+            $report = & "$PSScriptRoot\Read-UnityOpenXRLocal.ps1" -Log $log -ExitCode $playerExit -Mode $LocalSpace
+        } else {
+            $report = & "$PSScriptRoot\Read-UnityOpenXRLoss.ps1" -Log $log -ExitCode $playerExit
+            $report.sessionLoss = $true
+        }
         $report.logs = [ordered]@{}
         foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
             if (Test-Path -LiteralPath "$logs\$name") {
@@ -189,7 +200,7 @@ try {
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 4
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if ($SessionLoss -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {

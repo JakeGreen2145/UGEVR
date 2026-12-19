@@ -12,6 +12,7 @@ constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr auto opaque = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
 bool colorProbe, listed, madeSpace;
+unsigned localMode, localEvents, localEmpty;
 unsigned selected, samples[2];
 constexpr int width = 256;
 UINT height = 256;
@@ -20,6 +21,8 @@ constexpr XrView eyes[] = {
     {XR_TYPE_VIEW, nullptr, {{0,0,0,1}, {-.032f,0,0}}, {-angle,angle,angle,-angle}},
     {XR_TYPE_VIEW, nullptr, {{0,0,0,1}, { .032f,0,0}}, {-angle,angle,angle,-angle}}
 };
+XrView located[2]{};
+constexpr XrTime localBoundary = 22222222;
 const auto instance = reinterpret_cast<XrInstance>(uintptr_t{1});
 const auto session = reinterpret_cast<XrSession>(uintptr_t{2});
 const auto space = reinterpret_cast<XrSpace>(uintptr_t{3});
@@ -189,11 +192,21 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     }
     if (eventIndex >= 2 && !running && !(restartProbe && ends == 1 && begins == 1))
         return XR_EVENT_UNAVAILABLE;
+    if (localMode && eventIndex == 3 && localEvents < localMode) {
+        if (submitted != 1 || validPairs != 1) return Fail(Order);
+        XrEventDataReferenceSpaceChangePending change{XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING,
+            nullptr, session, XR_REFERENCE_SPACE_TYPE_LOCAL, localBoundary, XR_TRUE, {{0,0,0,1},{.125f,0,0}}};
+        ++localEvents;
+        eventDelivered = localEvents == localMode;
+        memcpy(out, &change, sizeof(change));
+        return XR_SUCCESS;
+    }
     if (lossProbe && eventIndex == 2) {
         if (submitted != instances || validPairs != submitted || failure || !running) return Fail(Order);
         currentState = XR_SESSION_STATE_LOSS_PENDING;
         ++losses;
-    } else if (eventIndex < _countof(states)) currentState = states[eventIndex];
+    } else if (localMode && eventIndex == 2) currentState = XR_SESSION_STATE_VISIBLE;
+    else if (eventIndex < _countof(states)) currentState = states[eventIndex];
     else {
         const auto step = eventIndex - _countof(states);
         if (submitted < 4) return XR_EVENT_UNAVAILABLE;
@@ -204,7 +217,7 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     }
     XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
         session, currentState, predicted + 1 + eventIndex};
-    eventDelivered = true;
+    eventDelivered = !(localMode && eventIndex == 2);
     ++eventIndex;
     memcpy(out, &event, sizeof(event));
     return XR_SUCCESS;
@@ -247,13 +260,16 @@ XrResult XRAPI_CALL xrBeginFrame(XrSession s, const XrFrameBeginInfo*) {
 
 XrResult XRAPI_CALL xrLocateViews(XrSession s, const XrViewLocateInfo* info, XrViewState* state,
         uint32_t n, uint32_t* count, XrView* out) {
-    if (SuppressRendering()) return Fail(Order);
+    if (SuppressRendering() || (localMode && predicted == localBoundary)) return Fail(Order);
     if (s != session || phase != Phase::Begun || info->space != space || info->displayTime != predicted ||
         info->viewConfigurationType != stereo || n != 2) return Fail(Order);
     phase = Phase::Located;
     state->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
     *count = 2;
-    memcpy(out, eyes, sizeof(eyes));
+    memcpy(located, eyes, sizeof(eyes));
+    if (localMode && predicted > localBoundary)
+        for (auto& view : located) view.pose.position.x += .125f;
+    memcpy(out, located, sizeof(located));
     return XR_SUCCESS;
 }
 
@@ -291,7 +307,7 @@ bool ProjectionMatches(const XrFrameEndInfo& info) {
         const auto& v = layer->views[i];
         const auto& rect = v.subImage.imageRect;
         if (v.type != XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW || v.next ||
-            memcmp(&v.pose, &eyes[i].pose, sizeof(v.pose)) || memcmp(&v.fov, &eyes[i].fov, sizeof(v.fov)) ||
+            memcmp(&v.pose, &located[i].pose, sizeof(v.pose)) || memcmp(&v.fov, &located[i].fov, sizeof(v.fov)) ||
             v.subImage.swapchain != chain || v.subImage.imageArrayIndex != i || rect.offset.x || rect.offset.y ||
             rect.extent.width != width || rect.extent.height != static_cast<int>(height)) return false;
     }
@@ -346,7 +362,9 @@ XrResult XRAPI_CALL xrEndFrame(XrSession s, const XrFrameEndInfo* info) {
         info->displayTime != predicted || info->environmentBlendMode != opaque) return Fail(Order);
     if (!info->layerCount) {
         if (info->layers) return Fail(Order);
-        if (SuppressRendering()) {
+        if (localMode && predicted == localBoundary) {
+            if (localMode != 1 || phase != Phase::Begun || localEmpty++) return Fail(Order);
+        } else if (SuppressRendering()) {
             if (phase != Phase::Begun || submitted != 5 || emptyFrames >= (restartProbe ? 3u : 1u)) return Fail(Order);
             ++emptyFrames;
         } else if (phase != Phase::Located) return Fail(Order);
@@ -459,6 +477,20 @@ EXPORT int __cdecl ProbeEnableColor(unsigned offer) {
         (offer != 28 && offer != 29 && offer != 91 && offer != 87)) return 0;
     colorProbe = true;
     format = static_cast<DXGI_FORMAT>(offer);
+    return 1;
+}
+
+EXPORT int __cdecl ProbeEnableLocal(unsigned mode) {
+    if (bound || localMode || colorProbe || lossProbe || focusProbe || restartProbe || (mode != 1 && mode != 2))
+        return 0;
+    localMode = mode;
+    return 1;
+}
+
+EXPORT int __cdecl ProbeReadLocal(unsigned* events, unsigned* empty) {
+    if (!localMode || !destroyed || device || running || failure || !events || !empty) return 0;
+    *events = localEvents;
+    *empty = localEmpty;
     return 1;
 }
 
