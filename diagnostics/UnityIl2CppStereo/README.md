@@ -46,16 +46,18 @@ A fresh authorized player run is still required for those claims.
 ## Reproduction
 
 Use the [private editor prerequisites](../../docs/windows-aot-toolchain.md)
-and a fresh short local path. The first two commands run offline. The build
-also repeats preflight. Reserve the editor and player for the exclusive
+and a fresh short local path. The first Python command runs the receipt
+tests and prepares a temporary fixture using the private editor references
+without starting Unity. Omit `--offline` for receipt tests alone. The build
+repeats preflight. Reserve the editor and player for the exclusive
 runtime worker. Use only a trusted local build directory.
 
 ~~~powershell
 $probe = 'diagnostics/UnityIl2CppStereo/stereo.py'
 $editor = "$env:LOCALAPPDATA\UGEVR\Tools\2019.4.31f1-AOT\Editor\Unity.exe"
 $root = Join-Path $env:TEMP ("st-" + [guid]::NewGuid().ToString("N").Substring(0,8))
-python -B diagnostics/UnityIl2CppStereo/test_stereo.py
-python -B $probe offline --editor $editor
+python -B diagnostics/UnityIl2CppStereo/test_stereo.py --offline
+if ($LASTEXITCODE) { throw 'Offline checks failed' }
 python -B $probe build --root $root --editor $editor
 if ($LASTEXITCODE) { throw 'Inspect the build before proceeding' }
 python -B $probe run --root $root

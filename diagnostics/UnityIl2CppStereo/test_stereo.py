@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -141,4 +143,12 @@ class StereoChecks(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--offline"]:
+        result = unittest.main(argv=sys.argv[:1], exit=False).result
+        if not result.testsRun or not result.wasSuccessful():
+            sys.exit(1)
+        editor = Path(os.environ["LOCALAPPDATA"]) / "UGEVR/Tools/2019.4.31f1-AOT/Editor/Unity.exe"
+        with tempfile.TemporaryDirectory(prefix="stereo-") as folder:
+            stereo.prepare(Path(folder), editor)
+    else:
+        unittest.main()
