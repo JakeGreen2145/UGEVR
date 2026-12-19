@@ -73,3 +73,26 @@ python -B "$probe\observe.py" replay $root --preflight-sha256 $sha --scripted-xr
   or two seconds. Unresolved leases stay pinned through process exit.
   Scripted dispatch cannot establish compositor behavior, real XR frame timing,
   headset support or independent native unload.
+
+## Controlled result at e105951
+
+Twelve receipt tests and eighteen WARP cases passed. Preflight took
+10.51 s. The single claimed Unity 2019.4.31f1 D3D12 observation took
+31.81 s and both processes exited zero.
+
+Bootstrap, copy and cleanup marker ran on thread 9464, distinct from
+issuer 64876. One valid callback retained the managed and native
+prediction identity through the original fence, which advanced from
+590 to the returned 591. The private readback fence reached 1 and
+both eyes matched all 91 pixels. The scripted dispatch accepted the
+projection at display time 123456789, then closed and drained.
+
+The pinned replay passed and the queue recorded completion. Evidence is
+retained in `X:\v5-xr-e105951`, including the bound logs, requests, exit
+receipts, replay and cleanup snapshot.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| preflight.json | `7ecde94baf7eb30543626e49655bfe7e780c600bb1966e8829904e033d351bd4` |
+| UgevrV5Player.dll | `dd5a9c32426da7f2527f8c3f776e28188d87f1c3b483469d22194ef8801af090` |
+| build.json | `3c8b87c9a32a07403d25618faaf4e0ab0ee113eb53ce571159e1e7126e54171c` |
