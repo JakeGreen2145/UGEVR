@@ -182,9 +182,26 @@ StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == TransferResult::DeviceLost ? Restart::Device : Restart::Session;
-        for (auto result : {p.wait, p.begin, p.locate, p.acquire, p.imageWait, p.retry, p.release, p.end})
-            if (result == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
-        Retire(Stage::Frame, {}, restart);
+        // Keep the first refusal, even if a later cleanup call requires a
+        // stronger restart. A discarded previous frame still permits rendering.
+        std::optional<XrResult> first;
+        auto observe = [&](const char* call, std::optional<int32_t> result) {
+            if (!result || *result == XR_SUCCESS) return;
+            if (*result == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
+            if (!first) {
+                first = static_cast<XrResult>(*result);
+                status.failedFrameCall = call;
+            }
+        };
+        observe("xrWaitFrame", p.wait);
+        if (p.begin != XR_FRAME_DISCARDED) observe("xrBeginFrame", p.begin);
+        observe("xrLocateViews", p.locate);
+        observe("xrAcquireSwapchainImage", p.acquire);
+        observe("xrWaitSwapchainImage", p.imageWait);
+        observe("xrWaitSwapchainImage", p.retry);
+        observe("xrReleaseSwapchainImage", p.release);
+        observe("xrEndFrame", p.end);
+        Retire(Stage::Frame, first, restart);
     }
     return report;
 }

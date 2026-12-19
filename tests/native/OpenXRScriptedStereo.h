@@ -28,7 +28,10 @@ XrResult Acquire(XrSwapchain, const XrSwapchainImageAcquireInfo*, uint32_t* inde
     *index = 0;
     return XR_SUCCESS;
 }
-XrResult WaitImage(XrSwapchain, const XrSwapchainImageWaitInfo*) { trace += 'w'; return XR_SUCCESS; }
+XrResult WaitImage(XrSwapchain, const XrSwapchainImageWaitInfo*) {
+    trace += 'w';
+    return fault == "wait-then-loss" ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS;
+}
 XrResult Release(XrSwapchain, const XrSwapchainImageReleaseInfo*) { trace += 'R'; return XR_SUCCESS; }
 XrResult Project(XrSession, const XrFrameEndInfo* info) {
     Check(info->displayTime == predicted, "end identity");
@@ -40,7 +43,7 @@ XrResult Project(XrSession, const XrFrameEndInfo* info) {
                   !memcmp(&views[i].fov, &layer->views[i].fov, sizeof(XrFovf)), "original views");
         trace += 'E';
     } else trace += 's';
-    return XR_SUCCESS;
+    return fault == "wait-then-loss" ? XR_ERROR_INSTANCE_LOST : XR_SUCCESS;
 }
 XrResult Resolve(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
     const std::string key(name);

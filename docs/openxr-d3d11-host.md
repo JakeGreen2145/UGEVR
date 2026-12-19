@@ -77,7 +77,11 @@ host address. Session generation also persists across replacement.
    Failure and FailedCall (nullable ANSI literal). Failed requires explicit
    stop. Finished and LastOutcome describe the latest resolved frame,
    Abandoned counts deadline and shutdown skips. The snapshot is a summary,
-   not a per-call frame trace.
+   not a per-call frame trace. For frame retirement, FailedCall and Failure
+   retain the first non-success OpenXR result, including an image timeout.
+   XR_FRAME_DISCARDED at begin is an accepted qualification. A later
+   instance loss still escalates RequiredRestart. A transfer refusal can
+   have no failing OpenXR call. Inspect LastOutcome independently.
 3. At Drained, record DestroyColor, DestroySpace, DestroySession and
    DestroyInstance independently. Result fields use Int32.MinValue for
    absent and zero for XR_SUCCESS. Call `host.Release()` to retire the token.

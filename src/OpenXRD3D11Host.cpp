@@ -46,6 +46,7 @@ struct Host {
             status.restart = s->restart;
             status.reason = s->reason;
             if (s->failure) status.failure = *s->failure;
+            if (s->failedFrameCall) status.failedCall = s->failedFrameCall;
             if (s->destroyColor) status.color = *s->destroyColor;
             if (s->destroySpace) status.space = *s->destroySpace;
             if (s->destroySession) status.session = *s->destroySession;

@@ -116,6 +116,27 @@ class HostContract
         delayed();
         Verify("", 0, 1);
 
+        // The wait fails before a write. The empty end then loses the instance.
+        // Report the original refusal and escalate restart independently.
+        next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Take(out p) && next.Submit(Issue, p.Id, left, right));
+        Fault("wait-then-loss");
+        pending();
+        Check(next.Read(out status) && status.State == Host.Phase.Failed &&
+            status.LastOutcome == Host.Outcome.ImageWaitFailed && status.Generation == 0 &&
+            status.RequiredRestart == Host.Restart.Instance && status.Failure == -2 &&
+            Marshal.PtrToStringAnsi(status.FailedCall) == "xrWaitSwapchainImage" && !next.Tick(Issue));
+        Verify("CPWLAwsABS", 0, 1);
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Read(out status) && status.State == Host.Phase.Drained && status.Failure == -2 &&
+            Marshal.PtrToStringAnsi(status.FailedCall) == "xrWaitSwapchainImage" &&
+            status.DestroyColor == 0 && status.DestroySpace == 0 && status.DestroySession == 0 &&
+            status.DestroyInstance == 0 && next.Release());
+        Verify("I", 0, 1);
+
         Fault("color");
         next = new Host(path, left, 28);
         Check(next.Tick(Issue));
