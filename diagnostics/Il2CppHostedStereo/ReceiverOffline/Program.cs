@@ -12,7 +12,11 @@ internal static partial class Program
     static readonly CancellationTokenSource Cancellation = new(TimeSpan.FromSeconds(40));
     static readonly int Pid = Environment.ProcessId;
     static readonly long Ticks = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
+    static string Number(long n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    // Only the selected retained predecessor is simulated as having exited.
+    static string previousIdentity = "exited";
     static string ProcessIdentity(Dictionary<string,string> receipt) =>
+        receipt.GetValueOrDefault("state") == "detached" ? previousIdentity :
         receipt["process_id"] == Pid.ToString() && receipt["process_start_utc_ticks"] == Ticks.ToString()
             ? "matched" : "wrong_process";
 
@@ -95,6 +99,13 @@ internal static partial class Program
         Require(idle.Status == State.Expired);
         Console.WriteLine("Stall, wrong server PID, stale challenge, duplicate attach, disconnect and expiry passed.");
         if (args.Length == 1) await Lifecycle(args[0]);
+        else if (args.Length == 3)
+        {
+            var previous = new[] { "--previous-session-dir", args[1], "--previous-receipt-sha256", args[2] };
+            await Lifecycle(args[0], previous);
+            await Lifecycle(args[0], previous, fastDetach: true);
+        }
+        else if (args.Length != 0) throw new ArgumentException("Expected HOSTED [PREVIOUS_DIR PREVIOUS_SHA256]");
     }
 
     static async Task EarlyLoss(bool timeout)
@@ -140,7 +151,7 @@ internal static partial class Program
         Console.WriteLine(timeout ? "Pending pair expired without another pump." : "Pre-submission disconnect drained without a pump.");
     }
 
-    static async Task Lifecycle(string root)
+    static async Task Lifecycle(string root, string[] previous = null, bool fastDetach = false)
     {
         var run = Guid.NewGuid();
         var log = new List<string>();
@@ -154,9 +165,16 @@ internal static partial class Program
         };
         var options = new Options(["--process-id", Pid.ToString(), "--process-start-utc-ticks", Ticks.ToString(),
                                    "--expected-run-id", run.ToString("N")]);
+        string operation = previous == null ? "attach" : "restart-attach";
+        var selection = previous == null ? options : new Options([..options.Arguments, ..previous]);
+        if (previous != null && !fastDetach)
+        {
+            VerifyRestartFaults(record, selection);
+            await StaleCommands(root, record, previous);
+        }
         // Replace the receipt after the command preview, before the final ack.
         int reads = 0;
-        var replaced = ChartConnection("attach", options, root, record, () => ++reads < 4
+        var replaced = ChartConnection(operation, selection, root, record, () => ++reads < 4
             ? record : new Dictionary<string,string>(record) { ["run_id"] = Guid.NewGuid().ToString("N") });
         while (!replaced.IsCompleted)
         {
@@ -166,7 +184,7 @@ internal static partial class Program
         try { await replaced; throw new Exception("Replaced run accepted"); }
         catch (IOException error) when (error.Message.Contains("replaced")) { }
         Require(receiver.Status == State.Invited && log.Last() == "request_refused");
-        var attach = ChartConnection("attach", options, root, record, () => record);
+        var attach = ChartConnection(operation, selection, root, record, () => record);
         Task<int> detach = null;
         int active = 0, draining = 0;
         while (!attach.IsCompleted || (detach != null && !detach.IsCompleted))
@@ -174,11 +192,11 @@ internal static partial class Program
             await Task.Delay(30, Cancellation.Token);
             receiver.Poll();
             if (receiver.Status == State.Starting) receiver.Submitted();
-            if (receiver.Status == State.Attached && ++active == 20)
-                detach = ChartConnection("detach", options, root, record, () => record);
+            if (receiver.Status == State.Attached && ++active == (fastDetach ? 1 : 40))
+                detach = fastDetach ? ImmediateDetach(run) : ChartConnection("detach", options, root, record, () => record);
             if (receiver.Drain && ++draining == 4) receiver.Finished(true);
         }
-        Require(await attach == 0 && detach != null && await detach == 0);
+        Require(await attach == (fastDetach ? 3 : 0) && detach != null && await detach == 0);
         Require(log.SequenceEqual(["invited", "request_refused", "Starting", "Attached", "Draining", "Detached"]));
         var scratch = Directory.CreateTempSubdirectory("chart-events-");
         try
@@ -202,6 +220,7 @@ internal static partial class Program
             catch (IOException) { }
         }
         finally { scratch.Delete(true); }
-        Console.WriteLine("Foreground attach, simulated submission and drain, separate detach and live-process receipts passed.");
+        Console.WriteLine(fastDetach ? "Clean fast detach without recurring callbacks refused as restart evidence." :
+            "Foreground attach, simulated submission and drain, separate detach and live-process receipts passed.");
     }
 }

@@ -71,7 +71,7 @@ class Chart(unittest.TestCase):
 
         save()
         original = path.read_bytes()
-        for verb in ("attach", "detach"):
+        for verb in ("attach", "detach", "restart-attach"):
             self.assertIn("creation_time_mismatch", self.cli(verb, *select)["error"])
             for index in (1, 3, 5):
                 wrong = select.copy()

@@ -12,6 +12,9 @@ internal static partial class Program
                 UGEVR hosted-chart prepare --source ABSOLUTE_INACTIVE_HOSTED --payload ABSOLUTE_HOSTEDSTEREO --session-dir NEW_ABSOLUTE_PATH [--receiver true]
                 UGEVR hosted-chart desktop --session-dir PATH --allow-attach true
                 UGEVR hosted-chart attach|detach --session-dir PATH --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                UGEVR hosted-chart restart-attach --session-dir NEW --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                    --previous-session-dir OLD --previous-receipt-sha256 SHA256_OF_OLD_CHART_YAML
+                Select an already running replacement desktop after the previous desktop exited.
                 Attach remains connected until detach. The desktop process stays unowned.
                 UGEVR hosted-chart launch --session-dir PATH --enable-stereo true --mode complete|early-stop
                 UGEVR hosted-chart status --session-dir PATH
@@ -61,7 +64,7 @@ internal static partial class Program
         var session = Read();
         bool desktop = args[0] == "desktop";
         bool receiver = session.GetValueOrDefault("receiver_sha256") == ChartFiles.Receiver;
-        if (args[0] is "attach" or "detach" || (args[0] == "status" && session.GetValueOrDefault("mode") == "desktop" && session["state"] == "running"))
+        if (args[0] is "attach" or "restart-attach" or "detach" || (args[0] == "status" && session.GetValueOrDefault("mode") == "desktop" && session["state"] == "running"))
             return await ChartConnection(args[0], o, root, session, Read);
         if (desktop || args[0] == "launch")
         {
