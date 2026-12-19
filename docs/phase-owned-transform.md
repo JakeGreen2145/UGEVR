@@ -21,7 +21,8 @@ attachment still uses its own mesh safety checks.
    and unowned physics paths.
 
 The scope restores the exact object's owned local fields after the callback,
-including when it throws. An intervening field edit is preserved and reported.
+including when it throws. An intervening edit to an owned pose field is preserved and reported.
+A changed local scale is preserved and keeps Unity's changed flag set.
 A parent change or destroyed target prevents restoration writes. If operation
 and restoration both fail, the exception includes both. Detach, a refused
 live selection, or a phase fault clears approval. Resolve and review a

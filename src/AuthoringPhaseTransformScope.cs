@@ -102,6 +102,7 @@ namespace Ugevr
             var parent = target.parent;
             var savedPosition = target.localPosition;
             var savedRotation = target.localRotation;
+            var savedScale = target.localScale;
             bool savedFlag = target.hasChanged;
             var ownedRotation = rotation;
             bool positionAttempted = false, rotationAttempted = false;
@@ -117,7 +118,7 @@ namespace Ugevr
                 if (!(Math.Abs(Quaternion.Dot(observedRotation, rotation)) >= .99999f))
                     throw new InvalidOperationException("Phase rotation rejected.");
                 ownedRotation = observedRotation;
-                if (!Same(target.localPosition, position) || !ReferenceEquals(target.parent, parent))
+                if (!Same(target.localPosition, position) || !SameParent(target, parent))
                     throw new InvalidOperationException("Phase transform changed before consumption.");
                 consume();
             }
@@ -127,7 +128,7 @@ namespace Ugevr
                 var failures = new List<Exception>();
                 try
                 {
-                    if (target == null || !ReferenceEquals(target.parent, parent))
+                    if (!SameParent(target, parent))
                         throw new InvalidOperationException("Phase target or parent changed.");
                 }
                 catch (Exception error) { failures.Add(error); }
@@ -167,7 +168,7 @@ namespace Ugevr
                     }
                     if (failures.Count == 0)
                     {
-                        try { target.hasChanged = finalFlag; }
+                        try { target.hasChanged = finalFlag || !Same(target.localScale, savedScale); }
                         catch (Exception error) { failures.Add(error); }
                     }
                 }
@@ -181,6 +182,11 @@ namespace Ugevr
 
         static bool Same(Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
         static bool Same(Quaternion a, Quaternion b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+        static bool SameParent(Transform target, Transform parent)
+        {
+            return target != null && (ReferenceEquals(parent, null) || parent != null) &&
+                ReferenceEquals(target.parent, parent);
+        }
         static bool IsRoot(GameObject[] roots, AuthoringHandle handle)
         {
             return Array.Exists(roots, root => ReferenceEquals(root, handle.Target));

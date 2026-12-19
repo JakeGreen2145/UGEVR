@@ -60,6 +60,7 @@ namespace UnityEngine
     {
         public Vector3 position;
         public Vector3 localPosition;
+        public Vector3 localScale;
         public Quaternion rotation, localRotation;
         public Transform parent;
         public bool hasChanged;

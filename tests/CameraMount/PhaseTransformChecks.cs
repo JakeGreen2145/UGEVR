@@ -78,22 +78,30 @@ static class PhaseTransformChecks
               Near(shape.Center, 12, 22, 33), "restore both receiver observations after consumption");
         Check(!scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, borrowedRotation, forbidden), "step watermark rejects repeats");
 
+        var scale = new Vector3(2, 3, 4);
+        Check(!prop.transform.hasChanged &&
+              scope.TryRunPhase(roots, owner, approval, 1, borrowedPosition, borrowedRotation,
+                  () => prop.transform.localScale = scale) &&
+              prop.transform.localScale == scale && prop.transform.localPosition == original &&
+              prop.transform.localRotation == orientation && prop.transform.hasChanged,
+              "an initially clean target stays dirty when the receiver changes unowned scale");
+
         var fault = new ApplicationException("fixture receiver failed");
         try
         {
-            scope.TryRunPhase(roots, owner, approval, 1, borrowedPosition, borrowedRotation, () => throw fault);
+            scope.TryRunPhase(roots, owner, approval, 2, borrowedPosition, borrowedRotation, () => throw fault);
             throw new InvalidOperationException("receiver fault was swallowed");
         }
         catch (ApplicationException error) when (ReferenceEquals(error, fault)) { }
         Check(prop.transform.localPosition == original && prop.transform.localRotation == orientation &&
-              !scope.TryRunPhase(roots, owner, approval, 2, borrowedPosition, borrowedRotation, forbidden), "fault restores and clears approval");
+              !scope.TryRunPhase(roots, owner, approval, 3, borrowedPosition, borrowedRotation, forbidden), "fault restores and clears approval");
 
         Check(scope.PreviewTarget(roots, selection, out approval) == Unique && scope.ConfirmTarget(roots, approval) == Unique,
               "renew after fault");
         var foreign = new Vector3(9, 8, 7);
         try
         {
-            scope.TryRunPhase(roots, owner, approval, 2, borrowedPosition, borrowedRotation, () =>
+            scope.TryRunPhase(roots, owner, approval, 3, borrowedPosition, borrowedRotation, () =>
             {
                 prop.transform.localPosition = foreign;
                 throw fault;
@@ -112,9 +120,25 @@ static class PhaseTransformChecks
               "fresh approval after conflict");
         prop.name = "Retired";
         var replacement = new GameObject("Prop", root);
-        Check(!scope.TryRunPhase(roots, owner, approval, 3, borrowedPosition, borrowedRotation, forbidden) && replacement.transform.PoseWrites == 0 &&
+        Check(!scope.TryRunPhase(roots, owner, approval, 4, borrowedPosition, borrowedRotation, forbidden) && replacement.transform.PoseWrites == 0 &&
               scope.Detach(roots) == Complete && root.transform.PoseWrites == 0 && sibling.transform.PoseWrites == 0,
               "replacement, protected root and unrelated object untouched");
+        Check(scope.PreviewTarget(roots, selection, out approval) == Unique && scope.ConfirmTarget(roots, approval) == Unique,
+              "approve replacement for parent-change fixture");
+        try
+        {
+            scope.TryRunPhase(roots, owner, approval, 4, borrowedPosition, borrowedRotation,
+                () => replacement.transform.Reparent(sibling.transform));
+            throw new InvalidOperationException("reparented scope cleaned up into a different coordinate system");
+        }
+        catch (AggregateException error)
+        {
+            Check(error.InnerExceptions.Count == 1 && ReferenceEquals(replacement.transform.parent, sibling.transform) &&
+                  replacement.transform.localPosition == borrowedPosition && replacement.transform.PoseWrites == 2 &&
+                  replacement.transform.hasChanged, "parent change preserves the new hierarchy and makes no cleanup writes");
+        }
+        Check(!scope.TryRunPhase(roots, owner, approval, 5, borrowedPosition, borrowedRotation, forbidden),
+              "parent conflict clears approval");
         Console.WriteLine("Cooperative phase transform and independent receiver checks passed.");
     }
 }
