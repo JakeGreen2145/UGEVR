@@ -26,7 +26,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("UGEVR hosted-chart prepare|launch|status|stop --session-dir ABSOLUTE_PATH (controlled IL2CPP chart only, see hosted-chart help)");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
-                Console.WriteLine("UGEVR depth-controls [--route standalone-openxr-d3d11|openvr|openxr-v5|hosted-il2cpp] [--near-meters N --far-meters F --direction forward|reversed] (read-only startup preview)");
+                Console.WriteLine("UGEVR depth-controls [--route standalone-openxr-d3d11|openvr|openxr-v5|hosted-il2cpp] [--near-meters N --far-meters F --direction forward|reversed [--depth-scale 0.5..2]] (read-only startup preview)");
                 Console.WriteLine("UGEVR eye-hdr-controls [--route openvr|standalone-openxr-d3d11|openxr-v5|hosted-il2cpp [--pipeline builtin|urp|hdrp|unknown]] [--disable-eye-hdr true|false] (read-only startup preview, requires openvr and builtin)");
                 Console.WriteLine("UGEVR eye-shadow-controls [--route openvr --pipeline builtin] [--game-preset NAME] [--cap-meters 0|1..10000 --units-per-meter SCALE --current-distance-units N] (read-only scene shadow preview)");
                 Console.WriteLine("UGEVR eye-culling-controls [--route openvr --pipeline builtin] [--game-preset NAME | --render-preset NAME] [--outer-wilds-taa true|false] [--use-eye-culling-matrix true|false] [--disable-occlusion-culling true|false] (read-only startup preview)");
@@ -75,6 +75,7 @@ internal static partial class Program
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
+            || arg.StartsWith("-ugevrDepthScale", StringComparison.OrdinalIgnoreCase)
             || arg.StartsWith("-ugevrDepthCheck", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Controller sessions use OpenVR. Standalone OpenXR and matched depth are unavailable.");
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";

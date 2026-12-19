@@ -9,48 +9,68 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
-    // A launch assertion on the rendered pair. It must never alter either
-    // projection, the tracking scale or the compositor's clip metadata.
+    // Always verify the unadjusted source. Only the submitted depth range
+    // receives the optional metric multiplier, never the camera or its pixels.
     internal sealed class DepthCorrespondence
     {
         readonly float near, far;
         readonly bool reversed;
+        internal readonly float SubmittedNear, SubmittedFar;
+        double boundUnits;
         ulong generation;
         IntPtr left, right, leftDepth, rightDepth;
 
-        DepthCorrespondence(float near, float far, bool reversed)
+        DepthCorrespondence(float near, float far, bool reversed, float scale)
         {
             this.near = near;
             this.far = far;
             this.reversed = reversed;
+            SubmittedNear = near * scale;
+            SubmittedFar = far * scale;
+            if (!(SubmittedNear > 0 && SubmittedNear < SubmittedFar && SubmittedFar < Single.PositiveInfinity))
+                throw new ArgumentException("Invalid scaled OpenXR depth range.");
         }
 
         internal static DepthCorrespondence Parse(string[] args)
         {
             const string option = "-ugevrDepthCheck";
+            const string adjustment = "-ugevrDepthScale";
             int requested = 0;
-            DepthCorrespondence check = null;
+            float n = 0, f = 0, scale = 1;
+            bool specified = false, adjusted = false, reverse = false;
             foreach (string arg in args)
             {
                 if (String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase)) ++requested;
+                if (arg.StartsWith(adjustment, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (adjusted || !arg.StartsWith(adjustment + "=", StringComparison.OrdinalIgnoreCase) ||
+                        !Single.TryParse(arg.Substring(adjustment.Length + 1), NumberStyles.AllowDecimalPoint,
+                            CultureInfo.InvariantCulture, out scale) || !(scale >= .5f && scale <= 2))
+                        throw new ArgumentException("Expected one -ugevrDepthScale=0.5 through 2.");
+                    adjusted = true;
+                    continue;
+                }
                 if (!arg.StartsWith(option, StringComparison.OrdinalIgnoreCase)) continue;
                 string[] parts = arg.Substring(option.Length).Split(',');
-                float n, f;
-                if (check != null || parts.Length != 3 || !parts[0].StartsWith("=", StringComparison.Ordinal) ||
+                if (specified || parts.Length != 3 || !parts[0].StartsWith("=", StringComparison.Ordinal) ||
                     !Single.TryParse(parts[0].Substring(1), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) ||
                     !Single.TryParse(parts[1], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out f) ||
                     !(n > 0 && n < f && f < Single.PositiveInfinity) ||
                     (parts[2] != "forward" && parts[2] != "reversed"))
                     throw new ArgumentException("Expected one -ugevrDepthCheck=nearMeters,farMeters,forward|reversed.");
-                check = new DepthCorrespondence(n, f, parts[2] == "reversed");
+                specified = true;
+                reverse = parts[2] == "reversed";
             }
-            if (check != null && requested != 1)
+            if (adjusted && !specified)
+                throw new ArgumentException("Depth scale requires -ugevrDepthCheck for the source camera.");
+            if (!specified) return null;
+            if (requested != 1)
                 throw new ArgumentException("The metric depth check requires exactly one -ugevrDepth.");
-            return check;
+            return new DepthCorrespondence(n, f, reverse, scale);
         }
 
         internal void Bind(Frame frame, float nearMeters, float farMeters, bool reverse,
-            IntPtr l, IntPtr r, IntPtr dl, IntPtr dr)
+            IntPtr l, IntPtr r, IntPtr dl, IntPtr dr, double unitsPerMeter)
         {
             if (near != nearMeters || far != farMeters || reversed != reverse)
                 throw new InvalidOperationException(String.Format(CultureInfo.InvariantCulture,
@@ -59,15 +79,21 @@ namespace Ugevr
             if (frame.Generation == 0 || (generation != 0 && (frame.Generation != generation ||
                 left != l || right != r || leftDepth != dl || rightDepth != dr)))
                 throw new InvalidOperationException("OpenXR depth resource or prediction generation changed. Drain required.");
-            if (generation != 0) return;
+            if (generation != 0)
+            {
+                if (boundUnits != unitsPerMeter)
+                    throw new InvalidOperationException("OpenXR depth tracking scale changed. Drain required.");
+                return;
+            }
             generation = frame.Generation;
+            boundUnits = unitsPerMeter;
             left = l;
             right = r;
             leftDepth = dl;
             rightDepth = dr;
             Debug.Log(String.Format(CultureInfo.InvariantCulture,
-                "UGEVR OpenXR D24 bound generation={0} near={1:R}m far={2:R}m reversed={3}.",
-                generation, near, far, reversed));
+                "UGEVR OpenXR D24 bound generation={0} near={1:R}m far={2:R}m reversed={3}. Submitted range {4:R}/{5:R}m.",
+                generation, near, far, reversed, SubmittedNear, SubmittedFar));
         }
     }
 
@@ -177,7 +203,12 @@ namespace Ugevr
                 depthLeft == colorLeft || depthLeft == colorRight || depthRight == colorLeft || depthRight == colorRight)
                 throw new InvalidOperationException("Missing or aliased OpenXR depth attachments.");
             if (host.DepthCheck != null)
-                host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colorLeft, colorRight, depthLeft, depthRight);
+            {
+                host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colorLeft, colorRight, depthLeft, depthRight,
+                    unitsPerMeter);
+                nearMeters = host.DepthCheck.SubmittedNear;
+                farMeters = host.DepthCheck.SubmittedFar;
+            }
             nearUnits = near;
             farUnits = far;
             depthBound = true;

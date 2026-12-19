@@ -25,8 +25,9 @@ internal static class DepthControls
 
     internal static int Describe(Options options)
     {
-        options.Allow("route", "near-meters", "far-meters", "direction");
-        bool preview = options.Has("near-meters") || options.Has("far-meters") || options.Has("direction");
+        options.Allow("route", "near-meters", "far-meters", "direction", "depth-scale");
+        bool adjust = options.Has("depth-scale");
+        bool preview = adjust || options.Has("near-meters") || options.Has("far-meters") || options.Has("direction");
         string route = options.Has("route") || preview ? options.Required("route") : Standalone;
         string reason = route switch
         {
@@ -48,6 +49,7 @@ internal static class DepthControls
         {
             if (preview) throw new ArgumentException(reason);
             result["depth_check_apply"] = "unavailable";
+            result["depth_scale_apply"] = "unavailable";
             result["reason"] = reason;
             FlatYaml.Print(result);
             return 0;
@@ -55,6 +57,10 @@ internal static class DepthControls
 
         result["depth_check_apply"] = "startup";
         result["depth_check_default"] = "off";
+        result["depth_scale_apply"] = "startup";
+        result["depth_scale_default"] = "1";
+        result["depth_scale_range"] = "0.5..2";
+        result["depth_scale_effect"] = "Multiply submitted depth distances only. Requires the source clip check.";
         result["verification_phase"] = "before_each_eye_pair";
         result["requires"] = "Built-in Mono D3D11, -ugevrOpenXR loader, XR_KHR_composition_layer_depth and D24";
         result["near_meters_type"] = result["far_meters_type"] = nameof(ProfileValueType.Meters);
@@ -79,6 +85,18 @@ internal static class DepthControls
             result["direction"] = direction.ToString().ToLowerInvariant();
             result["depth_argument"] = "-ugevrDepth";
             result["check_argument"] = $"-ugevrDepthCheck={near.Text},{far.Text},{result["direction"]}";
+            string scaleText = adjust ? options.Required("depth-scale") : "1";
+            if (scaleText.Any(c => !char.IsAsciiDigit(c) && c != '.') ||
+                !float.TryParse(scaleText, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out float scale) ||
+                !(scale >= .5f && scale <= 2))
+                throw new ArgumentException("--depth-scale requires a decimal multiplier from 0.5 through 2.");
+            float submittedNear = near.Meters * scale, submittedFar = far.Meters * scale;
+            if (!(submittedNear > 0 && submittedNear < submittedFar && float.IsFinite(submittedFar)))
+                throw new ArgumentException("Invalid scaled OpenXR depth range.");
+            result["depth_scale"] = scaleText;
+            result["submitted_near_meters"] = submittedNear.ToString("R", CultureInfo.InvariantCulture);
+            result["submitted_far_meters"] = submittedFar.ToString("R", CultureInfo.InvariantCulture);
+            if (adjust) result["scale_argument"] = "-ugevrDepthScale=" + scaleText;
         }
         FlatYaml.Print(result);
         return 0;
