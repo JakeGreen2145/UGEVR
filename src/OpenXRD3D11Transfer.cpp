@@ -5,17 +5,25 @@
 namespace ugevr::openxr {
 using Microsoft::WRL::ComPtr;
 
-bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
+static bool CreatePass(ID3D11Device* device, ComPtr<ID3D11VertexShader>& vertex,
+    ComPtr<ID3D11PixelShader>& pixel, ComPtr<ID3D11DeviceContext>& deferred, bool depth) noexcept {
     // Compile only on the fallback path. Keep the exact-copy host independent
     // of the system shader compiler and release blobs before unloading it.
     static constexpr char shader[] = R"(
         float4 VS(uint id : SV_VertexID) : SV_Position {
             return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
         }
+#ifdef FLOAT_DEPTH
+        Texture2D<float> eye : register(t0);
+        float PS(float4 position : SV_Position) : SV_Depth {
+            return eye.Load(int3(position.xy, 0));
+        }
+#else
         Texture2D<float4> eye : register(t0);
         float4 PS(float4 position : SV_Position) : SV_Target {
             return eye.Load(int3(position.xy, 0));
         }
+#endif
     )";
     if (device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_0) return false;
     auto module = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -24,9 +32,10 @@ bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
     decltype(&D3DCompile) compile{};
     std::memcpy(&compile, &proc, sizeof(compile));
     ComPtr<ID3DBlob> vs, ps;
+    const D3D_SHADER_MACRO macros[] = {{"FLOAT_DEPTH","1"}, {nullptr,nullptr}};
     bool ready = compile &&
         SUCCEEDED(compile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vs, nullptr)) &&
-        SUCCEEDED(compile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &ps, nullptr)) &&
+        SUCCEEDED(compile(shader, sizeof(shader)-1, nullptr, depth ? macros : nullptr, nullptr, "PS", "ps_4_0", 0, 0, &ps, nullptr)) &&
         SUCCEEDED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertex)) &&
         SUCCEEDED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &pixel)) &&
         SUCCEEDED(device->CreateDeferredContext(0, &deferred));
@@ -34,6 +43,71 @@ bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
     ps.Reset();
     FreeLibrary(module);
     return ready;
+}
+
+bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
+    return CreatePass(device, vertex, pixel, deferred, false);
+}
+
+bool FloatDepthTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
+    ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* target,
+    const D3D11_TEXTURE2D_DESC& source) noexcept {
+    // A 24-bit request can have wider backing. Preserve raw device Z (including
+    // reversed Z) and let the D24 view perform the sole UNORM quantization.
+    const bool stencil = source.Format == DXGI_FORMAT_R32G8X24_TYPELESS ||
+                         source.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    const auto storage = stencil ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R32_TYPELESS;
+    if (!deferred && !CreatePass(device, vertex, pixel, deferred, true)) return false;
+    if (!write) {
+        D3D11_DEPTH_STENCIL_DESC state{};
+        state.DepthEnable = TRUE;
+        state.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        state.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        if (FAILED(device->CreateDepthStencilState(&state, &write))) return false;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    if (scratch) scratch->GetDesc(&desc);
+    if (!sample || desc.Format != storage || desc.Width != source.Width || desc.Height != source.Height) {
+        // A Unity DSV resource need not expose shader-resource binding.
+        desc = {source.Width, source.Height, 1, 1, storage, {1,0}, D3D11_USAGE_DEFAULT,
+            D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = stencil ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R32_FLOAT;
+        srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels = 1;
+        sample.Reset();
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &scratch)) ||
+            FAILED(device->CreateShaderResourceView(scratch.Get(), &srv, &sample))) return false;
+    }
+    ComPtr<ID3D11DepthStencilView> outputs[2];
+    for (UINT i = 0; i < 2; ++i) {
+        D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        view.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+        view.Texture2DArray = {0, i, 1};
+        if (FAILED(device->CreateDepthStencilView(target, &view, &outputs[i]))) return false;
+    }
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(source.Width), static_cast<float>(source.Height), 0, 1};
+    deferred->RSSetViewports(1, &viewport);
+    deferred->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    deferred->VSSetShader(vertex.Get(), nullptr, 0);
+    deferred->PSSetShader(pixel.Get(), nullptr, 0);
+    deferred->OMSetDepthStencilState(write.Get(), 0);
+    for (UINT i = 0; i < 2; ++i) {
+        deferred->CopyResource(scratch.Get(), i ? right : left);
+        deferred->PSSetShaderResources(0, 1, sample.GetAddressOf());
+        deferred->OMSetRenderTargets(0, nullptr, outputs[i].Get());
+        deferred->Draw(3, 0);
+        ID3D11ShaderResourceView* empty = nullptr;
+        deferred->PSSetShaderResources(0, 1, &empty);
+    }
+    ComPtr<ID3D11CommandList> list;
+    if (FAILED(deferred->FinishCommandList(FALSE, &list)) || !list) {
+        deferred.Reset();
+        return false;
+    }
+    context->ExecuteCommandList(list.Get(), TRUE);
+    return true;
 }
 
 bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
