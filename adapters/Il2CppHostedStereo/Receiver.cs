@@ -21,7 +21,16 @@ internal sealed class Receiver : IDisposable
     int frames;
     bool lost, expired;
     internal State Status { get; private set; } = State.Invited;
-    internal bool Drain => Status == State.Draining;
+    internal bool Drain
+    {
+        get
+        {
+            // Poll can spend time on a second connection, including a stalled
+            // or refused request. Recheck the lease immediately before Tick.
+            CheckDeadline();
+            return Status == State.Draining;
+        }
+    }
 
     internal Receiver(Guid run, Action<string> report)
     {

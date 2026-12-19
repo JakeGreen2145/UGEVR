@@ -24,6 +24,9 @@ internal static partial class Program
     static async Task Main(string[] args)
     {
         StereoRun.VerifyBarrier();
+        StereoRun.VerifyEarlyDrain(true, _ => { }, -1); // poll failure before initialization
+        await EarlyLoss(false);
+        await EarlyLoss(true);
         var run = Guid.NewGuid();
         string name = ChartWire.Name(run, Pid, Ticks);
         using var receiver = new Receiver(run, Console.WriteLine);
@@ -92,6 +95,49 @@ internal static partial class Program
         Require(idle.Status == State.Expired);
         Console.WriteLine("Stall, wrong server PID, stale challenge, duplicate attach, disconnect and expiry passed.");
         if (args.Length == 1) await Lifecycle(args[0]);
+    }
+
+    static async Task EarlyLoss(bool timeout)
+    {
+        var id = Guid.NewGuid();
+        var log = new List<string> { "UGEVR_HOST inactive=opt_in_required" };
+        using var receiver = new Receiver(id, text => log.Add($"CHART_RECEIVER {id:N} {text}"));
+        using var pipe = new NamedPipeClientStream(".", ChartWire.Name(id, Pid, Ticks), PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var token = Cancellation.Token;
+        await pipe.ConnectAsync(2000, token);
+        var start = ChartWire.Request(pipe, Verb.Attach, () => { }, token);
+        while (!start.IsCompleted) { await Task.Delay(10, token); receiver.Poll(); }
+        Require(await start == State.Starting && receiver.Status == State.Starting);
+        log.Add("HOST_STEREO bound=Linear D3D11 Built-in format=28 openvr=absent");
+        if (timeout)
+        {
+            log.Add("HOST_STEREO pair=1 generation=1 frame=2 time=11111111 restored=yes");
+            for (int n = 0; n < 300; n++) receiver.Poll();
+        }
+        else
+        {
+            pipe.Dispose();
+            while (!receiver.Drain) { await Task.Delay(10, token); receiver.Poll(); }
+        }
+        StereoRun.VerifyEarlyDrain(receiver.Drain, text => log.Add("HOST_STEREO " + text), timeout ? 2 : 0);
+        receiver.Finished(true);
+        Require(receiver.Status == (timeout ? State.LeaseExpired : State.ClientLost));
+        var scratch = Directory.CreateTempSubdirectory("early-drain-");
+        try
+        {
+            File.WriteAllLines(Path.Combine(scratch.FullName, "player.log"),
+                ["CHART start 2019.4.31f1 Linear Direct3D11", "CHART unchanged=480"]);
+            var file = Path.Combine(scratch.CreateSubdirectory("Hosted/BepInEx").FullName, "LogOutput.log");
+            File.WriteAllLines(file, log);
+            Require(ChartReceipt.VerifyDesktop(scratch.FullName, id.ToString("N")) ==
+                (timeout ? "lease_expired" : "client_lost"));
+            File.WriteAllLines(file, log.Where(line => !line.Contains("phase=Drained")));
+            try { ChartReceipt.VerifyDesktop(scratch.FullName, id.ToString("N")); throw new Exception("Missing drain"); }
+            catch (IOException) { }
+        }
+        finally { scratch.Delete(true); }
+        Console.WriteLine(timeout ? "Pending pair expired without another pump." : "Pre-submission disconnect drained without a pump.");
     }
 
     static async Task Lifecycle(string root)

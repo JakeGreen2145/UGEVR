@@ -69,7 +69,7 @@ def compile_plugin(out, cache, interop=None, accepted_native=None, receiver=Fals
              (interop or out / "lib/net6.0") / "Il2Cppmscorlib.dll"]
     for ref in refs[-2:]:
         print(ref, hashlib.sha256(ref.read_bytes()).hexdigest(), flush=True)
-    sources = [ROOT / "adapters/Il2CppHostedStereo" / name for name in ("Plugin.cs", "Completion.cs")]
+    sources = [ROOT / "adapters/Il2CppHostedStereo" / name for name in ("Plugin.cs", "RunTick.cs", "Completion.cs")]
     for name in SOURCES:
         source = ROOT / "src" / (name + ".cs")
         local = out / source.name

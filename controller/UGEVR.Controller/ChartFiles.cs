@@ -18,7 +18,7 @@ internal static class ChartFiles
     static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileIdentity identity);
 
     internal const string Chart = "f772309c7b11f2086f3ce32cb97f1e19c15f5664f8ff07de49f0bd6eaf62f35f";
-    internal const string Receiver = "3cb501cbcf975bbd462deade26f17c124f4306b345ac766a1d9bc68359d5a401";
+    internal const string Receiver = "1ae35ddfc0e6e3dd212352369f5f54b601b4738d307c9826fe53a5be72deba7d";
     const string After = "03d9d658d141f9888541f0f5c651c4fb4094885a4f2501b7367b714400e53691";
     const string Cache = "BepInEx/cache/chainloader_typeloader.dat";
     const string Plugin = "BepInEx/plugins/HostedStereo";

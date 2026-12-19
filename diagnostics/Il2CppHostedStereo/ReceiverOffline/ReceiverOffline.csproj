@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../../adapters/Il2CppHostedStereo/Receiver.cs" />
     <Compile Include="../../../adapters/Il2CppHostedStereo/Completion.cs" />
+    <Compile Include="../../../adapters/Il2CppHostedStereo/RunTick.cs" />
     <Compile Include="../../../src/OpenXRD3D11Host.cs" />
     <Compile Include="../../../src/OpenXRD3D11Handoff.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartWire.cs" />

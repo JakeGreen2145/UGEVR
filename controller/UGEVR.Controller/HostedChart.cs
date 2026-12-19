@@ -117,9 +117,12 @@ internal static partial class Program
                 session["exit_code"] = Number(child.ExitCode);
                 if (child.ExitCode != 0) throw new InvalidOperationException("Chart exited with an error.");
                 ChartFiles.VerifyCopy(root, finished: true, receiver: desktop);
-                ChartReceipt.Verify(dir, desktop || mode == "early-stop");
-                session["state"] = desktop ? ChartReceipt.Desktop(dir, session["run_id"]) :
-                    mode == "early-stop" ? "stopped" : "completed";
+                if (desktop) session["state"] = ChartReceipt.VerifyDesktop(dir, session["run_id"]);
+                else
+                {
+                    ChartReceipt.Verify(dir, mode == "early-stop");
+                    session["state"] = mode == "early-stop" ? "stopped" : "completed";
+                }
                 session["cleanup_complete"] = "true";
             }
             catch (Exception e)
