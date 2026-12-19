@@ -447,6 +447,77 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.cli("resolve")["Tracking_RetainGamePitchAndRoll"], "true")
 
 
+    def test_disguised_executable_entries_refuse_before_profile_or_selection_changes(self):
+        inert = b"opaque inert fixture bytes"
+        source = self.root / "declared.lua"
+        source.write_bytes(inert)
+        self.archive.unlink()
+        args = ("--archive", self.archive, "--build-sha256", self.build)
+        self.cli("export", *args, "--lua-component", source)
+        canonical = self.archive.read_bytes()
+        package = self.package("inspect-package")
+        self.assertEqual(package["executable_components"], "lua")
+        self.assertEqual(package["lua_sha256"], hashlib.sha256(inert).hexdigest())
+        self.assertEqual(package["publisher_trust"], "unverified")
+        self.assertEqual(package["execution_authorized"], "false")
+        components = self.cli("inspect-components", *args)
+        self.cli("select-component", *args, "--component", "lua", "--expected-plan", components["lua_plan_sha256"])
+        self.assertEqual(self.cli("inspect-components", *args)["lua_selection"], "selected")
+
+        def files():
+            return {path.relative_to(self.game_dir): path.read_bytes()
+                    for path in self.game_dir.rglob("*") if path.is_file()}
+
+        before = files()
+        self.assertTrue(any(path.parts[0] == "component-selections" for path in before))
+
+        def add_to_component_zip(name):
+            result = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(canonical)) as original, zipfile.ZipFile(result, "w") as changed:
+                for entry in original.infolist():
+                    changed.writestr(entry, original.read(entry))
+                changed.writestr(name, inert)
+            return result.getvalue()
+
+        def replace_name(archive, old, new):
+            self.assertEqual(len(old), len(new))
+            self.assertEqual(archive.count(old), 2)
+            return archive.replace(old, new)
+
+        # Change both headers of a canonical entry without changing field widths.
+        declared = b"components/script.lua"
+        disguised = b"components/script.lu "
+        candidates = {
+            "canonical renamed entry": replace_name(canonical, declared, disguised),
+            "component nested native": add_to_component_zip("components/plugins/native.dll"),
+            "component nested script": add_to_component_zip("components/script.lua/payload.lua"),
+            "component case alias": add_to_component_zip("components/SCRIPT.LUA"),
+            # zipfile normalizes the host separator, so inject literal bytes afterward.
+            "component backslash alias": replace_name(add_to_component_zip("components!script.lua"),
+                                                      b"components!script.lua", b"components\\script.lua"),
+            "component alternate stream": add_to_component_zip("components/script.lua:payload.dll"),
+            "flat nested script": self.repack(extra=(("components/script.lua", inert),)),
+            "flat executable masquerading as config": self.repack(extra=(("config.txt:payload.dll", inert),)),
+            "rooted nested native": self.repack("root/", extra=(("root/plugins/native.dll", inert),)),
+            "rooted executable masquerading as config": self.repack("root/", extra=(("root/config.txt .lua", inert),)),
+            "rooted backslash traversal": replace_name(self.repack("root/", extra=(("root!..!script.lua", inert),)),
+                                                       b"root!..!script.lua", b"root\\..\\script.lua"),
+        }
+        for name, candidate in candidates.items():
+            with self.subTest(name=name):
+                self.archive.write_bytes(candidate)
+                self.package("inspect-package", success=False)
+                self.cli("inspect-components", *args, success=False)
+                self.cli("import", *args, "--expected-plan", package["plan_sha256"], success=False)
+                self.cli("select-component", *args, "--component", "lua",
+                         "--expected-plan", components["lua_plan_sha256"], success=False)
+                self.assertEqual(files(), before)
+                self.assertEqual(self.archive.read_bytes(), candidate)
+
+        self.archive.write_bytes(canonical)
+        self.assertEqual(self.cli("inspect-components", *args)["lua_selection"], "selected")
+
+
 class AdaptationRoundTrip(unittest.TestCase):
     def test_all_supported_shared_settings_and_declared_components(self):
         author = profiles.Profiles()

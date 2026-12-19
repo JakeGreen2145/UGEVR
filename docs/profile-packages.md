@@ -155,3 +155,9 @@ runtime or saved state stay outside the package transaction.
 The package test suite exercises all typed settings together, both ZIP
 versions, exact selected component bytes and the excluded private data using
 two disposable stores. It does not run a game or load a component.
+
+The same suite checks nested and disguised executable paths through package
+and component inspection, import and selection. Only the declared canonical
+component paths can reach disclosure. Their extensions identify the declared
+kind and confer no trust. Refused archives leave the prior shared settings,
+personal settings and component selection records byte-for-byte intact.
