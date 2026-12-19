@@ -3,7 +3,24 @@
 This private fixture exercises the [saved eye-color renderer rule](../../docs/renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host)
 on a disposable Built-in D3D11 Mono scene. Default invocation checks managed
 references, the isolated controller profile and synthetic replay offline.
-The editor and player paths are opt-in and have not been run.
+The editor and player paths require separate authorization.
+
+## Recorded player observation
+
+[PR #445](https://github.com/JakeGreen2145/UGEVR/pull/445) passed one
+authorized private Unity 2019.4.31f1 Built-in D3D11 Mono run at
+`e17c7ff7293b247c926e34a98b6d631feb12dab2` on December 19, 2026.
+The editor, player, and runner exited zero. Independent replay checked all
+17 ordered 160×120 RGB24 captures, including distinct hidden eye views,
+the unchanged sibling, the caster-off shadow sensitivity control, and
+unchanged separate shadow and object-ID output after the ordinary and
+throwing draws. It also checked the reload fallback, unsave tombstone and
+preserved selector. The validator confirmed removal of the disposable
+project, controller and profile store with zero owned processes remaining.
+
+- Player `Assembly-CSharp.dll` SHA-256 `217efdad40ff6784ccb736e224b9e853c838da4d20aecbeab044e78b33058651`
+- Private `UGEVR.Controller.dll` SHA-256 `f6043ab38462ee5938816c28e343ae255669b1fe67b5547da67270781be86c80`
+- Independent validation record SHA-256 `02671c787e0eb975f883f622df68473dac2af1bf392a74fcc8b0d62ded61e222`
 
 ## Controlled host boundary
 
