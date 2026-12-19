@@ -471,15 +471,20 @@ def run_job(
         ) as tmp_result:
             json.dump({"summary": err_msg, "evidence_paths": [str(receipt_path)]}, tmp_result)
             result_file = Path(tmp_result.name)
+        fin_rc = 1
+        fin_payload: dict[str, Any] = {}
         try:
-            _call_queue(
+            fin_rc, fin_payload = _call_queue(
                 queue_cli,
                 queue_path,
                 ["fail", request_id, "--token", lease_token, "--result", str(result_file)],
                 cwd=repo,
             )
+            if fin_rc != 0:
+                errors.append(f"fallback queue fail rejected: {fin_payload.get('error')}")
         finally:
             result_file.unlink(missing_ok=True)
+        finalized = fin_rc == 0
         return {
             "version": 1,
             "request_id": request_id,
@@ -488,9 +493,9 @@ def run_job(
             "status": "failed",
             "ok": False,
             "cleanup_ok": cleanup_verified,
-            "queue_action": "fail",
-            "queue_finalized": True,
-            "lease_held": False,
+            "queue_action": "fail" if finalized else "fail_rejected",
+            "queue_finalized": finalized,
+            "lease_held": not finalized,
             "errors": errors,
         }
 
