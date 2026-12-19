@@ -14,6 +14,9 @@ namespace Ugevr
 
         public void ToggleHud() { HudHidden = !HudHidden; }
 
+        // The stereo overlay binder allocates a placement for either nondefault setting.
+        internal static bool SupportsOverlayPresentation(OverlayPanelPlacement placement) => placement == null;
+
         public bool ToggleFlat(bool supported)
         {
             if (!Flat && !supported) return false;

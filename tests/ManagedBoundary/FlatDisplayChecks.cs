@@ -9,6 +9,13 @@ internal static class FlatDisplayChecks
         var mode=new DisplayTransitions();
         check(mode.CapturesHud(true) && !mode.Flat && !mode.CapturesHud(false),"default presentation and capture gate");
         check(!mode.ToggleFlat(false) && !mode.Flat,"unsupported route cannot enter flat mode");
+        var fixedPlacement = new OverlayPanelPlacement(OverlayPanelFollow.Fixed);
+        var opacityOverride = new OverlayPanelPlacement(OverlayPanelFollow.HeadFollow);
+        check(!mode.ToggleFlat(DisplayTransitions.SupportsOverlayPresentation(fixedPlacement)) && !mode.Flat,
+            "fixed HUD placement refuses flat entry");
+        check(!mode.ToggleFlat(DisplayTransitions.SupportsOverlayPresentation(opacityOverride)) && !mode.Flat,
+            "head-follow with an opacity override refuses flat entry");
+        check(DisplayTransitions.SupportsOverlayPresentation(null), "default HUD presentation permits flat admission");
         mode.ToggleHud();
         check(!mode.CapturesHud(true) && mode.ToggleFlat(true) && mode.Flat,
             "HUD visibility and flat selection are independent");

@@ -25,7 +25,9 @@ recenter and session commands retain their normal meaning.
 
 The flat path requires Built-in OpenVR on D3D11, a single perspective camera
 covering the desktop viewport, and the `Unlit/Texture` shader. It refuses
-stacked cameras, after-effects HUD passes, and stereo camera overrides
+stacked cameras, after-effects HUD passes, nondefault HUD presentation
+(`OverlayFollow` other than `HeadFollow` or `OverlayOpacity` other than 1),
+and stereo camera overrides
 listed in `SupportsFlatDisplay`. It does not consume stereo capture requests
 while active. The optional desktop spectator mirror continues using the
 submitted pair. The flat borrow refuses a screen-space HUD root that owns

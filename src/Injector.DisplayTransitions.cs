@@ -27,7 +27,7 @@ public partial class Injector
         if (!KeyPressed("f7")) return;
         if (!displayTransitions.ToggleFlat(SupportsFlatDisplay(cameras.Current)))
         {
-            Logger.LogWarning("DISPLAY_FLAT refused: requires a compatible Built-in D3D11 desktop camera.");
+            Logger.LogWarning("DISPLAY_FLAT refused: requires a compatible Built-in D3D11 desktop camera and default HUD placement and opacity.");
             return;
         }
         if (!displayTransitions.Flat) ReleaseFlatDisplay();
@@ -39,6 +39,7 @@ public partial class Injector
         if (universal != null || highDefinition != null || !ViewmodelPass.BuiltIn ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
+            !DisplayTransitions.SupportsOverlayPresentation(overlayPlacement) ||
             overlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
             eyeFarClip != null || eyeNearClipLimitMeters > 0 || outerTaa != null ||
