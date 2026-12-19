@@ -150,6 +150,8 @@ The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pa
 
 Offline [pointer checks](ugui-pointer.md#contract) verified cancellation when the host replaces a capture. A host can opt into drops within the selected canvas. Changing the target during pointer release suppresses the drop.
 
+[Keyboard and controller navigation](ugui-pointer.md#optional-keyboard-or-controller-navigation) uses explicit links inside one selected canvas. Offline checks covered submit, cancel and loss of focus or tracking. The host must provide neutral input before taking selection again.
+
 [Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
 
 The [desktop controller](session-controller.md#controlled-panel-placement) shares the fixed and head-follow choices with the panel. It requires a current session and rejects stale or pending commands. Moving panels hide on tracking loss. Recovery requires a successful scene submission after tracking returns and a neutral pointer within 250 ms.
@@ -166,7 +168,9 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 
 A host can [render both eyes with an approved camera](camera-mount.md#render-with-an-approved-camera). Offline tests covered pose restoration on failure. A [material override](material-scope.md) can require the approved slot count and original material. If either changes, the renderer skips the override and its draw.
 
-[Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
+[Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check.
+
+An author can explicitly approve a [camera view reset](authoring-operations.md). The host rechecks the selected camera at execution. Reset discards the custom view matrix without editing the transform or projection. Offline checks covered ambiguity, destroyed targets and recycled object IDs. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
 This opt-in behavior has offline coverage. [Renderer and shadow overrides](renderer-scope.md) apply to one selected mesh during a draw. Offline tests with a Unity stand-in verified restoration after failure and protection against conflicting edits. Player visuals remain unverified. An author can [override one material slot](material-scope.md) during a draw or [reset one session offset](visual-attachment.md#reset-one-live-session-adjustment) after preview and confirmation.
 
