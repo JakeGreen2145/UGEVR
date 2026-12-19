@@ -1,5 +1,6 @@
 """Dedicated cooperative AOT stereo fixture. Default action never starts Unity."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,7 +71,7 @@ def prepare(root, editor):
                     assets / "StartupCamera.cs", assets / "CooperativeStereo.cs",
                     camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
                    cwd=root, check=True)
-    for fault in ("before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop"):
+    for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop"):
         subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
     print("Stereo thread, sample, camera replacement, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
@@ -135,17 +136,21 @@ def build(root, editor):
 
 
 def inspect(root):
-    manifest = json.loads((root / "build.json").read_bytes())
-    inputs = json.loads((root / "inputs.json").read_bytes())
-    for key in ("inputs", "module"):
-        require(digest(root / (key + ".json")) == manifest[key], "Changed " + key)
-    require(inputs["camera"] == digest(root / "camera.json") and
-            manifest["editor_log"] == digest(root / "editor.log"), "Changed build provenance")
+    blob = (root / "build.json").read_bytes()
+    manifest = json.loads(blob)
+
+    def checked(name, key):
+        data = (root / name).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == manifest[key], "Changed " + key)
+        return data
+
+    inputs = json.loads(checked("inputs.json", "inputs"))
+    module = json.loads(checked("module.json", "module"))
+    require(inputs["camera"] == digest(root / "camera.json"), "Changed build provenance")
     player = root / "Player"
-    check_graphics(manifest["arguments"], (root / "editor.log").read_text(encoding="utf-8", errors="replace"))
+    check_graphics(manifest["arguments"], checked("editor.log", "editor_log").decode("utf-8", errors="replace"))
     require("StereoMarker.mat" in manifest["assets"] and "Stereo.unity" in manifest["assets"],
             "Missing serialized stereo marker")
-    module = json.loads((root / "module.json").read_bytes())
     require(manifest["assets"] == inventory(root / "Assets"), "Changed scene or material")
     require(inputs["revision"] == camera.REVISION and "UnityPlayer.dll" in module["variation"] and
             "build/deploy/net471/il2cpp.exe" in module["backend"], "Missing AOT inputs")
@@ -163,7 +168,7 @@ def inspect(root):
                 files[paths[0]] == inputs["assets"][expected], "Plugin mismatch " + name)
     require(not any(Path(p).name.lower() in ("openvr_api.dll", "unityvrrenderbridge.dll",
             "winhttp.dll", "bepinex.dll") for p in files), "Unexpected runtime")
-    return digest(root / "build.json")
+    return hashlib.sha256(blob).hexdigest()
 
 
 def command(root, evidence):
@@ -174,10 +179,10 @@ def command(root, evidence):
 def replay(evidence):
     root = evidence.parent
     run = json.loads((evidence / "run.json").read_bytes())
-    log = evidence / "player.log"
+    log = (evidence / "player.log").read_bytes()
     require(run["build"] == inspect(root) and run["arguments"] == command(root, evidence)
-            and run["log"] == digest(log), "Run association mismatch")
-    result = verify(log.read_text(encoding="utf-8", errors="replace"))
+            and run["log"] == hashlib.sha256(log).hexdigest(), "Run association mismatch")
+    result = verify(log.decode("utf-8", errors="replace"))
     require(type(run["exit"]) is int and run["exit"] == 0 and "timeout" not in run, "Player exit failed")
     return dict(result, build=run["build"], evidence=str(evidence))
 
@@ -188,6 +193,7 @@ def run(root):
     evidence.mkdir()
     print(evidence, flush=True)
     args = command(root, evidence)
+    require(identity == digest(root / "build.json"), "Changed build manifest before launch")
     try:
         result = subprocess.run(args, cwd=root / "Player", timeout=90)
     except subprocess.TimeoutExpired:

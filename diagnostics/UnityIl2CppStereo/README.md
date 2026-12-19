@@ -90,6 +90,7 @@ StartupCamera and the native camera DLL with a simulated Unity surface and
 a stand-in for the render owner. The fault cases cover stale publications,
 wrong threads, same-ID replacements, generation changes, destroyed cameras,
 pose mutation, publication during rendering, disable and nested stop.
+Construction binds the exact camera wrapper retained at publication. A same-ID replacement before construction fails even if scene and pose match. Replay hashes the same bytes it parses for the build, inputs, module and logs.
 The retained 18-pass player above predates this follow-up. Its replay does
 not establish engine behavior for the new lifetime checks.
 

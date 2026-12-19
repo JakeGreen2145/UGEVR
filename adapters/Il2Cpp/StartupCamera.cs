@@ -89,6 +89,15 @@ namespace Ugevr.Il2Cpp
                 UgevrCameraV1(Operation.Read, Size, ref sample) == Status.Ok && sample.sequence > 0;
         }
 
+        internal static bool ReadSource(out Snapshot sample, out Camera source)
+        {
+            source = null;
+            if (!Read(out sample) || sample.sequence != instance.sequence || sample.camera == 0)
+                return false;
+            source = instance.retained;
+            return source != null;
+        }
+
         internal void LateUpdate()
         {
             if (!running) return;

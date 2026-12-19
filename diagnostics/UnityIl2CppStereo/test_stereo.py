@@ -88,6 +88,21 @@ class StereoChecks(unittest.TestCase):
             self.assertTrue(stereo.replay(evidence)["drained"])
             with self.assertRaises(FileExistsError):
                 stereo.run(root)
+            from unittest.mock import patch
+            manifest = root / "build.json"
+            original = manifest.read_bytes()
+            expected = stereo.digest(manifest)
+            inventory = stereo.inventory
+
+            def replace_manifest(path):
+                manifest.write_bytes(original + b" ")
+                return inventory(path)
+
+            with patch.object(stereo, "inventory", replace_manifest):
+                self.assertEqual(expected, stereo.inspect(root))
+            with self.assertRaisesRegex(SystemExit, "Run association mismatch"):
+                stereo.replay(evidence)
+            manifest.write_bytes(original)
             marker = root / "Assets/StereoMarker.mat"
             marker.write_text("changed")
             with self.assertRaisesRegex(SystemExit, "Changed scene or material"):
