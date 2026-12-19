@@ -321,6 +321,83 @@ static class LocalConfirmContract
         Console.WriteLine("PASS profile={0} Move={1} Look={2} below/at/above and neutral admission", profile, move, look);
     }
 
+    static void IdleHandoff(uint profile)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        link.MapPauseSelect(player);
+        var pair = new ActionPair { Generation=1, Profile=profile };
+        int frame = 0;
+        Action<long,OwnedDualPadState,bool> submit = (delta, pad, idle) => {
+            ++frame;
+            ++pair.Number;
+            pair.DisplayTime += delta;
+            Check(slot.UseOpenXR(pair, 1, frame) && !slot.UseOpenXR(pair, 1, frame), "duplicate idle frame");
+            slot.Publish(pair, 1, pad);
+            Check(link.CanHandBack(player, frame)==idle && !link.CanHandBack(player, frame+1),
+                  "stale or premature idle decision " + frame);
+        };
+        var rest = new OwnedDualPadState();
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(200000000, new OwnedDualPadState { Pad=new OwnedPadState { ButtonDown=true } }, false);
+        Check(!player.Last.West, "reserved button leaked");
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(200000001, rest, false); // Silence is not inactivity.
+        for (int i=0;i<4;i++) submit(200000000, rest, false);
+        submit(200000000, new OwnedDualPadState { LookY=.0001 }, false);
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        ++pair.Generation;
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(199999999, rest, false);
+        submit(1, rest, true);
+        Reject(() => link.CanHandBack(new Player(), frame));
+        link.Dispose();
+        Check(!link.CanHandBack(player, frame) && player.Cancellations==1, "stale owner");
+
+        var gamepad = slot.Bind(player, () => true);
+        gamepad.DeviceId = 42;
+        gamepad.LastUnityFrame = frame;
+        gamepad.MapConfirm(player, Mapping.SouthButton);
+        int calls = player.Calls;
+        for (int i=0;i<=5;i++) {
+            player.Cached = new LocalGamepadSample {
+                DeviceId=42, UnityFrame=frame+i, Sequence=(ulong)i+1,
+                State=new OwnedDualPadState { Pad=new OwnedPadState { Added=true, Enabled=true }, SouthDown=i==1 || i==5 }
+            };
+            ++pair.Number;
+            pair.DisplayTime += 11000000;
+            Check(!slot.UseOpenXR(pair, 1, frame+i) && !slot.UseOpenXR(pair, 1, frame+i) &&
+                  player.Calls==calls+Math.Max(0,i-3), "handback admission or duplicate");
+        }
+        Check(player.Presses==1 && player.Last.Source==OpenXRLocalSource.Gamepad, "pad did not own press");
+        gamepad.Dispose(); // Deliberate OpenXR takeover while held.
+        frame += 5;
+        var renewed = slot.Bind(player, () => true);
+        renewed.LastUnityFrame = frame;
+        renewed.MapConfirm(player, Mapping.RightTrigger);
+        var device = new Pad();
+        var mapper = new OpenXRGameplay(() => device, false);
+        calls = player.Calls;
+        Check(!slot.UseOpenXR(pair, 1, frame), "selection frame reused");
+        for (int i=1;i<=5;i++) {
+            ++pair.Number;
+            pair.DisplayTime += 11000000;
+            pair.Right.Trigger = i==1 || i==5 ? 1 : 0;
+            Check(slot.UseOpenXR(pair, 1, frame+i) && !slot.UseOpenXR(pair, 1, frame+i), "duplicate takeover");
+            mapper.Consume(pair);
+            if (device.HasOwnedDevice) slot.Publish(pair, 1, device.ReadDual());
+            Check(player.Calls==calls+Math.Max(0,i-3), "takeover admission");
+        }
+        Check(player.Last.Source==OpenXRLocalSource.OpenXR && player.Last.Confirm, "renewed press missing");
+        slot.Revoke();
+        slot.Close();
+        mapper.Cancel();
+        Check(mapper.Drain(10) && device.CleanupConfirmed && player.Presses==2 && player.Releases==0 &&
+              player.Cancellations==3 && !player.Last.Confirm, "idle handoff stuck or released");
+        Console.WriteLine("PASS idle handback, deliberate takeover and loss profile={0} presses=2 releases=0 cancellations=3", profile);
+    }
+
     static void Limited()
     {
         var slot = new OpenXRLocalDelivery();
@@ -621,6 +698,8 @@ static class LocalConfirmContract
         PauseSelect(1);
         PauseSelect(2);
         MenuAndVector();
+        IdleHandoff(1);
+        IdleHandoff(2);
         Limited();
         ShiftedPairs(1);
         ShiftedPairs(2);

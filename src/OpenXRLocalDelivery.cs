@@ -133,6 +133,36 @@ namespace Ugevr
             bool reserveWest, waitForUp;
             long westSince;
 
+            long idleSince;
+            int? idleFrame;
+
+            // Observe the mapped axes before a modifier can suppress them. Silence
+            // (no submitted samples) is not evidence of idle controls.
+            internal void TrackIdle(OpenXRLocalEvent input)
+            {
+                if (DeviceId != 0) return;
+                long now = input.DisplayTime;
+                if (now <= 0 || input.West || input.South || input.East || input.Start ||
+                    input.Trigger != 0 || input.MoveX != 0 || input.MoveY != 0 ||
+                    input.LookX != 0 || input.LookY != 0) {
+                    idleSince = 0;
+                } else if (idleSince == 0 || input.Generation != Last.Generation ||
+                           input.Profile != Last.Profile || input.Epoch != Last.Epoch ||
+                           input.Frame <= Last.Frame || now <= Last.DisplayTime ||
+                           now - Last.DisplayTime > 200000000L) {
+                    idleSince = now;
+                }
+                idleFrame = LastUnityFrame;
+            }
+
+            internal bool CanHandBack(IOpenXRLocalPlayer player, int unityFrame)
+            {
+                if (!ReferenceEquals(Player, player) || !(player is IOpenXRLocalGamepad))
+                    throw new InvalidOperationException("Expected the selected cooperating player");
+                return Bound && DeviceId == 0 && idleFrame == unityFrame && idleSince > 0 &&
+                       Last.DisplayTime - idleSince >= 1000000000L;
+            }
+
             internal void MapPauseSelect(IOpenXRLocalPlayer player)
             {
                 Owner.RequireSelection(this);
@@ -418,6 +448,7 @@ namespace Ugevr
                 ConfirmSource = binding.ConfirmSource, Confirm = binding.Confirm(pad),
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
+            binding.TrackIdle(input);
             binding.ApplyDpad(ref input);
             binding.ApplyPauseSelect(ref input);
             binding.Last = input;
