@@ -105,6 +105,7 @@ def stage(project, archive, expected_sha, attempt, scenario):
     put(files, CONFIG, f"[Extensions]\nEnableControlledRecenterPanel = {allow}\n[Diagnostics]\nCaptureImages = true\n".encode())
     put(files, "distribution.yaml", manifest)
     for reserved in ("hashes.json", "simulator-probe.json", "simulator-isolation.json",
+                     "simulator-motion.json", "simulator-motion-restored.txt",
                      "player.log", "exit.json", "UnityVR-evidence", "BepInEx/LogOutput.log"):
         put(files, reserved, None)
         del files[path_key(reserved)]
