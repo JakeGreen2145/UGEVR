@@ -82,6 +82,8 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 ### OpenXR on Mono
 
+The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. Nondefault scaling has offline WARP coverage only.
+
 The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly. Forwarding saved overrides to the player remains open.
 
 [Scripted Unity player](openxr-probe-loader.md) passed baseline, focus, restart and resize. The [packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Build a85896f separately rendered before and after one scripted session loss, then drained on a second loss.
@@ -163,6 +165,8 @@ To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), t
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
 ### Input and feedback
+
+The [pose feedback example](../sdk/examples/pose-feedback/README.md) tested a trusted extension on .NET 3.5 and .NET 10. With explicit permission for one hand, a matching pose callback can request a pulse. The recorder consumes an accepted request once. Revocation drops pending requests. These tests used synthetic input and a software recorder without an actuator.
 
 The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. The [optional right-trigger modifier](gameplay-input.md#opt-in-right-trigger-modifier) reserves trigger pressure on the paired analog profile. It activates at 0.8 and releases below 0.6. The offline checks required fresh neutral input before gameplay resumed. ApplicationMenu remains the default.
 
