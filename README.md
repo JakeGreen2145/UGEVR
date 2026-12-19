@@ -13,7 +13,7 @@ The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Ste
 | Game and Unity version | Simulated gameplay | Evidence |
 | --- | --- | --- |
 | Firewatch · 2017.4.40f1 | **5 of 5** profiles | [Package `795ad9e`](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) passed 25 stereo checkpoints across the five runs. |
-| Outer Wilds · 2019.4.39f1 | **2 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed Index and [Quest 2](docs/software-status.md#headset-coverage) with ordered shutdown enabled. Quest 3, Quest 3S and Steam Frame are pending. |
+| Outer Wilds · 2019.4.39f1 | **3 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed Index, [Quest 2 and Quest 3S](docs/software-status.md#headset-coverage) with ordered shutdown enabled. Quest 3 and Steam Frame are pending. |
 
 The injector combines tracked poses with the selected game camera, applies per-eye offsets and asymmetric projections, and restores the camera after rendering. A [native render bridge](docs/native-frame-contract.md) coordinates pose waits and texture submission with Unity's render thread.
 
@@ -36,7 +36,7 @@ The [inspector](docs/installed-player-inspection.md) reads files without startin
 Use a clean test copy of a game you own. **A copied game can still write to your personal saves.** Keep personal saves separate and use the [disposable save workflow](docs/simulator-feedback.md#named-headset-gameplay) for automated gameplay.
 
 1. [Build a development package](docs/development-distribution.md#build-once-and-package) with PowerShell 7, the .NET 10 SDK, MSVC x64 tools, a Windows SDK and a compatible game's managed Unity assemblies. The repository does not distribute game files.
-2. Configure SteamVR and start the game through the [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
+2. Configure SteamVR and start the game through the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
 3. Use the [console frontend](docs/console-frontend.md) to check readiness, review settings, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.

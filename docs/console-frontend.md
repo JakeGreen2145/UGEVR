@@ -19,6 +19,24 @@ Inspection summarizes architecture, Unity, scripting backend and loader evidence
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
+## Launch a selected player
+
+From an extracted [development package](development-distribution.md), choose a clean game copy and a fresh session directory outside the game. Review the executable, loader evidence, deployment paths and any explicit replacements. The console shows the number of game arguments without echoing their contents.
+
+```powershell
+./controller/UGEVR.Frontend.exe launch `
+    --exe 'C:\Games\Example\Example.exe' `
+    --game-root 'C:\Games\Example' `
+    --session-dir 'C:\UGEVR\sessions\example-new' `
+    --distribution-root "$PWD/payload" `
+    --deployment-script "$PWD/scripts/Deploy-Session.ps1" `
+    --game-arg '-force-d3d11'
+```
+
+Type `LAUNCH Example.exe` for this example. Enter cancels without creating a session. The frontend requires a complete Mono candidate inspection and passes the displayed adapter fingerprint to the controller. The controller checks it again before creating the session. A changed player or mismatched explicit `--expected-adapter-sha256` requires another review. The fingerprint covers [inspected binary inputs](installed-player-inspection.md), excluding configuration and the selected deployment payload.
+
+Use `--prepared true` without deployment options only for a player that already has the injector. Use [retry-launch](#retry-a-completed-launch) for an earlier run. Both commands use the same exit codes. After a timeout or unconfirmed result, check the new session before trying again.
+
 ## Select a controller session
 
 Use `wait-session` with an existing or upcoming controller launch. The directory may be absent when waiting begins. No game is launched, attached or changed.
@@ -107,6 +125,7 @@ Run the independent process and heartbeat fixtures with PowerShell 7.
 
 ```powershell
 pwsh -NoProfile -File tests/Test-Frontend.ps1
+python tests/check_frontend_launch.py
 pwsh -NoProfile -File tests/Test-FrontendRetry.ps1
 dotnet build controller/checks/UGEVR.Controller.Checks -c Release
 python tests/check_frontend_profile.py
