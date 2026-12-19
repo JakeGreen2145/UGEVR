@@ -203,6 +203,7 @@ class Program
         DelayedStereoChecks.Run(Assert);
         BinocularGridChecks.Run(Assert);
         EyeFarClipChecks.Run(Assert);
+        SingleViewChecks.Run(Assert);
         EyeShadowChecks.Run(Assert);
         EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};

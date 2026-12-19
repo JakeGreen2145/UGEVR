@@ -220,6 +220,7 @@ public partial class Injector : BaseUnityPlugin
     bool refineEyePosition, refineEyeView;
     float eyeNearClipLimitMeters;
     EyeFarClipLimit eyeFarClip;
+    SingleViewScript singleViewScript;
     bool farClipReported;
     EyeShadowDistance eyeShadows;
     EyeHdrOverride eyeHdr;
@@ -274,6 +275,7 @@ public partial class Injector : BaseUnityPlugin
             disableEyeHdr=EyeHdrOverride.Requested(args);
             requestPacing=RuntimePacing.Requested(args);
             eyeFarClip=EyeFarClipLimit.Parse(args);
+            singleViewScript=SingleViewScript.Parse(args);
         }
         catch(Exception error) { Logger.LogError(error); return; }
         if(TryOpenXR()) return;
@@ -711,6 +713,12 @@ public partial class Injector : BaseUnityPlugin
                 highDefinition=new HighDefinitionCameraPass();
                 highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
+            }
+            if(singleViewScript!=null)
+            {
+                singleViewScript.RequireRoute(game!=null || preset!=null,viewport!=null && viewport.Stacked,
+                    captureOverlayCanvases,universal!=null || highDefinition!=null,useDesktopJitter || outerTaa!=null);
+                Logger.LogWarning("Single-view remedy requested. The selected projection writer will be disabled only during scene eye draws.");
             }
             if(eyeFarClip!=null)
             {
@@ -1601,6 +1609,7 @@ public partial class Injector : BaseUnityPlugin
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?null:eyeHdr.Begin(camera))
+                using(var script=singleViewScript==null?null:singleViewScript.Begin(camera))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
                     else if(universal!=null && stacked)
@@ -1614,6 +1623,7 @@ public partial class Injector : BaseUnityPlugin
                     else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
+                    if(script!=null) script.Verify();
                     if(farClip!=null)
                     {
                         farClip.Verify();

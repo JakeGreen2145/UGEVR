@@ -83,6 +83,7 @@
     <Compile Include="../../src/CameraFieldOfViewScope.cs" Link="CameraFieldOfViewScope.cs" />
     <Compile Include="../../src/EyeNearClipScope.cs" Link="EyeNearClipScope.cs" />
     <Compile Include="../../src/EyeFarClipLimit.cs" Link="EyeFarClipLimit.cs" />
+    <Compile Include="../../src/SingleViewScript.cs" Link="SingleViewScript.cs" />
     <Compile Include="../../src/EyeCameraProjection.cs" Link="EyeCameraProjection.cs" />
     <Compile Include="../../src/GuardedCameraFailureDiagnostics.cs" Link="GuardedCameraFailureDiagnostics.cs" />
     <Compile Include="../../src/CameraPoseCaptureRequests.cs" Link="CameraPoseCaptureRequests.cs" />
