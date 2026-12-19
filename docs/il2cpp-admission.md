@@ -22,6 +22,54 @@ $report.engine_adapter.il2_cpp.offline_evidence.source_reader
 $report.engine_adapter.il2_cpp.interop_methods | Format-Table body, generated_cpp, observation, signature -Wrap
 ```
 
+## Compare shipped declarations
+
+Add `--manifests` to compare the two files used in [renderer candidate selection](il2cpp-renderer-candidates.md).
+
+```powershell
+python -I scripts/inspect_il2cpp.py --game-exe $exe --manifests > declarations.json
+if ($LASTEXITCODE -ne 0) { throw 'Inspection failed' }
+$m = (Get-Content -Raw declarations.json | ConvertFrom-Json).engine_adapter.il2_cpp.shipped_manifests
+$m.assemblies
+$m.startup
+$m.matched
+$m.unmatched
+$m.signals
+```
+
+Only the selected executable's adjacent `<stem>_Data` folder is used, even with `--player`.
+Each regular local file has a 64 KiB limit. The reader checks UTF-8 JSON,
+unique DLL names and parallel integer types in `ScriptingAssemblies.json`,
+and assembly names under `root` in `RuntimeInitializeOnLoads.json`.
+Every startup record counts once, including repeats. Matching appends
+`.dll` and compares case exactly. The eight fixed signals report list
+membership and startup counts independently. Missing, refused or malformed
+inputs leave dependent results null. An observed zero means no declaration
+matched. Neither mismatches nor package hints establish stripping, startup
+execution, the active pipeline or XR state.
+
+Complete reads have separate SHA-256 values, including malformed files.
+These hashes stay outside the player and admission digests. Verify them
+separately when comparing reports. The manifest section omits private
+names and paths. Keep the full report private.
+
+## Separate dependency failures from wrapper gaps
+
+Add `--capabilities` to include `engine_adapter.il2_cpp.capability_evidence`
+with or without the manifest comparison. It counts each exact signature once
+across the original rows and the hosted groups. The current 42 signatures
+include overlapping scheduler and scene requirements. Missing and unverified
+loader counts remain independent of wrapper inspection.
+
+* `dependency_unavailable` means the CoreModule input is absent, refused
+  or unusable. Check its artifact state and identity. Unknown signatures
+  supply no evidence of API loss.
+* `wrapper_gap` lists absent signatures, ambiguity, missing IL and throwing
+  stubs separately. Even a stub cannot establish why the API is unavailable.
+* Partial unknowns and observed rows still require review of individual
+  invocation markers and matching producer evidence. Neither report option
+  establishes stripping, native callability or launch eligibility.
+
 ## Check the generated-source reader
 
 The Python supplement reports `source_reader.format=unity_2019_coremodule`.
