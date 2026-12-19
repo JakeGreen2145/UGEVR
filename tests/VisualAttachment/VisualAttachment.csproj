@@ -6,6 +6,6 @@
   <ItemGroup>
     <Compile Include="../../src/AuthoringBrowser.cs;../../src/AuthoringSelector.cs;../../src/VisualAttachment.cs;../../src/StoredVisualAttachment.cs;../../src/RebindingVisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
     <Compile Include="../../diagnostics/UnityAttachment/StoredAttachmentCli.cs" />
-    <Compile Include="../../sdk/examples/ProfileHmdVisualAttachment.cs;../../sdk/examples/OpenVrPoseRegistration.cs;../../sdk/managed/PoseClient.cs;../../src/OpenVrPoseHost.cs" />
+    <Compile Include="../../sdk/examples/ProfileHmdVisualAttachment.cs;../../sdk/examples/ProfileHmdCalibration.cs;../../sdk/examples/OpenVrPoseRegistration.cs;../../sdk/managed/PoseClient.cs;../../src/OpenVrPoseHost.cs" />
   </ItemGroup>
 </Project>

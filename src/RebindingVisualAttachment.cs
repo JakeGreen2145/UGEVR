@@ -79,6 +79,26 @@ namespace Ugevr
             ClearApproval();
         }
 
+        public AuthoringStatus InspectSavedCalibration(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
+            out RigidPose savedOffset)
+        {
+            savedOffset = default(RigidPose);
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (busy) return AuthoringStatus.Disabled;
+            if (approvedTarget == null || !ReferenceEquals(approvedTarget, attached))
+                return AuthoringStatus.Stale;
+            busy = true;
+            try
+            {
+                var status = CheckCurrentApproval(approvedRoots, approvedTarget);
+                if (status == AuthoringStatus.Unique) savedOffset = stored.SavedOffset;
+                else ClearApproval();
+                return status;
+            }
+            catch { ClearApproval(); throw; }
+            finally { busy = false; }
+        }
+
         // The caller has explicitly approved a temporary, source-local pose for this live target.
         public AuthoringStatus SetSessionOffset(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
             RigidPose localOffset)
