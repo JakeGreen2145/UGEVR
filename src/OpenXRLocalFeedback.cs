@@ -56,7 +56,8 @@ namespace Ugevr
         readonly Func<long> now;
         readonly bool addressed;
         Func<bool> ready;
-        SoftwareHost host;
+        SoftwareHost host, pendingHost;
+        long pendingDeadline;
         IOpenXRLocalPlayer player;
         OpenXRLocalHand left = new OpenXRLocalHand { FrequencyHz = 80 };
         OpenXRLocalHand right = new OpenXRLocalHand { FrequencyHz = 160 };
@@ -96,12 +97,7 @@ namespace Ugevr
         public OpenXRLocalRumbleResult StageRumble(IOpenXRLocalPlayer sender, OpenXRLocalEvent input,
             OpenXRLocalSource commandSource, int commandDeviceId, float lowMotor, float highMotor)
         {
-            if (Thread.CurrentThread != thread || !receiving || pending || !ReferenceEquals(player, sender) ||
-                input.FeedbackSelection != selection || input.Offer != offer || input.Phase != OpenXRLocalPhase.Sample ||
-                input.Source != sample.Source || input.DeviceId != sample.DeviceId ||
-                input.GamepadSequence != sample.GamepadSequence || input.Generation != sample.Generation ||
-                input.Epoch != sample.Epoch || input.Frame != sample.Frame || input.DisplayTime != sample.DisplayTime ||
-                input.Profile != sample.Profile) return OpenXRLocalRumbleResult.Refused;
+            if (!Current(sender, input) || pending) return OpenXRLocalRumbleResult.Refused;
             if (commandSource != sample.Source || commandDeviceId != sample.DeviceId)
                 return OpenXRLocalRumbleResult.WrongSource;
             if (Single.IsNaN(lowMotor) || Single.IsInfinity(lowMotor) ||
@@ -112,21 +108,40 @@ namespace Ugevr
             return OpenXRLocalRumbleResult.Staged;
         }
 
+        bool Current(IOpenXRLocalPlayer sender, OpenXRLocalEvent input)
+        {
+            return Thread.CurrentThread == thread && receiving && ReferenceEquals(player, sender) &&
+                input.FeedbackSelection == selection && input.Offer == offer && input.Phase == OpenXRLocalPhase.Sample &&
+                input.Source == sample.Source && input.DeviceId == sample.DeviceId &&
+                input.GamepadSequence == sample.GamepadSequence && input.Generation == sample.Generation &&
+                input.Epoch == sample.Epoch && input.Frame == sample.Frame && input.DisplayTime == sample.DisplayTime &&
+                input.Profile == sample.Profile;
+        }
+
         internal void Commit()
         {
             receiving = false;
             if (!pending) return;
             pending = false;
             long time = now();
+            if (pendingHost != null && time >= pendingDeadline) {
+                pendingHost = null;
+                return;
+            }
             left.Update(low, time);
             right.Update(high, time);
             ++Accepted;
+            if (pendingHost != null) {
+                pendingHost.LastPulse = Accepted;
+                pendingHost = null;
+            }
             if (host != null) host.CancelSilentHands(low, high, time);
         }
 
         internal void Close()
         {
             receiving = pending = false;
+            pendingHost = null;
             player = null;
             ready = null;
             if (host != null) host.Dispose();
@@ -149,6 +164,7 @@ namespace Ugevr
         {
             OpenXRLocalFeedback owner;
             int seen;
+            internal int LastPulse;
             OpenXRLocalHand left, right;
             public OpenXRLocalHands Assigned { get; private set; }
             public OpenXRLocalHands LastUnassigned { get; private set; }
@@ -164,6 +180,57 @@ namespace Ugevr
                 seen = source.Accepted; // No playback of pre-attachment commands.
                 left.FrequencyHz = source.left.FrequencyHz;
                 right.FrequencyHz = source.right.FrequencyHz;
+            }
+
+            // Request, staging and commit share the selection's monotonic clock.
+            public long ElapsedMilliseconds
+            {
+                get {
+                    if (owner == null || Thread.CurrentThread != owner.thread)
+                        throw new InvalidOperationException("Expected the active software host thread");
+                    return owner.now();
+                }
+            }
+
+            public bool CurrentSample(IOpenXRLocalPlayer sender, OpenXRLocalEvent input)
+            {
+                return owner != null && owner.Current(sender, input);
+            }
+
+            public bool Ready
+            {
+                get {
+                    var source = owner;
+                    return source != null && Thread.CurrentThread == source.thread && source.ready();
+                }
+            }
+
+            // Only the explicitly selected hand. Retire this reply if the
+            // software host closes before the player finishes acceptance.
+            public bool StagePulse(IOpenXRLocalPlayer sender, OpenXRLocalEvent input, float intensity, long deadlineMs)
+            {
+                var source = owner;
+                if (source == null || (Assigned != OpenXRLocalHands.Left && Assigned != OpenXRLocalHands.Right) ||
+                    Thread.CurrentThread != source.thread || !(intensity > 0 && intensity <= 1))
+                    return false;
+                long time = source.now();
+                if (deadlineMs <= time || deadlineMs - time > DurationMilliseconds)
+                    return false;
+                if (source.StageRumble(sender, input, OpenXRLocalSource.OpenXR, 0,
+                    Assigned == OpenXRLocalHands.Left ? intensity : 0,
+                    Assigned == OpenXRLocalHands.Right ? intensity : 0) != OpenXRLocalRumbleResult.Staged)
+                    return false;
+                source.pendingHost = this;
+                source.pendingDeadline = deadlineMs;
+                return true;
+            }
+
+            // A direct player rumble must never be attributed to an extension.
+            public bool TryConsumePulse()
+            {
+                int before = left.Pulses + right.Pulses;
+                return owner != null && LastPulse == owner.Accepted && TryConsume() &&
+                    left.Pulses + right.Pulses != before;
             }
 
             // A zero is a stop even if the next host tick is delayed or skipped.
@@ -204,6 +271,10 @@ namespace Ugevr
                 if (Thread.CurrentThread != owner.thread)
                     throw new InvalidOperationException("Wrong feedback host thread");
                 long time = owner.now();
+                if (owner.pendingHost == this) {
+                    owner.pendingHost = null;
+                    owner.pending = false;
+                }
                 owner.host = null;
                 owner = null;
                 CancelSilentHands(0, 0, time);
