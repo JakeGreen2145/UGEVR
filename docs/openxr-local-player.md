@@ -100,6 +100,36 @@ does not add an OpenXR interaction profile or bypass paired tracking.
 The SDK action bridge continues to publish the original controls. Live
 device bindings and shipped game consumption remain unverified.
 
+## Shift a stick to a four-way D-pad
+
+After selecting the source and before admission, the bound player can
+reserve West or South as a modifier for either Move or Look. For example,
+to keep moving while using the look stick for directions, call
+
+~~~csharp
+input.MapDpad(this, OpenXRLocalStick.Look, OpenXRLocalModifier.West);
+~~~
+
+Read `next.Dpad` as a level (None, Up, Right, Down or Left). Compare
+successive samples for edges. While `DpadShifted` is true the selected
+stick and modifier are suppressed, including in the existing observed
+controls. Other controls keep their values. The SDK has no new direction
+field. South cannot serve as both Confirm and the modifier.
+
+The gate uses the already mapped axes. The paired mapper applies its 0.2
+radial deadzone once. Cached gamepad values are already normalized. A
+cardinal requires at least 0.8 on one axis and at most 0.25 on the other.
+Diagonals produce no direction. Holding requires at least 0.6 in the same
+direction with the same cross-axis limit. After a release or reversal,
+both axes must return to center (absolute values below 0.001) to rearm.
+Pressing the modifier during existing movement also requires centering.
+Releasing the modifier first suppresses the stick through the center sample.
+
+Cancellation clears the shift without a release action. Each binding starts
+unmapped. Repeated or late configuration is refused. The `-ConfirmOnly`
+managed suite also covers these direction and deadzone boundaries with
+synthetic inputs. This does not add device discovery or gesture detection.
+
 ## Explicit local source handoff
 
 `Bind` still selects the paired OpenXR mapper. A cooperating player that
