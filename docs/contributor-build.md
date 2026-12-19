@@ -66,8 +66,30 @@ tool versions, dependency hashes and output hashes. It does not attest to a clea
 machine or cover the private intermediate tree.
 
 This is compile evidence for [#58](https://github.com/JakeGreen2145/UGEVR/issues/58).
-Release packaging, Lua, activation, deployment and runtime compatibility require
-separate validation. Existing build and distribution commands are unchanged.
+Release packaging, in-game activation, deployment and runtime compatibility
+require separate validation.
+
+## Include the offline Lua SDK example
+
+Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
+before building. Pass its path explicitly to opt in. The build checks the
+pinned archive SHA-256 before creating output and uses Windows system tar to
+extract it offline. Provenance records the Git revision, resolved tool versions,
+Lua archive hash, Windows tar version and hash, and output hashes.
+
+```powershell
+.\scripts\Build-Contributor.ps1 @inputs -Destination "$env:TEMP\ugevr-lua-private-01" -LuaSourceArchive .\lua-5.4.8.tar.gz
+.\tests\ContributorBuild\Test.ps1 @inputs -LuaSourceArchive .\lua-5.4.8.tar.gz
+```
+
+The build adds `lua-pose.exe`, `height.lua`, the upstream Lua notices, and a
+native PDB. The two-path build comparison checks the executable, script and
+notices byte for byte. Each build records its own native PDB hash.
+The optional export includes the three example files in public and the Lua
+PDB in private-symbols. Run the [offline example](../sdk/lua/Offline.md)
+from the detached public export, using `lua-pose.exe` as the executable.
+This host uses synthetic poses and requires no game, Unity launch, headset or
+VR runtime.
 
 ## Export and verify contributor artifacts
 
@@ -82,7 +104,7 @@ controller metadata and a manifest with SHA-256 checksums. The SDK-generated
 controller apphost embeds an absolute build path, so invoke the DLL directly
 with the installed .NET 10 runtime. The exporter screens the selected public
 outputs for common absolute Windows path strings in ASCII and UTF-16.
-Keep private-symbols local. It holds the five PDBs, original build provenance
+Keep private-symbols local. It holds the PDBs, original build provenance
 and its own checksum manifest.
 
     $root = "$env:TEMP\ugevr-export-01"
