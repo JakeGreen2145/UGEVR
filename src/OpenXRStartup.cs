@@ -18,6 +18,10 @@ namespace Ugevr
                     throw new ArgumentException("Expected one -ugevrOpenXR followed by an absolute local openxr_loader.dll path.");
                 path = args[i];
             }
+#if UGEVR_OPENXR_DEPTH
+            if (DepthCorrespondence.Parse(args) != null && path == null)
+                throw new ArgumentException("The metric depth check requires standalone D3D11 -ugevrOpenXR.");
+#endif
             return path;
         }
 

@@ -62,7 +62,8 @@ internal static partial class Program
         o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
-            || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
+            || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
+            || arg.StartsWith("-ugevrDepthCheck", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Controller sessions use OpenVR. Standalone OpenXR and matched depth are unavailable.");
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
         var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
