@@ -16,23 +16,34 @@ function Get-Process($Name,$ErrorAction) {
 }
 function Get-PSDrive($Name) { [pscustomobject]@{Free=100GB} }
 function Test-Path($LiteralPath,$PathType) {
+    if ($LiteralPath -eq 'X:\UGEVR\RawStereo') { return $true }
     if ($LiteralPath -eq 'X:\UGEVR\mock') { return $true }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+function Get-Command($Name,$CommandType,$ErrorAction) {
+    if ($Name -ne 'python' -or $CommandType -ne 'Application') { throw 'Unexpected fixture lookup' }
+    [pscustomobject]@{Source='fake-housekeeping.exe'}
 }
 function Set-Content($LiteralPath,$Encoding) {
     if ($case -eq 'write' -and $LiteralPath -like '*start.log') { throw 'No startup receipt' }
     $input | Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Encoding $Encoding
 }
-function Start-Sleep($Seconds) {}
+function Start-Sleep($Seconds) {
+    if ($case -eq 'pose') { [IO.File]::WriteAllText("$sandbox/diagnostics/test-hmd-driver/pose.txt",'changed') }
+}
 function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOutput,[switch]$PassThru) {
-    if ($FilePath -eq 'robocopy.exe') {
+    if ($FilePath -eq 'fake-housekeeping.exe') {
+        $events.Add('sweep')
+        Write-Fixture 'UGEVR/raw-bmp-prune.json' 'synthetic sweep stamp'
+    } elseif ($FilePath -eq 'robocopy.exe') {
         $null=[IO.Directory]::CreateDirectory($root)
         [IO.File]::WriteAllText("$root/Firewatch.exe",'fake')
     } elseif ($FilePath -like '*VRProbe.exe') {
         $events.Add('probe')
         [IO.File]::WriteAllText($RedirectStandardOutput,'{"valid":true,"hands":[true,true]}')
+        if ($case -eq 'afterpose') { [IO.File]::WriteAllText("$sandbox/diagnostics/test-hmd-driver/pose.txt",'changed after probe') }
     } else { throw 'Unexpected fixture command' }
-    $fake=[pscustomobject]@{ExitCode=0}
+    $fake=[pscustomobject]@{ExitCode=0;Id=101;StartTime=[datetime]'2026-12-19T03:09:48Z';ExitTime=[datetime]'2026-12-19T03:09:49Z'}
     $fake | Add-Member ScriptMethod WaitForExit { if ($args.Count) { return $true } }
     $fake | Add-Member ScriptMethod Refresh {}
     $fake | Add-Member ScriptMethod Dispose {}
@@ -49,15 +60,18 @@ function python {
 function Assert-Route($Runner,$Case,$Expected) {
     $events=[Collections.Generic.List[string]]::new()
     $failed=$false
+    $savedSkip=$env:UGEVR_SKIP_BITMAP_HOUSEKEEPING
     try {
         if ($Runner -eq 'profiles') {
-            $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3
+            $expectedPins=if ($Case -eq 'badpin') { '0'*64 } else { (& "$scripts/Get-HeadsetProfileInputPins.ps1").inputSha256 }
+            $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins
         } else {
             $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox
             $report=$out | ConvertFrom-Json
             $failed=!$report.passed
         }
     } catch { $failed=$true; $reason=$_.Exception.Message }
+    if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne $savedSkip) { throw 'Housekeeping suppression leaked out of the profile runner' }
     if (($events -join ',') -cne $Expected -or $failed -ne ($Case -ne 'success')) {
         throw "$Runner $Case got $events expected $Expected failed=$failed $reason $out"
     }
@@ -76,16 +90,29 @@ try {
     Write-Fixture 'UGEVR/raw-bmp-root.txt' 'X:\UGEVR\mock'
     foreach ($file in 'Firewatch/Firewatch.exe','controller/UGEVR.Controller.exe',
         'diagnostics/test-hmd-driver/driver/bin/win64/driver_unityvrtest.dll',
-        'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe','diagnostics/VRProbe/bin/Release/net10.0/VRProbe.dll') {
+        'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe','diagnostics/VRProbe/bin/Release/net10.0/VRProbe.dll',
+        'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.deps.json','diagnostics/VRProbe/bin/Release/net10.0/VRProbe.runtimeconfig.json',
+        'diagnostics/VRProbe/bin/Release/net10.0/openvr_api.dll','diagnostics/test-hmd-driver/pose.txt',
+        'diagnostics/test-hmd-driver/profiles.json','diagnostics/test-hmd-driver/chaperone_info.vrchap',
+        'diagnostics/test-hmd-driver/driver/driver.vrdrivermanifest',
+        'diagnostics/test-hmd-driver/driver/resources/settings/default.vrsettings',
+        'diagnostics/test-hmd-driver/driver/resources/input/legacy.json',
+        'diagnostics/test-hmd-driver/driver/resources/input/unityvrtest_profile.json',
+        'evidence/openvr-fixture/config/chaperone_info.vrchap') {
         Write-Fixture $file 'fixture'
     }
-    foreach ($name in 'Invoke-SimulatedSmoke.ps1','Test-HeadsetProfiles.ps1','Stop-SmokeHeadset.ps1') {
+    foreach ($name in 'Invoke-SimulatedSmoke.ps1','Test-HeadsetProfiles.ps1','Stop-SmokeHeadset.ps1',
+        'Get-HeadsetProfileInputPins.ps1','Invoke-BitmapHousekeeping.ps1') {
         $source=Get-Content -LiteralPath "$PSScriptRoot/$name" -Raw
         Write-Fixture "scripts/$name" ($source.Replace('Local\UGEVR-Smoke',('Local\'+(Split-Path $sandbox -Leaf))))
     }
     Write-Fixture 'scripts/Use-IsolatedTestHeadset.ps1' @'
 param([hashtable]$RefusalBoot)
 $events.Add('start')
+if ($Runner -eq 'profiles') {
+    if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne '1') { throw 'Profile startup housekeeping not suppressed' }
+    & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
+}
 if ($RefusalBoot.Count -or $case -eq 'early') { throw 'No startup token' }
 $env:VR_PATHREG_OVERRIDE="$session/openvrpaths.vrpath"
 $RefusalBoot.Key='fixture'
@@ -122,6 +149,10 @@ if ($case -eq 'unowned') { throw 'Unknown owner' }
 '@
     Write-Fixture 'scripts/Stop-IsolatedTestHeadset.ps1' @'
 $events.Add('ordinary')
+if ($Runner -eq 'profiles') {
+    if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne '1') { throw 'Profile shutdown housekeeping not suppressed' }
+    & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
+}
 @{GracefulExit=$true}
 '@
     foreach ($runner in 'profiles','game') {
@@ -137,7 +168,24 @@ $events.Add('ordinary')
     }
     Assert-Route profiles first 'start,Admit,Check,refuse'
     Assert-Route profiles after 'start,Admit,Check,probe,Check'
+    Assert-Route profiles badpin ''
+    Assert-Route profiles pose 'start,Admit,refuse'
+    Assert-Route profiles afterpose 'start,Admit,Check,probe'
     Assert-Route game save 'start,Admit,prepare,restore,refuse'
+    $configured=Join-Path $sandbox 'UGEVR/raw-bmp-root.txt'
+    $stamp=Join-Path $sandbox 'UGEVR/raw-bmp-prune.json'
+    Write-Fixture 'UGEVR/raw-bmp-root.txt' 'X:\UGEVR\RawStereo'
+    # Keep the game fixture separate from this opted-in profile workstation.
+    Assert-Route profiles success 'start,Admit,Check,probe,Check,BeforeStop,ordinary,Complete'
+    if (Test-Path -LiteralPath $stamp) { throw 'Scoped profile run wrote a housekeeping stamp' }
+    if ([IO.File]::ReadAllText($configured) -cne 'X:\UGEVR\RawStereo') { throw 'Workstation opt-in changed' }
+    $events=[Collections.Generic.List[string]]::new()
+    $savedSkip=$env:UGEVR_SKIP_BITMAP_HOUSEKEEPING
+    try {
+        $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING=$null
+        & "$scripts/Invoke-BitmapHousekeeping.ps1"
+        if (($events -join ',') -cne 'sweep' -or !(Test-Path -LiteralPath $stamp)) { throw 'Unrelated housekeeping was not preserved' }
+    } finally { $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING=$savedSkip }
     'PASS offline smoke shutdown routes'
 } finally {
     $env:PATH=$savedPath

@@ -35,9 +35,12 @@ class HeadsetReplay(unittest.TestCase):
         f.boot_ticks = 1000 + index
         f.sample = {**self.snapshots[profile], "timestamp": "2026-12-19T03:09:48.500Z",
                     "controllerLayout": replay.HAND_LAYOUT}
+        write(f.folder / "config/chaperone_info.vrchap", "private chaperone fixture")
         f.client = dict(pid=f.pid, startedUtc="2026-12-19T03:09:48.0000000Z",
                         exitedUtc="2026-12-19T03:09:49.0000000Z",
-                        build="/".join(replay.reviewed_build(self.files).values()).upper())
+                        build="/".join(replay.reviewed_build(self.files).values()).upper(),
+                        inputSha256="a"*64, chaperoneSha256=replay.digest(
+                            (f.folder / "config/chaperone_info.vrchap").read_bytes()))
         f.connection = self.connect(f.pid)
         f.shutdown_log = self.connect(200 + index) + PREFIX + "Process 99: vrmonitor has initiated a quit all\n" + f.exit
         self.seal(f)
@@ -73,7 +76,9 @@ class HeadsetReplay(unittest.TestCase):
                                                                 sha=replay.digest(admission))),
                      check=put("driver-check.json", dict(identity=identity, bytes=len(check), sha=replay.digest(check))),
                      shutdown=replay.digest((f.folder / "shutdown.json").read_bytes()),
-                     receipt=snapshot_hash, probeClient=put("probe-client.json", f.client))
+                     receipt=snapshot_hash, probeClient=put("probe-client.json", f.client),
+                     persistedSettings=replay.digest((f.folder / "config/steamvr.vrsettings").read_bytes()),
+                     chaperone=replay.digest((f.folder / "config/chaperone_info.vrchap").read_bytes()))
         observed = replay.verify(self.rows[f.profile], self.fingerprint, self.snapshots[f.profile])
         put("receipt.json", dict(observed=observed, build=f.client["build"], stopped=True, elapsedMs=2000,
                                  driverIsolation=isolation, inventorySha256=put("steamvr-inventory.json", proof)))
@@ -85,10 +90,31 @@ class HeadsetReplay(unittest.TestCase):
         return replay.replay_run(self.root, fixture.run, self.build, self.rows, self.fingerprint)
 
     def test_five_named_profiles_one_build(self):
-        result = self.audit(list(reversed(self.runs)))
+        result = replay.replay_matrix(self.root, list(reversed(self.runs)), self.files, "a"*64)
         self.assertTrue(result["passed"])
         self.assertEqual(list(result["profiles"]), replay.IDS)
         self.assertEqual(result["buildSha256"], self.build)
+
+    def test_expected_pins_persisted_policy_and_chaperone(self):
+        f = self.fixtures[0]
+        with self.assertRaisesRegex(ValueError, "Different staged profile input hash"):
+            replay.replay_matrix(self.root, self.runs, self.files, "b"*64)
+        for name in ("steamvr.vrsettings", "chaperone_info.vrchap"):
+            path = f.folder / "config" / name
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original + b"changed")
+                with self.assertRaisesRegex(ValueError, "pinned private profile configuration"):
+                    self.one(f)
+            finally:
+                path.write_bytes(original)
+        path = f.folder / "config/steamvr.vrsettings"
+        config = replay.decode(path.read_bytes())
+        config["driver_unityvrtest"]["simulateHands"] = False
+        write(path, config)
+        self.seal(f)
+        with self.assertRaisesRegex(ValueError, "private configuration differs"):
+            self.one(f)
 
     def test_missing_duplicate_and_reused_client(self):
         for runs in (self.runs[:-1], self.runs[:-1] + self.runs[:1], self.runs[:-1] + ["smoke-" + "a" * 32]):
@@ -102,8 +128,10 @@ class HeadsetReplay(unittest.TestCase):
             self.audit()
         other.profile = first.profile
         other.sample = first.sample.copy()
-        write(other.folder / "bootstrap-settings.json", dict(driver_unityvrtest=dict(
-            profileSlot=1, simulateHands=True, observedLayout=False, cantedEyes=False)))
+        settings = replay.decode((other.folder / "bootstrap-settings.json").read_bytes())
+        settings["driver_unityvrtest"]["profileSlot"] = 1
+        write(other.folder / "bootstrap-settings.json", settings)
+        write(other.folder / "config/steamvr.vrsettings", settings)
         self.seal(other)
         with self.assertRaisesRegex(ValueError, "Duplicate headset profile"):
             self.audit()
