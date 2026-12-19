@@ -10,7 +10,7 @@ internal static class Stimulus
     static readonly (Role Hand, int Width)[] Pattern =
         [(Role.LeftHand, 1000), (Role.RightHand, 3000), (Role.LeftHand, 2000)];
 
-    static bool Matches(CVRSystem system, LegacyPairSample pair)
+    internal static bool Matches(CVRSystem system, LegacyPairSample pair)
     {
         bool PropertyEquals(uint index, Property key, string expected)
         {
@@ -51,10 +51,9 @@ internal static class Stimulus
         return poses[0].bDeviceIsConnected && poses[0].bPoseIsValid && system.IsInputAvailable();
     }
 
-    public static bool Run(CVRSystem system, Func<bool> isolated, TextWriter log)
+    internal static bool TryPair(CVRSystem system, TextWriter log, out LegacyPairSample pair)
     {
-        var output = new OpenVrPulseOutput(system);
-        var pair = OpenVrLegacyPairReader.ReadSafely(system);
+        pair = OpenVrLegacyPairReader.ReadSafely(system);
         if (!pair.Available || pair.Left.Identity != "unityvr-diagnostic-left" ||
             pair.Right.Identity != "unityvr-diagnostic-right")
         {
@@ -62,6 +61,13 @@ internal static class Stimulus
             log.WriteLine($"Refused diagnostic pair: {reason} {pair.Left.Index}/{pair.Right.Index}");
             return false;
         }
+        return true;
+    }
+
+    public static bool Run(CVRSystem system, Func<bool> isolated, TextWriter log)
+    {
+        var output = new OpenVrPulseOutput(system);
+        if (!TryPair(system, log, out var pair)) return false;
 
         var timer = new Stopwatch();
         int seq = 0;
