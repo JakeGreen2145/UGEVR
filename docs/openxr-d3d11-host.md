@@ -19,12 +19,37 @@ The standalone route uses one game unit per metre and retains game tilt.
 Each LateUpdate selects a valid desktop main camera or the highest-depth
 eligible fallback. It uses the owner and sequential stereo scheduler below.
 OpenVR controller commands, presets, camera stacks and SRP are outside
-this route. Disable, destruction, application quit or a pump failure request
-terminal stop. A one-pixel readback flushes the queued drain on the Unity
+this route. Disable, destruction and application quit are terminal, including
+during recovery. A one-pixel readback flushes the queued drain on the Unity
 thread. If acknowledgement fails, retain resources and restart the player.
 If instance destruction fails, the Unity domain remains reserved until process exit. This refusal was checked offline after the controlled run.
 Inspect the BepInEx log for startup refusal, host failure and independent
 cleanup results. A drain by itself does not prove successful projection.
+
+### One standalone session replacement
+
+The opt-in injector permits one replacement per activation of the injector.
+The failed host must request `Session`, have invalidated its generation and
+report either a `LOSS_PENDING` state event without an error or a frame result
+of `XR_SESSION_LOSS_PENDING` or `XR_ERROR_SESSION_LOST`. A session restart
+request alone can also mean lost events or a protocol error. Those cases,
+device or instance loss, exit, other pump failures and a second loss stop
+the route without OpenVR fallback. Restart the player to try again.
+
+The old host must acknowledge drain and release its slot. Color, space,
+session and instance destruction must each report success. Missing or failed
+cleanup results during replacement keep the domain reserved. The final
+snapshot must still identify the same loss. The injector checks for Unity XR
+activity and continued ownership again before creating a new owner with the
+same loader and uninterrupted domain reservation. The next pass selects the
+desktop camera again. The new owner starts uncalibrated with a new bootstrap
+and allocates a fresh eye pair on demand.
+
+Run `scripts/Test-OpenXRInjectorRecovery.ps1` for the offline injector,
+owner and scheduler contract with a scripted host and Unity surface. It
+checks fresh stereo after loss, exclusion, cancellation, repeat loss and
+cleanup refusals. This does not exercise a real render thread, player,
+graphics device or external runtime.
 
 ## Host API
 

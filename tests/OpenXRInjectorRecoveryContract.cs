@@ -1,0 +1,161 @@
+using System;
+using System.IO;
+using Ugevr;
+using UnityEngine;
+using Host = Ugevr.OpenXRD3D11Host;
+using Xr = Ugevr.OpenXRD3D11Handoff;
+
+// Only the command line and existence checks are real. No DLL is loaded.
+namespace Mono { class Runtime {} }
+namespace UnityEngine
+{
+    enum RuntimePlatform { WindowsPlayer }
+    static class Application
+    {
+        internal static RuntimePlatform platform = RuntimePlatform.WindowsPlayer;
+        internal static bool isEditor = false;
+        internal static string dataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+    }
+    enum TextureFormat { RGBA32 }
+    public partial class RenderTexture
+    {
+        public static RenderTexture GetTemporary(int w, int h, int d, RenderTextureFormat format)
+        { return new RenderTexture(); }
+        public static void ReleaseTemporary(RenderTexture t) { Destroy(t); }
+    }
+    class Texture2D : Texture
+    {
+        internal static Action flush;
+        internal Texture2D(int w, int h, TextureFormat f, bool mip) {}
+        internal void ReadPixels(Rect rect, int x, int y, bool mip) { flush(); }
+    }
+}
+
+public partial class Injector : UnityEngine.Object
+{
+    bool isActiveAndEnabled = true, runtimeReady = false;
+    object system = null;
+    Camera source = new GameObject("desktop").AddComponent<Camera>();
+    Camera SelectCamera() { return source; }
+    static class ExistingXr
+    {
+        internal static bool active;
+        internal static void RequireInactive() { if (active) throw new InvalidOperationException(); }
+    }
+    static class Logger
+    {
+        internal static string log;
+        internal static void LogInfo(string message) { log += message + "\n"; }
+        internal static void LogError(string message) { log += message + "\n"; }
+    }
+
+    static void Check(bool ok, string reason)
+    {
+        if (!ok) throw new Exception(reason + "\n" + Logger.log);
+    }
+
+    static void Main(string[] args)
+    {
+        Environment.SetEnvironmentVariable("UGEVR_SESSION_ID", null);
+        new Injector().Run(args[0]);
+    }
+
+    void Run(string scenario)
+    {
+        var textures = RenderTexture.allocated;
+        var rival = new EngineCallbacks();
+        Host.creating = delegate {
+            Check(Host.live == 0 && !rival.StartInjector(), "overlap or lost domain");
+            if (Host.created == 1)
+                Check(textures.Count == 4 && !textures[0] && !textures[1] && !textures[2], "old lease");
+            Host.drained = Host.failed = false;
+        };
+        Check(TryOpenXR() && openXRRequested && !stopXR, "startup");
+        var first = openXR;
+        const string key = "UGEVR.Mono.Injector.Started";
+        var reservation = AppDomain.CurrentDomain.GetData(key);
+        Host.available = true;
+        Host.sample = new Xr.Prediction {
+            Id = new Xr.Frame { Number=7, Generation=4, DisplayTime=32 }, Width=100, Height=80,
+            Left = new Xr.Eye { X=.97f, Qw=1, AngleLeft=-.7f, AngleRight=.4f, AngleDown=-.6f, AngleUp=.5f },
+            Right = new Xr.Eye { X=1.03f, Qw=1, AngleLeft=-.3f, AngleRight=.8f, AngleDown=-.5f, AngleUp=.9f }
+        };
+        Camera scratch = null;
+        Camera.during = c => scratch = c;
+        PumpOpenXR();
+        Check(first.Submitted == 1 && scratch && Host.live == 1, "first pair");
+        Host.failed = true;
+        Host.snapshot.RequiredRestart = Host.Restart.Session;
+        Host.snapshot.Stage = 9;
+        Host.snapshot.SessionState = 7;
+        switch (scenario)
+        {
+            case "frame":
+            case "pending":
+                Host.snapshot.Stage = 14;
+                Host.snapshot.SessionState = 5;
+                Host.snapshot.Failure = scenario == "frame" ? -17 : 3;
+                break;
+            case "protocol": Host.snapshot.Failure = -37; break;
+            case "events": Host.snapshot.Stage = 8; break;
+            case "device": Host.snapshot.RequiredRestart = Host.Restart.Device; break;
+            case "instance": Host.snapshot.RequiredRestart = Host.Restart.Instance; break;
+            case "exit": Host.snapshot.RequiredRestart = Host.Restart.Exit; break;
+            case "none": Host.snapshot.RequiredRestart = Host.Restart.None; break;
+            case "allocation": RenderTexture.failAt = 4; break;
+        }
+        bool reserved = true;
+        Texture2D.flush = delegate {
+            reserved &= !rival.StartInjector() && Host.live == 1 && textures[0].IsCreated();
+            Host.drained = scenario != "timeout";
+            switch (scenario)
+            {
+                case "disable": isActiveAndEnabled = false; StopOpenXR(); break;
+                case "stop": StopOpenXR(); break;
+                case "conflict": ExistingXr.active = true; break;
+                case "escalate": Host.snapshot.RequiredRestart = Host.Restart.Instance; break;
+                case "changed": Host.snapshot.Stage = 14; Host.snapshot.Failure = -17; break;
+                case "release": Host.refuseRelease = true; break;
+                case "color": Host.snapshot.DestroyColor = -1; break;
+                case "space": Host.snapshot.DestroySpace = int.MinValue; break;
+                case "session": Host.snapshot.DestroySession = -1; break;
+                case "destroy": Host.destroyInstance = -1; break;
+                case "missing": Host.destroyInstance = int.MinValue; break;
+            }
+        };
+        PumpOpenXR();
+        Check(reserved, "early release");
+        if (scenario == "loss" || scenario == "frame" || scenario == "pending")
+        {
+            Check(first.Drained && openXR != first && !openXR.Calibrated && !stopXR &&
+                Host.created == 2 && Host.takes == 1 && !rival.StartInjector(), "handoff");
+            Check(reservation != null && ReferenceEquals(reservation, AppDomain.CurrentDomain.GetData(key)),
+                "domain reservation replaced");
+            source = new GameObject("new desktop").AddComponent<Camera>();
+            source.transform.position = new Vector3(10,0,0);
+            Host.sample.Id.Generation++;
+            Host.sample.Left.X += 5;
+            Host.sample.Right.X += 5;
+            Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
+                (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
+            PumpOpenXR();
+            Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
+            Texture2D.flush = () => Host.drained = true;
+            Host.failed = true;
+            PumpOpenXR();
+            Check(Host.created == 2 && Host.live == 0 && textures.TrueForAll(t => !t) &&
+                rival.StartInjector(), "repeated loss or leaked reservation");
+        }
+        else
+        {
+            Check(openXR == first && Host.created == 1 && Host.takes == 1, "unexpected replacement");
+            if (scenario == "timeout" || scenario == "release" || scenario == "destroy" ||
+                scenario == "missing" || scenario == "color" || scenario == "space" || scenario == "session")
+                Check(retainedXR == first && !rival.StartInjector(), "uncertain cleanup released domain");
+        }
+        int takes = Host.takes;
+        isActiveAndEnabled = true;
+        PumpOpenXR();
+        Check(stopXR && openXRRequested && Host.takes == takes, "terminal stop");
+    }
+}
