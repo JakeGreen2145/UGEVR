@@ -1,4 +1,4 @@
-"""Run from a clean, reviewed checkout. Never execute an unfamiliar PR on a desktop."""
+"""Historical V1 replay only. Use the trusted base worker for resource-based routing."""
 import argparse
 import json
 import posixpath

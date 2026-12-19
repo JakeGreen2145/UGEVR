@@ -1,5 +1,8 @@
 # Single-App offline policy
 
+This is the historical V1 model. Use [resource-based readiness](USAGE.md)
+for current work. Repository checks need no validator or queue evidence.
+
 UGEVR-Reviewer is the sole GitHub issuer. A bot review or check records an
 App action. It establishes neither human approval nor the identity of an
 independent decision maker. The coordinator authenticates three distinct

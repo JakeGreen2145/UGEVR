@@ -1,6 +1,117 @@
-# UGEVR readiness shadow replay
+# Resource-based PR readiness
 
-For UGEVR-Reviewer use the [single-App decision gates](SINGLE_APP.md).
+The implementation worker runs the applicable repository checks. An
+independent reviewer approves the exact scope and code. A repository-only
+change needs no validator, lease, receipt, dummy job or operator handoff.
+Only a test that needs the GPU, a singleton or a shared resource uses the
+[durable queue](../validation_queue/USAGE.md). Keep unready or held work
+outside the runnable queue. See [current controls](../../docs/agents/pr-validation.md).
+
+## Trusted runner
+
+Use Python 3.12, Git, Windows PowerShell, .NET 10 and the required Python
+packages including PyYAML. The steward independently authenticates the
+current target revision and a protected read-only installation of the
+policy at that revision. Use its absolute path. Never run policy supplied
+by the candidate as authority. Execute the following from a clean, disposable
+implementation checkout at the exact reviewed head.
+
+~~~powershell
+python -I -S -B "$trustedRoot/tools/pr_readiness/worker.py" --author $actor --base $base --head $head --pr $pr --head-ref $branch
+~~~
+
+Use the assigned canonical actor ID, short source branch name and full
+lowercase commit hashes. Supply --dependencies as a JSON object of current
+request IDs to exact revisions when applicable. The steward must compare
+all arguments and the complete diff with authenticated current observations.
+The launcher compares its installed modules and catalog with base Git blobs.
+It recomputes the merge-base diff with no rename detection so both endpoints
+count. Special Git modes and ambiguous history block the run.
+
+Run only reviewed, unprivileged tests in an isolated environment with
+trusted executable paths and no secrets. The runner executes candidate
+code, including test files and build targets. It is not a sandbox. Never
+invoke it from a privileged issuer, or give the candidate write access to
+the policy, protected output channel, installed tools or authority records.
+A candidate may change a test. Review its substance and refuse weakened,
+missing or misclassified checks. Resolve gaps through an independently
+reviewed base catalog update before accepting a dependent candidate.
+
+Standard output is canonical JSON with subject and outcomes. Standard error
+identifies each test and its output hash. A failed command, skipped or empty
+unit suite, missing tool, dirty checkout, invalid policy or triage stops
+the run. The worker hashes captured merged stdout/stderr bytes. Built-in
+checks hash their command, subject digest and successful verdict. Authenticate
+the original runner invocation and captured result through the trusted worker
+channel. A pasted success message or a digest supplied by a PR is insufficient.
+The runner emits no review or merge authority.
+
+## Selecting tests
+
+[catalog.json](catalog.json) is the version 3 resource and command catalog.
+Use routing.plan(subject) from a separately authenticated protected base.
+The exact subject fields are repo, pr, head, base, head_ref, dependencies and
+paths. Paths are sorted unique Git names. Use canonical JSON with ASCII
+escaping, sorted keys, compact separators and no nonfinite values. Hash
+those bytes with SHA-256 for the subject, catalog, plan and logical argv.
+
+Take the union of positive case-insensitive path patterns. An asterisk
+matches across slashes. Include exact historical PR and head assignments.
+There is no author exemption or candidate-supplied command. Each path
+needs coverage beyond syntax and generic integrity checks. For example,
+UnityLocalInput preparation changes need staging and package verification.
+They remain in triage until the trusted catalog selects those checks.
+Unknown paths, unresolved test coverage and disputed classifications require
+triage. A runtime source file does not by itself require a GPU. Repository
+commands include offline compilation, synthetic tests, local links, syntax
+and immutable evidence checks. A changed catalog cannot change its own plan.
+The independent reviewer must check that the planned tests cover the work.
+
+The nine existing job mappings retain their exact source revisions. Seven
+use GPU resources. Isolated boot and Firewatch calibration remain held. No
+entry grants launch authority. Preserve the SteamVR and VRProbe holds, save
+isolation and restoration, gameplay profile matrix, exceptions and existing
+leases. Only owners with ready executable work submit it directly through
+the shared CLI. For mixed work submit only the exclusive IDs. The queue
+checks the independently pinned plan digest and routing.exclusive_test
+before admission and claim. A missing result, unknown task or hold blocks.
+Never execute catalog entries with an empty command.
+
+## Current decision
+
+routing.evaluate takes the subject, assigned author and reviewer, review,
+outcomes, hosted, exclusive and pins. The reviewer decision and each outcome
+bind the plan digest. The plan includes the catalog digest, complete subject
+digest and sorted required test IDs. Each result binds the exact logical argv,
+integer exit code zero and output hash. Hosted and exclusive are empty maps
+when inapplicable. Every required exclusive ID needs a separate current
+successful proof for the exact request, attempt, scope and distinct validator.
+The steward must independently verify queue provenance, prerequisites,
+cleanup and all underlying evidence before pinning a proof. Withdraw pins on
+supersession, failed retry, expiry, dismissal or revocation. Resolve actor
+aliases and reject conflicts. Recompute everything at every binding change.
+
+The policy cannot authenticate its caller. It accepts only independently
+current pins from the steward, who also checks full refs, repository and
+trial exclusions, current safety dispositions and all configured CI.
+No hosted jobs are configured. Any newly configured workflow requires
+triage and trusted workflow identity verification before acceptance. Worker
+tests are not hosted CI. Only after separate activation may the automated
+issuer publish UGEVR / readiness then UGEVR / independent review. Verify
+both exact results, current authorization and revocation history before
+consumption. No blanket branch check or credential handling is enabled here.
+
+The isolated, never-merge canary uses coordinate/readiness-v3-base at the
+reviewed integration revision, trial/readiness-v3-worker and the sole added
+docs/agents/review-trial-v3.md. The separate issuer profile must pin exact
+PR, refs, SHAs, regular mode, blob, bytes and disabled auto-merge. Only the
+assigned author uses --canary-subject-sha256 with the externally verified
+subject digest. routing.canary_plan and routing.evaluate_canary apply only
+to this isolated proof. The normal route rejects these inputs.
+
+## Archived V1 replay
+
+These examples and the [single-App model](SINGLE_APP.md) are historical only.
 The legacy receipt-only evaluator cannot establish this App's independent roles.
 
 Run from the repository root with Python 3.12, Git history, Windows PowerShell

@@ -1,4 +1,4 @@
-# Dormant shadow template. No authenticated proof source is configured.
+# Archived V1 example only. Do not activate. V3 uses the trusted implementation worker.
 name: Portable shadow
 on:
   pull_request:
