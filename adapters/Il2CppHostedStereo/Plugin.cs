@@ -22,6 +22,7 @@ internal sealed class HostedCommands : IDisposable
     public void Dispose() => Buffer.Dispose();
 }
 
+#if !CHART_RECEIVER
 [BepInPlugin("org.ugevr.hostedstereo", "Hosted Stereo", "1.0.0")]
 [BepInProcess("HostedCamera.exe")]
 public sealed class StereoPlugin : BasePlugin
@@ -77,6 +78,8 @@ public sealed class Observer : MonoBehaviour
     public void OnDisable() => StereoPlugin.Run?.Interrupted();
     public void OnApplicationQuit() => StereoPlugin.Run?.Interrupted();
 }
+
+#endif
 
 internal sealed partial class StereoRun
 {

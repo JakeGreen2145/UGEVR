@@ -15,6 +15,38 @@ internal static class ChartReceipt
             .Select(s => s[(s.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..].Trim()).ToArray();
     }
 
+    internal static string Desktop(string directory, string run)
+    {
+        const string marker = "CHART_RECEIVER ";
+        var log = Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "");
+        var events = new List<string>();
+        foreach (var line in log)
+        {
+            int index = line.IndexOf(marker, StringComparison.Ordinal);
+            if (index >= 0)
+            {
+                string entry = line[(index + marker.Length)..];
+                if (entry == run + " request_refused") continue;
+                if (!entry.StartsWith(run + " ", StringComparison.Ordinal)) throw new IOException("Different receiver run.");
+                events.Add(entry[(run.Length + 1)..]);
+            }
+            else if (line.Contains("HOST_STEREO ", StringComparison.Ordinal))
+            {
+                // Verify() checks the exact stereo sequence. Also require it to
+                // fall between the corresponding receiver transitions.
+                if (line.Contains("HOST_STEREO bound=")) events.Add("bound");
+                if (line.Contains("HOST_STEREO waiting=")) events.Add("waiting");
+                if (line.Contains("HOST_STEREO stop=")) events.Add("stop");
+                if (line.Contains("HOST_STEREO restored=yes drained=yes")) events.Add("drained");
+            }
+        }
+        bool Matches(params string[] expected) => events.SequenceEqual(expected);
+        if (Matches("invited", "Starting", "bound", "waiting", "Attached", "Draining", "stop", "drained", "Detached")) return "detached";
+        if (Matches("invited", "Starting", "bound", "waiting", "Attached", "client_lost", "Draining", "stop", "drained", "ClientLost")) return "client_lost";
+        if (Matches("invited", "Starting", "bound", "waiting", "Attached", "lease_timeout", "Draining", "stop", "drained", "LeaseExpired")) return "lease_expired";
+        throw new IOException("Desktop invitation, attachment or detach receipt unavailable.");
+    }
+
     internal static void Verify(string directory, bool early)
     {
         string loader = Path.Combine(directory, "Hosted/BepInEx/LogOutput.log");

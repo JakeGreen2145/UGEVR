@@ -9,7 +9,10 @@ internal static partial class Program
         if (args.Length == 0 || args[0] is "help" or "--help")
         {
             Console.WriteLine("""
-                UGEVR hosted-chart prepare --source ABSOLUTE_INACTIVE_HOSTED --payload ABSOLUTE_HOSTEDSTEREO --session-dir NEW_ABSOLUTE_PATH
+                UGEVR hosted-chart prepare --source ABSOLUTE_INACTIVE_HOSTED --payload ABSOLUTE_HOSTEDSTEREO --session-dir NEW_ABSOLUTE_PATH [--receiver true]
+                UGEVR hosted-chart desktop --session-dir PATH --allow-attach true
+                UGEVR hosted-chart attach|detach --session-dir PATH --expected-run-id GUID --process-id PID --process-start-utc-ticks TICKS
+                Attach remains connected until detach. The desktop process stays unowned.
                 UGEVR hosted-chart launch --session-dir PATH --enable-stereo true --mode complete|early-stop
                 UGEVR hosted-chart status --session-dir PATH
                 UGEVR hosted-chart stop --session-dir PATH --expected-run-id GUID [--timeout-seconds 15]
@@ -28,14 +31,16 @@ internal static partial class Program
         string exe = Path.Combine(root, "HostedCamera.exe");
         if (args[0] == "prepare")
         {
-            o.Allow("session-dir", "source", "payload");
-            ChartFiles.Prepare(ChartFiles.Absolute(o.Required("source")), ChartFiles.Absolute(o.Required("payload")), dir);
+            o.Allow("session-dir", "source", "payload", "receiver");
+            bool passive = o.Boolean("receiver", false);
+            ChartFiles.Prepare(ChartFiles.Absolute(o.Required("source")), ChartFiles.Absolute(o.Required("payload")), dir, passive);
             var prepared = new Dictionary<string,string>
             {
                 ["state"] = "prepared", ["chart_sha256"] = ChartFiles.Chart, ["executable"] = exe,
                 ["run_id"] = Guid.NewGuid().ToString("N"), ["cleanup_complete"] = "false",
                 ["process_id"] = "0", ["process_start_utc_ticks"] = "0"
             };
+            if (passive) prepared["receiver_sha256"] = ChartFiles.Receiver;
             FlatYaml.Write(state, prepared);
             FlatYaml.Print(prepared);
             return 0;
@@ -54,19 +59,34 @@ internal static partial class Program
         }
 
         var session = Read();
-        if (args[0] == "launch")
+        bool desktop = args[0] == "desktop";
+        bool receiver = session.GetValueOrDefault("receiver_sha256") == ChartFiles.Receiver;
+        if (args[0] is "attach" or "detach" || (args[0] == "status" && session.GetValueOrDefault("mode") == "desktop" && session["state"] == "running"))
+            return await ChartConnection(args[0], o, root, session, Read);
+        if (desktop || args[0] == "launch")
         {
-            o.Allow("session-dir", "mode", "enable-stereo");
-            string mode = o.Required("mode");
-            if (!o.Boolean("enable-stereo") || mode is not ("complete" or "early-stop"))
-                throw new ArgumentException("Explicit stereo opt-in and complete or early-stop mode required.");
+            if (desktop != receiver) throw new InvalidOperationException("Select the matching prepared chart payload.");
+            string mode = "desktop";
+            if (desktop)
+            {
+                o.Allow("session-dir", "allow-attach");
+                if (!o.Boolean("allow-attach")) throw new ArgumentException("Explicit desktop receiver opt-in required.");
+                session["owned_process"] = "false";
+            }
+            else
+            {
+                o.Allow("session-dir", "mode", "enable-stereo");
+                mode = o.Required("mode");
+                if (!o.Boolean("enable-stereo") || mode is not ("complete" or "early-stop"))
+                    throw new ArgumentException("Explicit stereo opt-in and complete or early-stop mode required.");
+            }
             if (session["state"] != "prepared" || Directory.EnumerateFileSystemEntries(dir).Take(3).Count() != 2)
                 throw new InvalidOperationException("Use a fresh prepared chart session.");
             using var claim = new FileStream(Path.Combine(dir, "chart-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
             session["mode"] = mode;
             try
             {
-                ChartFiles.VerifyCopy(root);
+                ChartFiles.VerifyCopy(root, receiver: desktop);
                 var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = root, CreateNoWindow = true };
                 foreach (string arg in new[] { "-batchmode", "-force-d3d11", "-screen-fullscreen", "0",
                         "-screen-width", "800", "-screen-height", "600", "-logFile", Path.Combine(dir, "player.log") })
@@ -76,7 +96,12 @@ internal static partial class Program
                              "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "USERNAME", "COMPUTERNAME" })
                     if (Environment.GetEnvironmentVariable(key) is string value) start.Environment[key] = value;
                 start.Environment["PATH"] = Environment.SystemDirectory;
-                start.Environment["UGEVR_HOSTED_STEREO"] = exe;
+                if (desktop)
+                {
+                    start.Environment["UGEVR_CHART_DESKTOP"] = exe;
+                    start.Environment["UGEVR_CHART_INVITE"] = session["run_id"];
+                }
+                else start.Environment["UGEVR_HOSTED_STEREO"] = exe;
                 if (mode == "early-stop") start.Environment["UGEVR_CHART_STOP_ID"] = session["run_id"];
                 using var child = Process.Start(start) ?? throw new InvalidOperationException("Chart could not start.");
                 session["process_id"] = Number(child.Id);
@@ -91,9 +116,10 @@ internal static partial class Program
                 }
                 session["exit_code"] = Number(child.ExitCode);
                 if (child.ExitCode != 0) throw new InvalidOperationException("Chart exited with an error.");
-                ChartFiles.VerifyCopy(root, finished: true);
-                ChartReceipt.Verify(dir, mode == "early-stop");
-                session["state"] = mode == "early-stop" ? "stopped" : "completed";
+                ChartFiles.VerifyCopy(root, finished: true, receiver: desktop);
+                ChartReceipt.Verify(dir, desktop || mode == "early-stop");
+                session["state"] = desktop ? ChartReceipt.Desktop(dir, session["run_id"]) :
+                    mode == "early-stop" ? "stopped" : "completed";
                 session["cleanup_complete"] = "true";
             }
             catch (Exception e)
@@ -101,9 +127,16 @@ internal static partial class Program
                 session["state"] = "unavailable";
                 session["last_error"] = e.Message;
             }
+            if (desktop)
+            {
+                var previous = Read();
+                foreach (var field in new[] { "run_id", "process_id", "process_start_utc_ticks", "receiver_sha256" })
+                    if (previous.GetValueOrDefault(field) != session[field])
+                        throw new IOException("Desktop receipt changed. Preserving current session.");
+            }
             FlatYaml.Write(state, session);
             FlatYaml.Print(session);
-            return session["state"] == "unavailable" ? 3 : 0;
+            return session["state"] is "unavailable" or "client_lost" or "lease_expired" ? 3 : 0;
         }
 
         bool stop = args[0] == "stop";
@@ -127,7 +160,7 @@ internal static partial class Program
         {
             if (signal != null) session["state"] = signal.WaitOne(0) ? "stopping" : "ready_to_stop";
             FlatYaml.Print(session);
-            return session["state"] == "unavailable" ? 3 : 0;
+            return session["state"] is "unavailable" or "client_lost" or "lease_expired" ? 3 : 0;
         }
 
         var limit = TimeSpan.FromSeconds(o.Integer("timeout-seconds", 15, 1, 60));

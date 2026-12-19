@@ -18,6 +18,7 @@ internal static class ChartFiles
     static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileIdentity identity);
 
     internal const string Chart = "f772309c7b11f2086f3ce32cb97f1e19c15f5664f8ff07de49f0bd6eaf62f35f";
+    internal const string Receiver = "3cb501cbcf975bbd462deade26f17c124f4306b345ac766a1d9bc68359d5a401";
     const string After = "03d9d658d141f9888541f0f5c651c4fb4094885a4f2501b7367b714400e53691";
     const string Cache = "BepInEx/cache/chainloader_typeloader.dat";
     const string Plugin = "BepInEx/plugins/HostedStereo";
@@ -45,7 +46,7 @@ internal static class ChartFiles
                 throw new IOException("Chart paths cannot cross links or junctions.");
     }
 
-    static SortedDictionary<string, string> Inventory(string root)
+    static SortedDictionary<string, string> Inventory(string root, bool live = false)
     {
         CheckPath(root);
         var entries = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -66,6 +67,13 @@ internal static class ChartFiles
                 }
                 else
                 {
+                    // Only the two log files and chainloader cache can be open for
+                    // writing. Their contents are excluded from the finished digest.
+                    if (live && name is "BepInEx/LogOutput.log" or "BepInEx/ErrorLog.log" or Cache)
+                    {
+                        entries.Add(name, "mutable");
+                        continue;
+                    }
                     using var stream = File.OpenRead(path);
                     if (!GetFileInformationByHandle(stream.SafeFileHandle, out var id) || id.Links != 1)
                         throw new IOException("Unavailable file identity or hard link: " + name);
@@ -78,16 +86,17 @@ internal static class ChartFiles
         return entries;
     }
 
-    static void RemovePayload(IDictionary<string, string> inventory, string prefix)
+    static void RemovePayload(IDictionary<string, string> inventory, string prefix, bool receiver)
     {
         foreach (var (file, hash) in Payload)
-            if (!inventory.Remove(prefix + file, out var actual) || actual != hash)
+            if (!inventory.Remove(prefix + file, out var actual) ||
+                actual != (receiver && file == "Ugevr.HostedStereo.dll" ? Receiver : hash))
                 throw new IOException("Unavailable hosted stereo payload: " + file);
     }
 
-    static SortedDictionary<string, string> Verify(string root, bool source, bool finished)
+    static SortedDictionary<string, string> Verify(string root, bool source, bool finished, bool receiver = false, bool live = false)
     {
-        var entries = Inventory(root);
+        var entries = Inventory(root, live);
         if (source || finished)
         {
             foreach (var name in new[] { "BepInEx/LogOutput.log", "BepInEx/ErrorLog.log" })
@@ -97,7 +106,7 @@ internal static class ChartFiles
         {
             if (!entries.Remove(Plugin, out var directory) || directory != "-")
                 throw new IOException("Missing hosted stereo plugin directory.");
-            RemovePayload(entries, Plugin + "/");
+            RemovePayload(entries, Plugin + "/", receiver);
         }
         if (finished && (!entries.Remove(Cache, out var cache) || cache == "-"))
             throw new IOException("Missing loader cache.");
@@ -108,9 +117,12 @@ internal static class ChartFiles
         return entries;
     }
 
-    internal static void VerifyCopy(string root, bool finished = false) => Verify(root, false, finished);
+    internal static void VerifyCopy(string root, bool finished = false, bool receiver = false) =>
+        Verify(root, false, finished, receiver);
 
-    internal static void Prepare(string source, string payload, string session)
+    internal static void VerifyReceiver(string root) => Verify(root, false, true, true, true);
+
+    internal static void Prepare(string source, string payload, string session, bool receiver = false)
     {
         string parent = Path.GetDirectoryName(session) ?? throw new IOException("Missing session parent.");
         CheckPath(parent);
@@ -120,7 +132,7 @@ internal static class ChartFiles
                 throw new IOException("Keep the session outside the original chart project and payload.");
         if (Path.Exists(session)) throw new IOException("Use a fresh session directory.");
         var files = Inventory(payload);
-        RemovePayload(files, "");
+        RemovePayload(files, "", receiver);
         if (files.Count != 0) throw new IOException("Unexpected payload files.");
         var entries = Verify(source, true, false);
         // Build in a private sibling and publish with a no-overwrite rename.
@@ -136,7 +148,7 @@ internal static class ChartFiles
         Directory.CreateDirectory(Path.Combine(target, Plugin));
         foreach (var file in Payload.Keys)
             File.Copy(Path.Combine(payload, file), Path.Combine(target, Plugin, file));
-        VerifyCopy(target);
+        VerifyCopy(target, receiver: receiver);
         Directory.Move(temporary.FullName, session);
     }
 }
