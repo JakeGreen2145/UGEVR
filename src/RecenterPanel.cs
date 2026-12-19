@@ -15,6 +15,7 @@ namespace Ugevr
         public bool EditingPlacement { get; private set; }
         public PanelAction Hover { get; private set; }
         public PanelAction Pressed { get; private set; }
+        internal double ScaledPixelsPerMeter { get; private set; } = PixelsPerMeter;
         long generation, source, frame;
         bool held;
 
@@ -25,6 +26,8 @@ namespace Ugevr
             return Math.Abs(p.X)<Double.MaxValue && Math.Abs(p.Y)<Double.MaxValue &&
                 Math.Abs(p.Z)<Double.MaxValue && Math.Abs(q.X*q.X+q.Y*q.Y+q.Z*q.Z+q.W*q.W-1)<1e-5;
         }
+
+        internal static bool ValidScale(double scale) { return scale >= .25 && scale <= 4; }
 
         public void Close()
         {
@@ -49,11 +52,12 @@ namespace Ugevr
         }
 
         internal bool OpenAt(long trackingGeneration, long pointerId, long openingFrame, RigidPose anchor,
-            bool neutralAlreadyObserved = false, bool editingPlacement = false)
+            bool neutralAlreadyObserved = false, bool editingPlacement = false, double scale = 1)
         {
             Close();
-            if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(anchor)) return false;
+            if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(anchor) || !ValidScale(scale)) return false;
             Anchor=anchor;
+            ScaledPixelsPerMeter=PixelsPerMeter/scale;
             generation=trackingGeneration;
             source=pointerId;
             frame=openingFrame;
@@ -103,7 +107,7 @@ namespace Ugevr
             Position ray=inverse.Rotate(aim.Rotation.Rotate(new Position(0,0,1)));
             if (!(start.Z<0 && ray.Z>1e-6)) return PanelAction.None;
             Position hit=start+ray*(-start.Z/ray.Z);
-            double x=Width*.5+hit.X*PixelsPerMeter, y=Height*.5-hit.Y*PixelsPerMeter;
+            double x=Width*.5+hit.X*ScaledPixelsPerMeter, y=Height*.5-hit.Y*ScaledPixelsPerMeter;
             if (!(x>=0 && x<Width && y>=0 && y<Height)) return PanelAction.None;
             return EditingPlacement ? PlacementAtPixel((int)x,(int)y) : AtPixel((int)x,(int)y);
         }

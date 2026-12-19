@@ -26,6 +26,7 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpIssue(IntPtr callback, int id);
     [DllImport("WarpHost")] static extern void WarpDraw(uint n, uint eye, int center);
     [DllImport("WarpHost")] static extern void WarpComplete();
+    [DllImport("WarpHost")] static extern void WarpGrid(uint frame, uint index, int[] rectangles, int count);
     [DllImport("WarpHost")] static extern void WarpEnd();
 #if UGEVR_V5_MONO
     enum Shape { Single, Typed4x, Unity4x, Mixed, Srgb }
@@ -45,7 +46,6 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpIssueStale(IntPtr callback, int id);
     [DllImport("UgevrV5Transport")] static extern int V5Retired(ref V5RenderTransport.Identity frame);
 
-    [DllImport("WarpHost")] static extern void WarpGrid(uint frame, uint index, int[] rectangles, int count);
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5OpenScaled(string path, int scaleMilli, int msaa, out int w, out int h);
 
@@ -422,7 +422,49 @@ class ManagedChecks
         WarpEnd();
     }
 #else
+    [DllImport("UgevrV5Transport")] static extern int FixtureDrain();
+    [DllImport("UgevrV5Transport")] static extern int FixtureOptics();
     [DllImport("UgevrV5Transport")] static extern int FixtureBind(IntPtr a, IntPtr b, ulong revision);
+    static void DrawOptics(Camera eye, uint frame, uint index, bool swap, bool flatten)
+    {
+        // Check world-space camera axes without using tracking or projection helpers.
+        int row = (int)((frame - 1) % 6);
+        double side = index == 0 ? -1 : 1;
+        double half = side * new double[] {27,27,36,31,33,36}[row] / 1000;
+        double yaw = new double[] {0,0,0,12,-10,0}[row] * Math.PI / 180;
+        double heading = yaw + side * new double[] {0,7,7,4,10,0}[row] * Math.PI / 180;
+        // The first sample recenters the shared 20 mm Y and 80 mm Z offset.
+        var p = eye.transform.position;
+        var q = eye.transform.rotation;
+        double sin = 2 * q.y * q.w, cos = 1 - 2 * q.y * q.y;
+        Check(Math.Abs(p.x - half * Math.Cos(yaw)) < 1e-6 && Math.Abs(p.y) < 1e-6 &&
+              Math.Abs(p.z + half * Math.Sin(yaw)) < 1e-6 &&
+              Math.Abs(q.x) + Math.Abs(q.z) < 1e-6 &&
+              Math.Abs(sin - Math.Sin(heading)) < 1e-6 && Math.Abs(cos - Math.Cos(heading)) < 1e-6);
+        var m = eye.projectionMatrix;
+        Check(m.n > 0 && Math.Abs(m.l / m.n - (index == 0 ? -1.12 : -.86)) < 1e-6 &&
+              Math.Abs(m.r / m.n - (index == 0 ? .88 : 1.06)) < 1e-6 &&
+              Math.Abs(m.t / m.n - (index == 0 ? .49 : .57)) < 1e-6 &&
+              Math.Abs(m.b / m.n - (index == 0 ? -.53 : -.46)) < 1e-6);
+
+        // The negative control draws frame 2 without its seven-degree cant.
+        if (flatten) { sin = 0; cos = 1; }
+        // Project from the measured camera into its actual near plane.
+        var rectangles = new System.Collections.Generic.List<int>();
+        foreach (var point in new [] {new Vector3(-.17f,.047f,.52f), new Vector3(.05f,-.14f,.72f),
+                                      new Vector3(.32f,.14f,1.04f)})
+        {
+            double x = point.x - p.x, z = point.z - p.z;
+            double depth = x * sin + z * cos;
+            Check(depth > m.n && depth < m.f);
+            int u = (int)Math.Floor(128 * ((x * cos - z * sin) * m.n / depth - m.l) / (m.r - m.l));
+            int v = (int)Math.Floor(64 * (m.t - (point.y - p.y) * m.n / depth) / (m.t - m.b));
+            Check(u > 0 && u < 127 && v > 0 && v < 63);
+            rectangles.AddRange(new [] {u - 1, v - 1, u + 2, v + 2});
+        }
+        WarpGrid(frame, swap ? 1 - index : index, rectangles.ToArray(), 3);
+    }
+
     [DllImport("UgevrV5Transport")] static extern int FixtureRead(ref V5RenderTransport.Identity id);
 #endif
     static void Check(bool ok) { if (!ok) throw new Exception("Transport contract failed"); }
@@ -567,6 +609,10 @@ class ManagedChecks
             return;
         }
 #else
+        bool swap = args.Length == 1 && args[0] == "optics-swap";
+        bool flat = args.Length == 1 && args[0] == "optics-flat";
+        bool optics = swap || flat || (args.Length == 1 && args[0] == "optics");
+        if (optics) Check(FixtureOptics() == 1 && FixtureOptics() == 0);
         Check(transport.Initialized() && FixtureBind(a, b, 42) == 1);
 #endif
         var left = new RenderTexture { pointer = a, width = 128, height = 64 };
@@ -593,7 +639,11 @@ class ManagedChecks
             uint index = draws % 2;
             Check(eye.targetTexture == (index == 0 ? left : right));
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
-            WarpDraw(draws / 2 + 1, index, center);
+#if !UGEVR_V5_MONO
+            if (optics) DrawOptics(eye, draws / 2 + 1, index, swap && draws / 2 == 3, flat && draws / 2 == 1);
+            else
+#endif
+                WarpDraw(draws / 2 + 1, index, center);
             ++draws;
 #if UGEVR_V5_MONO
             if (args[1] == "xr-loss" && draws == 1) UnityEngine.XR.XRSettings.isDeviceActive = true;
@@ -638,6 +688,17 @@ class ManagedChecks
 #if !UGEVR_V5_MONO
             int result;
             while ((result = FixtureRead(ref id)) == 0) Thread.Sleep(1);
+            if ((swap && n == 4) || (flat && n == 2))
+            {
+                Check(result == -3 && FixtureDrain() == 1);
+                Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
+                Check(!owner.Stop() && serial == 0);
+                deliver();
+                Check(owner.Stop());
+                WarpEnd();
+                Console.WriteLine("PASS WARP optics " + (swap ? "swapped" : "uncanted") + " pair refused and drained");
+                return;
+            }
             Check(result == 1);
 #endif
             Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
@@ -658,6 +719,9 @@ class ManagedChecks
         Check(GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
 #endif
         WarpEnd();
+#if !UGEVR_V5_MONO
+        if (optics) Console.WriteLine("PASS WARP optics 48 pairs, six poses, 8192 pixels per eye");
+#endif
         Console.WriteLine("PASS managed transport 48 pairs, late events, delayed fence and stop");
     }
 }

@@ -139,5 +139,10 @@ The tests also check second-game isolation, reset and malformed files.
 argument to a managed fixture with a scripted loader and CPU WARP. Its
 independent path table checks the example above, including replacement
 with a fresh host token and cancellation on revocation. The standard
-recording player fixture still expects defaults. No live custom-profile
-player run, editor UI, runtime rebind, game or hardware validation is implied.
+recording fixture still expects defaults.
+
+The separate [binding player run](https://github.com/JakeGreen2145/UGEVR/pull/440)
+used the packaged controller and a disposable profile for `steam:1001`.
+The private loader recorded all 24 expected suggestions. That run predates
+the command-line editor. It covers the paths offered to the scripted loader.
+Selection by an external runtime and in-session rebinding remain unverified.

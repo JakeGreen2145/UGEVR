@@ -102,6 +102,9 @@ def run(name):
     if name == "probe-loader" and Path("tests/native/OpenXRDepthProbe.h").is_file():
         markers += tuple(b"depth-" + case + b": valid=" for case in
                          (b"valid", b"float", b"refused", b"swapped", b"forward", b"expired"))
+    if name == "probe-loader" and Path("diagnostics/UnityOpenXR/OpenXRScaleProbe.cs").is_file():
+        markers += (b"depth-scale-valid: valid=8 ", b"depth-scale-identity: valid=0 ",
+                    b"depth-scale-baked: valid=0 ", b"depth-scale-no-skip: valid=8 ")
     return run_check(f"scripts/{script}.ps1", (), markers)
 
 

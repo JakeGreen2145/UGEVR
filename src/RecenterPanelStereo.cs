@@ -45,7 +45,7 @@ namespace Ugevr
                         Graphics.SetRenderTarget(target.colorBuffer, depth.depthBuffer);
                         GL.sRGBWrite = target.sRGB;
                         GL.Clear(true, false, Color.black);
-                        DrawEye(panel.Anchor, head, optics[i]);
+                        DrawEye(panel.Anchor, panel.ScaledPixelsPerMeter, head, optics[i]);
                     }
                 }
                 finally { GL.PopMatrix(); }
@@ -65,14 +65,14 @@ namespace Ugevr
             }
         }
 
-        void DrawEye(RigidPose anchor, RigidPose head, StereoOptics.Eye eye)
+        void DrawEye(RigidPose anchor, double pixelsPerMeter, RigidPose head, StereoOptics.Eye eye)
         {
             var offset = eye.EyeToHead;
             var inverse = (head.Rotation * offset.Rotation).Inverse();
             var center = inverse.Rotate(anchor.Position - head.Position - head.Rotation.Rotate(offset.Position));
             var rotation = inverse * anchor.Rotation;
-            var x = rotation.Rotate(new Position(.5 * RecenterPanel.Width / RecenterPanel.PixelsPerMeter, 0, 0));
-            var y = rotation.Rotate(new Position(0, .5 * RecenterPanel.Height / RecenterPanel.PixelsPerMeter, 0));
+            var x = rotation.Rotate(new Position(.5 * RecenterPanel.Width / pixelsPerMeter, 0, 0));
+            var y = rotation.Rotate(new Position(0, .5 * RecenterPanel.Height / pixelsPerMeter, 0));
             GL.modelview = Matrix4x4.identity;
             GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, 100f));
             if (!material.SetPass(0)) throw new InvalidOperationException("Panel material pass unavailable.");
