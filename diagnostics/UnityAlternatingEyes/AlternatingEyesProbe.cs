@@ -10,7 +10,7 @@ using Ugevr;
 public sealed class AlternatingEyesProbe : MonoBehaviour
 {
     Camera desktop;
-    GameObject marker;
+    [SerializeField] GameObject marker = null;
     Texture2D readback;
     AlternatingEyeSpectator owner;
     int updates, fixedUpdates, samples;
@@ -189,14 +189,22 @@ public sealed class AlternatingEyesProbe : MonoBehaviour
     IEnumerator Start()
     {
         Application.runInBackground = true;
+        var renderer = marker ? marker.GetComponent<Renderer>() : null;
+        var material = renderer ? renderer.sharedMaterial : null;
+        var shader = material ? material.shader : null;
+        bool shaderSupported = shader && shader.name == "Unlit/Color" && shader.isSupported && material.passCount > 0;
+        Debug.Log("ALT_PLAYER_SHADER " + SystemInfo.graphicsDeviceType + " " +
+            (shader ? shader.name : "missing") + " " + shaderSupported + " " + (material ? material.passCount : 0));
+        if (!shaderSupported || SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11)
+        {
+            Debug.LogError("ALT_REFUSED marker shader or graphics qualification");
+            Debug.Log("ALT_END 1");
+            Application.Quit(1);
+            yield break;
+        }
         desktop = CreateDesktop();
         owner = new AlternatingEyeSpectator();
         readback = new Texture2D(640, 480, TextureFormat.RGB24, false);
-        marker = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        marker.transform.localScale = new Vector3(0.2f, 0.25f, 0.2f);
-        var material = Resources.Load<Material>("AlternatingMarker");
-        Require(material, "Marker material unavailable");
-        marker.GetComponent<Renderer>().sharedMaterial = material;
         Camera.onPostRender += Observe;
         bool alternating = Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevr-alternating-eyes") >= 0;
         Debug.Log("ALT_BEGIN " + Application.unityVersion + " " + SystemInfo.graphicsDeviceType + " " +

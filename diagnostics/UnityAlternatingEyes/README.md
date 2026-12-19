@@ -56,7 +56,7 @@ and evidence verifier checks. It starts no Unity process.
 Only the exclusive validator runs the following command after the queue
 authorizes the exact reviewed SHA. Use the primary Windows desktop with
 Unity 2019.4.31f1 Windows standalone support and an available interactive
-640 by 480 D3D11 backbuffer. Maintain the full SteamVR hold. The batch editor
+640 by 480 D3D11 backbuffer. Maintain the full SteamVR hold. The D3D11 batch editor
 build and the two standalone player runs require the same exclusive slot.
 The script has timeouts of 240 seconds for the build and 60 seconds per run.
 
@@ -64,7 +64,9 @@ The script has timeouts of 240 seconds for the build and 60 seconds per run.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-UnityAlternatingEyes.ps1 -RunPlayer -ReviewedHead <full-reviewed-sha>
 ```
 
-The script builds one temporary player and runs it first without the flag,
+The editor records the serialized marker material shader and its pass count.
+Each player checks and records that shader support before rendering. The
+script builds one temporary player and runs it first without the flag,
 then with it. Independent Unity update and fixed-update counters, camera
 post-render observations, and the moving cube's expected screen position
 distinguish sequential from alternating renders. The probe checks desktop
@@ -83,3 +85,21 @@ terminates processes it starts. Replay a completed receipt without Unity.
 ```powershell
 python -B diagnostics/UnityAlternatingEyes/verify.py <evidence-directory>
 ```
+
+## Failed baseline on 70c6a97
+
+The original editor command used '-nographics'. Its retained editor log
+shows NullGfxDevice. The D3D11 player reported that all passes were removed
+for both Unlit/Color and Hidden/BlitCopy. Two sequential camera renders
+completed before the first geometry check failed. The saved desktop
+contained 1,168 magenta pixels and zero red marker pixels. The saved mirror
+contained 307,200 magenta pixels and zero red marker pixels. The player
+exited 1 and the opt-in player never launched. The queue recorded lease
+closure, zero remaining owned processes and refusal of incomplete replay.
+
+The retained run was unity-alternating-12fdb9d1fb4144b4a56976bdcf5482f4
+under the validator's evidence directory. The D3D11 editor pin and scene
+material reference address the same failure seen in the controlled IL2CPP
+stereo fixture. Shader support now has explicit editor and player receipts
+before visual acceptance. The revised fixture has offline checks only and
+requires separate runtime authorization.
