@@ -1,0 +1,66 @@
+# Explicit camera operations
+
+This controlled Mono slice of #50 adds a separate, inactive boundary to the
+[object browser](object-authoring.md). Browsing, resolving a saved selector and
+previewing an operation grant no permission to execute. There is no startup
+hook, UI, persistence, reflection dispatch or search for a camera.
+
+| Preview | Public Unity signature | Effect and recovery |
+| --- | --- | --- |
+| `PreviewMask` | `UnityEngine.Camera.cullingMask = System.Int32` | Replace the complete layer mask. Every signed 32-bit bit pattern is valid. Conditional restoration is available after a successful change. |
+| `PreviewResetProjection` | `void UnityEngine.Camera.ResetProjectionMatrix()` | Discard the custom projection. Irreversible through this boundary. |
+| `PreviewRestore` | `UnityEngine.Camera.cullingMask = System.Int32` | Restore the captured mask if still owned. No undo of restoration. |
+
+## Trusted host contract
+
+1. On the Unity main thread, create one `AuthoringOperations` per enabled
+   browser session. Pass `confirmedMonoApis: true` only for a host-confirmed
+   Mono build with both APIs available. The default refuses previews. Leave
+   stripped, unknown and IL2CPP/AOT configurations disabled.
+2. Pass the complete current approved roots and an existing unique camera
+   handle to a preview method. Supply an attributable owner (1 to 128 UTF-16
+   units) and a nonnegative future frame from the host's monotonic frame clock.
+   Preview uses browser validation only. Unsupported targets are refused.
+3. For `Previewed`, present the returned immutable `Command` to the author.
+   Show Owner, Target.Selector (scene, literal path and component type), Kind,
+   Signature, Mask if present, `AuthoringOperation.Phase`, Frame, Reversible and
+   the effects above. Only after explicit approval call `Approve` with that
+   exact object. Use `Cancel` to discard a preview or queued command.
+4. From LateUpdate outside camera borrowing, call
+   `ExecuteLateUpdate(currentRoots, command, currentFrame)` for the queued
+   command. The host supplies the actual phase, thread, scope and frame.
+   Early calls and wrong-thread calls leave the queue alone. A late call
+   expires it. At the chosen frame the command is consumed before validation
+   and Unity access. A second approval returns Duplicate while queued.
+   Replays, foreign tokens and cancelled commands return Stale. A new preview
+   is a new intent requiring fresh approval.
+5. Keep the original Applied edit token for `PreviewRestore`. Repeat the
+   presentation, approval and execution steps for cleanup. One session holds
+   one pending command and blocks further edits or calls while a mask is owned.
+   Cancel pending work and retire the session on opt-out or lifetime changes.
+   Discarding a session never writes to Unity and can leave a change in place.
+
+Each result retains the command for attribution. Report Status and any browser
+Validation alongside the preview details. Report cleanup separately. A mask
+read failure prevents a write. A failed restore read permits a newly approved
+attempt. A throwing setter or method returns EffectUnknown because it may
+already have acted. There is no automatic retry or rollback. Applied means
+the Unity call returned. Unchanged takes no ownership.
+
+Restoration compares the live mask to the exact requested mask before writing
+the value captured immediately before the edit. ExternalChange leaves the
+current value untouched and retires ownership. Failed target validation during
+restoration also retires ownership. Equal-value writes and changes away and
+back between checks cannot be detected. The host must coordinate other writers
+and retire pooled wrappers as described in the browser contract.
+
+## Offline checks
+
+Run `dotnet run --project tests/AuthoringOperations -c Release` and
+`dotnet run --project tests/Authoring -c Release`. The controlled camera
+records reads, writes and calls, including failures after effects. Rebuild
+`src/UnityVRInjector.csproj` with `-c Release -t:Rebuild -p:GameManaged=<directory>`
+for each retained Firewatch and Outer Wilds Managed directory. The CoreModule
+hashes match the [reference table](spectator.md#offline-evidence). Compilation
+checks the signatures. No player, callback scheduling, visible rendering,
+physical device or broader engine compatibility is qualified by these checks.
