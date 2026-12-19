@@ -200,6 +200,7 @@ class Program
     }
     static void ProjectionChecks()
     {
+        EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
         var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
         float cap;

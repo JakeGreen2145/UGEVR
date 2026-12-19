@@ -331,7 +331,15 @@ namespace UnityEngine
         public bool enabled;
         public RenderingPath renderingPath;
         public DepthTextureMode depthTextureMode;
-        public bool allowHDR,allowMSAA;
+        public bool allowMSAA;
+        bool hdr;
+        public int HdrWrites;
+        public System.Action<bool> AfterHdrWrite;
+        public bool allowHDR
+        {
+            get { return hdr; }
+            set { ++HdrWrites; hdr=value; AfterHdrWrite?.Invoke(value); }
+        }
         public System.Action RenderAction;
         public void Render() {if(RenderAction!=null) RenderAction();}
         public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
