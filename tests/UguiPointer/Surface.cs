@@ -18,7 +18,7 @@ namespace UnityEngine
                 if (t.gameObject.Owner is T value) return value;
             return null;
         }
-        public bool Handles;
+        public bool Handles, AcceptsDrop;
         public string Name;
         public GameObject(string name, GameObject parent = null)
         {
@@ -100,16 +100,17 @@ namespace UnityEngine.EventSystems
     public interface IScrollHandler : IEventSystemHandler {}
     public interface IPointerClickHandler : IEventSystemHandler {}
     public interface IPointerDownHandler : IEventSystemHandler {}
+    public interface IDropHandler : IEventSystemHandler {}
     public static class ExecuteEvents
     {
         public const string pointerEnterHandler="enter", pointerExitHandler="exit", pointerDownHandler="down",
             initializePotentialDrag="init", beginDragHandler="begin", dragHandler="drag", pointerUpHandler="up",
-            pointerClickHandler="click", endDragHandler="end", scrollHandler="scroll";
+            pointerClickHandler="click", endDragHandler="end", scrollHandler="scroll", dropHandler="drop";
         public static Action<GameObject,PointerEventData,string> Record;
-        public static bool CanHandleEvent<T>(GameObject o) => o.Handles;
+        public static bool CanHandleEvent<T>(GameObject o) => typeof(T)==typeof(IDropHandler) ? o.AcceptsDrop : o.Handles;
         public static void Execute(GameObject o,PointerEventData data,string kind)
         {
-            if (o.Handles) Record(o,data,kind);
+            if (kind==dropHandler ? o.AcceptsDrop : o.Handles) Record(o,data,kind);
         }
     }
 }

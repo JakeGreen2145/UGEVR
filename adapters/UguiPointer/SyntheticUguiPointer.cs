@@ -16,6 +16,7 @@ namespace Ugevr
         readonly Camera camera;
         readonly Rect viewport;
         readonly PointerEventData data;
+        readonly bool allowDrop;
         readonly List<RaycastResult> hits = new List<RaycastResult>();
         readonly List<GameObject> path = new List<GameObject>();
         GameObject capturedLeaf, capturedPress, capturedDrag;
@@ -24,10 +25,14 @@ namespace Ugevr
         const int PointerId = -49001;
 
         public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected)
+            : this(events, selected, false) { }
+
+        public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected, bool allowDrop)
         {
             if (!events || !selected) throw new ArgumentNullException();
             system = events;
             caster = selected;
+            this.allowDrop = allowDrop;
             canvas = selected.GetComponent<Canvas>();
             camera = selected.eventCamera;
             if (!camera || !Supported()) throw new ArgumentException("Expected the original active screen camera and root canvas.");
@@ -138,22 +143,39 @@ namespace Ugevr
             if (Current() && data.dragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.dragHandler);
         }
 
-        void Release(bool allowClick)
+        void Release(bool completed)
         {
             var press = capturedPress;
             var drag = capturedDrag;
-            if (!allowClick) data.eligibleForClick = false;
-            if (press) ExecuteEvents.Execute(press, data, ExecuteEvents.pointerUpHandler);
-            if (allowClick && Current() && press && !data.dragging && data.eligibleForClick &&
-                data.rawPointerPress && data.rawPointerPress == data.pointerCurrentRaycast.gameObject &&
-                Pick().gameObject == data.rawPointerPress && Current() && Handler<IPointerClickHandler>(data.rawPointerPress) == press)
-                ExecuteEvents.Execute(press, data, ExecuteEvents.pointerClickHandler);
-            if (data.dragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.endDragHandler);
-            if (!Current()) cancelled = true;
-            capturedLeaf = capturedPress = capturedDrag = null;
-            data.dragging = data.eligibleForClick = false;
-            data.pointerPress = data.rawPointerPress = data.pointerDrag = null;
-            data.pointerPressRaycast = new RaycastResult();
+            var wasDragging = data.dragging;
+            var leaf = data.pointerCurrentRaycast.gameObject;
+            var point = data.position;
+            var drop = completed && wasDragging && allowDrop ? Handler<IDropHandler>(leaf) : null;
+            if (!completed) data.eligibleForClick = false;
+            try
+            {
+                if (press) ExecuteEvents.Execute(press, data, ExecuteEvents.pointerUpHandler);
+                if (!completed || !Current()) return;
+                if (drop && data.dragging && data.position.Equals(point) && data.pointerCurrentRaycast.gameObject == leaf &&
+                    Owned(drop) && Owned(leaf) && Pick().gameObject == leaf && Current() && Handler<IDropHandler>(leaf) == drop)
+                    ExecuteEvents.Execute(drop, data, ExecuteEvents.dropHandler);
+                if (press && !wasDragging && !data.dragging && data.eligibleForClick &&
+                    data.rawPointerPress && data.rawPointerPress == data.pointerCurrentRaycast.gameObject &&
+                    Pick().gameObject == data.rawPointerPress && Current() && Handler<IPointerClickHandler>(data.rawPointerPress) == press)
+                    ExecuteEvents.Execute(press, data, ExecuteEvents.pointerClickHandler);
+            }
+            finally
+            {
+                try { if (wasDragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.endDragHandler); }
+                finally
+                {
+                    if (!Current()) cancelled = true;
+                    capturedLeaf = capturedPress = capturedDrag = null;
+                    data.dragging = data.eligibleForClick = false;
+                    data.pointerPress = data.rawPointerPress = data.pointerDrag = null;
+                    data.pointerPressRaycast = new RaycastResult();
+                }
+            }
         }
 
         void Reset()

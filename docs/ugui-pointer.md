@@ -53,6 +53,15 @@ suppress clicks across two children of the same button. Handlers themselves
 can change game state or selection. The adapter never selects a replacement
 module, disables an existing module or writes EventSystem selection.
 
+Hosts that need uGUI drop targets can construct the pointer with
+`allowDrop: true`. A completed drag sends pointer up to the captured press
+handler, one drop to the release target's nearest `IDropHandler` within the
+selected canvas, then end drag to the captured drag handler. Drop requires
+the same hit and handler after pointer up. Cancellation, an invalidated hit,
+or replacement of the target during pointer up permits only owed cleanup.
+This dispatches uGUI events. The receiving handler decides what any drop
+does, and transfers across canvases remain unsupported.
+
 ## Offline replay
 
 From the repository root in Windows PowerShell:
