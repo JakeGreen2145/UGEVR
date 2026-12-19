@@ -150,6 +150,7 @@ internal static class Program
             return;
         }
         Check(args.Length == 1, "expected only the scripted fixture");
+        EditorChecks.Run(store => Verify(inspect, store, 5, 10));
         var root = Directory.CreateTempSubdirectory("ugevr-bindings-");
         try { Run(inspect, args[0], root.FullName, "create"); }
         finally { root.Delete(true); }

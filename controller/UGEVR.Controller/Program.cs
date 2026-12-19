@@ -21,6 +21,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
                 Console.WriteLine("UGEVR profile inspect-lua-request|issue-lua-request --storage-root PATH --archive PATH.zip --game-id ID --build-sha256 HASH --profile-id GUID --host-id HASH [--expected-plan SHA256 (issue)]");
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
+                Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
@@ -38,6 +39,7 @@ internal static partial class Program
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
                 return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
+            if (args[0] == "openxr-bindings") return OpenXRBindingCli.Run(args[1..]);
             if (args[0] == "selector") return AuthoringCli.Run(args[1..]);
             if (args[0] == "attachment") return AttachmentCli.Run(args[1..]);
             if (args[0] == "hosted-chart") return await HostedChart(args[1..]);
