@@ -455,6 +455,22 @@ Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -FeedbackOnly
 for the managed contract with a manual clock and fake outputs. This entry
 does not build native code or create an XR session.
 
+### Paired button-to-rumble trace
+
+Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -ConfirmOnly`
+for the [cooperative player fixture](../tests/OpenXRLocalConfirmContract.cs).
+It maps synthetic Touch and Index primary buttons through gameplay before
+the player answers rising South and West edges with low and high motor
+commands. These reactions belong to the fixture alone.
+
+The software clock is independent of display time. The left pulse committed
+at 10 ms and consumed at 35 ms expires at 110 ms. A right pulse at 120 ms
+stops at 160 ms when only South rises. Both hands restart together at
+200 ms and stop on ownership loss at 260 ms. The trace checks held inputs,
+duplicate stereo delivery, a wrong source and both hand outputs before and
+after cancellation. No Unity device commands, game rumble interception,
+OpenVR origins or physical feedback are exercised.
+
 ## Controlled component delivery
 
 The [scripted Mono D3D11 player](https://github.com/JakeGreen2145/UGEVR/pull/360)
