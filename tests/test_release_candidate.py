@@ -9,7 +9,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from diagnostics.release_candidate import (BEPINEX, COMMITTED, FRONTEND, LOADER_FILES, PUBLIC, ROOT,
-                                           encoded, loader_payload, pack, verify)
+                                           encoded, loader_payload, pack, toolchain, verify)
 
 
 def digest(data):
@@ -52,6 +52,26 @@ class Candidate(unittest.TestCase):
         self.loader = self.root / "loader.zip"
         self.loader.write_bytes(b"wrong archive")
         self.destination = self.root / "candidate"
+
+    def test_exact_historical_and_full_unity_reference_inventory(self):
+        provenance = json.loads((self.symbols / "provenance.json").read_bytes())
+        historical = provenance["unitySha256"].copy()
+        self.assertEqual(toolchain(provenance)["unitySha256"], historical)
+        module = "UnityEngine.PhysicsModule.dll"
+        full = dict(historical, **{module: "0c1b678ca171accaa7f0c9d2219f4ba073baba2c09f0e4114aaf81c4fdd4df6f"})
+        marker = "unity-2019.4.31f1-full"
+        current = dict(provenance, unityReferenceSet=marker, unitySha256=full)
+        self.assertEqual(toolchain(current)["unitySha256"], full)
+        for invalid in (
+            dict(current, unitySha256=historical),
+            dict(current, unitySha256=dict(full, **{module: "invalid"})),
+            dict(current, unitySha256=dict(full, **{module: None})),
+            dict(current, unitySha256=dict(full, **{"Unknown.dll": "3"*64})),
+            dict(provenance, unitySha256=full),
+            dict(current, unityReferenceSet="unknown"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                toolchain(invalid)
 
     def test_loader_pin_refused(self):
         with self.assertRaisesRegex(ValueError, "BepInEx archive digest mismatch"):
