@@ -90,14 +90,71 @@ class ManagedChecks
         var oldCallback = callback();
         bool resize = mode == "resize";
         bool loss = mode == "target-loss";
+        bool session = mode == "session-reset";
         bool privateLoss = mode == "target-private";
-        int boundary = resize ? 60 : loss ? 3 : 1;
+        int boundary = resize ? 60 : loss || session ? 3 : 1;
         bool timeout = mode == "timeout";
         bool reset = mode == "reset";
-        if (resize || loss)
+        if (mode == "session-timeout")
+        {
+            Check(binding.RequestSessionReset(stale));
+            deliver();
+            for (int n = 1; n < 120; ++n) Check(!binding.Tick());
+            try { binding.Tick(); Check(false); }
+            catch (TimeoutException e) { Check(e.Message.Contains("session reset")); }
+            Check(!binding.Stop() && releases == 0 && allocations == 2 && WarpLeased() == 1);
+            WarpComplete();
+            Check(!binding.Stop() && serial() == 0 && !binding.RequestSessionReset(stale));
+            deliver();
+            Check(binding.Stop() && releases == 2 && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+            restored();
+            WarpEnd();
+            return;
+        }
+        if (resize || loss || session)
         {
             finish();
-            for (int n = 2; n <= boundary; ++n) { Check(!binding.Tick() && serial() == n); finish(); }
+            for (int n = 2; n <= boundary; ++n)
+            {
+                Check(!binding.Tick() && serial() == n);
+                if (session && n == boundary)
+                {
+                    var scheduled = transport.Current;
+                    var wrong = scheduled;
+                    ++wrong.Frame.Generation;
+                    Check(!binding.RequestSessionReset(wrong) && !binding.RequestSessionReset(stale));
+                    wrong = scheduled;
+                    ++wrong.Epoch;
+                    Check(!binding.RequestSessionReset(wrong));
+                    wrong = scheduled;
+                    ++wrong.Revision;
+                    Check(!binding.RequestSessionReset(wrong));
+                    wrong = scheduled;
+                    ++wrong.Frame.Number;
+                    Check(!binding.RequestSessionReset(wrong));
+                    wrong = scheduled;
+                    ++wrong.Frame.DisplayTime;
+                    Check(!binding.RequestSessionReset(wrong));
+                    bool accepted = true;
+                    var other = new Thread(delegate() { accepted = binding.RequestSessionReset(scheduled); });
+                    other.Start();
+                    other.Join();
+                    Check(!accepted && binding.RequestSessionReset(scheduled) && !binding.RequestSessionReset(scheduled));
+                    // Delay the GL callback, then each fence separately.
+                    Check(!binding.Tick() && releases == 0 && serial() == 3);
+                    deliver();
+                    Check(!binding.Tick() && releases == 0 && WarpLeased() == 1);
+                    WarpBlock(1);
+                    WarpComplete();
+                    Check(!binding.Tick() && !binding.Tick() && WarpLeased() == 1 &&
+                          releases == 0 && allocations == 2 && binding.Revision == 1);
+                    WarpBlock(0);
+                    Check(binding.Tick() && releases == 0 && !binding.RequestSessionReset(scheduled));
+                    Check(targets[0].IsCreated() && targets[1].IsCreated());
+                    restored();
+                }
+                else finish();
+            }
             stale = transport.Current;
             oldCallback = transport.LastCopy;
             Check(transport.LastSerial == boundary && oldCallback != IntPtr.Zero);
@@ -193,9 +250,10 @@ class ManagedChecks
                   fresh.Frame.Number > stale.Frame.Number && fresh.Frame.DisplayTime > stale.Frame.DisplayTime &&
                   (fresh.Epoch != stale.Epoch) == reset);
             WarpIssueStale(oldCallback, boundary);
+            if (session) Check(!binding.RequestSessionReset(stale));
             Check(V5Retired(ref stale) < 0 && !binding.Tick());
             finish();
-            if (resize || loss)
+            if (resize || loss || session)
             {
                 Check(fresh.Frame.Generation == 2 && fresh.Revision == 2 && fresh.Frame.Number == (ulong)boundary + 1);
                 for (int n = boundary + 2; n <= boundary + 3; ++n)
@@ -275,7 +333,8 @@ class ManagedChecks
             Check(V5Open(path, out w, out h) == 0);
             if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
-                args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer")
+                args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
+                args[1] == "session-reset" || args[1] == "session-timeout")
             {
                 Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
                 return;

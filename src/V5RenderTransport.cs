@@ -166,6 +166,7 @@ namespace Ugevr
     // together, including when allocation or a replacement connection fails.
     internal sealed class V5CameraBinding
     {
+        readonly Thread issuer = Thread.CurrentThread;
         readonly V5RenderTransport transport;
         readonly UnityEngine.Camera desktop;
         readonly Func<bool> owned;
@@ -175,7 +176,7 @@ namespace Ugevr
         UnityEngine.RenderTexture left, right;
         V5StereoCamera eyes;
         int ticks, retired;
-        bool stopping, busy;
+        bool stopping, busy, resetRequested;
         internal ulong Revision { get; private set; }
 
         internal V5CameraBinding(V5RenderTransport transport, UnityEngine.Camera desktop, Func<bool> owned,
@@ -201,6 +202,21 @@ namespace Ugevr
             ticks = retired = 0;
         }
 
+        // Only the issuer can request a session replacement, and only for
+        // the exact scheduled pair. Never cancel that pair to service a reset.
+        internal bool RequestSessionReset(V5RenderTransport.Identity expected)
+        {
+            if (Thread.CurrentThread != issuer || busy || stopping || resetRequested ||
+                eyes == null || !eyes.AwaitingRetirement || Revision > MaxReplacements) return false;
+            var current = transport.Current;
+            if (expected.Revision != Revision || current.Revision != Revision ||
+                expected.Epoch != current.Epoch || expected.Frame.Generation != current.Frame.Generation ||
+                expected.Frame.Number != current.Frame.Number ||
+                expected.Frame.DisplayTime != current.Frame.DisplayTime) return false;
+            resetRequested = true;
+            return true;
+        }
+
         internal bool Tick()
         {
             if (busy) throw new InvalidOperationException("Reentrant V5 camera binding.");
@@ -209,18 +225,29 @@ namespace Ugevr
             {
                 if (stopping || eyes == null || !owned()) throw new InvalidOperationException("V5 ownership lost.");
                 int width, height;
-                bool query = retired >= ExtentInterval;
-                var result = transport.Refresh(Revision, false, query, out width, out height);
+                bool query = !resetRequested && retired >= ExtentInterval;
+                bool waiting = resetRequested && eyes.AwaitingRetirement;
+                if (resetRequested && ++ticks >= MaxWaitTicks)
+                    throw new TimeoutException("V5 session reset retirement timed out.");
+                var result = transport.Refresh(Revision, resetRequested && !waiting, query, out width, out height);
                 if (query) retired = 0;
-                if (result == V5RenderTransport.BindingState.Current && !eyes.TargetsCurrent())
+                if (resetRequested)
+                {
+                    // Stay on the original binding until eyes.Tick retires it.
+                    // No further prediction is allowed before replacement.
+                    if (waiting != (result == V5RenderTransport.BindingState.Current))
+                        throw new InvalidOperationException("V5 binding changed during session reset.");
+                }
+                else if (result == V5RenderTransport.BindingState.Current && !eyes.TargetsCurrent())
                     result = transport.Refresh(Revision, true, false, out width, out height);
                 if (result == V5RenderTransport.BindingState.Pending)
                 {
-                    if (++ticks >= MaxWaitTicks) throw new TimeoutException("V5 reset or original fence retirement timed out.");
+                    if (!resetRequested && ++ticks >= MaxWaitTicks) throw new TimeoutException("V5 reset or original fence retirement timed out.");
                     return false;
                 }
                 if (result == V5RenderTransport.BindingState.Detached)
                 {
+                    resetRequested = false;
                     Release();
                     if (Revision > MaxReplacements) throw new InvalidOperationException("V5 recovery limit reached.");
                     Bind(width, height);

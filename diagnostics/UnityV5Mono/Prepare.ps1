@@ -2,9 +2,12 @@
 param([Parameter(Mandatory)][string]$Root,
       [switch]$Resize,
       [switch]$TargetLoss,
+      [switch]$SessionReset,
       [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
-if ($Resize -and $TargetLoss) { throw 'Select only one recovery profile' }
+if ([int]$Resize.IsPresent + [int]$TargetLoss.IsPresent + [int]$SessionReset.IsPresent -gt 1) {
+    throw 'Select only one recovery profile'
+}
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $dir = (New-Item -ItemType Directory -Path $Root).FullName
 $project = "$dir\Project"
@@ -25,7 +28,9 @@ $files = [ordered]@{}
 foreach ($file in (Get-ChildItem "$dir\Project","$dir\Scripted","$dir\Overlay" -Force -File -Recurse)) {
     $files[$file.FullName.Substring($dir.Length + 1).Replace('\','/')] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
 }
-$profileName = if ($Resize) { 'v5-mono-resize' } elseif ($TargetLoss) { 'v5-mono-target-loss' } else { 'v5-mono' }
+$profileName = if ($Resize) { 'v5-mono-resize' } elseif ($TargetLoss) { 'v5-mono-target-loss' } elseif ($SessionReset) {
+    'v5-mono-session-reset'
+} else { 'v5-mono' }
 @{ profile=$profileName; files=$files; editor=(Get-Item -LiteralPath $Editor).FullName; editorHash=(Get-FileHash $Editor).Hash.ToLowerInvariant() } |
     ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$dir\preflight.json"
 "Prepared $dir. Offline only. Preflight SHA256 $((Get-FileHash "$dir\preflight.json").Hash)"

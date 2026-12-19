@@ -28,7 +28,7 @@ try {
         /r:UnityEngine.XRModule.dll "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
     if ($LASTEXITCODE) { throw 'Managed checks compilation failed' }
     foreach ($mode in 'no-v5','missing','bad-luid','xr-loss','graphics-loss','pass','reset','texture','timeout','resize','private','limit','invalid',
-                      'target-loss','target-producer','target-private') {
+                      'target-loss','target-producer','target-private','session-reset','session-timeout') {
         $dir = (New-Item -ItemType Directory -Path $mode).FullName
         if ($mode -ne 'missing') { Copy-Item -LiteralPath openxr_loader.dll -Destination $dir }
         $start = [Diagnostics.ProcessStartInfo]::new("$folder\ManagedChecks.exe", ('"{0}\openxr_loader.dll" {1}' -f $dir,$mode))
@@ -41,7 +41,8 @@ try {
         if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
         if ($mode -eq 'resize') { $start.Arguments += ' -v5FixtureResize' }
         if ($mode -eq 'target-loss') { $start.Arguments += ' -v5FixtureTargetLoss' }
-        if ($mode -in 'private','target-private') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
+        if ($mode -eq 'session-reset') { $start.Arguments += ' -v5FixtureSessionReset' }
+        if ($mode -in 'private','target-private','session-reset') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
         if ($mode -eq 'invalid') { $start.EnvironmentVariables['UGEVR_TEST_INVALID_EXTENT'] = '1' }
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -62,8 +63,13 @@ try {
                 $pixels = if ($n -le 60) { 8192 } else { 32768 }
                 if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) $pixels $pixels") { throw "Mismatch at $n" }
             }
-        } elseif ($mode -eq 'target-loss') {
+        } elseif ($mode -in 'target-loss','session-reset') {
             $lines = Get-Content $proof
+            if ($mode -eq 'session-reset') {
+                if ($lines.Count -ne 11 -or $lines[0] -ne 'session created=1 retired=0' -or
+                    $lines[5] -ne 'session created=2 retired=3') { throw 'Session creation boundary failed' }
+                $lines = $lines[1..4] + $lines[6..10]
+            }
             if ($lines.Count -ne 9 -or $lines[3] -ne 'session retired=3 128x64 CCLS' -or
                 $lines[7] -ne 'session retired=6 128x64 CCLSCLS' -or $lines[8] -ne 'close CCLSCLSI') {
                 throw 'Target loss boundary or shutdown failed'
@@ -85,7 +91,7 @@ try {
                 $lines[1] -ne 'pair 1 134567900 8192 8192' -or $lines[2] -ne $close) {
                 throw "$mode did not retire the old pair before replacement"
             }
-        } elseif ($mode -in 'xr-loss','graphics-loss','timeout','invalid') {
+        } elseif ($mode -in 'xr-loss','graphics-loss','timeout','invalid','session-timeout') {
             $lines = Get-Content $proof
             if ($lines.Count -ne 2 -or $lines[0] -ne 'cancel 123456789' -or $lines[1] -ne 'close CCLSI') {
                 throw 'Ownership loss must cancel without projection and drain'

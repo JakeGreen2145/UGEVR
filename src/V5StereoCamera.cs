@@ -34,6 +34,7 @@ namespace Ugevr
         Camera eye;
         Prediction frame;
         bool busy, pending, stopping, stopped;
+        internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
                                 TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null)
