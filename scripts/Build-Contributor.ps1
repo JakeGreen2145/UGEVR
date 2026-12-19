@@ -46,6 +46,7 @@ $references = [ordered]@{
     'UnityEngine.dll' = 'A9467DF5A95009E585027A12995D9ECD825B53741192977265DC3127E8C72397'
     'UnityEngine.CoreModule.dll' = '2C1083488E5B9D4B3B1BE65E2123FA67842DBAE134B6D47121E4894F10E48D9B'
     'UnityEngine.ImageConversionModule.dll' = '4D1879B7C2B09BD259F62480D73A76659995C8EF64B3BA0F56AF6EAC865B18A0'
+    'UnityEngine.PhysicsModule.dll' = '0C1B678CA171ACCAA7F0C9D2219F4BA073BABA2C09F0E4114AAF81C4FDD4DF6F'
     'UnityEngine.UIModule.dll' = 'AA7048768202D7ED401E73EE56CFF194A1AFD3AB5F0CC71253E407DFFC73DEB7'
 }
 foreach ($name in $references.Keys) { Assert-InputHash "$managed\$name" $references[$name] }
@@ -82,12 +83,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     Set-Content "$root\NuGet.Config" -Encoding ASCII
 
 function Build-Managed($Project) {
-    & dotnet build $Project @args -c Release -m:1 --configfile "$root\NuGet.Config" --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false -p:ImportDirectoryBuildProps=false -p:ImportDirectoryBuildTargets=false -p:ImportDirectoryPackagesProps=false `
+    & dotnet build $Project @args -c Release -m:1 -nr:false --configfile "$root\NuGet.Config" --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false -p:ImportDirectoryBuildProps=false -p:ImportDirectoryBuildTargets=false -p:ImportDirectoryPackagesProps=false `
         "-p:GameManaged=$managed" "-p:PathMap=$root=/_/ugevr" -p:UseSharedCompilation=false -p:ConcurrentBuild=false
     if ($LASTEXITCODE) { throw "Managed build failed: $Project" }
 }
 $saved = @{}
-foreach ($key in 'UGEVR_GAME_MANAGED','GameManaged','INCLUDE','LIB','CL','_CL_','LINK','_LINK_','DOTNET_PROCESSOR_COUNT') {
+foreach ($key in 'UGEVR_GAME_MANAGED','GameManaged','INCLUDE','LIB','CL','_CL_','LINK','_LINK_','DOTNET_PROCESSOR_COUNT','MSBUILDDISABLENODEREUSE') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key)
     [Environment]::SetEnvironmentVariable($key, $null)
 }
@@ -143,6 +144,7 @@ try {
         compiler = $compiler.VersionInfo.FileVersion
         windowsSdk = $sdk
         unity = $unity
+        unityReferenceSet = "unity-2019.4.31f1-full"
         unitySha256 = $references
         bepInExSha256 = $loaderHash
         nuget103Sha256 = $packages

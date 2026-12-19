@@ -16,7 +16,11 @@ needed.
   -SdkRoot for a nonstandard Windows Kits 10 root.
 - Supply a licensed Windows Unity 2019.4.31f1 editor (bd5abf232a62). Only file
   metadata and managed references under Editor\Data\Managed\UnityEngine are
-  needed. The script checks the editor version and four reference hashes.
+  needed. The full contributor build checks the editor version and five
+  reference hashes, including UnityEngine.PhysicsModule.dll. It stops before
+  compiling when any reference is missing or differs from its pin. Older
+  four-reference contributor exports remain usable for release-candidate
+  packaging.
 - Save the [official BepInEx Windows x64 5.4.23.5 archive](https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip)
   unchanged. The script checks the same SHA-256 as the development package.
   OpenVR inputs come from the Git snapshot.

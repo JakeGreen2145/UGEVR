@@ -129,14 +129,21 @@ def toolchain(provenance):
     }.items():
         require(re.fullmatch(pattern, provenance[key]), "Unexpected contributor tool version")
         result[key] = provenance[key]
+    unity_names = {"UnityEngine.dll", "UnityEngine.CoreModule.dll",
+                   "UnityEngine.ImageConversionModule.dll", "UnityEngine.UIModule.dll"}
+    if "unityReferenceSet" in provenance:
+        require(provenance["unityReferenceSet"] == "unity-2019.4.31f1-full",
+                "Unknown contributor Unity reference set")
+        result["unityReferenceSet"] = provenance["unityReferenceSet"]
+        unity_names.add("UnityEngine.PhysicsModule.dll")
     for key, names in {
-        "unitySha256": {"UnityEngine.dll", "UnityEngine.CoreModule.dll",
-                        "UnityEngine.ImageConversionModule.dll", "UnityEngine.UIModule.dll"},
+        "unitySha256": unity_names,
         "nuget103Sha256": {"microsoft.netframework.referenceassemblies",
                            "microsoft.netframework.referenceassemblies.net35"},
     }.items():
         hashes = provenance[key]
-        require(set(hashes) == names and all(re.fullmatch("[0-9a-fA-F]{64}", value) for value in hashes.values()),
+        require(isinstance(hashes, dict) and set(hashes) == names and all(
+            isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value) for value in hashes.values()),
                 "Unexpected contributor dependency provenance")
         result[key] = hashes
     return result
