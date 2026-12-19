@@ -20,10 +20,14 @@ Run in Windows PowerShell from the pinned checkout.
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
 & ./scripts/Test-BootOwnership.ps1
+& ./scripts/Test-BootBitmapIsolation.ps1
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
 No actual monitor quit, process discovery or installed SteamVR is needed.
+The bitmap isolation test runs the boot script with synthetic startup and
+shutdown and the shared housekeeping helper in a disposable directory.
+It must pass on the exact checkout before staging.
 
 ## First proof, after separate authorization only
 
@@ -46,6 +50,13 @@ or global settings as part of this check.
   installed SlimeVR provider. Keep the mixed-case fixture as offline evidence.
 
 Both cases require the same single-provider admission and shutdown checks.
+
+The boot runner sets `UGEVR_SKIP_BITMAP_HOUSEKEEPING=1` in its dedicated
+process before startup and restores the previous value on success or
+failure. This requires the matching shared housekeeping guard. The earlier
+`5db5e8d` pin lacks that guard and stays suspended. Do not edit workstation
+preferences or rely on a recent sweep timestamp. Keep any profile acquisition
+separate from this boot-only lease.
 
 In one fresh dedicated shell on the leased desktop, capture stdout, stderr,
 exit status and elapsed time for this single command.
