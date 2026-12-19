@@ -39,6 +39,17 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_v5_script_is_part_of_the_mono_loader(self):
+        script = "diagnostics/UnityV5Scripted/Script.cpp"
+        for paths in ((script,), (script, GPU)):
+            change = subject(*paths)
+            route = r.plan(change)
+            self.assertEqual(route["route"], "mixed")
+            self.assertIn("v5-mono-offline", route["tests"])
+            self.assertEqual(route["exclusive"], ["v5-mono"])
+            self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+        self.assertEqual(r.plan(subject("diagnostics/UnityV5Scripted/Other.cpp"))["route"], "triage")
+
     def test_stored_replay_exception_is_exact(self):
         probe, test = r.STORED_PROBE, r.STORED_TEST
         s = dict(subject(probe, test), pr=324, dependencies={})
