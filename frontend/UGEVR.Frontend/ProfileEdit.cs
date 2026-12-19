@@ -83,10 +83,7 @@ internal static partial class Program
             Console.WriteLine("Cancelled. Nothing written.");
             return 2;
         }
-        var current = store.PreviewReset(scope);
-        if (current.Revision != preview.Revision || !current.Entries.SequenceEqual(preview.Entries))
-            throw new IOException("Profile changed during review. Review again.");
-        var revision = store.Edit(scope, preview.Revision, null, null, reset: true);
+        var revision = store.ResetReviewedScope(scope, preview.Revision, preview.Entries);
         Console.WriteLine($"Reset {scope} revision {revision}. No running session was changed.");
         return 0;
     }

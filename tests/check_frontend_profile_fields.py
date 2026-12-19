@@ -1,4 +1,6 @@
 """Public frontend round-trip and reset coverage using disposable profile stores."""
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -139,6 +141,34 @@ class ProfileFields(unittest.TestCase):
                 if prompt.poll() is None:
                     prompt.kill()
         self.assertEqual(self.personal.read_bytes(), saved)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows file sharing")
+    def test_scope_reset_refuses_a_competing_fallback_writer(self):
+        key = "Tracking.UnitsPerMeter"
+        self.edit("global", "--setting", key, "--value", "2", reply="SAVE global 0\n")
+        self.edit("personal", "--setting", key, "--value", "3", reply="SAVE personal 0\n")
+        saved = self.personal.read_bytes()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_file = kernel.CreateFileW
+        open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        open_file.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        lock = self.global_file.with_name("config.txt.lock")
+        handle = open_file(str(lock), 0xC0000000, 0, None, 3, 0x80, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            blocked = self.edit("personal", "--reset", "true", reply="RESET ALL personal 1\n", code=2)
+            self.assertIn("Type RESET ALL", blocked)
+            self.assertIn("Profile review unconfirmed", blocked)
+            self.assertEqual(self.personal.read_bytes(), saved)
+        finally:
+            kernel.CloseHandle(handle)
+        self.edit("global", "--setting", key, "--value", "4", reply="SAVE global 1\n")
+        reset = self.edit("personal", "--reset", "true", reply="RESET ALL personal 1\n")
+        self.assertIn("3 (personal) to 4 (global)", reset)
+        self.assertEqual(self.persisted()["Tracking_UnitsPerMeter"], "4")
 
 
 if __name__ == "__main__":
