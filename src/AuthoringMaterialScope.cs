@@ -39,8 +39,25 @@ namespace Ugevr
             return borrow.Run(browser, approvedRoots, approvedRenderer, renderer => Draw(renderer, draw));
         }
 
+        internal AuthoringRendererResult Borrow(AuthoringBrowser browser, GameObject[] roots,
+            AuthoringHandle approval, Func<Renderer, AuthoringRendererResult> operation)
+        {
+            return borrow.Run(browser, roots, approval, operation);
+        }
+
         AuthoringRendererResult Draw(Renderer renderer, Action draw)
         {
+            Material original;
+            int count;
+            var status = Prepare(renderer, out original, out count);
+            if (status != AuthoringRendererResult.Rendered) return status;
+            return DrawOwned(renderer, original, count, draw);
+        }
+
+        internal AuthoringRendererResult Prepare(Renderer renderer, out Material original, out int count)
+        {
+            original = null;
+            count = 0;
             if (replacement == null) return AuthoringRendererResult.UnavailableMaterial;
             var slots = renderer.sharedMaterials;
             if (expectedSlotCount.HasValue &&
@@ -48,10 +65,22 @@ namespace Ugevr
                  IsDestroyed(expectedOriginal) || IsDestroyed(slots[slot]) || slots[slot] != expectedOriginal))
                 return AuthoringRendererResult.StaleMaterialApproval;
             if (slots == null || slot >= slots.Length) return AuthoringRendererResult.InvalidSlot;
-            int count = slots.Length;
-            var original = slots[slot];
+            count = slots.Length;
+            original = slots[slot];
             if (IsDestroyed(original)) return AuthoringRendererResult.UnavailableMaterial;
+            return AuthoringRendererResult.Rendered;
+        }
 
+        internal AuthoringRendererResult DrawPrepared(Renderer renderer, Material original, int count, Action draw)
+        {
+            if (renderer == null || !HasMaterial(renderer, count, original))
+                return AuthoringRendererResult.StaleMaterialApproval;
+            if (replacement == null) return AuthoringRendererResult.UnavailableMaterial;
+            return DrawOwned(renderer, original, count, draw);
+        }
+
+        AuthoringRendererResult DrawOwned(Renderer renderer, Material original, int count, Action draw)
+        {
             return AuthoringRendererBorrow.Draw(renderer, () => ReadSlots(renderer, count)[slot], value =>
             {
                 if (IsDestroyed(value)) throw new InvalidOperationException("Material was destroyed.");
@@ -63,6 +92,18 @@ namespace Ugevr
                 current[slot] = value;
                 renderer.sharedMaterials = current;
             }, original, replacement, draw);
+        }
+
+        internal bool HasReplacement(Renderer renderer, int count)
+        {
+            return renderer != null && replacement != null && HasMaterial(renderer, count, replacement);
+        }
+
+        bool HasMaterial(Renderer renderer, int count, Material expected)
+        {
+            var slots = renderer.sharedMaterials;
+            return slots != null && slots.Length == count && !IsDestroyed(expected) &&
+                !IsDestroyed(slots[slot]) && slots[slot] == expected;
         }
 
         static Material[] ReadSlots(Renderer renderer, int count)
