@@ -257,8 +257,63 @@ async Task CheckDepthControls()
             "--direction", "reversed")).Code == 2, "reject invalid or collapsed clip " + near);
 }
 
+async Task CheckEyeHdrControls()
+{
+    const string command = "eye-hdr-controls";
+    const string flag = "-ugevrDisableEyeHDR";
+    string[] supported = ["--route", "openvr", "--pipeline", "builtin"];
+    Require((await Cli("help")).Output.Contains(command), "discover HDR preview in desktop help");
+    var description = await Cli(command);
+    Require(description.Code == 0 && Field(description.Output, "operation", "describe")
+        && Field(description.Output, "supported_route", "openvr")
+        && Field(description.Output, "supported_pipeline", "builtin")
+        && Field(description.Output, "disable_eye_hdr_type", "Boolean")
+        && Field(description.Output, "disable_eye_hdr_default", "false")
+        && Field(description.Output, "disable_eye_hdr_apply", "startup")
+        && Field(description.Output, "runtime_verified", "false")
+        && description.Output.Contains("camera_stack") && !description.Output.Contains(flag),
+        "describe HDR without selecting it or claiming player verification");
+    foreach (var value in new[] { "true", "false" })
+    {
+        var preview = await Cli([command, ..supported, "--disable-eye-hdr", value]);
+        Require(preview.Code == 0 && Field(preview.Output, "operation", "preview")
+            && Field(preview.Output, "disable_eye_hdr", value)
+            && Field(preview.Output, "scope", "each_scene_eye_draw")
+            && Field(preview.Output, "restore", "after_each_draw_if_owned")
+            && preview.Output.Contains("Highlights may clip")
+            && (value == "true" ? Field(preview.Output, "player_argument", flag)
+                : !preview.Output.Contains("player_argument:") && !preview.Output.Contains(flag)),
+            "preview HDR argument only on opt-in " + value);
+    }
+    foreach (string[] route in new string[][]
+    {
+        ["--route","openvr"], ["--route","openvr","--pipeline","unknown"],
+        ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11","--pipeline","builtin"],
+        ["--route","openxr-v5"], ["--route","hosted-il2cpp"]
+    })
+    {
+        var unavailable = await Cli([command, ..route]);
+        Require(unavailable.Code == 0 && Field(unavailable.Output, "disable_eye_hdr_apply", "unavailable")
+            && unavailable.Output.Contains("reason:") && !unavailable.Output.Contains(flag),
+            "describe unavailable HDR " + string.Join(' ', route));
+        var denied = await Cli([command, ..route, "--disable-eye-hdr", "true"]);
+        Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(flag),
+            "reject unsupported HDR preview " + string.Join(' ', route));
+    }
+    foreach (string[] bad in new string[][]
+    {
+        ["--disable-eye-hdr","true"], ["--pipeline","builtin"], ["--route","unknown"],
+        ["--route","openvr","--pipeline","custom"], [..supported,"--disable-eye-hdr","on"],
+        [..supported,"--disable-eye-hdr","true","--disable-eye-hdr","false"],
+        [..supported,"--disable-eye-hdr","true","--session-dir",root]
+    })
+        Require((await Cli([command, ..bad])).Code == 2, "reject HDR input " + string.Join(' ', bad));
+}
+
 async Task CheckEyeControls()
 {
+    await CheckEyeHdrControls();
     await CheckDepthControls();
     const string key = "Rendering.EyeNearClipLimitMeters";
     string[] profile = ["--storage-root", Path.Combine(root, "eye-controls"), "--game-id", "steam:300"];
