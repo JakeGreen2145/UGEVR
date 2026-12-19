@@ -1,0 +1,150 @@
+# Offline call-order checks. Run isolated copies with synthetic commands only.
+$ErrorActionPreference='Stop'
+$sandbox=Join-Path ([IO.Path]::GetTempPath()) ('smoke-stop-'+[guid]::NewGuid().ToString('N'))
+$scripts=Join-Path $sandbox 'scripts'
+$session=Join-Path $sandbox 'evidence\openvr-fixture'
+$savedPath=$env:PATH
+$savedLocal=$env:LOCALAPPDATA
+$savedRegistry=$env:VR_PATHREG_OVERRIDE
+function Write-Fixture($Name,$Content) {
+    $path=Join-Path $sandbox $Name
+    $null=[IO.Directory]::CreateDirectory((Split-Path $path -Parent))
+    [IO.File]::WriteAllText($path,$Content)
+}
+function Get-Process($Name,$ErrorAction) {
+    if (!$Name -and $case -eq 'active') { [pscustomobject]@{ProcessName='Firewatch'} }
+}
+function Get-PSDrive($Name) { [pscustomobject]@{Free=100GB} }
+function Test-Path($LiteralPath,$PathType) {
+    if ($LiteralPath -eq 'X:\UGEVR\mock') { return $true }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+function Set-Content($LiteralPath,$Encoding) {
+    if ($case -eq 'write' -and $LiteralPath -like '*start.log') { throw 'No startup receipt' }
+    $input | Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Encoding $Encoding
+}
+function Start-Sleep($Seconds) {}
+function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOutput,[switch]$PassThru) {
+    if ($FilePath -eq 'robocopy.exe') {
+        $null=[IO.Directory]::CreateDirectory($root)
+        [IO.File]::WriteAllText("$root/Firewatch.exe",'fake')
+    } elseif ($FilePath -like '*VRProbe.exe') {
+        $events.Add('probe')
+        [IO.File]::WriteAllText($RedirectStandardOutput,'{"valid":true,"hands":[true,true]}')
+    } else { throw 'Unexpected fixture command' }
+    $fake=[pscustomobject]@{ExitCode=0}
+    $fake | Add-Member ScriptMethod WaitForExit { if ($args.Count) { return $true } }
+    $fake | Add-Member ScriptMethod Refresh {}
+    $fake | Add-Member ScriptMethod Dispose {}
+    $fake
+}
+function python {
+    $global:LASTEXITCODE=0
+    if ($args[0] -like '*hmd_profiles.py') { return '{}' }
+    if ($args[0] -notlike '*smoke_watchdog.py') { throw 'Unexpected fixture worker' }
+    $events.Add('worker')
+    [IO.File]::WriteAllText("$base/result.json",(@{passed=$true;restored=$true
+        saveIsolation=@{run=$saveRun;isolated=$true;fixture='fake'}} | ConvertTo-Json))
+}
+function Assert-Route($Runner,$Case,$Expected) {
+    $events=[Collections.Generic.List[string]]::new()
+    $failed=$false
+    try {
+        if ($Runner -eq 'profiles') {
+            $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3
+        } else {
+            $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox
+            $report=$out | ConvertFrom-Json
+            $failed=!$report.passed
+        }
+    } catch { $failed=$true; $reason=$_.Exception.Message }
+    if (($events -join ',') -cne $Expected -or $failed -ne ($Case -ne 'success')) {
+        throw "$Runner $Case got $events expected $Expected failed=$failed $reason $out"
+    }
+    if ($Runner -eq 'game') {
+        if ($Case -in 'early','unowned','late','active' -and
+            ($report.runtimeStopped -or !$report.shutdownFailure -or $report.copyRemoved)) { throw 'Unverified run lost' }
+        if ($Case -in 'mixed','partial','write','save' -and
+            (!$report.runtimeStopped -or !(Test-Path -LiteralPath "$($report.evidence)/shutdown.json"))) {
+            throw 'Missing refusal receipt'
+        }
+    }
+}
+try {
+    $null=[IO.Directory]::CreateDirectory($session)
+    $env:LOCALAPPDATA=$sandbox
+    Write-Fixture 'UGEVR/raw-bmp-root.txt' 'X:\UGEVR\mock'
+    foreach ($file in 'Firewatch/Firewatch.exe','controller/UGEVR.Controller.exe',
+        'diagnostics/test-hmd-driver/driver/bin/win64/driver_unityvrtest.dll',
+        'diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe','diagnostics/VRProbe/bin/Release/net10.0/VRProbe.dll') {
+        Write-Fixture $file 'fixture'
+    }
+    foreach ($name in 'Invoke-SimulatedSmoke.ps1','Test-HeadsetProfiles.ps1','Stop-SmokeHeadset.ps1') {
+        $source=Get-Content -LiteralPath "$PSScriptRoot/$name" -Raw
+        Write-Fixture "scripts/$name" ($source.Replace('Local\UGEVR-Smoke',('Local\'+(Split-Path $sandbox -Leaf))))
+    }
+    Write-Fixture 'scripts/Use-IsolatedTestHeadset.ps1' @'
+param([hashtable]$RefusalBoot)
+$events.Add('start')
+if ($RefusalBoot.Count -or $case -eq 'early') { throw 'No startup token' }
+$env:VR_PATHREG_OVERRIDE="$session/openvrpaths.vrpath"
+$RefusalBoot.Key='fixture'
+if ($case -eq 'partial') { throw 'Failed after token' }
+'startup'
+'@
+    Write-Fixture 'scripts/SmokeSaveIsolation.ps1' @'
+function Invoke-SmokeSaveIsolation($Action,$Game,$Run) {
+    if ($Action -ne 'preflight') { $events.Add($Action) }
+    if ($Action -eq 'prepare' -and $case -eq 'save') { throw 'Fixture refusal' }
+    @{fixture='fake';saveHashes=1}
+}
+'@
+    Write-Fixture 'scripts/SmokeDriverInventory.ps1' @'
+param($Phase,$RunDirectory,$Headset,$ExpectedHash,$RefusalBoot)
+$events.Add($Phase)
+if ($Phase -eq 'Admit') {
+    if ($RefusalBoot.Key -ne 'fixture' -or $case -in 'mixed','unowned') { throw 'Admission refusal' }
+    return ('a'*64)
+}
+if ($ExpectedHash -ne ('a'*64)) { throw 'Unbound check' }
+if (($Phase -eq 'BeforeStop' -and $case -eq 'late') -or
+    ($Phase -eq 'Check' -and ($case -eq 'first' -or ($case -eq 'after' -and $events.Contains('probe'))))) {
+    throw 'New driver'
+}
+if ($Phase -eq 'Complete') { @{driverIsolation=@{}; inventorySha256='fixture'} }
+'@
+    Write-Fixture 'scripts/Stop-RefusedTestHeadset.ps1' @'
+param($Boot)
+if ($Boot.Key -ne 'fixture') { throw 'Wrong boot' }
+$events.Add('refuse')
+if ($case -eq 'unowned') { throw 'Unknown owner' }
+@{GracefulExit=$true;ServerLog="$session/logs/vrserver.txt"}
+'@
+    Write-Fixture 'scripts/Stop-IsolatedTestHeadset.ps1' @'
+$events.Add('ordinary')
+@{GracefulExit=$true}
+'@
+    foreach ($runner in 'profiles','game') {
+        Assert-Route $runner early 'start'
+        Assert-Route $runner partial 'start,refuse'
+        Assert-Route $runner write 'start,refuse'
+        Assert-Route $runner mixed 'start,Admit,refuse'
+        Assert-Route $runner unowned 'start,Admit,refuse'
+        $sequence=if ($runner -eq 'profiles') { 'start,Admit,Check,probe,Check' } else { 'start,Admit,prepare,worker,restore' }
+        Assert-Route $runner late "$sequence,BeforeStop"
+        Assert-Route $runner active "$sequence,BeforeStop"
+        Assert-Route $runner success "$sequence,BeforeStop,ordinary,Complete"
+    }
+    Assert-Route profiles first 'start,Admit,Check,refuse'
+    Assert-Route profiles after 'start,Admit,Check,probe,Check'
+    Assert-Route game save 'start,Admit,prepare,restore,refuse'
+    'PASS offline smoke shutdown routes'
+} finally {
+    $env:PATH=$savedPath
+    $env:LOCALAPPDATA=$savedLocal
+    $env:VR_PATHREG_OVERRIDE=$savedRegistry
+    $resolved=(Resolve-Path -LiteralPath $sandbox).ProviderPath
+    if ($resolved -eq $sandbox -and (Split-Path $resolved -Leaf) -cmatch '^smoke-stop-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

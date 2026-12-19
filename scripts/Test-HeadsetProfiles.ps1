@@ -16,16 +16,24 @@ try {
     foreach($id in $Profile) {
         if((Get-ProfileBuildHashes) -ne $build){throw 'Build changed'}
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -HmdProfile $id -StartMonitorWithSlowShutdown
+        $boot=@{}
+        $folder=$admission=$null
+        $attempted=$checking=$false
+        $target=$id.ToLowerInvariant()
         try {
+            $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -HmdProfile $id -StartMonitorWithSlowShutdown -RefusalBoot $boot
+            if (!$boot.Key) { throw 'Missing private boot capability' }
             $folder=Split-Path $env:VR_PATHREG_OVERRIDE -Parent
             $snapshot="$folder/probe.json"
             $startup | Set-Content -LiteralPath "$folder/start.log" -Encoding utf8
-            $target=$id.ToLowerInvariant()
-            $admission=& $inventory -Phase Admit -RunDirectory $folder -Headset $target
+            $admission=& $inventory -Phase Admit -RunDirectory $folder -Headset $target -RefusalBoot $boot
+            if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
             do {
                 Start-Sleep -Seconds 2
+                $checking=$true
                 & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
+                $checking=$false
+                $attempted=$true
                 $child=Start-Process -FilePath $probe -WindowStyle Hidden -RedirectStandardOutput $snapshot -PassThru
                 try {
                     if(!$child.WaitForExit(12000)){ $child.Kill(); throw 'Readback timeout' }
@@ -36,12 +44,17 @@ try {
                     }
                 } finally { $child.Dispose() }
             } while($clock.Elapsed.TotalSeconds -lt 45)
+            $checking=$true
             & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
+            $checking=$false
             $receipt=& python "$repo/diagnostics/hmd_profiles.py" $id.ToLowerInvariant() $snapshot
             if($LASTEXITCODE){throw "Readback failed for $id"}
         } finally {
-            $stop=& "$PSScriptRoot/Stop-IsolatedTestHeadset.ps1" -ServerTimeoutSeconds 110
-            $stop | ConvertTo-Json | Set-Content -LiteralPath "$folder/shutdown.json" -Encoding utf8
+            if ($boot.Key -and !($attempted -and $checking)) {
+                $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" -Boot $boot -ClientAttempted $attempted -RunDirectory $folder -Headset $target -Admission $admission
+                if (!$folder) { $folder=Split-Path $stop.ServerLog -Parent | Split-Path -Parent }
+                $stop | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$folder/shutdown.json" -Encoding utf8
+            }
         }
         if(!$stop.GracefulExit -or (Get-ProfileBuildHashes) -ne $build){throw 'Shutdown or build mismatch'}
         $proof=& $inventory -Phase Complete -RunDirectory $folder -Headset $target -ExpectedHash $admission
