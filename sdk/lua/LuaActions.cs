@@ -31,6 +31,7 @@ namespace UGEVR.Examples
         readonly Action<ActionEvent, double> report;
         IntPtr script;
         LocalActionBridge bridge;
+        LuaSettingsStore settingsStore;
         bool busy, stopping;
 
         // Keep replacement on the same component, player and publisher. Each
@@ -148,7 +149,8 @@ namespace UGEVR.Examples
                     LuaSettings settings = null;
                     if (target.SettingsRoot != null) {
                         try {
-                            settings = new LuaSettingsStore(target.SettingsRoot, name, digest).Current;
+                            next.settingsStore = new LuaSettingsStore(target.SettingsRoot, name, digest);
+                            settings = next.settingsStore.Current;
                         } catch (Exception e) when (LuaSettingsStore.StorageError(e)) {
                             next.Error = name + " settings: " + e.Message;
                             status = ActionStatus.Invalid;
@@ -216,9 +218,42 @@ namespace UGEVR.Examples
 
         void Release()
         {
+            settingsStore = null;
             if (script == IntPtr.Zero) return;
             ReleaseActionsLua(script);
             script = IntPtr.Zero;
+        }
+
+        // Trusted host only. Render outside the approval lock. Never call Lua or
+        // refresh the active script's immutable settings during an edit.
+        public ActionStatus EditSettings(Func<string, LuaSettings, LuaSettings> panel, out string error)
+        {
+            error = null;
+            if (Thread.CurrentThread != owner) return ActionStatus.WrongThread;
+            if (busy || stopping) return ActionStatus.Busy;
+            if (Closed || settingsStore == null) return ActionStatus.Expired;
+            if (panel == null) return ActionStatus.Invalid;
+            LuaSettings shown = null;
+            try {
+                if (!Authorized(() => {
+                    if (!Closed && settingsStore != null) shown = settingsStore.Current;
+                }) || shown == null) return ActionStatus.Expired;
+                var edited = panel(Name, shown);
+                if (edited == null) return ActionStatus.Ok; // dismissed
+                bool saved = false;
+                Authorized(() => {
+                    if (Closed || busy || stopping || settingsStore == null || settingsStore.Current != shown) return;
+                    settingsStore.Save(edited);
+                    saved = true;
+                });
+                return saved ? ActionStatus.Ok : ActionStatus.Expired;
+            } catch (InvalidOperationException e) {
+                error = e.Message;
+                return ActionStatus.Expired;
+            } catch (Exception e) when (LuaSettingsStore.StorageError(e)) {
+                error = e.Message;
+                return ActionStatus.Invalid;
+            }
         }
 
         // Binding loss can also initiate a synchronous stop outside Disable.

@@ -27,6 +27,7 @@ static partial class Program
         var bytes = File.ReadAllBytes(path);
         string pin = Digest(bytes) == AdjustedLf ? AdjustedLf : AdjustedCrLf;
         Check(Digest(bytes) == pin);
+        PanelChecks(root, file, bytes, pin);
         int before = starts;
         Check(WithSettings(root, "demo.", file, bytes, pin) == ActionStatus.Invalid);
         Check(WithSettings(root, "demo", "../test.lua", bytes, pin) == ActionStatus.Invalid);
