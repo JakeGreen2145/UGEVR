@@ -36,6 +36,7 @@ namespace Ugevr
             binding = source.RequireLocalActionRoute().Bind(sink, () => this != null && isActiveAndEnabled &&
                 !paused && Application.isFocused && player != null && player.isActiveAndEnabled &&
                 source != null && source.HasLocalActionOwner());
+            if (source.LocalMenuReleasedFrame == Time.frameCount) binding.LastUnityFrame = Time.frameCount;
             injector = source;
         }
 
@@ -57,11 +58,13 @@ namespace Ugevr
             if (injector == null || old.DeviceId == deviceId)
                 throw new InvalidOperationException("Missing owner or unchanged input source");
             var route = injector.RequireLocalActionRoute();
+            var generation = injector.LocalMenuGeneration;
             switching = true;
             try {
                 old.Dispose();
                 // Cancellation may disable the receiver, unbind or stop the injector.
-                if (binding != old || injector == null || injector.RequireLocalActionRoute() != route)
+                if (binding != old || injector == null || injector.LocalMenuGeneration != generation ||
+                    injector.RequireLocalActionRoute() != route)
                     throw new InvalidOperationException("Local ownership changed during handoff");
                 binding = route.Bind(old.Player, old.Eligible);
                 binding.DeviceId = deviceId;

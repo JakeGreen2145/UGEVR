@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Ugevr;
 
 namespace Ugevr
@@ -28,6 +29,10 @@ namespace Ugevr
 public partial class Injector
 {
     bool pairedActions, localActions;
+    Thread localInputThread;
+    int localMenus;
+    internal ulong LocalMenuGeneration { get; private set; }
+    internal int? LocalMenuReleasedFrame { get; private set; }
     partial void SelectPairedActions(string loader)
     {
         const string flag = "-ugevrPairedActions";
@@ -48,9 +53,48 @@ public partial class Injector
     }
     partial void StartPairedActions()
     {
-        if (pairedActions && !stopXR) openXR.EnablePairedActions(localActions);
+        if (!pairedActions || stopXR) return;
+        openXR.EnablePairedActions(localActions);
+        if (localActions) localInputThread = Thread.CurrentThread;
     }
-    internal bool HasLocalActionOwner() { return localActions && OwnsOpenXR(); }
+
+    // Scope the hold to the injector, not the current session or recipient.
+    // A menu may outlive either, including during session replacement.
+    public IDisposable CaptureLocalInputForMenu()
+    {
+        if (Thread.CurrentThread != localInputThread || !localActions || !OwnsOpenXR() ||
+            openXR == null || openXR.ActionRoute == null)
+            throw new InvalidOperationException("Expected the active local injector on its Unity thread");
+        var hold = new LocalMenu(this);
+        checked { ++LocalMenuGeneration; ++localMenus; }
+        try {
+            // Seal new bindings before cancelling the old one. Leave any captured
+            // stereo frame intact so that its eventual commit can drain normally.
+            openXR.ActionRoute.CancelLocalForMenu();
+            return hold;
+        } catch {
+            --localMenus;
+            throw;
+        }
+    }
+
+    sealed class LocalMenu : IDisposable
+    {
+        Injector owner;
+        internal LocalMenu(Injector owner) { this.owner = owner; }
+
+        public void Dispose()
+        {
+            var current = owner;
+            if (ReferenceEquals(current, null)) return;
+            if (Thread.CurrentThread != current.localInputThread)
+                throw new InvalidOperationException("Release menu capture on the Unity thread");
+            if (current.localMenus == 1) current.LocalMenuReleasedFrame = UnityEngine.Time.frameCount;
+            --current.localMenus;
+            owner = null;
+        }
+    }
+    internal bool HasLocalActionOwner() { return localActions && localMenus == 0 && OwnsOpenXR(); }
     internal OpenXRActionRoute RequireLocalActionRoute()
     {
         if (!HasLocalActionOwner() || pumpingXR || openXR == null || openXR.ActionRoute == null)

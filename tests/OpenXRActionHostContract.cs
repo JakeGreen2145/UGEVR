@@ -31,9 +31,9 @@ class ActionHostContract
         Check(ProbeBind(seed) == 1, "bind");
         var host = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll"), seed, 28);
         Marshal.Release(seed);
-        bool refusedSwitch = args.Length > 0 && args[0] == "refuse-switch";
+        bool refusedSwitch = args.Length > 0 && (args[0] == "refuse-switch" || args[0] == "refuse-menu");
         bool local = args.Length > 0 && (refusedSwitch || args[0] == "local" || args[0] == "disable" ||
-            args[0] == "pad" || args[0] == "switch" || args[0] == "return");
+            args[0] == "pad" || args[0] == "switch" || args[0] == "return" || args[0].StartsWith("menu-"));
         var recipient = local ? new LocalPlayerContract(host, args[0]) : null;
         var injector = args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
         var route = injector != null ? injector.Enable() : local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
@@ -51,7 +51,10 @@ class ActionHostContract
             Check(host.Read(out status), "status");
             Check(host.Take(out prediction), status.ToString());
             var id = prediction.Id;
-            if (local) ++UnityEngine.Time.frameCount;
+            if (local) {
+                ++UnityEngine.Time.frameCount;
+                recipient.BeforeFrame(i+1);
+            }
             var wrong = id;
             ++wrong.Number;
             ActionPair pair;
