@@ -1,5 +1,8 @@
 #include "../../tests/native/D3D12Warp.h"
 #include "Hooks.h"
+#ifdef UGEVR_V5_CAMERA
+#include "../UnityV5Camera/Camera.h"
+#endif
 #ifdef UGEVR_SCRIPTED_XR
 #include "../UnityV5Scripted/Script.h"
 #endif
@@ -170,6 +173,9 @@ int main(int argc, char** argv) {
     ownerThread.Issue(boot);
     CHECK(registeredOn != GetCurrentThreadId());
     CHECK(notify && ProbeInitialized() == 1 && !ProbeBootstrap());
+#ifdef UGEVR_V5_CAMERA
+#include "../UnityV5Camera/CameraChecks.inl"
+#else
     auto left = Texture2D(device), right = Texture2D(device);
 #ifdef UGEVR_SCRIPTED_XR
     scripted::Identity identity{};
@@ -305,4 +311,5 @@ int main(int argc, char** argv) {
     }
     std::printf("%s %s\n", mode.c_str(), ProbeReport());
     UnityPluginUnload();
+#endif
 }

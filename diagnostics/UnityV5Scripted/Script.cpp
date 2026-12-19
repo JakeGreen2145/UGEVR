@@ -1,6 +1,7 @@
 #include "Script.h"
 #include "../UnityV5OpenXR/StagedD3D12OpenXR.h"
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 
 namespace scripted {
@@ -8,7 +9,13 @@ namespace {
 using namespace ugevr::openxr;
 using Microsoft::WRL::ComPtr;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+#ifdef UGEVR_V5_CAMERA
+constexpr UINT imageWidth = 128, imageHeight = 64;
+XrTime display = 123456789;
+#else
+constexpr UINT imageWidth = 13, imageHeight = 7;
 constexpr XrTime display = 123456789;
+#endif
 const auto instance = reinterpret_cast<XrInstance>(1);
 const auto session = reinterpret_cast<XrSession>(2);
 const auto space = reinterpret_cast<XrSpace>(3);
@@ -19,6 +26,9 @@ ComPtr<ID3D12Resource> image;
 ID3D12CommandQueue* queue;
 v5copy::Eyes original;
 XrView views[2]{};
+#ifdef UGEVR_V5_CAMERA
+std::array<XrView, 2> predictedViews{};
+#endif
 Identity tag{};
 DWORD owner;
 bool validated, submitted, closed, rejected, ready;
@@ -48,7 +58,7 @@ XrResult XRAPI_CALL Local(XrSession, const XrReferenceSpaceCreateInfo*, XrSpace*
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL Color(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
-    if (info->arraySize != 2 || info->format != format || info->width != 13 || info->height != 7)
+    if (info->arraySize != 2 || info->format != format || info->width != imageWidth || info->height != imageHeight)
         return XR_ERROR_VALIDATION_FAILURE;
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -96,8 +106,15 @@ XrResult XRAPI_CALL Locate(XrSession, const XrViewLocateInfo* info, XrViewState*
     state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     *count = 2;
     for (unsigned i = 0; i < 2; ++i) {
+#ifdef UGEVR_V5_CAMERA
+        const float head = tag.number == 1 ? .125f : tag.number == 2 ? -.125f : 0.f;
+        const float shift = i ? .0625f : -.0625f;
+        out[i].pose = {{0, 0, 0, 1}, {head + (i ? .03125f : -.03125f), 0, 0}};
+        out[i].fov = {atanf(-1.f + shift), atanf(1.f + shift), atanf(.5f), atanf(-.5f)};
+#else
         out[i].pose = {{0, 0, 0, 1}, {i ? .032f : -.032f, 0, 0}};
         out[i].fov = {-.7f, .8f, .9f, -.6f};
+#endif
         views[i] = out[i];
     }
     phase = 3;
@@ -133,7 +150,7 @@ XrResult XRAPI_CALL End(XrSession, const XrFrameEndInfo* info) {
         const auto& v = layer->views[i];
         const auto& rect = v.subImage.imageRect;
         if (v.subImage.swapchain != chain || v.subImage.imageArrayIndex != i ||
-            rect.offset.x || rect.offset.y || rect.extent.width != 13 || rect.extent.height != 7 ||
+            rect.offset.x || rect.offset.y || rect.extent.width != int(imageWidth) || rect.extent.height != int(imageHeight) ||
             std::memcmp(&v.pose, &views[i].pose, sizeof(v.pose)) ||
             std::memcmp(&v.fov, &views[i].fov, sizeof(v.fov))) return XR_ERROR_VALIDATION_FAILURE;
     }
@@ -209,10 +226,13 @@ extern "C" __declspec(dllexport) int ProbePredict(ID3D12Resource* left, ID3D12Re
         return state;
     };
     route = new (std::nothrow) v5xr::StagedD3D12OpenXR({V5Generation, V5Stage, take, V5Cancel}, dispatch, counter);
-    if (!route || !route->Create(instance, 9, device.Get(), 13, 7, format) || !route->Poll()) return 0;
+    if (!route || !route->Create(instance, 9, device.Get(), imageWidth, imageHeight, format) || !route->Poll()) return 0;
     std::array<XrView, 2> located{};
     auto prediction = route->Predict(counter, 1, revision, located);
     if (prediction.outcome != Outcome::Predicted || prediction.frame.displayTime != display) return 0;
+#ifdef UGEVR_V5_CAMERA
+    predictedViews = located;
+#endif
     tag = {prediction.frame.generation, prediction.frame.number, prediction.frame.displayTime, revision, tag.epoch};
     *out = tag;
     return 1;
@@ -225,3 +245,7 @@ extern "C" __declspec(dllexport) int ProbeValidate(const scripted::Identity* cur
     validated = !rejected;
     return validated ? 1 : 0;
 }
+
+#ifdef UGEVR_V5_CAMERA
+#include "../UnityV5Camera/CameraPrediction.inl"
+#endif

@@ -9,6 +9,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from UnityD3D12.observe import VERSION, digest, load, read_bound, require, save
+from UnityV5Camera.receipt import SOURCES as CAMERA_SOURCES, verify_camera
 
 PLUGIN = "Assets/Plugins/x86_64/UgevrV5Player.dll"
 EXE = "UnityV5PlayerProbe.exe"
@@ -19,12 +20,14 @@ PREDICTION = "Assets/Prediction.cs"
 
 def inputs(root, expected):
     info = load(root / "preflight.json", expected)
-    require(info["editor"] == VERSION and info["probe"] in ("v5-player", "v5-scripted") and
+    require(info["editor"] == VERSION and info["probe"] in ("v5-player", "v5-scripted", "v5-camera") and
             info["submitted"] is False, "Unexpected preflight")
     files = {p.replace("\\", "/"): h.lower() for p, h in info["inputs"].items()}
     required = {*SOURCES, PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"}
     if info["probe"] == "v5-scripted":
         required.add(PREDICTION)
+    if info["probe"] == "v5-camera":
+        required.update("Assets/" + source + ".cs" for source in CAMERA_SOURCES)
     require(set(files) == required, "Unexpected inputs")
     return info, files
 
@@ -33,8 +36,14 @@ def preflight(root, expected, editor):
     info, files = inputs(root, expected)
     require(editor == Path(info["editorPath"]) and digest(editor) == info["editorHash"].lower(),
             "Editor drift")
+    fixture = HERE
+    if info["probe"] == "v5-camera":
+        fixture = HERE.parent / "UnityV5Camera"
+        for source in CAMERA_SOURCES:
+            name = source + ".cs"
+            require(digest(HERE.parents[1] / "src" / name) == files["Assets/" + name], "Camera source changed")
     for name in SOURCES:
-        require(digest(HERE / Path(name).name) == files[name], "Probe source changed")
+        require(digest(fixture / Path(name).name) == files[name], "Probe source changed")
     if PREDICTION in files:
         require(digest(HERE.parent / "UnityV5Scripted/Prediction.cs") == files[PREDICTION], "Prediction drift")
     for name, sha in files.items():
@@ -62,13 +71,15 @@ def inventory(player, plugin):
     return files
 
 
-def verify(log, scripted=False):
+def verify(log, scripted=False, camera=False):
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Player version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
     require(len(versions) == 1 and re.match(r"Version:\s+Direct3D 12\b", versions[0]), "Renderer")
     require(not any(re.search(r"^\S*Exception:|^Shader error|^Crash!!!|D3D12.*(?:error|device removed)",
                               s, re.I) for s in lines), "Player error")
+    if camera:
+        return dict(unity=VERSION, renderer=versions[0], **verify_camera(lines, require))
     events = [s for s in lines if s.startswith("UGEVR_V5")]
     require(len(events) == 1, "Expected one v5 observation")
     event = events[0]
@@ -131,15 +142,15 @@ def read_stage(root, name, identity, args):
     return receipt, read_bound(path, receipt["log"]).decode("utf-8-sig", errors="replace")
 
 
-def outcome(stage, receipt, log, scripted=False):
+def outcome(stage, receipt, log, scripted=False, camera=False):
     code = receipt.get("exit")
     if code != 0 or not log:
-        events = [s.strip() for s in log.splitlines() if s.strip().startswith("UGEVR_V5")]
+        events = [s.strip() for s in log.splitlines() if s.strip().startswith(("UGEVR_V5", "UGEVR_CAMERA"))]
         return dict(status="failed", stage=stage, exit=code, timeout=code is None, observations=events)
     if stage == "editor":
         return None
     try:
-        return dict(status="passed", stage=stage, exit=0, **verify(log, scripted))
+        return dict(status="passed", stage=stage, exit=0, **verify(log, scripted, camera))
     except ValueError as error:
         return dict(status="failed", stage=stage, exit=0, reason=str(error))
 
@@ -159,7 +170,7 @@ def observe(root, expected, editor):
     player_id = capture(root, "player", args["player"], player, 60)
     info, _ = inputs(root, expected)
     result = outcome("player", *read_stage(root, "player", player_id, args["player"]),
-                     scripted=info["probe"] == "v5-scripted")
+                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera")
     save(root / "run.json", dict(build=identity, player=player_id, outcome=result))
 
 
@@ -181,7 +192,7 @@ def replay(root, expected, failed_build=None, failed_exit=None):
             inventory(root / "Player", files[PLUGIN]) == build["files"], "Player drift")
     require(not outcome("editor", *read_stage(root, "editor", build["editor"], args["editor"])), "Editor failed")
     result = outcome("player", *read_stage(root, "player", run["player"], args["player"]),
-                     scripted=info["probe"] == "v5-scripted")
+                     scripted=info["probe"] == "v5-scripted", camera=info["probe"] == "v5-camera")
     if legacy:
         require(result["exit"] not in (0, None), "Only failed player exits can be recovered")
     else:
@@ -196,10 +207,14 @@ if __name__ == "__main__":
     parser.add_argument("--preflight-sha256", required=True)
     parser.add_argument("--editor", type=Path)
     parser.add_argument("--scripted-xr", action="store_true")
+    parser.add_argument("--camera", action="store_true")
     parser.add_argument("--failed-build-sha256")
     parser.add_argument("--failed-exit-sha256")
     options = parser.parse_args()
     folder = options.root.resolve()
+    if options.camera:
+        profile, _ = inputs(folder, options.preflight_sha256)
+        require(profile["probe"] == "v5-camera", "Expected repeated camera preflight")
     if options.scripted_xr:
         profile, _ = inputs(folder, options.preflight_sha256)
         require(profile["probe"] == "v5-scripted", "Expected scripted XR preflight")

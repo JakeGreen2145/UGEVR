@@ -1,0 +1,195 @@
+using System;
+using System.Threading;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
+
+namespace Ugevr
+{
+    // All calls are serialized on the Unity issuer. The host retains both
+    // targets until Stop confirms producer, consumer and callback retirement.
+    internal interface IV5StereoTransport
+    {
+        Prediction Predict(IntPtr left, IntPtr right, ulong revision);
+        void Stage(IntPtr left, IntPtr right, ulong revision, Prediction frame);
+        bool Retired(ulong revision, Prediction frame);
+        bool Stop();
+    }
+
+    internal sealed class V5StereoCamera
+    {
+        readonly Thread issuer = Thread.CurrentThread;
+        readonly Camera source;
+        readonly IV5StereoTransport transport;
+        readonly RenderTexture[] targets;
+        readonly IntPtr[] pointers;
+        readonly TrackingOrigin origin;
+        readonly double scale;
+        readonly ulong revision;
+        Camera eye;
+        Prediction frame;
+        bool busy, pending, stopping, stopped;
+
+        internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
+                                TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch)
+        {
+            if (!desktop || !left || !right || left == right || textureRevision == 0 || tracking == null ||
+                dispatch == null || !(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
+                throw new ArgumentException("Invalid stereo binding");
+            source = desktop;
+            transport = dispatch;
+            targets = new[] { left, right };
+            pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
+            revision = textureRevision;
+            origin = tracking;
+            scale = unitsPerMeter;
+            CheckLease();
+        }
+
+        void CheckLease()
+        {
+            if (!source || !source.enabled || source.targetTexture || source.orthographic ||
+                (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
+                GraphicsSettings.renderPipelineAsset != null || pointers[0] == pointers[1])
+                throw new InvalidOperationException("Desktop camera or eye binding changed");
+            for (int i = 0; i < 2; ++i)
+            {
+                var t = targets[i];
+                if (!t || !t.IsCreated() || t.depth <= 0 || t.sRGB || t.dimension != TextureDimension.Tex2D ||
+                    t.antiAliasing != 1 || t.useMipMap || pointers[i] == IntPtr.Zero ||
+                    t.GetNativeTexturePtr() != pointers[i])
+                    throw new InvalidOperationException("Eye resource changed");
+            }
+        }
+
+        void Enter()
+        {
+            if (Thread.CurrentThread != issuer || busy) throw new InvalidOperationException("Wrong stereo owner");
+            busy = true;
+        }
+
+        // True once per retired pair. A tick either starts a prediction or
+        // advances the current one. It never writes into a leased target.
+        internal bool Tick()
+        {
+            Enter();
+            try
+            {
+                if (stopping) throw new InvalidOperationException("Stereo owner is stopping");
+                if (pending)
+                {
+                    if (!transport.Retired(revision, frame)) return false;
+                    CheckLease();
+                    pending = false;
+                    return true;
+                }
+                CheckLease();
+                var next = transport.Predict(pointers[0], pointers[1], revision);
+                if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
+                    (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
+                    throw new InvalidOperationException("Stale stereo prediction");
+                frame = next;
+                pending = true;
+                Render(new OpenXRStereo(frame));
+                transport.Stage(pointers[0], pointers[1], revision, frame);
+                return false;
+            }
+            catch { stopping = true; throw; }
+            finally { busy = false; }
+        }
+
+        void Render(OpenXRStereo pair)
+        {
+            var position = source.transform.position;
+            var rotation = source.transform.rotation;
+            var anchor = new RigidPose(new Position(position.x, position.y, position.z),
+                new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
+            if (!origin.Initialized) origin.Recenter("true", pair.Head);
+            var poses = new[] { pair.ComposeEye(0, anchor, origin, scale, true),
+                                pair.ComposeEye(1, anchor, origin, scale, true) };
+            if (!eye)
+            {
+                var obj = new GameObject("UGEVR predicted eye");
+                obj.hideFlags = HideFlags.HideAndDontSave;
+                eye = obj.AddComponent<Camera>();
+                eye.enabled = false;
+            }
+            var active = RenderTexture.active;
+            var desktopProjection = source.projectionMatrix;
+            var desktopView = source.worldToCameraMatrix;
+            var near = source.nearClipPlane;
+            var far = source.farClipPlane;
+            try
+            {
+                eye.CopyFrom(source);
+                eye.enabled = false;
+                eye.stereoTargetEye = StereoTargetEyeMask.None;
+                eye.rect = new Rect(0, 0, 1, 1);
+                var current = new CameraCurrentScope(source, true);
+                using (current)
+                {
+                    current.AllowUiCamera(eye);
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        if (targets[i].width != pair.Width || targets[i].height != pair.Height)
+                            throw new InvalidOperationException("Unexpected prediction extent");
+                        var p = poses[i].Position;
+                        var q = poses[i].Rotation;
+                        var b = pair[i].Frustum(near, far);
+                        var projection = Matrix4x4.Frustum((float)b.Left, (float)b.Right, (float)b.Bottom,
+                            (float)b.Top, near, far);
+                        for (int j = 0; j < 16; ++j)
+                            if (Single.IsNaN(projection[j]) || Single.IsInfinity(projection[j]))
+                                throw new InvalidOperationException("Nonfinite camera projection");
+                        if (!(Math.Abs(p.X) <= Single.MaxValue && Math.Abs(p.Y) <= Single.MaxValue &&
+                              Math.Abs(p.Z) <= Single.MaxValue)) throw new InvalidOperationException("Invalid eye position");
+                        eye.targetTexture = targets[i];
+                        eye.transform.position = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                        eye.transform.rotation = new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
+                        eye.ResetWorldToCameraMatrix();
+                        eye.projectionMatrix = projection;
+                        eye.ResetCullingMatrix();
+                        var view = eye.worldToCameraMatrix;
+                        int count = 0;
+                        Camera.CameraCallback observe = delegate(Camera camera) {
+                            if (camera == eye && camera.targetTexture == targets[i] &&
+                                camera.projectionMatrix.Equals(projection) && camera.worldToCameraMatrix.Equals(view))
+                                ++count;
+                        };
+                        current.MarkRender(eye);
+                        Camera.onPreRender += observe;
+                        try { eye.Render(); }
+                        finally { Camera.onPreRender -= observe; }
+                        CheckLease();
+                        if (count != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
+                            !eye.projectionMatrix.Equals(projection) || !eye.worldToCameraMatrix.Equals(view) ||
+                            !source.transform.position.Equals(position) || !source.transform.rotation.Equals(rotation) ||
+                            !source.projectionMatrix.Equals(desktopProjection) || !source.worldToCameraMatrix.Equals(desktopView))
+                            throw new InvalidOperationException("Camera changed during stereo render");
+                    }
+                }
+                if (current.Conflict) throw new InvalidOperationException("Current camera restoration failed");
+            }
+            finally
+            {
+                try { if (eye) { eye.enabled = false; eye.targetTexture = null; } }
+                finally { RenderTexture.active = active; }
+            }
+        }
+
+        internal bool Stop()
+        {
+            Enter();
+            try
+            {
+                if (stopped) return true;
+                stopping = true;
+                if (!transport.Stop()) return false;
+                if (eye) UnityEngine.Object.Destroy(eye.gameObject);
+                stopped = true;
+                return true;
+            }
+            finally { busy = false; }
+        }
+    }
+}

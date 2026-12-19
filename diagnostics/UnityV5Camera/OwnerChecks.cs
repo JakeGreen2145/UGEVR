@@ -1,0 +1,86 @@
+using System;
+using Ugevr;
+using UnityEngine;
+using Xr = Ugevr.OpenXRD3D11Handoff;
+
+namespace UnityEngine.Rendering
+{
+    static class GraphicsSettings { internal static object renderPipelineAsset { get { return null; } } }
+}
+namespace Ugevr
+{
+    // OpenXRBuiltInSurface imports this alias and has no Camera.current API.
+    class OpenXRD3D11Scheduler {}
+    class CameraCurrentScope : IDisposable
+    {
+        internal bool Conflict { get { return false; } }
+        internal CameraCurrentScope(Camera camera, bool enabled) {}
+        internal void AllowUiCamera(Camera camera) {}
+        internal void MarkRender(Camera camera) {}
+        public void Dispose() {}
+    }
+}
+
+class OwnerChecks : IV5StereoTransport
+{
+    int submitted, polls, draws, stops;
+    bool fail;
+    static void Check(bool value) { if (!value) throw new Exception("Owner contract failed"); }
+
+    public Xr.Prediction Predict(IntPtr l, IntPtr r, ulong revision)
+    {
+        Check(revision == 42 && polls == 2 * submitted);
+        var view = new Xr.Eye { Qw = 1, AngleLeft = -.75f, AngleRight = .75f, AngleUp = .5f, AngleDown = -.5f };
+        var a = view;
+        a.X = submitted * .125f - .03125f;
+        var b = view;
+        b.X = submitted * .125f + .03125f;
+        return new Xr.Prediction { Width = 100, Height = 80, Left = a, Right = b,
+            Id = new Xr.Frame { Generation = 1, Number = (ulong)submitted + 1, DisplayTime = 100 + submitted } };
+    }
+    public void Stage(IntPtr l, IntPtr r, ulong revision, Xr.Prediction p)
+    {
+        ++submitted;
+        Check(!fail && draws == 2 * submitted && p.Id.Number == (ulong)submitted);
+    }
+    public bool Retired(ulong revision, Xr.Prediction p)
+    {
+        Check(draws == 2 * submitted && p.Id.Number == (ulong)submitted);
+        return ++polls % 2 == 0;
+    }
+    public bool Stop() { return ++stops == 2; }
+
+    void Run(bool interrupt)
+    {
+        fail = interrupt;
+        var desktop = new Camera();
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+        var active = RenderTexture.active = new RenderTexture();
+        var owner = new V5StereoCamera(desktop, left, right, 42, new TrackingOrigin(), 1, this);
+        Camera eye = null;
+        Camera.during = delegate(Camera c) {
+            eye = c;
+            bool first = draws++ % 2 == 0;
+            Check(c != desktop && c.targetTexture == (first ? left : right));
+            Check(c.transform.position.x == submitted * .125f + (first ? -.03125f : .03125f));
+            Check(Math.Abs(c.projectionMatrix.l + Math.Tan(.75) * .2) < .00001);
+            if (fail && !first) throw new ApplicationException();
+        };
+        try
+        {
+            for (int i = 0; i < 3; ++i) Check(!owner.Tick() && !owner.Tick() && owner.Tick());
+            Check(!fail && draws == 6 && submitted == 3);
+        }
+        catch (ApplicationException) { Check(fail && submitted == 0); }
+        Check(eye && eye.targetTexture == null && !eye.enabled && RenderTexture.active == active &&
+            Camera.onPreRender == null && desktop.enabled && !desktop.targetTexture);
+        Check(!owner.Stop() && eye.gameObject && owner.Stop() && !eye.gameObject && owner.Stop());
+    }
+    static void Main()
+    {
+        new OwnerChecks().Run(false);
+        new OwnerChecks().Run(true);
+        Console.WriteLine("PASS managed camera pairs, delayed retirement, render exception and restoration");
+    }
+}
