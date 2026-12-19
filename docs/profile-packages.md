@@ -19,6 +19,14 @@ Use the [console frontend](console-frontend.md#review-a-shared-package) for inte
 
 Pass the returned `plan_sha256` to `profile import` as `--expected-plan HASH`. The controller rechecks the destination path, profile identity, incoming settings and exact previous configuration under the import lock before publication. A mismatch requires a fresh review. Existing scripts that omit this option still import directly. The comparison covers the shared layer. Personal overrides remain effective and no running game is updated.
 
+## Keep selected shared overrides
+
+When replacing a shared profile, pass `--keep-shared Tracking.UnitsPerMeter,Tracking.CameraPreset1` to `UGEVR.Frontend import-profile` to keep those installed settings. Use canonical setting names separated by commas. Each name must identify a value in the installed shared layer that differs from the package value or would be removed by the package. The review shows the current, package and resulting values. All other settings follow the package, including removal of unlisted settings absent from the package. Confirm only after reviewing the result.
+
+For automation, pass the same `--keep-shared` list to `profile inspect-package` and `profile import`. The import requires the reviewed `--expected-plan`. The plan binds the original package, exact previous configuration, destination, resolved settings and keep list. The response's `archive_config_sha256` identifies the original package config, and `config_sha256` identifies the resulting shared config. If the final values match the installed layer, the controller preserves the exact installed bytes and creates no rollback receipt. Otherwise it serializes the mixed layer at the next installed revision and creates the normal rollback receipt for the previous bytes.
+
+The original typed profiles already used v1 metadata and INI-style settings, and the initial ZIP implementation already used the current v1 archive layout. Those earlier settings remain readable. An authored profile without a build fingerprint can still resolve as unverified and requires a declared matching fingerprint before entering the package workflow. [Initial profile format](https://github.com/JakeGreen2145/UGEVR/blob/5840387f9b1bfa54fe30e3442591133192c13d69/docs/profiles.md#file-formats-and-identity) · [Initial package codec](https://github.com/JakeGreen2145/UGEVR/blob/2baf3087b40ade2aa763fd4d55f2a2717114c285/controller/UGEVR.Controller/ProfilePackages.cs)
+
 ## Version 1
 
 Only unchanged ZIPs produced by the controller are supported, including [UEVR settings conversions](uevr-profile-conversion.md). The ZIP is limited to 128 KiB and contains exactly two stored entries in this order.

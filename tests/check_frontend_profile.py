@@ -45,6 +45,33 @@ class ProfileReview(unittest.TestCase):
             self.assertIn("UnitsPerMeter=3", config.read_text())
             self.assertIn("unchanged", self.call(UI, "import-profile", *selection))
 
+    def test_review_import_keep_shared(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory(prefix="UGEVR keep shared ") as root:
+            game = "steam:123"
+            shared = Path(root) / "games" / hashlib.sha256(game.encode()).hexdigest() / "shared"
+            shared.mkdir(parents=True)
+            identity = dict(schema_version="1", profile_id="f683aa26-63e1-42ee-bc27-d6c3b41bc61d",
+                            game_id=game, build_sha256="a" * 64)
+            (shared / "profile.yaml").write_text("".join(k + ": " + json.dumps(v) + "\n" for k, v in identity.items()))
+            config = shared / "config.txt"
+            config.write_text("[Tracking]\nUnitsPerMeter=3\nRetainGamePitchAndRoll=true\n")
+            selection = ["--storage-root", root, "--game-id", game, "--build-sha256", "a" * 64,
+                         "--archive", Path(root) / "settings.zip"]
+            self.call(CLI, "profile", "export", *selection)
+            config.write_text("[Tracking]\nUnitsPerMeter=2\n")
+            before = config.read_bytes()
+            review = [UI, "import-profile", *selection, "--keep-shared", "Tracking.UnitsPerMeter"]
+            cancelled = self.call(*review)
+            self.assertIn("current 2, package 3, result 2", cancelled)
+            self.assertIn("current unset, package true, result true", cancelled)
+            self.assertIn("Import cancelled", cancelled)
+            self.assertEqual(config.read_bytes(), before)
+            self.assertIn("Rollback ID", self.call(*review, reply="IMPORT steam:123\n"))
+            self.assertIn("UnitsPerMeter=2", config.read_text())
+            self.assertIn("RetainGamePitchAndRoll=true", config.read_text())
+
     def test_offline_edit(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR edit ") as root:
             store = Path(root) / "profiles"

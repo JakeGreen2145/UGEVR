@@ -159,14 +159,46 @@ internal static class ProfilePackages
         Hash(System.Text.Json.JsonSerializer.Serialize(new[] { "shared-import-v1", directory,
             FlatYaml.Encode(package.Metadata), package.Digest, previous == null ? "absent" : Hash(previous) }));
 
-    static void Inspect(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output)
+    static (Package Result, string Plan) PrepareImport(string directory, Package package, string? previous, string[] keep)
+    {
+        var plan = Plan(directory, package, previous);
+        if (keep.Length == 0) return (package, plan);
+        if (previous == null) throw new FormatException("Keeping shared settings requires an installed shared profile.");
+
+        var current = ProfileModel.Parse(previous);
+        var incoming = ProfileModel.Parse(package.Settings);
+        var values = new Dictionary<string, string>(incoming.Values);
+        foreach (var key in keep)
+        {
+            if (!current.Values.TryGetValue(key, out var value) || value == incoming.Values.GetValueOrDefault(key))
+                throw new FormatException($"No differing installed shared value for {key}. Inspect again.");
+            values[key] = value;
+        }
+        bool unchanged = current.Values.Count == values.Count &&
+            values.All(pair => current.Values.GetValueOrDefault(pair.Key) == pair.Value);
+        var result = package with
+        {
+            Settings = unchanged ? previous : ProfileModel.Serialize(new(checked(current.Revision + 1), values))
+        };
+        var reviewedPlan = Hash(FlatYaml.Encode(new()
+        {
+            ["operation"] = "shared-import-keep-v1", ["base_plan_sha256"] = plan,
+            ["keep_shared"] = string.Join(",", keep), ["result_sha256"] = result.Digest
+        }));
+        return (result, reviewedPlan);
+    }
+
+    static Package Inspect(ProfileStore store, Package package, string build, string directory,
+        Dictionary<string, string> output, string[] keep)
     {
         var previous = Previous(store, package, build, directory);
-        output["change"] = previous == null ? "install" : previous == package.Settings ? "unchanged" : "replace";
-        output["plan_sha256"] = Plan(directory, package, previous);
+        var (result, plan) = PrepareImport(directory, package, previous, keep);
+        output["change"] = previous == null ? "install" : previous == result.Settings ? "unchanged" : "replace";
+        output["plan_sha256"] = plan;
         output["previous_sha256"] = previous == null ? "absent" : Hash(previous);
         var current = previous == null ? null : ProfileModel.Parse(previous).Values;
         var incoming = ProfileModel.Parse(package.Settings).Values;
+        var final = keep.Length == 0 ? incoming : ProfileModel.Parse(result.Settings).Values;
         foreach (var setting in ProfileModel.Settings.Values)
         {
             var before = current?.GetValueOrDefault(setting.Name) ?? "unset";
@@ -175,23 +207,27 @@ internal static class ProfilePackages
             var field = setting.Name.Replace('.', '_');
             output["current_" + field] = before;
             output["incoming_" + field] = after;
+            if (keep.Length != 0) output["result_" + field] = final.GetValueOrDefault(setting.Name, "unset");
             output[field + "_apply"] = setting.Apply.ToString().ToLowerInvariant();
         }
+        return result;
     }
 
-    static void Install(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output, string? expected)
+    static Package Install(ProfileStore store, Package package, string build, string directory,
+        Dictionary<string, string> output, string? expected, string[] keep)
     {
         Directory.CreateDirectory(store.GameDirectory);
         using var lease = LockShared(store);
         var previous = Previous(store, package, build, directory);
-        if (expected != null && expected != Plan(directory, package, previous))
+        var (result, plan) = PrepareImport(directory, package, previous, keep);
+        if (expected != null && expected != plan)
             throw new FormatException("Package or shared destination changed. Inspect again.");
         if (previous != null)
         {
             var file = Path.Combine(directory, Config);
-            if (previous == package.Settings) return;
+            if (previous == result.Settings) return result;
 
-            var id = RollbackId(package, previous);
+            var id = RollbackId(result, previous);
             var backup = BackupPath(store, id);
             Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
             // A retry after interruption may already have published this snapshot.
@@ -201,9 +237,9 @@ internal static class ProfilePackages
                     throw new FormatException("Existing rollback backup is damaged.");
             }
             else FlatYaml.AtomicText(backup, previous);
-            FlatYaml.AtomicText(file, package.Settings);
+            FlatYaml.AtomicText(file, result.Settings);
             output["rollback_id"] = id;
-            return;
+            return result;
         }
 
         var staging = directory + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -223,6 +259,7 @@ internal static class ProfilePackages
                 Directory.Delete(staging);
             }
         }
+        return result;
     }
 
     static string ArchivePath(string archive)
@@ -321,8 +358,15 @@ internal static class ProfilePackages
         }
     }
 
-    public static void Run(ProfileStore store, string action, string archive, string build, Dictionary<string, string> output, string? expected)
+    public static void Run(ProfileStore store, string action, string archive, string build,
+        Dictionary<string, string> output, string? expected, string? keepShared)
     {
+        var keep = keepShared == null ? [] : keepShared.Split(',').Order(StringComparer.Ordinal).ToArray();
+        if (keep.Any(key => !ProfileModel.Settings.ContainsKey(key)) ||
+            keep.Distinct(StringComparer.Ordinal).Count() != keep.Length)
+            throw new ArgumentException("--keep-shared requires distinct canonical setting names separated by commas.");
+        if (keep.Length != 0 && action == "import" && expected == null)
+            throw new ArgumentException("Keeping shared settings requires --expected-plan from inspect-package.");
         var path = ArchivePath(archive);
         var directory = Path.Combine(store.GameDirectory, "shared");
         Package package;
@@ -340,8 +384,13 @@ internal static class ProfilePackages
         {
             try { package = Load(store, path, build); }
             catch (InvalidDataException error) { throw new FormatException("Invalid settings ZIP.", error); }
-            if (action == "inspect-package") Inspect(store, package, build, directory, output);
-            else Install(store, package, build, directory, output, expected);
+            if (keep.Length != 0)
+            {
+                output["keep_shared"] = string.Join(",", keep);
+                output["archive_config_sha256"] = package.Digest;
+            }
+            package = action == "inspect-package" ? Inspect(store, package, build, directory, output, keep)
+                : Install(store, package, build, directory, output, expected, keep);
         }
         Describe(package, build, output);
     }
