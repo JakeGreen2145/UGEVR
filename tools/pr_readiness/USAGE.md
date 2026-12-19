@@ -57,7 +57,10 @@ those bytes with SHA-256 for the subject, catalog, plan and logical argv.
 
 Take the union of positive case-insensitive path patterns. An asterisk
 matches across slashes. Include exact historical PR and head assignments.
-There is no negative rule, author exemption or candidate-supplied command.
+There is no author exemption or candidate-supplied command. Each path
+needs coverage beyond syntax and generic integrity checks. For example,
+UnityLocalInput preparation changes need staging and package verification.
+They remain in triage until the trusted catalog selects those checks.
 Unknown paths, unresolved test coverage and disputed classifications require
 triage. A runtime source file does not by itself require a GPU. Repository
 commands include offline compilation, synthetic tests, local links, syntax

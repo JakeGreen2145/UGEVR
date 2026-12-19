@@ -53,6 +53,24 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.plan(subject("tests/Turning/Program.cs"))["route"], "repo")
         self.assertIn("saves", r.plan(subject("scripts/SmokeSaveIsolation.ps1"))["tests"])
 
+    def test_syntax_is_not_staging_or_behavioral_coverage(self):
+        script = "diagnostics/UnityLocalInput/Prepare.ps1"
+        for path in (script, "diagnostics/UnityLocalInput/manifest.json",
+                     "diagnostics/Other/new.py", "diagnostics/Other/foo.csproj",
+                     "diagnostics/Other/build.props", "diagnostics/Other/package.xml"):
+            with self.subTest(path=path):
+                s = subject(path)
+                self.assertIn("syntax", r.plan(s)["tests"])
+                self.assertEqual(r.plan(s)["route"], "triage")
+                self.assertFalse(r.evaluate(s, **decisions(s))["ready"])
+        mixed = subject(script, CODE, GPU)
+        self.assertEqual(r.plan(mixed)["route"], "triage")
+        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "openxr-depth"))
+        covered = subject("scripts/SmokeSaveIsolation.ps1")
+        self.assertTrue({"syntax", "saves"} <= set(r.plan(covered)["tests"]))
+        self.assertEqual(r.plan(covered)["route"], "repo")
+        self.assertTrue(r.evaluate(covered, **decisions(covered))["ready"])
+
     def test_exact_nine_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
         self.assertEqual(len(jobs), 9)

@@ -93,9 +93,11 @@ def _plan(subject, canary):
     for path in subject["paths"]:
         hits = {key for key, task in CATALOG["tests"].items()
                 if any(fnmatchcase(path.lower(), glob.lower()) for glob in task["paths"])}
-        if (not hits or policy.category(path) == "unknown" or path.lower() in single_app.TRIAL_PATHS
-                or (path.lower().startswith(".github/workflows/") and path.lower().endswith((".yml",".yaml")))
-                or (path.lower().endswith(".py") and hits == {"syntax"})
+        # Parsing a file and checking the repository-wide evidence pin don't
+        # exercise its behavior. Check every path before unioning the suites.
+        if (hits <= {"syntax", "integrity"} or policy.category(path) == "unknown"
+                or path.lower() in single_app.TRIAL_PATHS
+                or (path.lower().startswith(".github/workflows/") and path.lower().endswith((".yml", ".yaml")))
                 or (not canary and path.lower().startswith("docs/agents/review-trial"))):
             unknown = True
         selected.update(hits)
