@@ -20,7 +20,14 @@ static class MountPersistenceChecks
         if (!ok) throw new InvalidOperationException(why);
     }
 
-    static string RunDotnet(int expectedExit, params string[] args)
+    internal static string RunDotnet(int expectedExit, params string[] args)
+    {
+        var (exit, stdout) = InvokeDotnet(args);
+        Check(exit == expectedExit, "Camera mount command failed: " + stdout);
+        return stdout;
+    }
+
+    internal static (int Exit, string Output) InvokeDotnet(params string[] args)
     {
         var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
         foreach (string arg in args) info.ArgumentList.Add(arg);
@@ -32,9 +39,7 @@ static class MountPersistenceChecks
             process.WaitForExit();
             throw new TimeoutException("Camera mount offline subprocess timed out.");
         }
-        string result = stdout.GetAwaiter().GetResult();
-        Check(process.ExitCode == expectedExit, "Camera mount command failed: " + result);
-        return result;
+        return (process.ExitCode, stdout.GetAwaiter().GetResult());
     }
 
     sealed class Store(string cli, string directory)

@@ -26,6 +26,7 @@ namespace Ugevr
         readonly Thread thread;
         readonly AuthoringBrowser browser;
         readonly string game, build;
+        readonly string selectorRole;
         readonly long selectorRevision, mountRevision;
         readonly AuthoringSelector selector;
         readonly RigidPose calibration;
@@ -38,17 +39,28 @@ namespace Ugevr
             IDictionary<string, string> reviewedSelector, long expectedSelectorRevision,
             IDictionary<string, string> reviewedMount, long expectedMountRevision,
             Func<IDictionary<string, string>> loadCurrentSelector, Func<IDictionary<string, string>> loadCurrentMount)
+            : this(mainThread, gameId, buildSha256, reviewedSelector, expectedSelectorRevision, reviewedMount,
+                   expectedMountRevision, loadCurrentSelector, loadCurrentMount, null)
+        {
+        }
+
+        public CameraMount(Thread mainThread, string gameId, string buildSha256,
+            IDictionary<string, string> reviewedSelector, long expectedSelectorRevision,
+            IDictionary<string, string> reviewedMount, long expectedMountRevision,
+            Func<IDictionary<string, string>> loadCurrentSelector, Func<IDictionary<string, string>> loadCurrentMount,
+            string selectorRole)
         {
             if (mainThread == null || mainThread != Thread.CurrentThread ||
                 string.IsNullOrEmpty(gameId) || gameId.Length > 64 || !BuildHash(buildSha256) ||
                 expectedSelectorRevision <= 0 || expectedMountRevision <= 0 ||
-                loadCurrentSelector == null || loadCurrentMount == null)
+                loadCurrentSelector == null || loadCurrentMount == null || (selectorRole != null && selectorRole != "mount"))
                 throw new ArgumentException("Incomplete camera mount approval.");
 
             thread = mainThread;
             browser = new AuthoringBrowser(thread, true);
             game = gameId;
             build = buildSha256;
+            this.selectorRole = selectorRole;
             selectorRevision = expectedSelectorRevision;
             mountRevision = expectedMountRevision;
             selector = ReadSelector(reviewedSelector);
@@ -299,7 +311,7 @@ namespace Ugevr
             RequireIdentity(values);
             if (Get(values, "revision") != Number(selectorRevision))
                 throw new FormatException("Stale mount selector revision.");
-            return ReadTarget(values, 7);
+            return ReadTarget(values, selectorRole == null ? 7 : 8);
         }
 
         RigidPose ReadMount(IDictionary<string, string> values)
@@ -308,7 +320,7 @@ namespace Ugevr
             if (Get(values, "kind") != "camera_mount" ||
                 Get(values, "selector_revision") != Number(selectorRevision) ||
                 Get(values, "revision") != Number(mountRevision) ||
-                !selector.Matches(ReadTarget(values, 11)))
+                !selector.Matches(ReadTarget(values, selectorRole == null ? 11 : 12)))
                 throw new FormatException("Saved camera mount does not match the reviewed selection.");
             var p = Vector(Get(values, "offset_world"), 3);
             var q = Vector(Get(values, "rotation_xyzw"), 4);
@@ -320,7 +332,8 @@ namespace Ugevr
         void RequireIdentity(IDictionary<string, string> values)
         {
             if (Get(values, "schema_version") != "1" || Get(values, "game_id") != game ||
-                Get(values, "build_sha256") != build)
+                Get(values, "build_sha256") != build ||
+                (selectorRole != null && Get(values, "selector_role") != selectorRole))
                 throw new FormatException("Camera mount game or build identity differs.");
         }
 

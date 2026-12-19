@@ -30,9 +30,17 @@ namespace Ugevr
         public RebindingVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
             AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
             VisualSource reviewedSource, Func<string> resolveCurrent)
+            : this(mainThread, snapshot, gameId, buildSha256, reviewedSelector, selectorRevision, ruleRevision,
+                   calibrationRevision, reviewedSource, resolveCurrent, null)
+        {
+        }
+
+        public RebindingVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
+            AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
+            VisualSource reviewedSource, Func<string> resolveCurrent, string selectorRole)
         {
             stored = new StoredVisualAttachment(mainThread, snapshot, gameId, buildSha256, reviewedSelector,
-                selectorRevision, ruleRevision, calibrationRevision, reviewedSource, resolveCurrent);
+                selectorRevision, ruleRevision, calibrationRevision, reviewedSource, resolveCurrent, selectorRole);
             thread = mainThread;
         }
 

@@ -30,6 +30,15 @@ lease. It keeps one mount record per game and build under
 `personal/mounts/<build>.yaml`. Its active output has the same version 1
 format as an explicitly authored mount file in a trusted host's own storage.
 
+To keep this mount independent of an attachment selector, add
+`--selector-role mount` to the selector save/load and each
+`selector mount` command. The role uses its own selector and saved mount
+records under `personal/selectors/mount/` and `personal/mounts/mount/`.
+Pass `"mount"` as the final argument to the explicit `CameraMount` overload
+and use role-scoped readers. The runtime checks the role in both mappings.
+Changing or removing that mount leaves the attachment and ordinary selectors
+untouched. Existing calls without the role continue to use the default files.
+
 ```yaml
 schema_version: "1"
 kind: "camera_mount"

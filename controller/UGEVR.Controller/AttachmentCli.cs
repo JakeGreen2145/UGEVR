@@ -14,7 +14,7 @@ internal static class AttachmentCli
         bool calibration = action is "save-calibration" or "load-calibration";
         bool write = action is "save" or "remove" or "save-calibration";
         var options = new Options(args[1..]);
-        List<string> allowed = ["storage-root", "game-id", "build-sha256", "selector-revision"];
+        List<string> allowed = ["storage-root", "game-id", "build-sha256", "selector-revision", "selector-role"];
         if (write) allowed.Add("expected-revision");
         if (action == "resolve") allowed.AddRange(["rule-revision", "calibration-revision"]);
         if (calibration || action == "save") allowed.Add("source");
@@ -27,11 +27,12 @@ internal static class AttachmentCli
         var revision = options.Required("selector-revision");
         var expected = write ? Revision(options.Required("expected-revision"), allowZero: true) : 0;
         var source = calibration || action == "save" ? Source(options.Required("source")) : null;
+        var role = AuthoringCli.SelectorRole(options, "attachment");
 
         // Serialize selection changes and both kinds of edits under the selector writer's lease.
-        var selector = AuthoringCli.SelectorFile(store, build);
+        var selector = AuthoringCli.SelectorFile(store, build, role);
         using var lease = AuthoringCli.LockSelector(selector);
-        var fields = AuthoringCli.Read(selector, store.GameId, build, stored: true).Fields;
+        var fields = AuthoringCli.Read(selector, store.GameId, build, stored: true, role: role).Fields;
         if (fields["revision"] != revision) throw new InvalidOperationException("Stale selector revision.");
         if (fields["component_type"] != "") throw new InvalidOperationException("Visual attachment requires a GameObject selector.");
 
@@ -44,7 +45,8 @@ internal static class AttachmentCli
             ["kind"] = calibration ? "personal_calibration" : "visual_attachment"
         };
         if (calibration) identity["source"] = source!;
-        var directory = Path.Combine(store.GameDirectory, "personal", "attachments", build, revision);
+        if (role != null) identity["selector_role"] = role;
+        var directory = Path.Combine(store.GameDirectory, "personal", "attachments", role ?? "", build, revision);
         var file = Path.Combine(directory, calibration ? source + ".yaml" : "rule.yaml");
         ProfileStore.CheckPath(file);
         var current = Path.Exists(file) ? Read(file, identity, calibration) : null;

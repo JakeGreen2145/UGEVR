@@ -18,20 +18,22 @@ internal static class AuthoringCli
             throw new ArgumentException("Use selector save|load|reference|visibility|mount.");
         var options = new Options(args[1..]);
         bool save = args[0] == "save";
-        if (save) options.Allow("storage-root", "game-id", "build-sha256", "input");
-        else options.Allow("storage-root", "game-id", "build-sha256");
+        if (save) options.Allow("storage-root", "game-id", "build-sha256", "input", "selector-role");
+        else options.Allow("storage-root", "game-id", "build-sha256", "selector-role");
         var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
         var build = options.Required("build-sha256");
         if (!ProfileStore.ValidHash(build)) throw new ArgumentException("Invalid --build-sha256.");
-        var file = SelectorFile(store, build);
+        var role = SelectorRole(options);
+        var file = SelectorFile(store, build, role);
 
         if (!save)
         {
-            FlatYaml.Print(Read(file, store.GameId, build, stored: true).Fields);
+            FlatYaml.Print(Read(file, store.GameId, build, stored: true, role: role).Fields);
             return 0;
         }
 
-        var proposal = Read(options.Required("input"), store.GameId, build, stored: false);
+        var proposal = Read(options.Required("input"), store.GameId, build, stored: false, role: role);
+        if (role != null) proposal.Fields["selector_role"] = role;
         proposal.Fields["revision"] = checked(proposal.Revision + 1).ToString(CultureInfo.InvariantCulture);
         var content = FlatYaml.Encode(proposal.Fields);
         // Escaping Unicode can make a valid input too large to read back.
@@ -42,7 +44,7 @@ internal static class AuthoringCli
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         using var lease = LockSelector(file);
         ProfileStore.CheckPath(file);
-        long current = Path.Exists(file) ? Read(file, store.GameId, build, stored: true).Revision : 0;
+        long current = Path.Exists(file) ? Read(file, store.GameId, build, stored: true, role: role).Revision : 0;
         if (current != proposal.Revision)
             throw new InvalidOperationException("Stale selector revision. Load the current selection before saving.");
         FlatYaml.AtomicText(file, content);
@@ -50,8 +52,17 @@ internal static class AuthoringCli
         return 0;
     }
 
-    internal static string SelectorFile(ProfileStore store, string build) =>
-        Path.Combine(store.GameDirectory, "personal", "selectors", build + ".yaml");
+    internal static string? SelectorRole(Options options, string? requiredRole = null)
+    {
+        if (!options.Has("selector-role")) return null;
+        string role = options.Required("selector-role");
+        if (role is not ("attachment" or "mount") || (requiredRole != null && role != requiredRole))
+            throw new ArgumentException("Unsupported selector role for this command.");
+        return role;
+    }
+
+    internal static string SelectorFile(ProfileStore store, string build, string? role = null) =>
+        Path.Combine(store.GameDirectory, "personal", "selectors", role ?? "", build + ".yaml");
 
     internal static FileStream LockSelector(string file)
     {
@@ -72,7 +83,8 @@ internal static class AuthoringCli
         return FlatYaml.Parse(text);
     }
 
-    internal static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build, bool stored)
+    internal static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build,
+        bool stored, string? role = null)
     {
         var fields = ReadStrings(file);
         var remaining = new Dictionary<string, string>(fields, StringComparer.Ordinal);
@@ -81,6 +93,9 @@ internal static class AuthoringCli
         if (Required("schema_version") != "1") throw new FormatException("Unsupported selector schema.");
         if (Required("game_id") != game || Required("build_sha256") != build)
             throw new FormatException("Selector game or build identity mismatch.");
+        bool hasRole = remaining.Remove("selector_role", out var savedRole);
+        if ((hasRole && savedRole != role) || (stored && role != null && !hasRole))
+            throw new FormatException("Selector role mismatch.");
         var revisionText = Required("revision");
         if (!long.TryParse(revisionText, NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
             || revisionText != revision.ToString(CultureInfo.InvariantCulture) || (stored && revision == 0)) throw new FormatException("Invalid selector revision.");
