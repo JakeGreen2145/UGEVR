@@ -69,3 +69,27 @@ black, rows [24,40). Left and right horizontal centers are (70,58), (62,50),
 then (78,66). Require 8192 matched pixels per eye per pair, phase 7 and one
 projection per frame. Require final draws=6, restored=1, closed=1 and drained=1.
 Report the first divergence. This validates scripted dispatch only.
+
+## Controlled result at bfd3544
+
+The managed owner check, fifteen receipt tests and eight WARP cases
+passed. Preflight took 10.91 s. The one claimed D3D12 observation took
+33.08 s and both Unity processes exited zero.
+
+Three scripted camera pairs matched all 8192 pixels per eye at display
+times 123456789, 134567900 and 145679011. The original fences reached
+585, 590 and 596 respectively, and the private readback reached 1 for
+each pair. The managed and native prediction identities matched. The
+bootstrap, copy and final marker shared thread 56356, distinct from
+issuer 37652. The final receipt recorded six draws, restoration,
+session closure and drain.
+
+Bound replay passed and the queue recorded completion. Both logs, exits,
+build inventory, run receipt, replay and cleanup snapshot are retained at
+`X:\v5-camera-bfd3544`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| preflight.json | `dfe6a93246a87a5882cbd75f8c970dfb868d732593c4230ee7313059d77ead33` |
+| UgevrV5Player.dll | `7ff0084db1e45489c123fd47354abe2acdb70e710a35f656d54e76b74de1fc7f` |
+| build.json | `3830083f17117caf4448556d73472be2c2b6f0115a3a187bc4cba14b43694545` |
