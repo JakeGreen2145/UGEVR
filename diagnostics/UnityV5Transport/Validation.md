@@ -127,3 +127,26 @@ The original files are retained in X:\v5-transport-ff4e978-validator.
 | run.json | c168925836fc3084cae90f3c0074fce4e7ff196a92d2d9e87e20efc35aa69aa1 |
 | player.log | 450ad9ee130ccd2d1613f12b668db36d119923f93e8b81f3cdfc8c598d28c149 |
 | replay.json | 046e46036a77561589454d2e0006e47e73e5f0c8366c2c4cbfb17a6ae2225a5d |
+
+## Controlled issuer result at 746c820
+
+A fresh exact-checkout preflight passed the managed owner, 18 receipt,
+host-only import and export and 20 WARP checks. Preparation took 40.10 s.
+One claimed D3D12 observation completed in 36.28 s with both Unity exit
+codes zero.
+
+The bound replay verified 48 ordered scripted projections and 96 draws,
+matching eye pixels and managed and native identities. The final display
+time was 645679006 ns and the final submitted fence 853 was observed
+complete. The final receipt confirmed restoration, closure and drain.
+No owned process remained, and the queue recorded a pass. The earlier
+ff4e978 unloaded-state refusal remains a separate attempt.
+
+Retained evidence is in X:\v5-issuer-746c820-validator.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| preflight.json | d01e53122baea67d4c4accf56300ba8cd76f1fed75c184c648c6a47222d42ab2 |
+| run.json | 585911b3d3055a46b3a04533092c4f063553e8913a08e211a9a644259382f17a |
+| player.log | aa841edb5729836f23a05cc8bde4350f7a6ba13d9db9676a8b3a707e01b1714b |
+| replay.json | d0f44064e05b5d198ebfa4c755ca92f0f11c6e30dcf2d58f3e2f2dcf4e94b0aa |
