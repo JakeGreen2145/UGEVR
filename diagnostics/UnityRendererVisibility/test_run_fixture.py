@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from diagnostics.UnityRendererVisibility import replay, run_fixture
 from diagnostics.UnityRendererVisibility.test_replay import export_fixture
@@ -90,3 +92,19 @@ class FixtureReceipt(unittest.TestCase):
         work.mkdir()
         run_fixture.remove_work(work.resolve(), self.root)
         self.assertFalse(work.exists())
+
+    def test_failed_opt_in_keeps_private_workspace_and_no_success_receipt(self):
+        evidence = self.root / "failed-run"
+        with (
+            patch.object(run_fixture, "ROOT", self.root),
+            patch.object(sys, "argv", ["run_fixture.py", "--run-player", "--evidence", str(evidence)]),
+            patch.object(run_fixture, "stage", side_effect=lambda work: work / "unity"),
+            patch.object(run_fixture, "reference_compile", return_value=("a" * 64, "unused type")),
+            patch.object(run_fixture, "stage_controller", return_value=(self.root, {})),
+            patch.object(run_fixture, "launch", side_effect=TimeoutError("synthetic failure")),
+            self.assertRaisesRegex(TimeoutError, "synthetic failure"),
+        ):
+            run_fixture.main()
+        self.assertEqual(len(list((self.root / "build").glob("i59-private-*"))), 1)
+        self.assertTrue(evidence.is_dir())
+        self.assertFalse((evidence / "run.json").exists())
