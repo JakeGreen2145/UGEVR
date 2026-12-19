@@ -10,9 +10,14 @@ param(
     [switch]$FocusCycle,
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
-    [switch]$EdgeOcclusion
+    [switch]$EdgeOcclusion,
+    [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($PoseClient -and (!$RunPlayer -or !$InjectorArchive -or $LocalSpace -ne 'change' -or
+    $EdgeOcclusion -or $SessionLoss -or $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
+    throw 'Use PoseClient only with the packaged LOCAL change probe and its pinned archive.'
+}
 if ($EdgeOcclusion -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
     $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
     throw 'Use EdgeOcclusion with the baseline packaged player and its pinned archive.'
@@ -118,6 +123,17 @@ try {
         $plugin = "$player\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll"
         $hashes['UnityVRInjector.dll'] = (Get-FileHash -LiteralPath $plugin).Hash
         $hashes['winhttp.dll'] = (Get-FileHash -LiteralPath "$player\winhttp.dll").Hash
+        if ($PoseClient) {
+            $observer = "$player\BepInEx\plugins\PoseObserver"
+            & "$source\BuildPoseObserver.ps1" -Payload $payload -OutputDirectory $observer -UnityManaged "$managed\UnityEngine"
+            $config = "$player\BepInEx\config\dev.codex.unityvrinjector.cfg"
+            if (Test-Path -LiteralPath $config) { throw 'Expected no preconfigured injector in the private probe.' }
+            '[Extensions]','EnablePoseHost = true' | Set-Content -Encoding ASCII -LiteralPath $config
+            foreach ($path in "$observer\PoseObserver.dll","$observer\UGEVR.Pose.dll",$config,
+                "$source\PoseObserver.cs","$repo\sdk\examples\OpenVrPoseRegistration.cs") {
+                $hashes[(Split-Path $path -Leaf)] = (Get-FileHash -LiteralPath $path).Hash
+            }
+        }
         $binaries += "$payload\UGEVR.OpenXR.dll"
     } else {
         & dotnet build "$repo\src\UnityVRInjector.csproj" -c Release -t:Rebuild "-p:GameManaged=$player\Probe_Data\Managed" -o "$project\managed"
@@ -198,6 +214,13 @@ try {
     if ($SessionLoss -or $LocalSpace) {
         if ($LocalSpace) {
             $report = & "$PSScriptRoot\Read-UnityOpenXRLocal.ps1" -Log $log -ExitCode $playerExit -Mode $LocalSpace
+            if ($PoseClient) {
+                try { $report.poseClient = & "$source\ReadPose.ps1" -Log $log }
+                catch {
+                    if ($report.passed) { $report.failure = $_.Exception.Message }
+                    $report.passed = $false
+                }
+            }
         } else {
             $report = & "$PSScriptRoot\Read-UnityOpenXRLoss.ps1" -Log $log -ExitCode $playerExit
             $report.sessionLoss = $true

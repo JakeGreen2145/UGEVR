@@ -260,16 +260,6 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    bool enablePoseHost;
-    public OpenVrPoseHost PoseHost { get; private set; }
-
-    void ClosePoseHost()
-    {
-        if (PoseHost == null) return;
-        PoseHost.Close();
-        PoseHost = null;
-    }
-
     void Awake()
     {
         if(TryOpenXR()) return;
@@ -301,8 +291,7 @@ public partial class Injector : BaseUnityPlugin
             if(Config.Bind("Extensions","EnableControlledRecenterPanel",false,
                 "Built-in OpenVR only. Allow a trusted in-process host to open the panel with its own exclusive pointer. No automatic activation or device binding.").Value)
                 panelThread=System.Threading.Thread.CurrentThread;
-            enablePoseHost=Config.Bind("Extensions","EnablePoseHost",false,
-                "Allow an explicitly registered in-process client to read validated tracking poses. Loads no code.").Value;
+            BindPoseHost();
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
             if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
                 "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)

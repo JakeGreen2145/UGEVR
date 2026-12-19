@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)]$Tools, [Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)]$Tools, [Parameter(Mandatory)][string]$OutputDirectory, [switch]$IncludePoseSdk)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a fresh native host build directory.' }
@@ -14,7 +14,15 @@ try {
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
         'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUGEVR.OpenXR.dll d3d11.lib @sources /link /Brepro
+    $pose = @()
+    if ($IncludePoseSdk) {
+        # Preserve the publisher's exception guard across callbacks with C linkage.
+        & $tools.Compiler /nologo /EHs /std:c++17 /W4 /WX /O2 /MD /c "/I$repo\sdk\include" "/I$repo\sdk\host" `
+            "$repo\sdk\host\PosePublisher.cpp" "$repo\src\OpenVrPoseHost.cpp"
+        if ($LASTEXITCODE) { throw 'OpenXR pose SDK compilation failed.' }
+        $pose = 'PosePublisher.obj','OpenVrPoseHost.obj'
+    }
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUGEVR.OpenXR.dll d3d11.lib @sources @pose /link /Brepro
     if ($LASTEXITCODE -ne 0) { throw 'Production host compilation failed.' }
     # Verify the production ABI without loading code or contacting a runtime.
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
@@ -23,6 +31,11 @@ try {
     foreach ($name in 'Event','Create','Tick','Take','Queue','Stop','Read','Release') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
     }
+    foreach ($name in 'CreatePosePublisher','PublishTrackingHead','DestroyPosePublisher') {
+        if ([bool]($exports -match "\s$name\s*$") -ne [bool]$IncludePoseSdk) { throw "Unexpected export set for $name" }
+    }
+    $imports = & $dumpbin /nologo /imports UGEVR.OpenXR.dll
+    if ($LASTEXITCODE -or $imports -match 'openvr_api|UnityVRRenderBridge') { throw 'OpenXR host import check failed.' }
 } finally {
     $env:INCLUDE = $oldInclude
     $env:LIB = $oldLib
