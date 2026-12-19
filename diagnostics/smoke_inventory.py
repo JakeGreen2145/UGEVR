@@ -47,8 +47,12 @@ def driver_isolation(root, run, profile):
     """Rebuild the proof using trusted checker code. No historical retrofit."""
     root = Path(root).absolute()
     report = load_report(root, run)
-    if "driverIsolation" not in report and "inventorySha256" not in report:
-        return None
+    if "driverIsolation" not in report or "inventorySha256" not in report:
+        markers = {"inventoryRequired", "inventoryFailure", "driverIsolation", "inventorySha256"}
+        artifacts = {"driver-admission.json", "driver-check.json", "steamvr-inventory.json"}
+        if markers.isdisjoint(report) and not any(p.name.lower() in artifacts for p in (root/run).iterdir()):
+            return None
+        raise ValueError("Missing required smoke inventory proof")
     headset = headset_identity(report)
     digest = report.get("inventorySha256")
     if (profile != (headset["profile"] if headset else "canted")

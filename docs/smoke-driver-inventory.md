@@ -29,8 +29,10 @@ independently for queue admission. Local hashes alone do not establish provenanc
   Its helper receipt is driver-inventory.json so the stack-specific proof remains separate.
 
 Offline gameplay replay exposes driverIsolation per run and keyed by profile in
-the matrix. Historical reports without the new proof return null. They cannot
-qualify as simulator-only evidence. A broken proof fails replay. For profile-only
+the matrix. New reports set inventoryRequired before startup. Historical reports
+return null only when both inventory fields and all inventory markers and files
+are absent. They cannot qualify as simulator-only evidence. Missing or broken
+proof on a marked run fails replay. For profile-only
 replay, use the original profile and inventorySha256 from the pinned receipt.
 
 ~~~powershell

@@ -102,6 +102,7 @@ class InventoryFixture:
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     def complete(self):
+        self.report["inventoryRequired"] = True
         digest = self.phase("Admit")
         self.phase("Check", digest)
         write(self.log, self.initial+self.scene+self.exit)
@@ -123,9 +124,31 @@ class SmokeInventory(unittest.TestCase):
         proof = f.complete()
         self.assertEqual(driver_isolation(f.root, f.run, f.profile), proof)
         self.assertEqual(proof["server_pid"], 88)
+        stripped = dict(f.report)
+        del stripped["driverIsolation"], stripped["inventorySha256"], stripped["inventoryRequired"]
+        write(f.folder/"report.json", stripped)
+        with self.assertRaisesRegex(ValueError, "Missing required"):
+            driver_isolation(f.root, f.run, f.profile)
+        write(f.folder/"report.json", f.report)
         write(f.log, f.initial+f.scene+f.exit+"\n")
         with self.assertRaises(ValueError):
             driver_isolation(f.root, f.run, f.profile)
+
+    def test_each_current_marker_prevents_historical_fallback(self):
+        f = InventoryFixture(self.repo)
+        for key in ("inventoryRequired", "inventoryFailure", "driverIsolation", "inventorySha256"):
+            with self.subTest(key=key):
+                write(f.folder/"report.json", {**f.report, key: None})
+                with self.assertRaisesRegex(ValueError, "Missing required"):
+                    driver_isolation(f.root, f.run, f.profile)
+        write(f.folder/"report.json", f.report)
+        for name in ("driver-admission.json", "driver-check.json", "steamvr-inventory.json"):
+            with self.subTest(name=name):
+                write(f.folder/name, {})
+                with self.assertRaisesRegex(ValueError, "Missing required"):
+                    driver_isolation(f.root, f.run, f.profile)
+                (f.folder/name).unlink()
+        self.assertIsNone(driver_isolation(f.root, f.run, f.profile))
 
     def test_worker_refusal_prevents_controller_launch(self):
         worker = Smoke("Firewatch", self.repo, self.repo, self.repo, driver_admission="a"*64)

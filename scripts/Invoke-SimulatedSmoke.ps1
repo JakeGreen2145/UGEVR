@@ -25,7 +25,7 @@ $owned=$false
 $started=$false
 $workerAttempted=$false
 $inventory="$PSScriptRoot/SmokeDriverInventory.ps1"
-$result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false}
+$result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false;inventoryRequired=$true}
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
 $saveRun=Split-Path $base -Leaf
