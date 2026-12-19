@@ -15,6 +15,11 @@ import uuid
 
 PROFILES = {"quest3", "quest2", "quest3s", "index", "frame"}
 KINDS = ("controlled", "simulated", "gameplay", "physical")
+BOOT_RELEASE_SCOPE = "isolated-boot-release"
+BOOT_RELEASE_COMMAND = (
+    "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-IsolatedBootCheck.ps1"
+)
+BOOT_RELEASE_GATES = {"steamvr-hold-release", "runtime-authorization", "boot-fixture"}
 
 
 def require(condition, message):
@@ -529,6 +534,39 @@ def require_authority_cutoff(binding, checked_at, now):
     require(checked >= issued, "original authority check predates the grant")
 
 
+def verify_boot_release(approval, spec, preparation, deployment, catalog, run_git):
+    subject = approval["subject"]
+    fields(subject, ("scope", "base", "head", "tree"))
+    sha(subject["tree"])
+    require(approval["test_id"] == "isolated-boot" and spec["kind"] == "simulated" and
+            spec["id"] == f'isolated-boot-{subject["head"][:7]}',
+            "boot release requires the exact simulated boot test and request ID")
+    require({(item["type"], item["id"], item["commit"]) for item in spec["prerequisites"]} ==
+            {("gate", gate, subject["head"]) for gate in BOOT_RELEASE_GATES},
+            "boot release requires exact hold, authorization and staging gates")
+    require(preparation["commit"] == subject["head"] and preparation["owner"] == approval["author"] and
+            preparation["commands"] == [BOOT_RELEASE_COMMAND] and preparation["staging_gates"] == ["boot-fixture"],
+            "boot release preparation differs from the fixed boot scope")
+    roles = [approval[key] for key in ("author", "reviewer", "dispatcher", "validator")]
+    require(all(nonempty(role) for role in roles) and len(set(roles)) == len(roles),
+            "boot release requires distinct author, reviewer, dispatcher and validator")
+    require(approval["approval_source"]["thread_id"] not in roles,
+            "boot release requires independent exception authority")
+    require(catalog["tests"]["isolated-boot"] == {
+        "resource": "singleton", "argv": [], "paths": ["scripts/Invoke-IsolatedBootCheck.ps1"], "held": True,
+    }, "boot release requires the unchanged held singleton catalog entry")
+    require(subject["head"].encode("ascii") in
+            run_git("rev-list", "--first-parent", "--merges", subject["base"]).splitlines() and
+            run_git("rev-parse", f'{subject["head"]}^{{tree}}').decode("ascii").strip() == subject["tree"],
+            "boot release requires an exact merge tree on protected main")
+    require(run_git("ls-tree", subject["head"], "--", "scripts/Invoke-IsolatedBootCheck.ps1")
+            .startswith((b"100644 blob ", b"100755 blob ")), "boot release runner is missing or not a regular file")
+    plan = {"subject": subject, "catalog_sha256": deployment["catalog_sha256"],
+            "test_id": "isolated-boot", "resource": "singleton", "command": BOOT_RELEASE_COMMAND,
+            "request_sha256": approval["request_sha256"], "preparation_sha256": approval["preparation_sha256"]}
+    require(canonical_digest(plan) == approval["plan_sha256"], "boot release plan differs from reviewed scope")
+
+
 def authorize_admission(directory, spec, preparation, now, expected_digest, checked_at):
     """Bind untrusted local bytes to authority obtained by the consuming dispatcher."""
     digest_pin(expected_digest)
@@ -543,17 +581,21 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
     except FileNotFoundError as error:
         raise ValueError("current protected deployment and exact request authorization are required") from error
     fields(deployment, ("base", "catalog_sha256"))
+    subject = approval.get("subject") if isinstance(approval, dict) else None
+    boot_release = isinstance(subject, dict) and subject.get("scope") == BOOT_RELEASE_SCOPE
     fields(approval, ("subject", "plan_sha256", "test_id", "request_sha256", "preparation_sha256",
                       "attempt", "issued_at", "expires_at", "author", "reviewer", "review_sha256",
-                      "assignment_source", "review_source", "approval_source"))
+                      "assignment_source", "review_source", "approval_source") +
+           (("dispatcher", "validator") if boot_release else ()))
     require(canonical_digest(approval) == expected_digest, "admission differs from authenticated out-of-band pin")
     verify_admission_sources(approval, checked)
-    subject = approval["subject"]
     sha(deployment["base"])
     require(subject["base"] == deployment["base"] and subject["head"] == spec["commit"],
             "protected base or reviewed head does not match request")
+    sha(subject["head"])
     dependencies = {item["id"]: item["commit"] for item in spec["prerequisites"] if item["type"] == "request"}
-    require(subject["dependencies"] == dependencies, "reviewed dependency pins differ from the request")
+    if not boot_release:
+        require(subject["dependencies"] == dependencies, "reviewed dependency pins differ from the request")
     require(approval["request_sha256"] == canonical_digest(spec) and
             approval["preparation_sha256"] == canonical_digest(preparation),
             "request or preparation differs from authorization")
@@ -570,12 +612,13 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
     def run_git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args], timeout=15)
 
-    heads = run_git("merge-base", "--all", subject["base"], subject["head"]).splitlines()
-    require(len(heads) == 1, "exact subject must have one merge base")
-    delta = run_git("diff", "--raw", "--no-ext-diff", "--no-renames", "-z",
-                    heads[0].decode("ascii"), subject["head"])
-    paths = reviewed_diff_paths(delta)
-    require(subject["paths"] == sorted(set(paths)), "protected subject does not match the complete Git diff")
+    if not boot_release:
+        heads = run_git("merge-base", "--all", subject["base"], subject["head"]).splitlines()
+        require(len(heads) == 1, "exact subject must have one merge base")
+        delta = run_git("diff", "--raw", "--no-ext-diff", "--no-renames", "-z",
+                        heads[0].decode("ascii"), subject["head"])
+        paths = reviewed_diff_paths(delta)
+        require(subject["paths"] == sorted(set(paths)), "protected subject does not match the complete Git diff")
     catalog_path = "tools/pr_readiness/catalog.json"
     catalog = json.loads(run_git("show", f'{deployment["base"]}:{catalog_path}'))
     require(canonical_digest(catalog) == deployment["catalog_sha256"] ==
@@ -583,23 +626,31 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
     policy_paths = [f"tools/pr_readiness/{name}" for name in
                     ("routing.py", "policy.py", "single_app.py", "trial_exclusions.json")]
     policy_paths.append("tools/validation_queue/publisher/__init__.py")
+    if boot_release:
+        policy_paths.append("tools/validation_queue/validation_queue.py")
     for name in policy_paths:
         source = root / name
         trusted = run_git("cat-file", "blob", f'{deployment["base"]}:{name}').replace(b"\r\n", b"\n")
         require(source.resolve() == source and source.read_bytes().replace(b"\r\n", b"\n") == trusted,
                 f"deployed policy differs from trusted base: {name}")
-    sys.path.insert(0, str(root))
-    try:
-        from tools.pr_readiness import routing
-    except ImportError as error:
-        raise ValueError("trusted exclusive catalog implementation is unavailable") from error
-    finally:
-        sys.path.pop(0)
-    require(routing.exclusive_test(subject, approval["plan_sha256"], approval["test_id"]),
-            "catalog test is portable, held, or outside the exact reviewed plan")
-    return {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
+    if boot_release:
+        verify_boot_release(approval, spec, preparation, deployment, catalog, run_git)
+    else:
+        sys.path.insert(0, str(root))
+        try:
+            from tools.pr_readiness import routing
+        except ImportError as error:
+            raise ValueError("trusted exclusive catalog implementation is unavailable") from error
+        finally:
+            sys.path.pop(0)
+        require(routing.exclusive_test(subject, approval["plan_sha256"], approval["test_id"]),
+                "catalog test is portable, held, or outside the exact reviewed plan")
+    binding = {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
             "authority_sha256": canonical_digest(approval), "issued_at": approval["issued_at"],
             "expires_at": approval["expires_at"]}
+    if boot_release:
+        binding.update(scope=BOOT_RELEASE_SCOPE, validator=approval["validator"])
+    return binding
 
 
 def reviewed_diff_paths(delta):
@@ -767,6 +818,9 @@ def execute(state, args):
         if authority is not None or row.get("admission"):
             require(authority is not None and row.get("admission"), "current exclusive admission is required")
             require(not row["attempts"], "exclusive admission permits one attempt; use a fresh reviewed request")
+            if row["admission"].get("scope") == BOOT_RELEASE_SCOPE:
+                require(args.worker == row["admission"]["validator"],
+                        "boot release claim requires the assigned validator")
             if admitted_at := row.get("admission_checked_at"):
                 checked_at = getattr(args, "authority_checked_at", None)
                 require(nonempty(checked_at) and datetime.fromisoformat(checked_at) > datetime.fromisoformat(admitted_at),
