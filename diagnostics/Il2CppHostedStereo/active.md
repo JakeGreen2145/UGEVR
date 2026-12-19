@@ -89,3 +89,30 @@ then abandons frame 10. After an earlier failure the cleanup line records
 the actual host state and destroy results, even when fewer frames ran.
 An absent destroy result is recorded as -2147483648. No early failure
 qualifies as a successful stereo run.
+
+## Controlled result at ca06681
+
+The offline lifecycle and verifier checks passed. The plugin build pinned
+the exact generated interop from the accepted d967fdd chart. One private
+copy ran with child-only stereo opt-in and exited zero in 2.78 s.
+
+Replay verified eight scripted stereo pairs in 11 passes, all 480 desktop
+updates unchanged, and drain at tick 10 with four zero destroy results.
+The camera plugin emitted its sole inactive event. The stereo route and
+final restoration receipt both reported OpenVR absent.
+
+The original player and inactive sibling inventories matched. The new
+copy's existing player, plugin and interop files matched. The only
+modified existing file was BepInEx's generated chainloader type cache.
+The first postflight check flagged that change. Offline inventory
+comparison localized it and replay passed using the original logs.
+
+Evidence is retained in `X:\u41st-ca06681`, including the process and exit
+receipts, compile log, pins, private pre/post inventories and replay.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| active.log | `2769d980d7b0fd3dd33e9f798c7476112cea49f6497cf97e179d1316bf1acd8f` |
+| Hosted/BepInEx/LogOutput.log | `2ed42efd65b6241cf97f5c0eafb92854307711f10403284bef73eea4924d15a7` |
+| Build/Pins.cs | `da7816b9fc36a24cdd75d1c3e7abe6027de1368123d56f6f77b48b876263d28f` |
+| private-post.json | `22cbcbb3650fc14e8c7889e814149cbe8c9144f7a452b16edfa212458b3fd9d3` |
