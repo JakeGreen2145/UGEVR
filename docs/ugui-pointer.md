@@ -26,7 +26,7 @@ The original camera pixelRect supplies the desktop origin and scale. A
 capture clipped on the left therefore still hits the corresponding interior
 column. The map assumes the entire original viewport was placed on an
 axis-aligned panel. Canted, curved, masked multi-canvas and multi-display
-routing, text and cross-canvas drops are outside this slice.
+routing and cross-canvas drops are outside the pointer slice.
 
 Call `Sample(selected, map, eyePixel, tracked, focused, pressed, scroll)`
 after restoration. Pass the current selection each time. Forward a neutral
@@ -78,8 +78,27 @@ canvas. Submits reach the selected object's submit handler. A cancel action
 reaches its cancel handler and clears owned selection. Mixed actions and
 held levels do not repeat. Focus, capture or selection loss cancels ownership
 and requires neutral input before reacquisition. Call `Cancel()` if samples
-stop and dispose on teardown. Automatic navigation, wrapping and text input
-remain outside this adapter.
+stop and dispose on teardown. Automatic navigation and wrapping remain
+outside the navigation adapter.
+
+## Optional committed text
+
+Use `SyntheticUguiText` for one explicitly owned, writable legacy uGUI
+`InputField` on the selected canvas. Reserve committed text for this channel
+while it is active. Only standard single-line fields without validation
+callbacks are supported. Leave the EventSystem selection empty and the field
+outside native edit mode. The adapter never selects or activates the field,
+opens a keyboard, reads global keys or changes an input module.
+
+Pass a stable reference token for the current capture. A neutral sample
+with no text or backspace arms one append or backspace. Backspace removes
+one Unicode scalar from the end; appends respect the field's character
+limit and use its normal text-changed notification. Mixed commands, malformed
+Unicode, control characters and line breaks are refused. Call `Cancel()`
+when samples stop, and dispose on teardown. Focus, tracking, ownership or
+field changes require another neutral sample. Completed edits remain in the
+field. Caret movement, selection, composition, clipboard, secure fields
+and multiline editing are outside this slice.
 
 ## Offline replay
 
