@@ -18,11 +18,7 @@ internal static partial class Program
         var waiting = ChartConnection("wait-invitation", options, root, prepared,
             () => ++reads < 3 ? prepared : current);
         Require(!waiting.IsCompleted);
-        while (!waiting.IsCompleted)
-        {
-            await Task.Delay(20, Cancellation.Token);
-            receiver.Poll();
-        }
+        await PumpInvitation(receiver, waiting);
         Require(await waiting == 0 && receiver.Status == ChartWire.State.Invited);
         // A running receipt alone cannot establish participation. No pipe exists
         // for this ID, so even a matched process must reach the same deadline.

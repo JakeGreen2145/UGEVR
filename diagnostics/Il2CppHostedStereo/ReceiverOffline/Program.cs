@@ -27,6 +27,12 @@ internal static partial class Program
 
     static async Task Main(string[] args)
     {
+        await SelectionFaults();
+        if (args.Length == 3 && args[0] == "--selection")
+        {
+            await SelectedDesktop(args[1], args[2]);
+            return;
+        }
         StereoRun.VerifyBarrier();
         StereoRun.VerifyEarlyDrain(true, _ => { }, -1); // poll failure before initialization
         await EarlyLoss(false);
