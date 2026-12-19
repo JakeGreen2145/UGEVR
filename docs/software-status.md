@@ -11,7 +11,11 @@
 
 **Retained results.** The five diagnostic passes, ten gameplay passes and three stack results remain valid for the tested builds. The [driver audit](driver-isolation-audit.md) recorded both unityvrtest and SlimeVR. These sessions do not prove exclusive driver loading. Retest affected scenarios when changes warrant it. The audit alone requires no replacement runs.
 
-**New SteamVR sessions remain on hold.** The [7798e8c boot](isolated-boot-check.md#isolated-boot-at-7798e8c) reached automatic quit with identical pre-quit log snapshots. The server exited gracefully, but the verifier rejected a controller-binding alias cleared under a different process ID. The [shutdown reader](isolated-boot-check.md#isolated-boot-at-7798e8c) now names both PIDs in this refusal. Replaying the retained log still fails. Both renderers disconnected. Independent cleanup checks found no owned processes or shared capture changes. Client testing still requires a boot that shuts down automatically under the same isolation and capture safeguards. See [earlier shutdown attempts](#earlier-shutdown-attempts).
+**SteamVR admission reopened on 19 December.** Under [Option A on #24](https://github.com/JakeGreen2145/UGEVR/issues/24#issuecomment-7872699271), simulated SteamVR sessions and external OpenXR clients using SteamVR on current main are eligible for individual review and an exclusive lease. The stale Firewatch calibration request for `e956c17` was retired. No new client result is implied.
+
+The [7798e8c boot](isolated-boot-check.md#isolated-boot-at-7798e8c) loaded only `unityvrtest` and quit automatically in 71 seconds. Both sibling `vrwebhelper` renderers disconnected. No owned processes remained. Global settings, registry, pose, driver and all 7,668 shared capture entries were unchanged. The strict verifier still rejects the controller-binding alias because different renderer PIDs assigned and cleared it. The [earlier shutdown attempts](#earlier-shutdown-attempts) retain their original outcomes.
+
+Verify exclusive simulator loading before client activity and again at shutdown. Keep shared capture suppressed under [#284](https://github.com/JakeGreen2145/UGEVR/issues/284) and [#303](https://github.com/JakeGreen2145/UGEVR/pull/303), check clean shutdown and account for every owned process. Gameplay requires pinned disposable saves and verified restoration. Do not uninstall SlimeVR or poll physical hardware.
 
 | Simulated gameplay checks | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
 |---|---|---|---|---|---|

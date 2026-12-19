@@ -1,9 +1,9 @@
 # Simulator inventory for smoke evidence
 
-SteamVR experiments remain on hold. This change grants no runtime authorization.
+See [current simulator admission requirements](software-status.md#headset-coverage).
 Both runners use the [private boot controls](isolated-boot-check.md) from #206.
-The stack wrapper in #199 has a separate shutdown path. A successful isolated
-boot-only proof and fresh authorization are prerequisites for smoke runs.
+The stack wrapper in #199 has a separate shutdown path. Each smoke run still
+requires fresh authorization and an exclusive lease.
 
 Both runners capture the private monitor startup in UTF-8 and use
 <code>scripts/SmokeDriverInventory.ps1</code>. Admission waits up to 35 seconds
