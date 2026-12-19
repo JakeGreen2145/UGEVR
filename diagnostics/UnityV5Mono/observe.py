@@ -18,7 +18,9 @@ RESIZE = "v5-mono-resize"
 SWITCH = "-v5FixtureResize"
 LOSS = "v5-mono-target-loss"
 LOSS_SWITCH = "-v5FixtureTargetLoss"
-PROFILE_ARGS = {"v5-mono": [], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH]}
+SESSION = "v5-mono-session-reset"
+SESSION_SWITCH = "-v5FixtureSessionReset"
+PROFILE_ARGS = {"v5-mono": [], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH], SESSION: [SESSION_SWITCH]}
 
 
 def inventory(folder):
@@ -85,8 +87,8 @@ def commands(root, info):
                         *PROFILE_ARGS[info["profile"]], "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def verify(log, proof, resize=False, loss=False):
-    require(not (resize and loss), "Mixed profiles")
+def verify(log, proof, resize=False, loss=False, session=False):
+    require(sum((resize, loss, session)) <= 1, "Mixed profiles")
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -96,18 +98,28 @@ def verify(log, proof, resize=False, loss=False):
                     for s in lines), "Player error")
     pairs = [s for s in lines if s.startswith("UGEVR_MONO")]
     native = proof.splitlines()
-    boundary = 3 if loss else 60 if resize else 0
+    boundary = 3 if loss or session else 60 if resize else 0
     count = boundary + 3 if boundary else 48
     if loss:
         require(len(pairs) == 8 and pairs[3] == "UGEVR_MONO loss retired=3 right=lost left=created",
                 "Missing isolated target loss")
+        pairs = pairs[:3] + pairs[4:]
+    if session:
+        require(len(pairs) == 9 and pairs[2] == "UGEVR_MONO reset pending=3 duplicate=refused" and
+                pairs[4] == "UGEVR_MONO reset retired=3 both=created", "Wrong session reset order")
+        require(len(native) == 11 and native[0] == "session created=1 retired=0" and
+                native[5] == "session created=2 retired=3", "Wrong session creation")
+        pairs = pairs[:2] + [pairs[3]] + pairs[5:]
+        native = native[1:5] + native[6:]
+    if loss or session:
         require(len(native) == 9 and native[3] == "session retired=3 128x64 CCLS" and
                 native[7] == "session retired=6 128x64 CCLSCLS", "Wrong session retirement")
-        pairs = pairs[:3] + pairs[4:]
         native = native[:3] + native[4:7] + native[8:]
     end = f"UGEVR_MONO pass draws={count*2} restored=1 closed=1"
     if boundary:
         end += f" stalePosted={boundary} staleRejected=1 released=1"
+    if session:
+        end += " oldReset=refused"
     require(len(pairs) == len(native) == count+1 and pairs[-1] == end and
             native[-1] == ("close CCLSCLSI" if boundary else "close CCLSI"), "Missing ordered shutdown")
     binding = None
@@ -129,6 +141,9 @@ def verify(log, proof, resize=False, loss=False):
     if loss:
         result.update(profile=LOSS, replacement=values, lostEye="right", firstReplacedPair=4,
                       stalePosted=3, staleRejected=True, released=True)
+    if session:
+        result.update(profile=SESSION, replacement=values, firstReplacedPair=4, oldResetRejected=True,
+                      stalePosted=3, staleRejected=True, released=True)
     return result
 
 
@@ -142,7 +157,9 @@ def outcome(root, stage, identity, args):
         return None
     try:
         require((root / PROOF).is_file(), "Missing loader receipt")
-        return verify(log, (root / PROOF).read_text(), SWITCH in args["player"], LOSS_SWITCH in args["player"])
+        player = args["player"]
+        return verify(log, (root / PROOF).read_text(), resize=SWITCH in player, loss=LOSS_SWITCH in player,
+                      session=SESSION_SWITCH in player)
     except ValueError as error:
         return dict(result, reason=str(error))
 

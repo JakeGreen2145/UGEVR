@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require thirteen receipt tests, sixteen WARP passes, the exact plugin and managed
+Require fifteen receipt tests, eighteen WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -48,6 +48,8 @@ Never disable a graphics adapter or trigger removal on a running device.
 | `target-loss` | Release the right eye after three retirements. Replace both eyes at unchanged size. Serial 3 must submit no command list while 4 is armed. Verify three more pairs. |
 | `target-producer` | Lose the right target after copy delivery. Both native references must remain leased until the original producer fence completes. Cancel the old prediction and resume. |
 | `target-private` | Lose the right target after submission behind a blocked private queue. Verify no early release, then unblock and require both slices to pass before teardown. |
+| `session-reset` | Request replacement while pair 3 is scheduled. Delay its GL event, producer fence and private fence in turn. Require the old binding through retirement, then exactly one new session. Deliver serial 3 with 4 armed and verify no command list is submitted by 3. |
+| `session-timeout` | Withhold producer completion after requesting a reset. At update 120, require a timeout and no new allocation. Stop must retain both leases through completion and the final render marker. |
 | `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
 | `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |
 | `limit` | Repeated target loss permits three replacements. The fourth request stops without a fifth allocation pair. |
@@ -58,6 +60,37 @@ root. Replacements must reject stale identities and callbacks and leave
 the desktop camera and active target restored. These injected controls
 do not establish physical adapter recovery. The separately authorized
 48-pair baseline below does not exercise resize or device loss.
+
+### Opt-in scripted session reset
+
+Add only `-SessionReset` to the offline preparation command. Pin profile
+`v5-mono-session-reset` and require a separate one-attempt grant for that
+profile using the commands and limits below. The observer supplies
+`-v5FixtureSessionReset` to the disposable scene. The normal injector
+has no command-line switch for session replacement.
+
+The scene requests a reset while pair 3 awaits retirement, with both eyes
+intact. Only the issuer may request one replacement for the exact frame,
+session generation, texture revision and Unity graphics epoch. Require
+`reset pending=3 duplicate=refused` before pair 3 and
+`reset retired=3 both=created` immediately after it. The scene never
+releases a texture, invokes a Unity device notification or changes the
+device. This checks session recreation on a healthy device and provides
+no evidence of physical device removal or driver recovery.
+
+Require six pairs and twelve draws at 128×64 with 8,192 matching pixels
+per eye. The loader records `session created=1 retired=0` before pair 1,
+then `session retired=3 128x64 CCLS` and `session created=2 retired=3`
+between pairs 3 and 4. Both targets must be replaced, generation and
+revision must advance from 1 to 2 and the graphics epoch must stay fixed.
+Require continuous frame times and serials. The scene reposts serial 3,
+checks rejection of the old retirement and reset requests while pair 4
+is pending, then requires `oldReset=refused` at shutdown. Only WARP
+controls the precise order of callback and fence delivery.
+
+After pair 6 require `session retired=6 128x64 CCLSCLS` followed by
+`close CCLSCLSI`, restoration of the desktop, release of the replacement
+eyes, closed ownership and zero residual processes.
 
 ### Opt-in loss of one target
 

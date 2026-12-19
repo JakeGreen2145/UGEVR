@@ -50,6 +50,15 @@ bool Requested(const wchar_t* flag) {
     LocalFree(args);
     return matches == 1;
 }
+unsigned created;
+XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
+    const auto result = Create(i, info, out);
+    if (result == XR_SUCCESS && proof && Requested(L"-v5FixtureSessionReset")) {
+        fprintf(proof, "session created=%u retired=%llu\n", ++created, tag.number);
+        fflush(proof);
+    }
+    return result;
+}
 XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationType type,
                           UINT capacity, UINT* count, XrViewConfigurationView* out) {
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
@@ -106,7 +115,7 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
     device.Reset();
     sessionPolls = phase = 0;
     negotiation::trace += 'S';
-    if (proof && Requested(L"-v5FixtureTargetLoss")) {
+    if (proof && (Requested(L"-v5FixtureTargetLoss") || Requested(L"-v5FixtureSessionReset"))) {
         fprintf(proof, "session retired=%llu %ux%u %s\n", tag.number, width, height, negotiation::trace.c_str());
         fflush(proof);
     }
@@ -119,7 +128,8 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     pixels[0] = pixels[1] = 0;
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
-    if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0)) {
+    if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0) &&
+        (!Requested(L"-v5FixtureSessionReset") || tag.number == 2)) {
         deferred = true;
         return true;
     }
@@ -163,7 +173,7 @@ extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrGetInstanceProcAddr(
     else if (key == "xrEnumerateViewConfigurationViews") set(Views);
     else if (key == "xrEnumerateEnvironmentBlendModes") set(negotiation::Modes);
     else if (key == "xrGetD3D12GraphicsRequirementsKHR") set(Requirements);
-    else if (key == "xrCreateSession") set(Create);
+    else if (key == "xrCreateSession") set(CreateTracked);
     else if (key == "xrCreateReferenceSpace") set(Local);
     else if (key == "xrCreateSwapchain") set(Color);
     else if (key == "xrPollEvent") set(Poll);

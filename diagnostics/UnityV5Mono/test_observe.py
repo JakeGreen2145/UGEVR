@@ -34,17 +34,23 @@ def evidence(resize=False):
             "\n".join(native + ["close CCLSI"]))
 
 
-def loss_evidence():
+def loss_evidence(session=False):
     lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
-    proof = []
+    proof = ["session created=1 retired=0"] if session else []
     for n, generation in enumerate((1, 1, 1, 2, 2, 2), 1):
         time = 123456789 + (n-1)*11111111
+        if n == 3 and session:
+            lines.append("UGEVR_MONO reset pending=3 duplicate=refused")
         lines.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 7 128x64 serial={n}")
         proof.append(f"pair {n} {time} 8192 8192")
         if n == 3:
-            lines.append("UGEVR_MONO loss retired=3 right=lost left=created")
+            lines.append("UGEVR_MONO reset retired=3 both=created" if session else
+                         "UGEVR_MONO loss retired=3 right=lost left=created")
             proof.append("session retired=3 128x64 CCLS")
-    lines.append("UGEVR_MONO pass draws=12 restored=1 closed=1 stalePosted=3 staleRejected=1 released=1")
+            if session:
+                proof.append("session created=2 retired=3")
+    lines.append("UGEVR_MONO pass draws=12 restored=1 closed=1 stalePosted=3 staleRejected=1 released=1" +
+                 (" oldReset=refused" if session else ""))
     proof.extend(["session retired=6 128x64 CCLSCLS", "close CCLSCLSI"])
     return "\n".join(lines), "\n".join(proof)
 
@@ -81,7 +87,10 @@ class Checks(unittest.TestCase):
             log.write_text("build")
             return subprocess.CompletedProcess(args, 0)
         self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5", str(self.root / o.LOADER)])
-        managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args)
+        if "-v5FixtureSessionReset" in args:
+            managed, proof = loss_evidence(session=True)
+        else:
+            managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args)
         if self.code:
             log.write_text("UGEVR_MONO refused=boot")
         else:
@@ -112,6 +121,34 @@ class Checks(unittest.TestCase):
         self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
                          (6, 12, [1, 7], [2, 7]))
         self.assertEqual((result["lostEye"], result["firstReplacedPair"], result["stalePosted"]), ("right", 4, 3))
+
+    def test_session_reset_command_and_replay(self):
+        result = self.bound_recovery("v5-mono-session-reset", "-v5FixtureSessionReset")
+        self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
+                         (6, 12, [1, 7], [2, 7]))
+        self.assertTrue(result["oldResetRejected"])
+        self.assertNotIn("lostEye", result)
+
+    def test_session_reset_boundaries(self):
+        managed, proof = loss_evidence(session=True)
+        with self.assertRaises(ValueError):
+            o.verify(managed, proof, loss=True)
+        with self.assertRaises(ValueError):
+            o.verify(*loss_evidence(), session=True)
+        with self.assertRaises(ValueError):
+            o.verify(managed, proof, resize=True, session=True)
+        for old, new in [("pending=3", "pending=2"), ("duplicate=refused", "duplicate=accepted"),
+                         ("both=created", "right=lost"), ("oldReset=refused", "oldReset=accepted"),
+                         ("pair 2 4", "pair 1 4"), ("2 7 128", "2 8 128"), ("2 7 128", "1 7 128"),
+                         ("serial=4", "serial=3"), ("staleRejected=1", "staleRejected=0"),
+                         ("released=1", "released=0"), ("restored=1", "restored=0")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                o.verify(managed.replace(old, new, 1), proof, session=True)
+        for old, new in [("created=1", "created=0"), ("created=2", "created=1"),
+                         ("created=2 retired=3", "created=2 retired=2"), ("retired=6", "retired=5"),
+                         ("8192 8192", "8191 8192"), ("close CCLSCLSI", "close CCLSI")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                o.verify(managed, proof.replace(old, new, 1), session=True)
 
     def bound_recovery(self, profile, flag):
         path = self.root / "preflight.json"
@@ -284,18 +321,18 @@ class Package(unittest.TestCase):
             root = Path(temp).resolve() / "stage"
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-TargetLoss"],
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-SessionReset"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass",
                      "reset", "texture", "timeout", "resize", "private", "limit", "invalid",
-                     "target-loss", "target-producer", "target-private")
+                     "target-loss", "target-producer", "target-private", "session-reset", "session-timeout")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
             info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
-            self.assertEqual(info["profile"], "v5-mono-target-loss")
-            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureTargetLoss"), 1)
+            self.assertEqual(info["profile"], "v5-mono-session-reset")
+            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureSessionReset"), 1)
             self.assertEqual(o.subset(info, "Project").keys(), {
                 "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs",
                 "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
@@ -335,7 +372,7 @@ class Package(unittest.TestCase):
                     self.assertFalse(proof.exists())
                 elif mode == "bad-luid":
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
-                elif mode in ("xr-loss", "graphics-loss", "timeout", "invalid"):
+                elif mode in ("xr-loss", "graphics-loss", "timeout", "invalid", "session-timeout"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
                 elif mode in ("reset", "texture", "target-producer"):
                     self.assertEqual(proof.read_text().splitlines(), [
@@ -343,10 +380,11 @@ class Package(unittest.TestCase):
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
                     self.assertEqual(proof.read_text().splitlines(), evidence(True)[1].splitlines())
-                elif mode == "target-loss":
-                    managed, expected = loss_evidence()
+                elif mode in ("target-loss", "session-reset"):
+                    session = mode == "session-reset"
+                    managed, expected = loss_evidence(session)
                     self.assertEqual(proof.read_text().splitlines(), expected.splitlines())
-                    self.assertTrue(o.verify(managed, proof.read_text(), loss=True)["staleRejected"])
+                    self.assertTrue(o.verify(managed, proof.read_text(), loss=not session, session=session)["staleRejected"])
                 elif mode in ("private", "target-private"):
                     self.assertEqual(proof.read_text().splitlines(), ["pair 1 123456789 8192 8192", "close CCLSCLSI"])
                 elif mode == "limit":
