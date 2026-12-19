@@ -126,6 +126,8 @@ class SteamXREvidence(unittest.TestCase):
         old = trace["client"]["path"]
         exe = r"C:\fixture\V5Mono.exe"
         self.docs["submission.json"]["api"] = "d3d12"
+        for name in ("submission.json", "visibility.json"):
+            self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
                      self.docs["submission.json"]["client"]):

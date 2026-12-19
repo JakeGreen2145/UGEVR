@@ -75,10 +75,12 @@ def check_key(key):
                             "predictedDisplayTime luid".split()), "frame identity")
     require(re.fullmatch(r"openvr-[0-9a-f]{32}", key["run"]) and
             re.fullmatch(r"[0-9a-f]{16}", key["luid"]) and int(key["luid"], 16), "run or adapter")
-    for field in ("generation", "frame", "startTicks", "predictedDisplayTime"):
+    for field in ("startTicks", "predictedDisplayTime"):
         integer(key[field])
+    for field in ("generation", "frame"):
+        integer(key[field], 1, 2**64 - 1)
     for field in ("revision", "epoch"):
-        integer(key[field], 0)
+        integer(key[field], 0, 2**64 - 1)
     integer(key["pid"], 1, 2**31 - 1)
 
 
@@ -216,6 +218,7 @@ def replay(base, pins_sha256):
                 "unapproved server image")
     argv = [client["path"]]
     if route == "d3d12":
+        require(key["revision"] == 1 and key["epoch"] > 0, "v5 frame identity")
         argv += ["-force-d3d12", "-screen-fullscreen", "0", "-screen-width", "640",
                  "-screen-height", "480", "-v5ExternalRun", base.name,
                  "-ugevrOpenXRV5", paths["loader"], "-logFile", str(base / "player.log")]
