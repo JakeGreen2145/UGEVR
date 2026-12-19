@@ -132,8 +132,15 @@ def summarize_queue_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def collect_queue_snapshot(repo: Path, queue_path: Path | None = None) -> dict[str, Any]:
-    queue_script = repo / "tools" / "validation_queue" / "validation_queue.py"
+DEFAULT_QUEUE_CLI = Path(__file__).resolve().parent / "validation_queue" / "validation_queue.py"
+
+
+def collect_queue_snapshot(
+    repo: Path,
+    queue_path: Path | None = None,
+    queue_cli: Path | None = None,
+) -> dict[str, Any]:
+    queue_script = (queue_cli or DEFAULT_QUEUE_CLI).resolve()
     if not queue_script.is_file():
         return {"available": False, "error": "validation_queue.py not found"}
     argv = [sys.executable, "-B", str(queue_script)]
@@ -235,12 +242,13 @@ def build_snapshot(
     queue_path: Path | None = None,
     offline: bool = False,
     gh_repo: str = "JakeGreen2145/UGEVR",
+    queue_cli: Path | None = None,
 ) -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "version": 1,
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "git": collect_git_snapshot(repo),
-        "queue": collect_queue_snapshot(repo, queue_path=queue_path),
+        "queue": collect_queue_snapshot(repo, queue_path=queue_path, queue_cli=queue_cli),
     }
     if offline:
         snapshot["github"] = {"available": False, "skipped": "offline"}
@@ -253,6 +261,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--repo", type=Path, default=Path.cwd(), help="Repository path.")
     cli.add_argument("--queue", type=Path, default=None, help="Optional alternate queue JSON path.")
+    cli.add_argument("--queue-cli", type=Path, default=None, help="Optional explicit validation_queue.py path.")
     cli.add_argument("--offline", action="store_true", help="Skip GitHub CLI queries.")
     cli.add_argument("--gh-repo", default="JakeGreen2145/UGEVR", help="GitHub owner/repo slug.")
     return cli.parse_args(argv)
@@ -265,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         queue_path=args.queue.resolve() if args.queue else None,
         offline=args.offline,
         gh_repo=args.gh_repo,
+        queue_cli=args.queue_cli.resolve() if args.queue_cli else None,
     )
     print(json.dumps(snapshot, sort_keys=True, ensure_ascii=True))
     return 0

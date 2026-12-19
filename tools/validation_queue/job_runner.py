@@ -221,7 +221,7 @@ def run_job(
     spec_dir: Path,
     queue_cli: Path = DEFAULT_QUEUE_CLI,
     queue_path: Path | None = None,
-    hold_lease_on_cleanup_failure: bool = False,
+    hold_lease_on_cleanup_failure: bool = True,
 ) -> dict[str, Any]:
     request_id = str(spec.get("request_id") or "").strip()
     worker = str(spec.get("worker") or "").strip()
@@ -480,9 +480,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--queue", type=Path, default=None, help="Optional alternate queue JSON path.")
     cli.add_argument("--queue-cli", type=Path, default=DEFAULT_QUEUE_CLI, help="Path to validation_queue.py.")
     cli.add_argument(
-        "--hold-lease-on-cleanup-failure",
+        "--release-lease-on-cleanup-failure",
         action="store_true",
-        help="Do not release the queue lease if cleanup_check_command fails.",
+        help="Release the queue lease even if cleanup_check_command fails (default holds lease for recovery).",
     )
     return cli.parse_args(argv)
 
@@ -497,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
             spec_dir=spec_path.parent,
             queue_cli=args.queue_cli.resolve(),
             queue_path=args.queue.resolve() if args.queue else None,
-            hold_lease_on_cleanup_failure=args.hold_lease_on_cleanup_failure,
+            hold_lease_on_cleanup_failure=not args.release_lease_on_cleanup_failure,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(canonical_json_bytes({"version": 1, "ok": False, "errors": [str(exc)]}).decode("utf-8"))

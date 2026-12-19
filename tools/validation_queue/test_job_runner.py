@@ -151,7 +151,7 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(state["items"][0]["status"], "failed")
         self.assertIsNone(state["lease"])
 
-    def test_cleanup_failure_can_hold_lease_for_manual_recovery(self) -> None:
+    def test_cleanup_failure_holds_lease_by_default(self) -> None:
         self._enqueue("job-cleanup-fail")
         receipt_path = self.root / "out" / "receipt-cleanup.json"
         spec = {
@@ -168,7 +168,6 @@ class JobRunnerTests(unittest.TestCase):
             spec_dir=self.root,
             queue_cli=QUEUE_CLI,
             queue_path=self.queue,
-            hold_lease_on_cleanup_failure=True,
         )
         self.assertFalse(outcome["ok"])
         self.assertFalse(outcome["cleanup_ok"])
