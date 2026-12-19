@@ -9,9 +9,14 @@ param(
     [string]$ArchiveSha256,
     [switch]$FocusCycle,
     [switch]$RestartCycle,
-    [switch]$ResizeCycle
+    [switch]$ResizeCycle,
+    [switch]$EdgeOcclusion
 )
 $ErrorActionPreference = 'Stop'
+if ($EdgeOcclusion -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
+    $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
+    throw 'Use EdgeOcclusion with the baseline packaged player and its pinned archive.'
+}
 if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
 if ($SessionLoss -and !$InjectorArchive) { throw 'Session loss requires the packaged injector.' }
 if ($LocalSpace -and (!$InjectorArchive -or $SessionLoss -or $ColorSpace)) {
@@ -31,6 +36,7 @@ if ($InjectorArchive -or $ArchiveSha256) {
 }
 $repo = Split-Path $PSScriptRoot -Parent
 $source = Join-Path $repo 'diagnostics\UnityOpenXR'
+$edgeSources = @('EdgeOcclusionProbe.cs','EdgeOcclusionOracle.cs')
 $Editor = (Resolve-Path -LiteralPath $Editor).ProviderPath
 $managed = Join-Path (Split-Path $Editor -Parent) 'Data\Managed'
 $run = 'unity-openxr-' + [guid]::NewGuid().ToString('N')
@@ -58,7 +64,8 @@ if (!$RunPlayer) {
         ForEach-Object { "/reference:$_" }
     $out = Join-Path ([IO.Path]::GetTempPath()) "$run.exe"
     try {
-        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror "/out:$out" @refs "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs" "$repo\tests\OpenXRProbeRefusalContract.cs"
+        $edgePaths = $edgeSources | ForEach-Object { Join-Path $source $_ }
+        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror "/out:$out" @refs @edgePaths "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs" "$repo\tests\OpenXRProbeRefusalContract.cs"
         if ($LASTEXITCODE) { throw 'Probe reference compilation failed' }
         & $out
         if ($LASTEXITCODE) { throw 'Probe refusal observation check failed' }
@@ -78,6 +85,7 @@ try {
     '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.ui":"1.0.0","com.unity.modules.imageconversion":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
+    foreach ($name in $edgeSources) { Copy-Item -LiteralPath "$source\$name" -Destination $assets }
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
     & $loaderBuilder -OutputDirectory "$project\loader"
@@ -120,7 +128,7 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace -or $LocalSpace) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion) {
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
         if ($LocalSpace) { $options += @('-ugevrLocal',$LocalSpace) }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -132,6 +140,10 @@ try {
         }
         $hashes['observerSource'] = (Get-FileHash -LiteralPath "$assets\OpenXRProbe.cs").Hash
         $hashes['loaderSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRProbeLoader.cpp").Hash
+    }
+    if ($EdgeOcclusion) {
+        $options += '-ugevrEdgeOcclusion'
+        foreach ($name in $edgeSources) { $hashes[$name] = (Get-FileHash -LiteralPath "$assets\$name").Hash }
     }
     if ($FocusCycle) { $options += '-ugevrFocusCycle' }
     if ($RestartCycle) { $options += '-ugevrRestartCycle' }
@@ -194,13 +206,25 @@ try {
     } else {
         $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
     }
+    if ($EdgeOcclusion) {
+        try {
+            $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
+        } catch {
+            if ($report.passed) { $report.failure = $_.Exception.Message }
+            $report.passed = $false
+        }
+        $report.logs = [ordered]@{}
+        foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
+            if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
+        }
+    }
     if ($InjectorArchive) { $report.archiveSha256 = $ArchiveSha256 }
     $report.run = $run
     $report.evidence = 'controlled-unity-scripted-openxr'
     $report.binaries = $hashes
-    $receipt = $report | ConvertTo-Json -Depth 4
+    $receipt = $report | ConvertTo-Json -Depth 5
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if (($SessionLoss -or $LocalSpace) -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {
