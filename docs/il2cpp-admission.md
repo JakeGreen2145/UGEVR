@@ -112,6 +112,24 @@ declarations. The reader observed the field name for rows 8–9. Seven
 method candidates and five owners were unobserved across the other twelve
 rows. These counts describe this fixture alone.
 
+### Camera pre-render callback
+
+With `--declarations`, inspect `declarations.camera_callback` alongside
+rows 7–9. The reader follows Camera's nested type list within CoreModule,
+checks the reverse declaring type and looks for the instance method
+`System.Void CameraCallback.Invoke(UnityEngine.Camera)`. A unique field
+named `onPreRender` reports `field_type=callback_by_value` only if its
+type index directly matches that nested type's by-value index. A different
+index leaves the type unknown. It does not prove a type mismatch.
+
+The retained camera build had a public Invoke declaration and an unresolved
+field type. With its original generated sources supplied through `--player`,
+`generated_dispatch` showed `callback_dispatch_marker` for FireOnPreRender.
+Both interop accessor observations were unknown because the cooperative
+build lacked a wrapper. The eight camera samples came from LateUpdate.
+They do not establish pre-render callback delivery. Getter and setter IL,
+generated dispatch and actual delivery remain separate observations.
+
 ## Check the generated-source reader
 
 The Python supplement reports `source_reader.format=unity_2019_coremodule`.
