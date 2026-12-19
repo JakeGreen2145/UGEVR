@@ -50,11 +50,11 @@ def mapped(fields):
     return "\n".join(fields[k] for k in ("scene_name", "path_0", "path_1", "revision")) + "\n"
 
 
-def roundtrip(logs, store, build):
+def roundtrip(logs, store, build, cli=CLI):
     path = logs / "proposal.yaml"
     path.write_text("".join(f"{k}: {json.dumps(v)}\n" for k, v in proposal(build, "0").items()))
     for action in ("save", "load"):
-        args = ["dotnet", CLI, "selector", action, "--storage-root", store, "--game-id", GAME,
+        args = ["dotnet", cli, "selector", action, "--storage-root", store, "--game-id", GAME,
                 "--build-sha256", build]
         if action == "save":
             args.extend(["--input", path])
@@ -110,7 +110,7 @@ def replay(logs):
                 attachment=hashes["VisualAttachment.cs"], controller=hashes["UGEVR.Controller.dll"], images=images)
 
 
-def stage(project):
+def stage(project, extra_sources=()):
     assets = project / "Assets"
     for folder in ("Assets/Editor", "Packages", "ProjectSettings"):
         (project / folder).mkdir(parents=True)
@@ -123,6 +123,8 @@ def stage(project):
         (assets / (stem + ".cs")).write_bytes(data)
     shutil.copyfile(HERE / "BuildAttachment.cs", assets / "Editor/BuildAttachment.cs")
     shutil.copyfile(HERE / "AttachmentProbe.cs", assets / "AttachmentProbe.cs")
+    for source in extra_sources:
+        shutil.copyfile(source, assets / source.name)
     managed = EDITOR.parent / "Data/Managed"
     refs = [managed / "UnityEditor.dll"] + [managed / "UnityEngine" / ("UnityEngine" + name + ".dll")
             for name in ("", ".CoreModule", ".PhysicsModule")]
