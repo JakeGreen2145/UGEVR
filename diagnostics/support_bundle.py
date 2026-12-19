@@ -14,16 +14,23 @@ import yaml
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence"
 SECTIONS = ("outcome", "build", "timing", "timeline", "configuration")
+RETAINED_SECTION = "retained-timeline"
+SELECTABLE = (*SECTIONS, RETAINED_SECTION)
 LIMIT = 256 * 1024
 
 
-def read_local(root, path, limit=LIMIT):
+def local_stat(root, path):
     item = root
     for part in ("", *path.relative_to(root).parts):
         item = item / part
         info = item.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("Linked evidence is excluded")
+    return info
+
+
+def read_local(root, path, limit=LIMIT):
+    info = local_stat(root, path)
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Expected a regular report")
     with path.open("rb") as source:
@@ -89,14 +96,22 @@ def configuration_summary(status):
                 cameraSlot=slot, cameraOffsetMm=mm)
 
 
-def timeline_summary(root, run, receipt, status):
+def load_timeline_snapshot(root, run):
+    snapshot = yaml.safe_load(read_local(root, root / run / "session" / "injector-timeline.yaml", 65536))
+    if not isinstance(snapshot, dict):
+        raise ValueError("Invalid timeline snapshot")
+    return snapshot
+
+
+def timeline_summary(root, run, receipt, status, snapshot=None):
     if __package__:
         from .verify_simulated_gameplay import audit_timeline_snapshot
     else:
         from verify_simulated_gameplay import audit_timeline_snapshot
 
     folder = root / run / "session"
-    snapshot = yaml.safe_load(read_local(root, folder / "injector-timeline.yaml", 65536))
+    if snapshot is None:
+        snapshot = load_timeline_snapshot(root, run)
     header = ("capacity", "total", "dropped", "write_failures", "ticks_per_second")
     # The shared audit compares values. YAML true and 1.0 also compare equal to 1.
     counters = ("timeline_total", "timeline_written", "timeline_dropped", "timeline_write_failures")
@@ -179,8 +194,8 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def prepare(report, selected, *, timeline=None, configuration=None):
-    if not selected or not set(selected) <= set(SECTIONS):
+def prepare(report, selected, *, timeline=None, configuration=None, retained=None):
+    if not selected or not set(selected) <= set(SELECTABLE):
         raise ValueError("Select one or more known sections")
     documents = {}
     disclosure = []
@@ -198,14 +213,22 @@ def prepare(report, selected, *, timeline=None, configuration=None):
         if configuration is None:
             raise ValueError("Selected configuration unavailable")
         disclosure.append("Last reported render scale, tracking calibration, revision and camera offset in millimeters")
-    collected = {"timeline": timeline, "configuration": configuration}
-    for section in SECTIONS:
+    if RETAINED_SECTION in selected:
+        if retained is None:
+            raise ValueError("Selected retained timeline unavailable")
+        disclosure.append("Package and adapter build identifiers, relative timing and frame identifiers, "
+                          "pose capture availability and compositor loss reports. Performance data may identify hardware.")
+    collected = {"timeline": timeline, "configuration": configuration, RETAINED_SECTION: retained}
+    for section in SELECTABLE:
         if section in selected:
             documents[section + ".yaml"] = collected[section] if section in collected else summary(report, section)
     files = {name: encode(value) for name, value in documents.items()}
+    excluded = "Local paths, run IDs, raw reports, error text, logs, saves, images and dumps"
+    if RETAINED_SECTION in selected:
+        excluded += ", plus process IDs, pose vectors, absolute timestamps and HTML"
     manifest = dict(schema="ugevr.simulated-smoke-support.v1", source="simulated smoke report",
                     privacy=disclosure, omitted=[s for s in SECTIONS if s not in selected],
-                    excluded="Local paths, run IDs, raw reports, error text, logs, saves, images and dumps",
+                    excluded=excluded,
                     nullMeans="Unavailable or invalid field", inventory=[
                         dict(name=name, bytes=len(data), sha256=sha(data)) for name, data in files.items()])
     stream = io.BytesIO()
@@ -219,16 +242,26 @@ def prepare(report, selected, *, timeline=None, configuration=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", help="Directory name under repository evidence/")
-    parser.add_argument("--select", nargs="+", choices=SECTIONS, required=True)
+    parser.add_argument("--select", nargs="+", choices=SELECTABLE, required=True)
     parser.add_argument("--approve", help="Write the ZIP only if its SHA-256 matches the preview")
     args = parser.parse_args(argv)
     try:
         report = load_report(EVIDENCE, args.run)
         collected = {}
-        if {"configuration", "timeline"}.intersection(args.select):
+        if {"configuration", "timeline", RETAINED_SECTION}.intersection(args.select):
             receipt, status = session_records(EVIDENCE, args.run, report)
-            if "timeline" in args.select:
-                collected["timeline"] = timeline_summary(EVIDENCE, args.run, receipt, status)
+            if {"timeline", RETAINED_SECTION}.intersection(args.select):
+                snapshot = load_timeline_snapshot(EVIDENCE, args.run)
+                timeline = timeline_summary(EVIDENCE, args.run, receipt, status, snapshot)
+                if "timeline" in args.select:
+                    collected["timeline"] = timeline
+                if RETAINED_SECTION in args.select:
+                    if __package__:
+                        from .retained_support import retained_summary
+                    else:
+                        from retained_support import retained_summary
+                    collected["retained"] = retained_summary(
+                        EVIDENCE, args.run, receipt, status, snapshot, timeline, summary(report, "build"))
             if "configuration" in args.select:
                 collected["configuration"] = configuration_summary(status)
         preview, data = prepare(report, args.select, **collected)
