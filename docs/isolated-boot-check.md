@@ -159,3 +159,27 @@ The observed loaded-driver inventory applies to this private boot.
 The reviewed same-shell cleanup path remains unverified for the observed
 helper churn. This evidence conveys no authorization for another boot
 or any simulator client.
+
+## Controlled boot and cleanup refusal at c25dfda
+
+The automatic stop refused with “Missing runtime client proof” for
+session openvr-178bfeaf25854ef3824d7fec31fb140d. The original attempt
+remains failed. In separately authorized recovery the monitor issued
+one graceful quit, all nine connected clients disconnected, and all
+owned processes exited. Four unconnected vrwebhelper processes were
+direct children of the connected browser beneath the original monitor.
+Their recorded roles were GPU, audio, storage and network. Recovery
+reconciled the controller binding and system UI shutdown aliases with
+their exact assignments in the pre-quit log.
+
+The full retained log has SHA-256
+92857a8e2367b3b3ee15131d6c6db21854f7336d8cd7227c93cb08c3d9df1bde.
+The validator retained recovery-preflight.json and
+recovery-alias-reconciliation.json under X:\isolated-boot-c25dfda-refresh.
+
+The revised offline checks require the exact runtime image, same user
+and session, an observed browser subprocess role and strictly ordered
+creation times through the connected parent to the pinned monitor.
+Every recorded connection still requires a full lifecycle. The two
+observed shutdown aliases require an exact pre-quit assignment to the
+disconnecting browser client. The hold remains in force.

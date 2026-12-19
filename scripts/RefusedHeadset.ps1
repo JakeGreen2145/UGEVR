@@ -8,6 +8,25 @@ function Get-BootPolicy {
     }
 }
 
+function Get-BootBrowserRole([string]$CommandLine,[string]$Image) {
+    # Store a narrow role only. Quoted values may contain spaces, so match
+    # switches at argument boundaries and reject ambiguous quoting.
+    if (!$CommandLine -or $CommandLine -match '\\+"') { return }
+    $tokens = [regex]::Matches($CommandLine,'(?:[^\s"]|"[^"]*")+')
+    if (!$tokens.Count -or $tokens[0].Value.Trim('"') -ne $Image -or
+        ($tokens.Value -join ' ') -cne ($CommandLine.Trim() -replace '\s+(?=(?:[^"]*"[^"]*")*[^"]*$)',' ')) { return }
+    $argsOnly = @($tokens | Select-Object -Skip 1 | ForEach-Object { $_.Value.Trim('"') })
+    if ($argsOnly -ccontains '--') { return }
+    $types = @($argsOnly -cmatch '^--type(?:=|$)')
+    $subtypes = @($argsOnly -cmatch '^--utility-sub-type(?:=|$)')
+    if ($types.Count -ne 1) { return }
+    if ($types[0] -ceq '--type=gpu-process' -and !$subtypes.Count) { return 'gpu-process' }
+    if ($types[0] -ceq '--type=utility' -and $subtypes.Count -eq 1 -and
+        $subtypes[0] -cmatch '^--utility-sub-type=(audio\.mojom\.AudioService|storage\.mojom\.StorageService|network\.mojom\.NetworkService)$') {
+        return $Matches[1]
+    }
+}
+
 function Get-BootProcesses {
     # Include every matching process across Windows sessions. Missing metadata is fatal.
     $names = 'vrmonitor','vrserver','vrcompositor','vrwebhelper','steam','steamwebhelper',
@@ -22,9 +41,10 @@ function Get-BootProcesses {
                 [math]::Abs(($p.StartTime - $row.CreationDate).TotalMilliseconds) -gt 1 -or $p.HasExited) {
                 throw 'Uncertain process identity.'
             }
+            $browserRole = if ($p.ProcessName -eq 'vrwebhelper') { Get-BootBrowserRole $row.CommandLine $p.Path }
             [pscustomobject]@{
                 Name=$p.ProcessName; Id=$p.Id; Path=$p.Path; Ticks=$p.StartTime.ToUniversalTime().Ticks
-                Sid=$owner.Sid; Session=$p.SessionId; ParentId=[int]$row.ParentProcessId
+                Sid=$owner.Sid; Session=$p.SessionId; ParentId=[int]$row.ParentProcessId; BrowserRole=$browserRole
             }
         } finally { $p.Dispose() }
     }
@@ -138,7 +158,7 @@ function Get-BootRecordTicks([string]$Stamp,[long]$Previous,[long]$Observed) {
 }
 
 function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{},
-    [long]$ObservedTicks=[DateTime]::UtcNow.Ticks) {
+    [long]$ObservedTicks=[DateTime]::UtcNow.Ticks,[hashtable]$Aliases=@{}) {
     $byId = @{}
     foreach ($p in $Processes) {
         if ($p.Id -le 0 -or $byId.ContainsKey($p.Id) -or !$Boot.Images[$p.Name] -or
@@ -187,7 +207,18 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
             }
             $started = $true
         }
-        if ($line -match 'Process\s*(?:Dis)?Connect') {
+        if ($line -match 'SetApplicationPid.*\bsystem\.(?:systemui|vrwebhelper\.controllerbinding)\b') {
+            if ($line -cnotmatch ($prefix + 'SetApplicationPid appkey=(system\.systemui|system\.vrwebhelper\.controllerbinding) pid=([1-9]\d*), external transition$')) {
+                throw 'Malformed browser application assignment.'
+            }
+            $alias = $Matches[1]
+            $id = [int]$Matches[2]
+            if ($Connected[$id] -cne 'openvr.component.vrwebhelper' -or $Aliases.ContainsKey($alias)) {
+                throw 'Unmatched or repeated browser application assignment.'
+            }
+            $recordTicks = Get-BootRecordTicks $Matches.stamp $recordTicks $ObservedTicks
+            $Aliases[$alias] = $id
+        } elseif ($line -match 'Process\s*(?:Dis)?Connect') {
             if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected BEGIN ([1-9]\d*) (.+\.exe) (\d+) (\S+)$')) {
                 $id = [int]$Matches[1]
                 $client = $byId[$id]
@@ -230,7 +261,16 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
     }
     if ($pending -or $Connected.Count -ne $seen.Count) { throw 'Incomplete client lifecycle.' }
     foreach ($p in $Processes) {
-        if ($p.Name -in 'vrmonitor','vrcompositor','vrwebhelper' -and !$seen[$p.Id]) { throw 'Missing runtime client proof.' }
+        if ($p.Name -notin 'vrmonitor','vrcompositor','vrwebhelper' -or $seen[$p.Id]) { continue }
+        # The observed CEF subprocesses are direct children of the connected
+        # private browser, itself a direct child of the original monitor.
+        $parent = $byId[[int]$p.ParentId]
+        if (!$parent -or $p.Name -ne 'vrwebhelper' -or $p.BrowserRole -cnotin @('gpu-process','audio.mojom.AudioService',
+            'storage.mojom.StorageService','network.mojom.NetworkService') -or
+            $Connected[$parent.Id] -cne 'openvr.component.vrwebhelper' -or $parent.ParentId -ne $monitor.Id -or
+            $parent.Ticks -le $monitor.Ticks -or $p.Ticks -le $parent.Ticks -or $p.Ticks -gt $ObservedTicks) {
+            throw 'Missing runtime client proof.'
+        }
     }
     return $server.Id
 }
@@ -279,8 +319,9 @@ function Get-BootSnapshot($Boot) {
     $log = Read-BootLog $Boot
     $Boot.ObservedLogHash = $log.Hash
     $connected = @{}
-    $serverId = Assert-BootClients $Boot $processes $log.Text $connected
-    @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected}
+    $aliases = @{}
+    $serverId = Assert-BootClients $Boot $processes $log.Text $connected -Aliases $aliases
+    @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected; Aliases=$aliases}
 }
 
 function Request-BootQuit($Boot,$Snapshot) {
@@ -313,13 +354,13 @@ function Request-BootQuit($Boot,$Snapshot) {
     } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 }
 
-function Assert-BootExit($Boot,$Connected,$Tail) {
+function Assert-BootExit($Boot,$Connected,$Tail,$Aliases=@{}) {
     $prefix = '^[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3} \[Info\] - '
     $quit = $exited = $false
     $disconnected = @{}
     foreach ($line in $Tail -split '\r?\n') {
         if (!$line) { continue }
-        if ($exited -or $line -match 'startup\s+with\s+PID|watchdog timeout|new\s+connect|connect\s+message|VRApplication_|Process\s*Connect|scene application|scene process') {
+        if ($exited -or $line -match 'startup\s+with\s+PID|watchdog timeout|new\s+connect|connect\s+message|VRApplication_|Process\s*Connect|SetApplicationPid|scene application|scene process') {
             throw 'Unexpected activity during shutdown.'
         }
         if ($line -match 'quit all') {
@@ -336,9 +377,8 @@ function Assert-BootExit($Boot,$Connected,$Tail) {
             } elseif ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected: Clearing application (\S+) PID (?:was ([1-9]\d*)|because ([1-9]\d*) has exited)$')) {
                 $id = [int]($Matches[2] + $Matches[3])
                 $app = $Connected[$id]
-                # A web helper may host the built-in system UI at disconnect.
                 if (!$disconnected[$id] -or ($Matches[1] -cne $app -and
-                    !($app -ceq 'openvr.component.vrwebhelper' -and $Matches[1] -ceq 'system.systemui'))) {
+                    !($app -ceq 'openvr.component.vrwebhelper' -and $Aliases[$Matches[1]] -eq $id))) {
                     throw 'Unmatched application cleanup.'
                 }
             } else { throw 'Malformed disconnect.' }
@@ -361,7 +401,7 @@ function Invoke-BootShutdown($Boot) {
     $final = Read-BootLog $Boot
     if (!$final.Text.StartsWith($second.Log.Text,[StringComparison]::Ordinal)) { throw 'Replaced server log.' }
     $tail = $final.Text.Substring($second.Log.Text.Length)
-    Assert-BootExit $Boot $second.Connected $tail
+    Assert-BootExit $Boot $second.Connected $tail $second.Aliases
     [pscustomobject]@{
         GracefulExit=$true; ServerLog=$Boot.Log; BeforeSha256=$second.Log.Hash; FinalSha256=$final.Hash
         ServerPid=$second.ServerId; MonitorPid=$Boot.MonitorId; Processes=$second.Processes
