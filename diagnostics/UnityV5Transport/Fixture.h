@@ -3,6 +3,8 @@
 
 extern "C" {
 UNITY_INTERFACE_EXPORT int FixtureOptics();
+UNITY_INTERFACE_EXPORT int FixtureFocus();
+UNITY_INTERFACE_EXPORT int FixtureFocusGate(int block);
 UNITY_INTERFACE_EXPORT int FixtureBind(ID3D12Resource*, ID3D12Resource*, UINT64);
 UNITY_INTERFACE_EXPORT int FixtureRead(const ugevr::v5::Identity*);
 UNITY_INTERFACE_EXPORT const char* FixtureReport();
