@@ -21,7 +21,7 @@ namespace Ugevr
         readonly List<GameObject> path = new List<GameObject>();
         GameObject capturedLeaf, capturedPress, capturedDrag;
         object captureOwner;
-        bool armed, held, positioned, disposed, dispatching, cancelled;
+        bool armed, held, positioned, disposed, dispatching, cancelled, curvedCapture;
         const int PointerId = -49001;
 
         public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected)
@@ -201,20 +201,35 @@ namespace Ugevr
         public void Sample(GraphicRaycaster selected, object owner, PanelHitMap map, Vector2 eyePixel,
             bool tracked, bool focused, bool pressed, Vector2 scroll)
         {
+            float x = 0, y = 0;
+            bool hit = map != null && map.TryMap(eyePixel.x, eyePixel.y, viewport.x, viewport.y,
+                viewport.width, viewport.height, out x, out y);
+            SampleMapped(selected, owner, false, hit, new Vector2(x, y), tracked, focused, pressed, scroll);
+        }
+
+        public void SampleCurved(GraphicRaycaster selected, object owner, CylindricalPanelHitMap map, RigidPose ray,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
+            float x = 0, y = 0;
+            bool hit = map != null && map.TryMap(ray, viewport.x, viewport.y, viewport.width, viewport.height, out x, out y);
+            SampleMapped(selected, owner, true, hit, new Vector2(x, y), tracked, focused, pressed, scroll);
+        }
+
+        void SampleMapped(GraphicRaycaster selected, object owner, bool curved, bool hit, Vector2 point,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiPointer");
             if (dispatching) throw new InvalidOperationException("Recursive pointer sample.");
             dispatching = true;
             cancelled = false;
             try
             {
-                float x, y;
-                if (!tracked || !focused || selected != caster || !Current() || map == null || owner == null ||
-                    (captureOwner != null && !ReferenceEquals(captureOwner, owner)) ||
-                    !(Math.Abs(scroll.x) <= float.MaxValue && Math.Abs(scroll.y) <= float.MaxValue) ||
-                    !map.TryMap(eyePixel.x, eyePixel.y, viewport.x, viewport.y, viewport.width, viewport.height, out x, out y))
+                if (!tracked || !focused || selected != caster || !Current() || !hit || owner == null ||
+                    (captureOwner != null && (!ReferenceEquals(captureOwner, owner) || curvedCapture != curved)) ||
+                    !(Math.Abs(scroll.x) <= float.MaxValue && Math.Abs(scroll.y) <= float.MaxValue))
                 { cancelled = true; return; }
                 captureOwner = owner;
-                var point = new Vector2(x, y);
+                curvedCapture = curved;
                 data.delta = positioned ? point - data.position : Vector2.zero;
                 positioned = true;
                 data.position = point;

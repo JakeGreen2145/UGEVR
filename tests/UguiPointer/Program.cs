@@ -176,5 +176,6 @@ static class Program
         Console.WriteLine("PASS 252000 pixel centres, click, captured drag, owned drop, scroll, loss, reparenting, neutral rearm and release interruption");
         NavigationChecks.Run();
         TextChecks.Run();
+        CylindricalChecks.Run();
     }
 }
