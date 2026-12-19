@@ -57,9 +57,12 @@ class Routing(unittest.TestCase):
                      "tests/test_render_evidence.py"):
             route = r.plan(subject(path))
             self.assertEqual(route["route"], "repo")
-            self.assertIn("support-render", route["tests"])
+            self.assertIn("support-bundle", route["tests"])
+            self.assertEqual("support-render" in route["tests"], "render_evidence" in path)
+        self.assertEqual(r.CATALOG["tests"]["support-bundle"]["argv"][4:], [
+            "tests.test_support_bundle", "tests.test_retained_support"])
         self.assertEqual(r.CATALOG["tests"]["support-render"]["argv"][4:], [
-            "tests.test_support_bundle", "tests.test_retained_support", "tests.test_render_evidence"])
+            "tests.test_render_evidence"])
 
     def test_v5_copy_changes_require_the_packaged_player(self):
         for path in ("UnityV5Copy/Copy.cpp", "UnityV5Copy/Copy.h", "UnityV5OpenXR/Checks.cpp",
