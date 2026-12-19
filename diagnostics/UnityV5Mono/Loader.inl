@@ -262,6 +262,31 @@ XrResult XRAPI_CALL DestroySpace(XrSpace value) {
     negotiation::trace += 'L';
     return XR_SUCCESS;
 }
+// WARP-only request/STOPPING observation. Keep player dispatch unchanged.
+unsigned exitPhase;
+XrResult XRAPI_CALL RequestExit(XrSession value) {
+    if (!proof || value != session || tag.number != 1 || phase || exitPhase) return XR_ERROR_CALL_ORDER_INVALID;
+    exitPhase = 1;
+    fprintf(proof, "request exit\n");
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL PollExit(XrInstance i, XrEventDataBuffer* out) {
+    if (!exitPhase) return Poll(i, out);
+    if (exitPhase == 1) { ++exitPhase; return XR_EVENT_UNAVAILABLE; }
+    if (exitPhase != 2) return XR_ERROR_CALL_ORDER_INVALID;
+    ++exitPhase;
+    XrEventDataSessionStateChanged change{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
+        session, XR_SESSION_STATE_STOPPING};
+    std::memcpy(out, &change, sizeof(change));
+    fprintf(proof, "stopping\n");
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL EndExit(XrSession value) {
+    if (value != session || exitPhase != 3) return XR_ERROR_CALL_ORDER_INVALID;
+    ++exitPhase;
+    fprintf(proof, "end session\n");
+    return XR_SUCCESS;
+}
 XrResult XRAPI_CALL DestroySession(XrSession value) {
     if (value != session || image) return XR_ERROR_VALIDATION_FAILURE;
     device.Reset();
@@ -323,7 +348,11 @@ extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrGetInstanceProcAddr(
     const bool global = key == "xrEnumerateInstanceExtensionProperties" || key == "xrCreateInstance";
     if (i != (global ? XR_NULL_HANDLE : instance)) return XR_ERROR_HANDLE_INVALID;
     auto set = [&](auto fn) { std::memcpy(out, &fn, sizeof(fn)); };
-    if (key == "xrEnumerateInstanceExtensionProperties") {
+    const bool exitTest = GetModuleHandleW(L"WarpHost.dll") && Requested(L"-warpExit");
+    if (exitTest && key == "xrRequestExitSession") set(RequestExit);
+    else if (exitTest && key == "xrPollEvent") set(PollExit);
+    else if (exitTest && key == "xrEndSession") set(EndExit);
+    else if (key == "xrEnumerateInstanceExtensionProperties") {
         if (!Proof()) return XR_ERROR_RUNTIME_FAILURE;
         set(negotiation::Extensions);
     } else if (key == "xrCreateInstance") set(negotiation::Create);

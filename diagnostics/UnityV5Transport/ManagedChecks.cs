@@ -34,6 +34,8 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpShape(Shape shape);
     [DllImport("WarpHost")] static extern uint WarpResolvePairs();
     [DllImport("WarpHost")] static extern void WarpDebugLifetime();
+    [DllImport("UgevrV5Transport")] static extern int V5BoundAdapter(out ulong luid);
+    [DllImport("UgevrV5Transport")] static extern int V5ExitAfter(ref V5RenderTransport.Identity frame);
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5Open(string path, out int width, out int height);
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -791,6 +793,9 @@ class ManagedChecks
                 WarpIssue(oldCallback, 2);
             }
 #endif
+#if UGEVR_V5_MONO
+            if (mode == "exit") Check(V5ExitAfter(ref id) == -1); // callback still pending
+#endif
             if (n > 1) WarpIssue(queued, n - 1);
             Check(!owner.Tick() && !owner.Tick() && draws == n * 2);
             deliver();
@@ -855,6 +860,24 @@ class ManagedChecks
             Check(result == 1);
 #endif
             Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
+#if UGEVR_V5_MONO
+            if (mode == "exit")
+            {
+                ulong luid;
+                var staleExit = id;
+                ++staleExit.Frame.DisplayTime;
+                Check(V5BoundAdapter(out luid) == 1 && luid != 0 && V5ExitAfter(ref staleExit) == -1);
+                Check(V5ExitAfter(ref id) == 0 && V5ExitAfter(ref id) == 0);
+                int x, y;
+                Check(transport.Refresh(42, false, false, out x, out y) == V5RenderTransport.BindingState.Pending);
+                Check(V5ExitAfter(ref id) == 1 && draws == 2 && queued == IntPtr.Zero);
+                Check(!owner.Stop() && serial == 0);
+                deliver();
+                Check(owner.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+                WarpEnd();
+                return;
+            }
+#endif
         }
         Check(!owner.Tick() && serial == 49);
         Check(!owner.Stop() && !owner.Stop());

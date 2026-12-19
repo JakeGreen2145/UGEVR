@@ -44,10 +44,14 @@ class External(unittest.TestCase):
                 return int.from_bytes(hashlib.sha256(data).digest()[:2], "big")
             l, r = code("L"), code("R")
             rows.append(f"V5_EXTERNAL retired 7 1 9 {frame} {frame*100} 0123456789abcdef {l:04x} {r:04x}")
-        self.log = "\n".join(rows + ["V5_EXTERNAL closed 48 96"])
+        self.log = "\n".join(rows + ["V5_EXTERNAL xrRequestExitSession=0", "V5_EXTERNAL STOPPING xrEndSession=0",
+                                    "V5_EXTERNAL closed 48 96"])
         self.eyes = {eye: [[223 if c == "1" else 32] * 3 for c in format(code(eye), "016b")] for eye in "LR"}
 
     def test_binding(self):
+        for field in ("closed 48 96", "xrRequestExitSession=0", "STOPPING xrEndSession=0"):
+            with self.assertRaises(ValueError):
+                receipt.submitted(self.log.replace(field, "unresolved retirement"), **self.peer)
         for old, new in (("7 1 9 2 200", "7 1 9 1 100"), ("7 1 9", "7 1 8"),
                          ("48 96", "47 94"), ("retired", "rejected")):
             with self.assertRaises(ValueError):
@@ -61,6 +65,8 @@ class External(unittest.TestCase):
         self.assertEqual(len(projections), 48)
         witness = dict(key=projections[-1], eyes=self.eyes)
         self.assertEqual(receipt.match_witness(projections, witness)["frame"], 48)
+        with self.assertRaises(ValueError):
+            receipt.match_witness(projections + [projections[-1]], witness)
         for bad in (dict(key=projections[0]), dict(key=dict(witness["key"], revision=True)),
                     dict(eyes={"R": self.eyes["L"], "L": self.eyes["R"]}),
                     dict(eyes=dict(self.eyes, L=[[127]*3]*16))):

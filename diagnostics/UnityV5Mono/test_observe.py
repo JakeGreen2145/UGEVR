@@ -742,6 +742,15 @@ class Package(unittest.TestCase):
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
             self.check_optics(tests)
+            exit_dir = tests / "exit"
+            exit_dir.mkdir()
+            exit_loader = exit_dir / "openxr_loader.dll"
+            exit_loader.write_bytes((tests / exit_loader.name).read_bytes())
+            result = subprocess.run([str(tests / "ManagedChecks.exe"), str(exit_loader), "exit", "-warpExit"],
+                                    cwd=tests, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((exit_dir / "loader.receipt").read_text().splitlines(), [
+                "pair 1 123456789 8192 8192", "request exit", "stopping", "end session", "close CCLSI"])
             self.check_scaled_grid(tests)
             self.check_debug_lifetime(tests)
             self.check_sample_recovery(tests)

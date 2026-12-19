@@ -18,6 +18,16 @@ public sealed class ExternalProbe : MonoBehaviour
     static object Field(object value, string name) { return value.GetType().GetField(name, Fields).GetValue(value); }
     static void Require(bool ok, string reason) { if (!ok) throw new InvalidOperationException(reason); }
     [DllImport("UgevrV5Transport")] static extern int V5BoundAdapter(out ulong luid);
+    [StructLayout(LayoutKind.Sequential)]
+    struct IdentityKey
+    {
+        public ulong generation, frame;
+        public long time;
+        public ulong revision, epoch;
+    }
+    [DllImport("UgevrV5Transport")] static extern int V5ExitAfter(ref IdentityKey id);
+    IdentityKey final;
+    int exitTicks;
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern uint GetModuleFileName(IntPtr module, StringBuilder path, int size);
     [DllImport("kernel32")] static extern IntPtr GetCurrentProcess();
@@ -156,6 +166,16 @@ public sealed class ExternalProbe : MonoBehaviour
                     desktop && desktop.enabled && Camera.main == desktop && !desktop.targetTexture &&
                     GL.invertCulling == winding, "owner");
             ulong pairs = (ulong)Field(lease, "Pairs");
+            if (retired == 48)
+            {
+                Require(pairs == 48 && draws == 96 && ++exitTicks <= 90, "exit timeout or extra work");
+                int status = V5ExitAfter(ref final);
+                Require(status == 0 || status == 1, "session exit");
+                if (status == 0) return;
+                Debug.Log("V5_EXTERNAL STOPPING xrEndSession=0");
+                End(null);
+                return;
+            }
             if (pairs == (ulong)retired) return;
             Require(pairs == (ulong)retired + 1 && draws == 2 * (retired + 1), "retirement");
             Identity(false);
@@ -170,10 +190,10 @@ public sealed class ExternalProbe : MonoBehaviour
                 "V5_EXTERNAL retired {0} {1} {2} {3} {4} {5:x16} {6:x4} {7:x4}",
                 generation, revision, epoch, number, predicted, adapter, masks[0], masks[1]));
             if (++retired != 48) return;
-            injector.enabled = false;
-            Require((bool)Field(lease, "Closed") && Field(injector, "v5") == null &&
-                    (!targets[0] || !targets[0].IsCreated()) && (!targets[1] || !targets[1].IsCreated()), "drain");
-            End(null);
+            final = new IdentityKey { generation = generation, frame = number, time = predicted,
+                                      revision = revision, epoch = epoch };
+            Require(V5ExitAfter(ref final) == 0, "exit request");
+            Debug.Log("V5_EXTERNAL xrRequestExitSession=0");
         }
         catch (Exception e) { End(e.Message); }
     }
@@ -185,6 +205,15 @@ public sealed class ExternalProbe : MonoBehaviour
         Camera.onPostRender -= After;
         if (attached) After(attached);
         if (injector) injector.enabled = false;
+        // A failed observer can interrupt a pending pair. Never quit while the
+        // plugin may still refer to either eye. Leave custody to the validator.
+        if (lease == null || !(bool)Field(lease, "Closed") || !injector || Field(injector, "v5") != null ||
+            injector.GetType().GetField("retainedV5", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) != null ||
+            (targets[0] && targets[0].IsCreated()) || (targets[1] && targets[1].IsCreated()))
+        {
+            Debug.LogError("V5_EXTERNAL unresolved retirement " + error);
+            return;
+        }
         if (material) Destroy(material);
         if (error == null) Debug.Log("V5_EXTERNAL closed 48 96");
         else Debug.LogError("V5_EXTERNAL refused " + error);

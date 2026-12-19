@@ -42,10 +42,11 @@ def submitted(log, *, run, pid, start_ticks, luid):
                              r"(?:failed|refused|retained)|.*D3D12.*(?:error|device removed)", line, re.I)
                     for line in lines), "player failure")
     rows = [line for line in lines if line.startswith("V5_EXTERNAL")]
-    require(len(rows) == 50 and rows[0] == f"V5_EXTERNAL begin {run} {pid} {start_ticks}" and
-            rows[-1] == "V5_EXTERNAL closed 48 96", "incomplete observation")
+    require(len(rows) == 52 and rows[0] == f"V5_EXTERNAL begin {run} {pid} {start_ticks}" and
+            rows[-3:] == ["V5_EXTERNAL xrRequestExitSession=0", "V5_EXTERNAL STOPPING xrEndSession=0",
+                          "V5_EXTERNAL closed 48 96"], "incomplete observation")
     result = []
-    for row in rows[1:-1]:
+    for row in rows[1:-3]:
         match = re.fullmatch(r"V5_EXTERNAL retired ([1-9][0-9]*) 1 ([1-9][0-9]*) ([1-9][0-9]*) "
                              r"([1-9][0-9]*) ([0-9a-f]{16}) ([0-9a-f]{4}) ([0-9a-f]{4})", row)
         require(match and match[5] == luid, "binding")
@@ -71,6 +72,8 @@ def match_witness(projections, visibility):
     require(type(eyes) is dict and set(eyes) == {"L", "R"}, "stereo")
     for eye, colors in eyes.items():
         expected = int(mask(key["generation"], key["frame"], key["predictedDisplayTime"], eye), 16)
+        require(sum(int(mask(k["generation"], k["frame"], k["predictedDisplayTime"], side), 16) == expected
+                    for k in projections for side in ("L", "R")) == 1, "ambiguous witness")
         require(type(colors) is list and len(colors) == 16, "grid size")
         for i, rgb in enumerate(colors):
             white = expected & (1 << (15 - i))
