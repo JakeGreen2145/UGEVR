@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--overlay-presentation")
+        {
+            OverlayPresentationChecks.Run(Assert);
+            Console.WriteLine("Overlay presentation checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);
@@ -100,12 +106,6 @@ class Program
             Console.WriteLine("Overlay pair checks passed: " + checks);
             return;
         }
-        if (args.Length == 1 && args[0] == "--overlay-presentation")
-        {
-            OverlayPresentationChecks.Run(Assert);
-            Console.WriteLine("Overlay presentation checks passed: " + checks);
-            return;
-        }
         if (args.Length>0 && args[0]=="producer") { Produce(args[1],Convert.FromBase64String(args[2])); return; }
         if (args.Length>0 && args[0]=="lock-status") { LockStatus(args[1],args[2]); return; }
         if (args.Length == 1 && args[0] == "--replay-eyes")
@@ -121,7 +121,6 @@ class Program
             return;
         }
         var suite = Stopwatch.StartNew();
-        OverlayPresentationChecks.Run(Assert);
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
@@ -129,6 +128,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        OverlayPresentationChecks.Run(Assert);
         TaaHistoryChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
