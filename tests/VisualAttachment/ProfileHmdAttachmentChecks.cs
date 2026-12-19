@@ -40,10 +40,10 @@ static class ProfileHmdAttachmentChecks
             }, consume, out client);
         }
 
-        internal void Send(ulong generation, ulong frame)
+        internal void Send(ulong generation, ulong frame, float x = 2, float qy = 0, float qw = 1)
         {
             if (subscriber.OnPose == IntPtr.Zero) return;
-            sample = new HeadPose { Generation = generation, Frame = frame, X = 2, Y = 5, Z = 4, Qw = 1 };
+            sample = new HeadPose { Generation = generation, Frame = frame, X = x, Y = 5, Z = 4, Qy = qy, Qw = qw };
             var api = new Abi.Api {
                 Size = (uint)Marshal.SizeOf<Abi.Api>(), Version = Abi.Version,
                 Capabilities = Abi.Head, Phase = Abi.Ready, Thread = Abi.Owner,
@@ -66,7 +66,7 @@ static class ProfileHmdAttachmentChecks
         if (!condition) throw new InvalidOperationException(reason);
     }
 
-    internal static void Run(string folder = null)
+    internal static void Run(string folder = null, string startup = null)
     {
         var context = folder == null ? null : File.ReadAllLines(Path.Combine(folder, "stored-context.txt"));
         string game = context?[2] ?? "steam:383870";
@@ -103,6 +103,16 @@ static class ProfileHmdAttachmentChecks
         }
 
         var profile = new HmdAttachmentProfile(game, build, selector, 1, 1, 1, reviewed, Resolve);
+        if (startup != null)
+        {
+            CheckStartup(profile, Path.Combine(folder, "startup-settings.txt"), startup == "--profile-startup-relaunch");
+            return;
+        }
+        if (folder == null)
+        {
+            CheckStartup(profile, null, false);
+            reads = 0;
+        }
         var feed = new Feed();
         var host = new ProfileHmdVisualAttachment();
         GameObject Root(int lifetime) => new("Approved") { scene = new("Attachment", lifetime) };
@@ -287,5 +297,82 @@ static class ProfileHmdAttachmentChecks
         Check(firstRoot.transform.Writes == 0 && secondRoot.transform.Writes == 0, "root untouched");
         Console.WriteLine(context == null ? "Profile HMD attachment ABI checks passed."
                                          : "Profile HMD attachment checks passed with a disposable controller store.");
+    }
+
+    static void CheckStartup(HmdAttachmentProfile profile, string settingsPath, bool relaunch)
+    {
+        var feed = new Feed();
+        var host = new ProfileHmdVisualAttachment();
+        var root = new GameObject("Approved") { scene = new("Attachment", 1) };
+        var leaf = new GameObject("Marker", root) { scene = root.scene };
+        leaf.Attached.Add(new MeshRenderer());
+        var roots = new[] { root };
+        var transform = leaf.transform;
+        var baseline = (transform.localPosition, transform.localRotation, transform.hasChanged);
+        var anchor = new RigidPose(default, Orientation.Identity);
+        var origin = new TrackingOrigin { Initialized = true };
+        string ReadBack(string text)
+        {
+            if (settingsPath == null) return text;
+            File.WriteAllText(settingsPath, text);
+            return File.ReadAllText(settingsPath);
+        }
+
+        var disabled = ProfileHmdVisualAttachment.EncodeStartupSettings(profile, false, .5);
+        Check(host.EnableSavedStartup(profile, null, feed.Subscribe) == PoseStatus.Stopped &&
+              host.EnableSavedStartup(profile, relaunch ? disabled : ReadBack(disabled), feed.Subscribe) == PoseStatus.Stopped &&
+              host.EnableSavedStartup(profile, "invalid", feed.Subscribe) == PoseStatus.Invalid &&
+              feed.Starts == 0, "absent, disabled and malformed preferences never subscribe");
+        var saved = relaunch ? File.ReadAllText(settingsPath) :
+            ReadBack(ProfileHmdVisualAttachment.EncodeStartupSettings(profile, true, .5));
+        var otherSnapshot = new HmdAttachmentProfile(profile.GameId, profile.BuildSha256, profile.Selector,
+            1, 2, 1, profile.ReviewedSnapshot.Replace("rule_revision: \"1\"", "rule_revision: \"2\""), profile.ResolveCurrent);
+        Check(host.EnableSavedStartup(otherSnapshot, saved, feed.Subscribe) == PoseStatus.Stopped &&
+              feed.Starts == 0, "saved enable is bound to the reviewed snapshot");
+        Check(host.EnableSavedStartup(profile, saved, feed.Subscribe) == PoseStatus.Ok, "load enabled startup preference");
+        feed.Send(1, 1);
+        Check(!host.TryGetPendingFrame(out _, out _) && host.InspectTarget(roots, out var candidate) == AuthoringStatus.Unique &&
+              host.ConfirmTarget(roots, candidate) == AuthoringStatus.Unique && !host.TryGetPendingFrame(out _, out _),
+              "saved opt-in never grants target approval or admits an earlier pose");
+
+        void Observe(float x, float z, double yaw)
+        {
+            var p = transform.position;
+            var q = transform.rotation;
+            Check(Math.Abs(p.x - x) < 1e-5 && Math.Abs(p.y - 5.25) < 1e-5 && Math.Abs(p.z - z) < 1e-5 &&
+                  Math.Abs(q.y - Math.Sin(yaw / 2)) < 1e-5 && Math.Abs(q.w - Math.Cos(yaw / 2)) < 1e-5,
+                  "independent startup smoothing position and orientation");
+        }
+        bool Render(ulong frame, Action draw) => host.TryRender(roots, 1, frame, anchor, origin, 1, true, draw, out _);
+        feed.Send(1, 2);
+        Check(Render(2, () => Observe(2.5f, 4.125f, 0)), "first approved frame uses raw pose");
+        float quarter = (float)Math.Sqrt(.5);
+        feed.Send(1, 3, 6, -quarter, -quarter);
+        var rawPose = new RigidPose(new Position(6, 5, 4), Orientation.Yaw(Math.PI / 2));
+        Check(host.PreviewCalibration(roots, 1, 3, anchor, origin, 1, true, rawPose, out var calibration) ==
+              AuthoringStatus.Unique, "moving sample available for persistent calibration");
+        var local = calibration.ProposedOffset;
+        Check(Math.Abs(local.Position.X) < 1e-6 && Math.Abs(local.Position.Y) < 1e-6 &&
+              Math.Abs(local.Position.Z) < 1e-6 && Math.Abs(local.Rotation.X) < 1e-6 &&
+              Math.Abs(local.Rotation.Y) < 1e-6 && Math.Abs(local.Rotation.Z) < 1e-6 &&
+              Math.Abs(Math.Abs(local.Rotation.W) - 1) < 1e-6 &&
+              host.CancelCalibration(calibration) == AuthoringStatus.Complete,
+              "persistent alignment uses raw tracking rather than transient draw lag");
+        Check(Render(3, () =>
+        {
+            Observe(4 + .625f * quarter, 4 - .375f * quarter, Math.PI / 4);
+            Check(host.Disable() == PoseStatus.Busy, "disable never interrupts borrowed pose");
+        }), "second approved frame smooths along the short quaternion arc");
+        Check((transform.localPosition, transform.localRotation, transform.hasChanged) == baseline &&
+              host.Disable() == PoseStatus.Ok && feed.Stops == 1, "draw restored before releasing subscription");
+        feed.Send(1, 4);
+        Check(!Render(4, () => throw new InvalidOperationException("disabled startup drew")) &&
+              (transform.localPosition, transform.localRotation, transform.hasChanged) == baseline &&
+              root.transform.Writes == 0, "disable leaves no override or root writes");
+        if (relaunch)
+            Check(new ProfileHmdVisualAttachment().EnableSavedStartup(profile, ReadBack(disabled), feed.Subscribe) ==
+                  PoseStatus.Stopped && feed.Starts == 1, "persisted disable stops the next host");
+        Console.WriteLine(relaunch ? "Saved HMD authoring startup and smoothing relaunched in a fresh process."
+                                   : "Saved HMD authoring startup and smoothing checks passed.");
     }
 }

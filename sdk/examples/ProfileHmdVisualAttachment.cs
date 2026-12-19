@@ -82,6 +82,8 @@ namespace Ugevr
                 if (client == null) return PoseStatus.Invalid;
                 generation = frame = 0;
                 sequence = 0;
+                smoothingRetention = 0;
+                previousDrawHead = null;
                 attachment = pending;
                 this.profile = profile;
                 return PoseStatus.Ok;
@@ -127,6 +129,7 @@ namespace Ugevr
                 {
                     approvedTarget = candidate;
                     ready = false;
+                    previousDrawHead = null;
                 }
                 return status;
             }
@@ -141,6 +144,7 @@ namespace Ugevr
             if (borrow.TryRead(out head) != PoseStatus.Ok || head.Generation == 0 || head.Frame == 0)
             {
                 ready = false;
+                previousDrawHead = null;
                 return;
             }
             if (head.Generation < generation || (head.Generation == generation && head.Frame <= frame)) return;
@@ -172,8 +176,12 @@ namespace Ugevr
                 return false;
             ready = false;
             if (sequence == long.MaxValue) { Retire(); targetStatus = AuthoringStatus.Disabled; return false; }
-            RigidPose world;
-            if (!TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, out world)) return false;
+            RigidPose world, head;
+            if (!TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, true, out world, out head))
+            {
+                previousDrawHead = null;
+                return false;
+            }
 
             busy = true;
             try
@@ -181,6 +189,7 @@ namespace Ugevr
                 ++sequence;
                 var sample = new VisualAttachmentSample(VisualSource.Hmd, sequence, world, true);
                 bool drawn = attachment.TryRender(roots, sequence, sample, draw, out targetStatus);
+                if (drawn) previousDrawHead = head;
                 if (targetStatus == AuthoringStatus.Disabled) Retire();
                 else if (targetStatus != AuthoringStatus.Unique) ClearApproval();
                 return drawn;
@@ -192,12 +201,23 @@ namespace Ugevr
         bool TryComposeHead(RigidPose anchor, TrackingOrigin origin, double unitsPerMeter,
             bool retainGameTilt, out RigidPose world)
         {
+            RigidPose head;
+            // Calibration is persisted in raw source-local space. Filter lag
+            // belongs only to drawing and must never enter the saved offset.
+            return TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, false, out world, out head);
+        }
+
+        bool TryComposeHead(RigidPose anchor, TrackingOrigin origin, double unitsPerMeter,
+            bool retainGameTilt, bool smooth, out RigidPose world, out RigidPose head)
+        {
             world = default(RigidPose);
+            head = default(RigidPose);
             if (origin == null || !origin.Initialized) return false;
             try
             {
-                var head = new RigidPose(new Position(latest.X, latest.Y, latest.Z),
+                head = new RigidPose(new Position(latest.X, latest.Y, latest.Z),
                     new Orientation(latest.Qx, latest.Qy, latest.Qz, latest.Qw));
+                if (smooth) head = SmoothHead(head);
                 world = TrackingMath.ComposeEye(anchor, head, NoEyeOffset, origin, unitsPerMeter, retainGameTilt);
                 return true;
             }
@@ -209,6 +229,7 @@ namespace Ugevr
             approvedTarget = null;
             calibrationPreview = null;
             ready = false;
+            previousDrawHead = null;
             attachment.Detach();
         }
 
@@ -217,6 +238,8 @@ namespace Ugevr
             approvedTarget = null;
             calibrationPreview = null;
             ready = false;
+            previousDrawHead = null;
+            smoothingRetention = 0;
             attachment = null;
             profile = null;
             latest = default(HeadPose);
