@@ -124,7 +124,14 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
-At [0.75 eye scale](https://github.com/JakeGreen2145/UGEVR/pull/443), the private single-sample player at `ab0b866` rendered 60 pairs at 96 by 48 pixels and three at 192 by 96. Each eye preserved the 2:1 aspect ratio and matched the grid, with 2,448 and 9,792 white pixels respectively. The resize at pair 61 rejected stale serial 60. Replay matched all 126 draws, target release and restoration. The validator confirmed clean exit. The 1.25 scale still needs a player run.
+Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
+
+| Eye scale | First 60 pairs | Last 3 pairs | White pixels per eye before and after resize |
+| --- | --- | --- | --- |
+| 0.75 | 96 × 48 | 192 × 96 | 2,448 then 9,792 |
+| 1.25 | 160 × 80 | 320 × 160 | 6,800 then 27,200 |
+
+All 63 pairs matched across runs for projected grid coverage, 2:1 aspect ratio and viewing frustum. Each run recorded 126 draws, rejected stale input after resize, restored and released the targets and exited cleanly. These runs used the private loader without an external XR runtime.
 
 The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The original Unity fixture in #409 used a fixed size.
 
@@ -170,6 +177,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+The [binding editor](openxr-binding-resolver.md#edit-bindings-offline) can display, set and remove Touch and Index overrides or reset one hand. Offline checks verified persistence in a fresh process, game isolation and all 24 suggested paths. Apply changes by relaunching with a newly resolved selection.
+
 The [pose feedback example](../sdk/examples/pose-feedback/README.md) tested a trusted extension on .NET 3.5 and .NET 10. With explicit permission for one hand, a matching pose callback can request a pulse. The recorder consumes an accepted request once. Revocation drops pending requests. These tests used synthetic input and a software recorder without an actuator.
 
 The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. The [optional right-trigger modifier](gameplay-input.md#opt-in-right-trigger-modifier) reserves trigger pressure on the paired analog profile. It activates at 0.8 and releases below 0.6. The offline checks required fresh neutral input before gameplay resumed. ApplicationMenu remains the default.
@@ -191,6 +200,8 @@ Offline tests covered [switching one player between OpenXR and cached gamepad in
 The [software feedback host](openxr-local-player.md#consume-feedback-with-a-software-host) consumes the latest accepted reply once and keeps its original 100 ms deadline. The host reports unassigned hands and stops output on menu capture or ownership loss. For devices that share a component, [address each command](openxr-local-player.md#filter-commands-addressed-to-a-source) with its originating source and device ID. Offline tests switched gamepad slots from 42 to 43 and back. A mismatched command left the current offer available. Tests used simulated outputs only.
 
 ### Panel interaction
+
+A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#opt-in-menu-entry) for the recenter panel or placement editor. Offline checks covered a held button at binding, opening once per press, dismissal and cancellation on loss of context. A new render generation needs a new binding. Long presses and saved open state remain open.
 
 For a [cylindrical capture](ugui-pointer.md#cylindrical-captures), the pointer ray must start inside the cylinder. Switching between flat and curved mapping cancels capture until input returns to neutral. The offline fixture uses the original event camera's pixel rectangle.
 
@@ -215,6 +226,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. Player behavior and IL2CPP code retention remain unverified.
 
 [Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated slots, shadow settings and additional passes. Player pixels remain unverified.
 
