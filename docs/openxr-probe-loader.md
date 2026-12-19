@@ -13,7 +13,7 @@ The build leaves only `openxr_loader.dll`. Keep this scripted fixture out of dis
 
 Run `./scripts/Test-UnityOpenXRProbe.ps1` to compile the scene and editor code against local Unity 2019.4.31f1 references without starting Unity. The exclusive runtime worker can add `-RunPlayer` after other games and VR sessions have stopped. This creates a disposable Built-in Mono project, compiles the injector against that player, and puts the production D3D11 host and test loader beside the isolated executable. It uses no game saves, external runtime or OpenVR injector startup.
 
-The player waits for eight scheduled pairs and the native completion of the last numbered frame. It verifies the drain, all four destruction results, matching display time and eight valid stereo readbacks. The runner retains logs and a successful `result.json` with binary hashes under `evidence/unity-openxr-*`. A timeout keeps the project for inspection. This is controlled Unity evidence with scripted OpenXR calls only. It cannot qualify a SteamVR profile or a headset.
+The player waits for eight scheduled pairs and the native completion of the last numbered frame. It verifies the drain, all four destruction results, matching display time and eight valid stereo readbacks. The runner retains logs and writes `result.json` with binary hashes under `evidence/unity-openxr-*` after a normal or nonzero player exit. A timeout keeps the project for inspection. This is controlled Unity evidence with scripted OpenXR calls only. It cannot qualify a SteamVR profile or a headset.
 
 ## Player contract
 
@@ -50,8 +50,18 @@ The test builds the actual UGEVR.OpenXR.dll and feeds synthetic CPU-generated sq
 
 Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer`
 in an isolated session. Inspect `evidence/<run>/player.log` for host status
-before drain and cleanup status separately. A passing run also writes
-`result.json` with the three binary hashes.
+before drain and cleanup status separately. Check `passed` in new receipts. File presence alone cannot establish success.
+The reader retains the first player error, the pre-drain snapshot and
+cleanup evidence independently. Here `drained` requires a single clean
+snapshot with all four destroy results zero. A failed projection can
+still have clean shutdown. A success marker alone is insufficient.
+
+Run `powershell -NoProfile -File scripts/Test-UnityOpenXRProbeReport.ps1`
+for offline fault controls. For retained logs, use
+`./scripts/Read-UnityOpenXRProbe.ps1 -Log <player.log> -ExitCode <observed-code>`
+with the recorded process exit code. This reads the log without launching
+Unity or changing evidence. It checks the scripted prediction period and
+tick bounds. Pixel validation remains in the scripted loader.
 
 - `unity-openxr-d914a8892e0b4b65982b17427ed1b24c` failed at tick 2
   with WriteFailed. Both 256 by 256 eye textures had DXGI format 27.

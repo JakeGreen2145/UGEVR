@@ -23,7 +23,7 @@ function Invoke-ProbeProcess($file, $options, $log, $seconds) {
         [void]$process.WaitForExit(5000)
         throw "Probe timed out. Retained $project and $log"
     }
-    if ($process.ExitCode -ne 0) { throw "Probe exit $($process.ExitCode). See $log" }
+    return $process.ExitCode
 }
 
 if (!$RunPlayer) {
@@ -53,8 +53,10 @@ try {
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
     & $loaderBuilder -OutputDirectory "$project\loader"
     & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
-    Invoke-ProbeProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),
+    $editorExit = Invoke-ProbeProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),
         '-executeMethod','BuildOpenXRProbe.Build') "$logs\editor.log" 240
+
+    if ($editorExit -ne 0) { throw "Editor exit $editorExit. See $logs\editor.log" }
 
     & dotnet build "$repo\src\UnityVRInjector.csproj" -c Release -t:Rebuild "-p:GameManaged=$player\Probe_Data\Managed" -o "$project\managed"
     if ($LASTEXITCODE) { throw 'Managed injector build failed' }
@@ -67,20 +69,14 @@ try {
         $hashes[$name] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     }
     $log = "$logs\player.log"
-    Invoke-ProbeProcess "$player\Probe.exe" @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480') $log 90
-    if (Select-String -LiteralPath $log -Quiet -Pattern '^OPENXR_PROBE_FAILED|^\S*Exception:|^Shader error') {
-        throw "Player or shader error. See $log"
-    }
-    $lines = @(Select-String -LiteralPath $log -Pattern '^OPENXR_PROBE_OK pairs=([0-9]+) time=([0-9]+) passes=([0-9]+)\s*$')
-    if ($lines.Count -ne 1) { throw "Expected one completed probe. See $log" }
-    $fields = $lines[0].Matches[0].Groups
-    $pairs = [uint64]$fields[1].Value
-    $time = [uint64]$fields[2].Value
-    $passes = [int]$fields[3].Value
-    if ($pairs -ne 8 -or $pairs -gt $passes -or !$time -or $passes -gt 360) { throw 'Invalid projection counts' }
-    $receipt = [ordered]@{run=$run; evidence='controlled-unity-scripted-openxr'; binaries=$hashes;
-        pairs=$pairs; lastDisplayTime=$time; passes=$passes; drained=$true} | ConvertTo-Json -Depth 4
-    $receipt | Set-Content -Encoding ASCII "$logs\result.json"
+    $playerExit = Invoke-ProbeProcess "$player\Probe.exe" @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480') $log 90
+    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit
+    $report.run = $run
+    $report.evidence = 'controlled-unity-scripted-openxr'
+    $report.binaries = $hashes
+    $receipt = $report | ConvertTo-Json -Depth 4
+    $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
+    if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {
     if ($canRemove -and (Resolve-Path -LiteralPath $project).ProviderPath -eq $project -and
