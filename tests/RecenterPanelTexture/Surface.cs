@@ -1,5 +1,6 @@
 using System;
 
+#if !CONTROLLED_PANEL
 namespace Ugevr
 {
     internal sealed class PoseCommands
@@ -8,6 +9,8 @@ namespace Ugevr
         public void RequestShortcut(double now, bool keyboard, bool eligible) { HasShortcut = eligible; }
     }
 }
+
+#endif
 
 namespace UnityEngine
 {

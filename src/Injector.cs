@@ -298,6 +298,9 @@ public partial class Injector : BaseUnityPlugin
             if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
                 throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
             ExistingXr.RequireInactive();
+            if(Config.Bind("Extensions","EnableControlledRecenterPanel",false,
+                "Built-in OpenVR only. Allow a trusted in-process host to open the panel with its own exclusive pointer. No automatic activation or device binding.").Value)
+                panelThread=System.Threading.Thread.CurrentThread;
             enablePoseHost=Config.Bind("Extensions","EnablePoseHost",false,
                 "Allow an explicitly registered in-process client to read validated tracking poses. Loads no code.").Value;
             capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
@@ -793,7 +796,7 @@ public partial class Injector : BaseUnityPlugin
             SessionCommand command=session.Poll(DateTime.UtcNow);
             if (command!=null && (pending==null || command.Revision>pending.Revision))
             {
-                pending=command; poseCommands.CancelShortcut();
+                pending=command; poseCommands.CancelShortcut(); ResetPanel();
                 // A command can restart a paused session, but it cannot supply
                 // a valid pose or extend a running reacquisition deadline.
                 if (tracking.BeginCommand(command.Enabled)) ClearTrackingDiagnostic();
@@ -813,6 +816,7 @@ public partial class Injector : BaseUnityPlugin
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
+        if(panelReader!=null && (cameraLost || !ShortcutEligible() || InputClock()-panelTime>.25)) ResetPanel();
         if(cameraLost)
         {
             poseCommands.CancelShortcut();
@@ -1137,6 +1141,7 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        ResetPanel();
         if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) highDefinition.Dispose();
         if(outerTaa!=null)
@@ -1313,6 +1318,11 @@ public partial class Injector : BaseUnityPlugin
             // A callback may synchronously disable or destroy this component.
             if (quitting || draining || !active) return;
         }
+        if(panelReader!=null)
+        {
+            SamplePanel(head,hmd.eTrackingResult);
+            if(quitting || draining || !active) return;
+        }
         if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
         bool fromKeyboard;
         if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
@@ -1336,6 +1346,7 @@ public partial class Injector : BaseUnityPlugin
         long selection=cameras.Select(camera);
         if (selection==0)
         {
+            ResetPanel();
             if(highDefinition!=null) highDefinition.Dispose();
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
@@ -1421,6 +1432,7 @@ public partial class Injector : BaseUnityPlugin
         var currentContext=new CameraCurrentScope(camera,restoreBorrowedCameraCurrent);
         EyeView eyeView=null;
         PanelSkewException skew=null;
+        StereoOptics optics=default(StereoOptics);
         try
         {
         if(overlays!=null && overlays.UiMask!=0) currentContext.AllowUiCamera(overlayCamera);
@@ -1434,7 +1446,7 @@ public partial class Injector : BaseUnityPlugin
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
-            var optics=new StereoOptics(system);
+            optics=new StereoOptics(system);
             var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(fullViewCanvas))
             {
@@ -1643,6 +1655,7 @@ public partial class Injector : BaseUnityPlugin
         if(viewport!=null) viewport.Revalidate(cameras);
         if(!cameras.Valid(selection))
         {
+            ResetPanel();
             skippedSkewedPairs=0;
             phase=0;
             Report("CAMERA_CHANGED_DURING_PAIR");
@@ -1652,6 +1665,7 @@ public partial class Injector : BaseUnityPlugin
         // eyes after restoration and wait for a fresh pose before trying again.
         if(skew!=null)
         {
+            ResetPanel();
             if(++skippedSkewedPairs>3) throw new InvalidOperationException("Persistent panel skew after three retries.",skew);
             Logger.LogWarning("UI_PANEL_SKEW skipped frame="+frameId+" generation="+generation+" consecutive="+skippedSkewedPairs);
             renderActivity.SkipPanelPair(); phase=0;
@@ -1674,6 +1688,7 @@ public partial class Injector : BaseUnityPlugin
             RefreshTargets(false);
             return;
         }
+        DrawPanel(optics,head);
         SetEyeTextures(waitedLeft,waitedRight);
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
@@ -1778,6 +1793,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        ResetPanel();
         if(baseMotion!=null) baseMotion.Reset();
         poseCommands.CancelShortcut();
         bool firstReport=trackingDiagnostic==null;

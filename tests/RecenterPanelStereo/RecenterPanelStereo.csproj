@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>CONTROLLED_PANEL</DefineConstants>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../RecenterPanelTexture/Surface.cs" />
+    <Compile Include="../../src/RecenterPanelTexture.cs;../../src/RecenterPanel.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+    <Compile Include="../../src/Injector.RecenterPanel.cs;../../src/RecenterPanelStereo.cs;../../src/PoseCommands.cs" />
+    <Compile Include="../../src/StereoOptics.cs;../../src/EyeProjection.cs;../../src/EyeCameraProjection.cs" />
+  </ItemGroup>
+</Project>
