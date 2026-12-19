@@ -1,7 +1,7 @@
-param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion)
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$FeedbackOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') @PSBoundParameters
+[void]$PSBoundParameters.Remove("FeedbackOnly")
 $root = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 $hostDir = Join-Path $root.FullName 'host'
 $loaderDir = Join-Path $root.FullName 'probe'
@@ -222,7 +222,28 @@ class SyntheticChild {
     Write-Output 'PASS passive editor/player timeouts, owned natural exits and numeric results'
 }
 
+function Build-ActionContract([string]$Entry) {
+    $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
+        'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
+        'OpenXRLocalInput','OpenXRLocalFeedback','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
+    $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
+    $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
+    & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:$Entry /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
+    if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
+}
+
 try {
+    if ($FeedbackOnly) {
+        [void](New-Item -ItemType Directory -Path $hostDir)
+        Push-Location $hostDir
+        try {
+            Build-ActionContract 'LocalPlayerContract'
+            & .\Contract.exe
+            if ($LASTEXITCODE) { throw 'Managed software feedback contract failed' }
+        } finally { Pop-Location }
+        return
+    }
+    $tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') @PSBoundParameters
     Test-LocalObserverBuild
     Test-ActionProcess
     & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -IncludeActions -IncludePoseSdk -Tools $tools -OutputDirectory $hostDir
@@ -235,13 +256,7 @@ try {
         Copy-Item "$loaderDir/openxr_loader.dll" .
         & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeActionDevice.dll d3d11.lib "$repo\tests\native\OpenXRActionDevice.cpp"
         if ($LASTEXITCODE) { throw 'Device fixture compilation failed' }
-        $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
-            'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
-            'OpenXRLocalInput','OpenXRLocalFeedback','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
-        $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
-        $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
-        & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:ActionHostContract /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
-        if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
+        Build-ActionContract 'ActionHostContract'
         $oracle = "$PSScriptRoot\Read-UnityOpenXRActions.ps1"
         $lines = @(& .\Contract.exe)
         if ($LASTEXITCODE) { throw 'Scripted host failed' }
