@@ -4,9 +4,10 @@ param([Parameter(Mandatory)][string]$Root,
       [switch]$TargetLoss,
       [switch]$SessionReset,
       [switch]$MSAA4x,
+      [switch]$MSAA4xRecovery,
       [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
-if ([int]$Resize.IsPresent + [int]$TargetLoss.IsPresent + [int]$SessionReset.IsPresent + [int]$MSAA4x.IsPresent -gt 1) {
+if ([int]$Resize.IsPresent + [int]$TargetLoss.IsPresent + [int]$SessionReset.IsPresent + [int]$MSAA4x.IsPresent + [int]$MSAA4xRecovery.IsPresent -gt 1) {
     throw 'Select only one fixture profile'
 }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -14,7 +15,7 @@ $dir = (New-Item -ItemType Directory -Path $Root).FullName
 $project = "$dir\Project"
 $null = New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings","$dir\Scripted"
 Copy-Item "$PSScriptRoot\V5PlayerProbe.cs" "$project\Assets"
-if ($MSAA4x) { Copy-Item "$PSScriptRoot\Resolve4x.shader" "$project\Assets" }
+if ($MSAA4x -or $MSAA4xRecovery) { Copy-Item "$PSScriptRoot\Resolve4x.shader" "$project\Assets" }
 Copy-Item "$PSScriptRoot\BuildV5Player.cs" "$project\Assets\Editor"
 '{"dependencies":{}}' | Set-Content -Encoding ascii "$project\Packages\manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ascii "$project\ProjectSettings\ProjectVersion.txt"
@@ -32,7 +33,7 @@ foreach ($file in (Get-ChildItem "$dir\Project","$dir\Scripted","$dir\Overlay" -
 }
 $profileName = if ($Resize) { 'v5-mono-resize' } elseif ($TargetLoss) { 'v5-mono-target-loss' } elseif ($SessionReset) {
     'v5-mono-session-reset'
-} elseif ($MSAA4x) { 'v5-mono-msaa4x' } else { 'v5-mono' }
+} elseif ($MSAA4xRecovery) { 'v5-mono-msaa4x-recovery' } elseif ($MSAA4x) { 'v5-mono-msaa4x' } else { 'v5-mono' }
 @{ profile=$profileName; files=$files; editor=(Get-Item -LiteralPath $Editor).FullName; editorHash=(Get-FileHash $Editor).Hash.ToLowerInvariant() } |
     ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$dir\preflight.json"
 "Prepared $dir. Offline only. Preflight SHA256 $((Get-FileHash "$dir\preflight.json").Hash)"

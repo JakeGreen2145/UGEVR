@@ -112,7 +112,8 @@ class ManagedChecks
         var stale = transport.Current;
         var oldCallback = callback();
         bool lifetime = mode == "msaa-lifetime";
-        bool resize = mode == "resize" || lifetime;
+        bool recovery = mode == "msaa-recovery";
+        bool resize = mode == "resize" || lifetime || recovery;
         bool loss = mode == "target-loss";
         bool session = mode == "session-reset";
         bool privateLoss = mode == "target-private" || mode == "format-private";
@@ -287,10 +288,48 @@ class ManagedChecks
                 {
                     Check(!binding.Tick() && serial() == n && transport.LastSerial == n);
                     Check(transport.Current.Frame.Generation == 2 && transport.Current.Epoch == stale.Epoch);
-                    finish();
+                    if (recovery && n == 63)
+                    {
+                        var pending = transport.Current;
+                        Check(binding.RequestSessionReset(pending) && !binding.RequestSessionReset(pending));
+                        Check(!binding.Tick() && releases == 2);
+                        deliver();
+                        Check(!binding.Tick() && WarpLeased() == 1 && releases == 2);
+                        WarpBlock(1);
+                        WarpComplete();
+                        Check(!binding.Tick() && !binding.Tick() && WarpLeased() == 1 &&
+                              allocations == 4 && releases == 2 && binding.Revision == 2);
+                        WarpBlock(0);
+                        Check(binding.Tick() && releases == 2 && !binding.RequestSessionReset(pending));
+                        restored();
+                    }
+                    else finish();
                 }
                 Check(draws == 6 && allocations == 4);
             }
+        }
+        if (recovery)
+        {
+            var previous = transport.Current;
+            var delayed = transport.LastCopy;
+            Check(!binding.Tick() && binding.Revision == 3 && allocations == 6 && releases == 4);
+            Check(!binding.Tick() && draws == 0 && targets[0].width == 256 && targets[1].height == 128);
+            for (int n = 64; n <= 66; ++n)
+            {
+                Check(!binding.Tick() && serial() == n);
+                var current = transport.Current;
+                Check(current.Frame.Generation == 3 && current.Frame.Number == (ulong)n &&
+                      current.Revision == 3 && current.Epoch == stale.Epoch);
+                if (n == 64)
+                {
+                    WarpIssueStale(oldCallback, 60);
+                    WarpIssueStale(delayed, 63);
+                    Check(!binding.RequestSessionReset(previous) && !binding.RequestSessionReset(stale));
+                    Check(V5Retired(ref previous) < 0 && V5Retired(ref stale) < 0 && !binding.Tick());
+                }
+                finish();
+            }
+            Check(draws == 6);
         }
         if (lifetime)
         {
@@ -361,7 +400,7 @@ class ManagedChecks
             args[0] }, out resolve);
         Check(path == args[0] && resolve == request);
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
-            mode == "msaa-reset" || mode == "msaa-lifetime" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
+            mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
             Shape.Typed4x : Shape.Single);
 #endif
         IntPtr a, b;
@@ -428,7 +467,7 @@ class ManagedChecks
                 Recovery("session-reset", transport, deliver, () => queued, () => serial, a, b);
                 return;
             }
-            if (mode == "msaa-lifetime" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
+            if (mode == "msaa-lifetime" || mode == "msaa-recovery" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
                 args[1] == "session-reset" || args[1] == "session-timeout" ||

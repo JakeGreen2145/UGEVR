@@ -21,7 +21,9 @@ public static class BuildV5Player
         var chart = GameObject.CreatePrimitive(PrimitiveType.Quad);
         chart.transform.position = new Vector3(0, 0, 1);
         chart.transform.localScale = new Vector3(.25f, .25f, 1);
-        bool msaa = Array.IndexOf(Environment.GetCommandLineArgs(), "-v5FixtureMSAA4x") >= 0;
+        var args = Environment.GetCommandLineArgs();
+        bool msaa = Array.IndexOf(args, "-v5FixtureMSAA4x") >= 0 ||
+                    Array.IndexOf(args, "-v5FixtureMSAA4xRecovery") >= 0;
         var shader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resolve4x.shader");
         if (msaa != (shader != null) || (msaa && shader.name != "Hidden/UGEVR/Resolve4x"))
             throw new Exception("Unexpected sample shader profile");

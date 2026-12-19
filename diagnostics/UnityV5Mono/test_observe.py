@@ -2,6 +2,7 @@
 import configparser
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -37,6 +38,31 @@ def evidence(resize=False, msaa=False):
                 "\n".join(native + ["close CCLSCLSI"]))
     return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1" + (" released=1" if msaa else "")]),
             "\n".join(native + ["close CCLSI"]))
+
+
+def recovery_evidence():
+    log = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
+    rows = []
+    for generation, start, end, extent, pixels, chart in (
+            (1, 1, 60, "128x64", 8192, 256),
+            (2, 61, 63, "256x128", 32768, 1024),
+            (3, 64, 66, "256x128", 32768, 1024)):
+        rows.append(f"session created={generation} retired={start-1}")
+        if generation > 1:
+            log.append(f"UGEVR_MONO rebound posted={start-1} stale=refused oldReset=refused released=1")
+        for n in range(start, end+1):
+            if n == 63:
+                log.append("UGEVR_MONO reset pending=63 duplicate=refused")
+            time = 123456789 + (n-1)*11111111
+            log.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 9 {extent} serial={n} "
+                       "view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1")
+            rows.append(f"pair {n} {time} {pixels} {pixels} resolved={chart},{chart} rgba=63,0,189,255")
+        if generation == 2:
+            log.append("UGEVR_MONO reset retired=63 both=created")
+        rows.append(f"session retired={end} {extent} C" + "CLS" * generation)
+    log.append("UGEVR_MONO pass draws=132 restored=1 closed=1 stalePosted=63 staleRejected=1 released=1 oldReset=refused")
+    rows.append("close CCLSCLSCLSI")
+    return "\n".join(log), "\n".join(rows)
 
 
 def loss_evidence(session=False):
@@ -91,9 +117,12 @@ class Checks(unittest.TestCase):
                 (cwd / "Player/UGEVRV5TRANSPORT.dll").write_bytes(b"wrong")
             log.write_text("build")
             return subprocess.CompletedProcess(args, 0)
-        msaa = "-v5FixtureMSAA4x" in args
+        recovery = "-v5FixtureMSAA4xRecovery" in args
+        msaa = recovery or "-v5FixtureMSAA4x" in args
         self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5MSAA4x" if msaa else "-ugevrOpenXRV5", str(self.root / o.LOADER)])
-        if "-v5FixtureSessionReset" in args:
+        if recovery:
+            managed, proof = recovery_evidence()
+        elif "-v5FixtureSessionReset" in args:
             managed, proof = loss_evidence(session=True)
         else:
             managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args, msaa)
@@ -145,6 +174,40 @@ class Checks(unittest.TestCase):
         info["profile"] = "v5-mono"
         with self.assertRaisesRegex(ValueError, "shader profile"):
             o.inputs(self.root, write_manifest())
+
+    def test_recovery_launch(self):
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        info["profile"] = "v5-mono-msaa4x-recovery"
+        shader = self.root / o.SHADER
+        shader.write_bytes((o.HERE / shader.name).read_bytes())
+        info["files"][o.SHADER] = o.digest(shader)
+        manifest.write_text(json.dumps(info))
+        self.sha = o.digest(manifest)
+        for args in o.commands(self.root, info).values():
+            self.assertEqual([a for a in args if a.startswith("-v5Fixture")], ["-v5FixtureMSAA4xRecovery"])
+        result = self.capture()
+        self.assertEqual((result["pairs"], result["draws"], result["replacement"], result["stalePosted"]),
+                         (66, 132, [3, 9], [60, 63]))
+
+    def test_recovery_oracle(self):
+        log, proof = recovery_evidence()
+        with self.assertRaises(ValueError):
+            o.verify(log, proof, msaa=True)
+        with self.assertRaises(ValueError):
+            o.verify(log, proof, recovery=True, resize=True)
+        for old in ("posted=60", "posted=63", "duplicate=refused", "both=created", "pair 3 64",
+                    "3 9 256x128", "samples=4", "bindMS=1", "owner=1", "released=1", "oldReset=refused"):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                o.verify(log.replace(old, "wrong", 1), proof, recovery=True)
+        for old, new in (("3 9 256x128", "3 10 256x128"), ("serial=64", "serial=63"),
+                         ("3 9 256x128", "3 9 128x64"), ("3 9 256x128", "2 9 256x128")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                o.verify(log.replace(old, new, 1), proof, recovery=True)
+        for old in ("created=3", "retired=60 128x64", "retired=63 256x128", "32768 32768",
+                    "1024,1024", "63,0,189,255", "close CCLSCLSCLSI"):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                o.verify(log, proof.replace(old, "wrong", 1), recovery=True)
 
     def test_sample_oracle(self):
         log, proof = evidence(msaa=True)
@@ -373,7 +436,7 @@ class Package(unittest.TestCase):
             root = Path(temp).resolve() / "stage"
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-MSAA4x"],
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-MSAA4xRecovery"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "format-loss", "pass",
@@ -385,8 +448,8 @@ class Package(unittest.TestCase):
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
             info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
-            self.assertEqual(info["profile"], "v5-mono-msaa4x")
-            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureMSAA4x"), 1)
+            self.assertEqual(info["profile"], "v5-mono-msaa4x-recovery")
+            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureMSAA4xRecovery"), 1)
             self.assertEqual(o.subset(info, "Project").keys(), {
                 "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs", "Assets/Resolve4x.shader",
                 "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
@@ -416,6 +479,7 @@ class Package(unittest.TestCase):
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
             self.check_debug_lifetime(tests)
+            self.check_sample_recovery(tests)
             for mode in modes:
                 folder = tests / mode
                 if mode == "missing":
@@ -449,6 +513,21 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_sample_recovery(self, tests):
+        folder = tests / "msaa-recovery"
+        folder.mkdir()
+        loader = folder / "openxr_loader.dll"
+        loader.write_bytes((tests / "openxr_loader.dll").read_bytes())
+        check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader),
+                                "msaa-recovery", "-v5FixtureMSAA4xRecovery"],
+                               cwd=tests, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, UGEVR_TEST_PRIVATE="1", UGEVR_TEST_MSAA_CHART="1"))
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        managed, expected = recovery_evidence()
+        proof = (folder / "loader.receipt").read_text()
+        self.assertEqual(proof.splitlines(), expected.splitlines())
+        self.assertEqual(o.verify(managed, proof, recovery=True)["resolvedPerEye"], [256, 1024, 1024])
 
     def check_debug_lifetime(self, tests):
         # Extra WARP-only stress case. Keep it out of the player profiles.
