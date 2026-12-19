@@ -1,0 +1,6 @@
+<linker>
+  <assembly fullname="Assembly-CSharp">
+    <type fullname="Ugevr.Il2Cpp.StartupCamera" preserve="all"/>
+    <type fullname="Ugevr.Il2Cpp.Snapshot" preserve="all"/>
+  </assembly>
+</linker>
