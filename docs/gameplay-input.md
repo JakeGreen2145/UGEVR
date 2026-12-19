@@ -140,8 +140,12 @@ Run `dotnet run --project tests/OwnedFeedback -c Release -f net10.0` for the con
 
 ### Optional legacy pulse conversion
 
-An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. The driver receives a width, with no request to sustain or repeat the vibration. A stop leaves any in-flight pulse to expire.
+An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. OpenVR receives a width. [SteamVR can translate that width into amplitude](../diagnostics/test-hmd-driver/hand-haptics.md#observed-steamvr-translation). A stop leaves any in-flight pulse to expire.
 
 The adapter exposes the last command result separately for each hand. It drops requests during cooldown and checks the supplied ownership predicate and admitted pair again on subsequent requests. No game installs this adapter automatically.
 
 Run `dotnet run --project tests/ManagedBoundary -c Release -- --gamepad` to send a synthetic Unity rumble command through the owned observer and legacy adapter to a scripted OpenVR function table. The trace checks each hand’s device index, axis and pulse width, then verifies silence after a source change and after restoring the context without reselecting. This offline check ends at the API call and provides no evidence of driver delivery or physical vibration.
+
+### OpenVR vibration actions
+
+The [action adapter](../tests/OpenVrActionFeedback/README.md) requires an existing session-owned action set, a separate vibration output for each hand and an explicit choice to allow pulses that cannot be cancelled. It requests the selected frequency, intensity and duration directly. It refuses replacement during a pending interval and reports an unsuccessful stop while a pulse may remain active. No shipped profile activates it. Scripted checks cover binding and command arguments. Runtime delivery remains unverified.

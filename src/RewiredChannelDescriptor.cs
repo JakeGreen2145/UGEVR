@@ -33,9 +33,10 @@ namespace Ugevr
     {
         public double MoveX,MoveY,LookX,LookY,Trigger;
         public bool Confirm,Pause;
+        internal double? UiX,UiY;
         public bool Valid
         {
-            get {return Signed(MoveX) && Signed(MoveY) && Signed(LookX) && Signed(LookY) && Signed(Trigger) && Trigger>=0;}
+            get {return Signed(UiX??MoveX) && Signed(UiY??MoveY) && Signed(MoveX) && Signed(MoveY) && Signed(LookX) && Signed(LookY) && Signed(Trigger) && Trigger>=0;}
         }
         static bool Signed(double value) {return !Double.IsNaN(value) && !Double.IsInfinity(value) && Math.Abs(value)<=1;}
     }

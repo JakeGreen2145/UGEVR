@@ -46,4 +46,22 @@ Use `-SimulateHands -RecordHandHaptics` with `scripts/Use-IsolatedTestHeadset.ps
 
 For the independent sequence left 1,000 microseconds, right 3,000 microseconds, left 2,000 microseconds, run `python -m diagnostics.hand_trace PATH_TO_VRSERVER_LOG` from the repository after driver cleanup. The verifier requires exactly one complete trace with two distinct hands, matching handles, ordered events, pulse durations within half a microsecond, and no reported drops or binding failures. It reports the observed amplitude, frequency and receipt times. It cannot infer sender identity, prove timing at the actuator or rule out upstream losses.
 
-The offline check feeds events through the C++ recorder and replays its actual output with deliberate corruptions. SteamVR translation of legacy pulse widths is still unverified.
+The offline check feeds events through the C++ recorder and replays its actual output with deliberate corruptions. The isolated run below shows why the replay checks width separately.
+
+## Observed SteamVR translation
+
+The first run stopped before initialization because the server held a log writer. After changing the reader to share the live log, isolated run `openvr-1fdfa1ac52d640c19311d7288ccff779` on SteamVR 2.19.7 recorded three requests and three events. The client exited zero. The driver reported no drops or binding failures and two full polling batches. Shutdown completed normally.
+
+| Hand | Requested width | Reported duration | Frequency | Amplitude |
+|---|---:|---:|---:|---:|
+| Left | 1 ms | 5 ms | 100 Hz | 0.25 |
+| Right | 3 ms | 5 ms | 100 Hz | 0.75000006 |
+| Left | 2 ms | 5 ms | 100 Hz | 0.5 |
+
+The hand sequence and both handle pairs matched. Exact pulse duration failed on every event. The verifier prints measured durations alongside expected widths for a structurally complete trace and exits 2 on this mismatch. This single diagnostic run cannot establish a general conversion law, gameplay delivery, actuator timing or physical vibration.
+
+## Replay vibration actions
+
+Use `python -m diagnostics.hand_trace --actions PATH_TO_VRSERVER_LOG` only for the separate action stimulus. This selects a fixed sequence of 100 ms events. The first left event requires 80 Hz at 0.25 amplitude, the right event 160 Hz at 0.75, and the second left event 80 Hz at 0.5. The verifier allows less than half a microsecond of duration error and at most 0.000001 of amplitude error. Frequency must match exactly.
+
+The default verifier still expects the original legacy widths. Neither mode falls back to the other. The offline test uses one C++ recorder process to emit both traces, then checks each against the wrong mode and rejects altered frequency or amplitude. Driver timestamps measure receipt order. A driver log alone cannot prove client spacing, stopping or physical vibration.

@@ -37,7 +37,7 @@ Use a clean test copy of a game you own. **A copied game can still write to your
 
 1. [Build a development package](docs/development-distribution.md#build-once-and-package) with PowerShell 7, the .NET 10 SDK, MSVC x64 tools, a Windows SDK and a compatible game's managed Unity assemblies. The repository does not distribute game files.
 2. Configure SteamVR and start the game through the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
-3. Use the [console frontend](docs/console-frontend.md) to check readiness, review settings, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
+3. Use the [console frontend](docs/console-frontend.md) to check readiness, [edit saved settings](docs/console-frontend.md#edit-saved-settings), review live changes, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.
 
@@ -48,7 +48,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | Area | Current evidence | Remaining work |
 | --- | --- | --- |
 | Unity rendering | [Controlled Unity 2019 players](docs/compatibility-matrix.md) exercised Built-in, URP 7 and HDRP 7 with Mono, D3D11 and OpenVR. | Verify additional games, engine versions and render pipelines. IL2CPP injection is unavailable. |
-| OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) submitted eight stereo pairs to a scripted loader. Pixel and frame checks passed, and the host drained cleanly. | Verify recovery, color handling, game integration and at least two real OpenXR runtime families. |
+| OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) passed baseline rendering, focus loss, session restart and eye target replacement with a scripted loader. Each run verified eight stereo pairs and clean shutdown. | Verify automatic recovery, color handling, game integration and at least two real OpenXR runtime families. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
 OpenXR and D3D12 are outside the default game path. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.

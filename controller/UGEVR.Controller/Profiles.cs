@@ -192,7 +192,26 @@ public sealed class ProfileStore
         return new() { ["shared_profile"] = profile.ToString("D"), ["build_evidence"] = build == null || requestedBuild == null ? "unverified" : "fingerprint_match_not_runtime_validation" };
     }
     public static bool ValidHash(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-    public ProfileResolution Resolve(string? sessionFile, string? build)
+    public (long Revision, string? Previous, ProfileValue Before, ProfileValue After) PreviewEdit(
+        string scope, string key, string? value)
+    {
+        _ = ScopeFile(scope);
+        if (!ProfileModel.Settings.ContainsKey(key)) throw new FormatException("Unsupported profile setting.");
+        var (global, shared, personal, _, _) = ReadLayers(null, null);
+        var layer = scope == "global" ? global : personal;
+        var proposed = new Dictionary<string, string>(layer.Values, StringComparer.Ordinal);
+        if (value == null) proposed.Remove(key);
+        else proposed[key] = ProfileModel.Validate(key, value);
+        var before = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal))[key];
+        var updated = layer with { Values = proposed };
+        var after = ProfileModel.Resolve(("global", scope == "global" ? updated : global), ("shared", shared),
+            ("personal", scope == "personal" ? updated : personal))[key];
+        if (layer.Revision == long.MaxValue) throw new InvalidOperationException("Profile revision exhausted.");
+        return (layer.Revision, layer.Values.GetValueOrDefault(key), before, after);
+    }
+
+    (ProfileLayer Global, ProfileLayer Shared, ProfileLayer Personal, ProfileLayer Session,
+        Dictionary<string,string> Metadata) ReadLayers(string? sessionFile, string? build)
     {
         var metadata = SharedMetadata(build);
         if (sessionFile != null && !File.Exists(sessionFile)) throw new FileNotFoundException("Selected session profile does not exist.");
@@ -201,6 +220,12 @@ public sealed class ProfileStore
         var shared = metadata["shared_profile"] == "absent" ? Empty() : Read(Path.Combine(GameDirectory, "shared", "config.txt"));
         var personal = Read(ScopeFile("personal"));
         var session = sessionFile == null ? Empty() : Read(Path.GetFullPath(sessionFile));
+        return (global, shared, personal, session, metadata);
+    }
+
+    public ProfileResolution Resolve(string? sessionFile, string? build)
+    {
+        var (global, shared, personal, session, metadata) = ReadLayers(sessionFile, build);
         var values = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal), ("session", session));
         return new(values, metadata, global.Revision, personal.Revision);
     }

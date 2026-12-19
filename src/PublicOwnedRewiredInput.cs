@@ -572,7 +572,7 @@ namespace Ugevr
             if(!values.Valid) throw new ArgumentException("Valid paired controller values required.");
             if(channels==RewiredChannelDescriptor.WithMenu)
                 SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,
-                    values.Confirm?1d:0d,values.Pause?1d:0d,values.MoveX,values.MoveY},expires);
+                    values.Confirm?1d:0d,values.Pause?1d:0d,values.UiX??values.MoveX,values.UiY??values.MoveY},expires);
             else if(channels==RewiredChannelDescriptor.WithPause)
                 SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d,values.Pause?1d:0d},expires);
             else if(channels==RewiredChannelDescriptor.WithConfirm && !values.Pause)

@@ -2,11 +2,24 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from hand_trace import verify
+from hand_trace import inspect_trace, verify
 
-log = sys.stdin.read()
+log, actions = sys.stdin.read().split("---")
+assert verify(actions.splitlines(), actions=True)["action_pattern_matches"]
+for source, mode in ((log, True), (actions, False),
+                     (actions.replace("frequency_hz=160", "frequency_hz=80"), True),
+                     (actions.replace("amplitude=0.75", "amplitude=0.5"), True)):
+    try:
+        verify(source.splitlines(), actions=mode)
+    except ValueError:
+        continue
+    raise AssertionError("Incorrect stimulus or action values accepted")
 receipt = verify(log.splitlines())
-assert receipt["counts"]["recorded"] == 3
+assert receipt["counts"]["recorded"] == 3 and receipt["exact_widths"]
+translated = log.replace("duration_s=0.003", "duration_s=0.005", 1)
+observed = inspect_trace(translated.splitlines())
+assert not observed["exact_widths"] and not observed["events"][1]["width_matches"]
+assert observed["events"][1]["width_us"] == 3000 and observed["events"][1]["duration_s"] > .0049
 for original, changed in (
     ("result=left", "result=right"),
     ("component=102", "component=101"),

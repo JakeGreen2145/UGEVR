@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Probe.props" />
   <ItemGroup>
-    <Compile Include="../Isolation.cs;../Stimulus.cs" />
+    <Compile Include="../Isolation.cs;../Stimulus.cs;../ActionStimulus.cs" />
   </ItemGroup>
 </Project>

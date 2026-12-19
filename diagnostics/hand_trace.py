@@ -4,7 +4,8 @@ import json
 import math
 from pathlib import Path
 
-PATTERN = (("left", 1000), ("right", 3000), ("left", 2000))
+LEGACY = (("left", 1000, None, None), ("right", 3000, None, None), ("left", 2000, None, None))
+ACTIONS = (("left", 100000, 80, .25), ("right", 100000, 160, .75), ("left", 100000, 80, .50))
 
 
 def require(condition, reason):
@@ -29,7 +30,8 @@ def number(value):
     return int(value)
 
 
-def verify(lines):
+def inspect_trace(lines, *, actions=False):
+    pattern = ACTIONS if actions else LEGACY
     hands = {}
     events = []
     ended = False
@@ -50,9 +52,9 @@ def verify(lines):
             hands[hand] = identity
         elif row.startswith("seq="):
             e = fields(row, "seq tick_ms result index container component age_s duration_s frequency_hz amplitude")
-            require(len(hands) == 2 and len(events) < len(PATTERN) and
+            require(len(hands) == 2 and len(events) < len(pattern) and
                     number(e["seq"]) == len(events) + 1, "Unexpected event sequence")
-            hand, width = PATTERN[len(events)]
+            hand, width, hz, level = pattern[len(events)]
             index, container, component = hands[hand]
             require(e["result"] == hand and number(e["index"]) in (index, 0xffffffff) and
                     number(e["container"]) == container and number(e["component"]) == component,
@@ -62,27 +64,60 @@ def verify(lines):
             age, duration, frequency, amplitude = (float(e[key]) for key in
                                                    ("age_s", "duration_s", "frequency_hz", "amplitude"))
             require(all(math.isfinite(x) and x >= 0 for x in (age, duration, frequency, amplitude))
-                    and amplitude <= 1 and abs(duration * 1e6 - width) < 0.5, "Invalid pulse")
-            events.append(dict(hand=hand, width_us=width, tick_ms=tick, frequency_hz=frequency,
-                               amplitude=amplitude, age_s=age))
+                    and amplitude <= 1, "Invalid pulse")
+            event = dict(hand=hand, width_us=width, duration_s=duration,
+                         width_matches=abs(duration * 1e6 - width) < 0.5, tick_ms=tick,
+                         frequency_hz=frequency, amplitude=amplitude, age_s=age)
+            if actions:
+                event.update(expected_hz=hz, expected_amplitude=level,
+                             frequency_matches=frequency == hz,
+                             amplitude_matches=abs(amplitude - level) <= 1e-6)
+            events.append(event)
         elif row.startswith("end "):
             summary = fields(row[4:], "recorded dropped unrelated budget_hits bind_failures")
             counts = {k: number(v) for k, v in summary.items()}
-            require(counts["recorded"] == len(events) == len(PATTERN) and
+            require(counts["recorded"] == len(events) == len(pattern) and
                     not counts["dropped"] and not counts["bind_failures"], "Incomplete trace")
             ended = True
         else:
             raise ValueError("Unrecognized haptic record")
     require(ended, "Missing driver cleanup")
-    return dict(evidence="simulated-driver-events", bindings=hands, events=events, counts=counts)
+    report = dict(evidence="simulated-driver-events", bindings=hands, events=events, counts=counts,
+                  exact_widths=all(event["width_matches"] for event in events))
+    if actions:
+        report["action_pattern_matches"] = report["exact_widths"] and all(
+            event["frequency_matches"] and event["amplitude_matches"] for event in events)
+    return report
+
+
+def mismatch(report):
+    if not report["exact_widths"]:
+        return "Invalid pulse duration"
+    if not report.get("action_pattern_matches", True):
+        return "Invalid action frequency or amplitude"
+    return None
+
+
+def verify(lines, *, actions=False):
+    report = inspect_trace(lines, actions=actions)
+    error = mismatch(report)
+    if error:
+        raise ValueError(error)
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
+    parser.add_argument("--actions", action="store_true",
+                        help="Require the explicit 100 ms action pattern including frequency and amplitude.")
     args = parser.parse_args()
     try:
         with args.log.open(encoding="utf-8", errors="replace") as stream:
-            print(json.dumps(verify(stream), indent=2))
+            report = inspect_trace(stream, actions=args.actions)
+            print(json.dumps(report, indent=2))
+            error = mismatch(report)
+            if error:
+                parser.exit(2, error + "\n")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
