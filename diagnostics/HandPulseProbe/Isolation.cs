@@ -18,6 +18,20 @@ internal sealed record Isolation(string Registry, string Runtime, string Config,
         Require(string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase), $"Expected {expected}");
     }
 
+    public bool MatchesServerLog(int pid)
+    {
+        var path = Path.Combine(Logs, "vrserver.txt");
+        Require(!File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint), "Redirected server log");
+        // The live vrserver owns a write handle. Request read access only,
+        // while allowing its existing writer to continue appending.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        string startup = $"startup with PID={pid}, config={Config},";
+        while (reader.ReadLine() is string line)
+            if (line.Contains(startup, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     public static Isolation ReadSession(string repo, Func<string, string> env)
     {
         string registry = env("VR_PATHREG_OVERRIDE") ?? throw new InvalidDataException("Missing isolated registry");

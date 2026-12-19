@@ -23,8 +23,7 @@ try
                           StringComparison.OrdinalIgnoreCase);
     }
 
-    string startup = $"startup with PID={server.Id}, config={session.Config},";
-    if (!StillIsolated() || !File.ReadLines(Path.Combine(session.Logs, "vrserver.txt")).Any(line => line.Contains(startup)))
+    if (!StillIsolated() || !session.MatchesServerLog(server.Id) || !StillIsolated())
         throw new InvalidOperationException("No matching running isolated server");
 
     var error = EVRInitError.None;
