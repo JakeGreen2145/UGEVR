@@ -90,6 +90,25 @@ class Attachments(unittest.TestCase):
             self.assertEqual(self.attachment("load-calibration", source=source), poses[source])
         self.assertEqual(self.attachment("save", expected=6, source="Hmd")["revision"], "7")
 
+    def test_remove_keeps_other_target_rule_and_both_calibrations(self):
+        proposal = self.root / "named.yaml"
+        proposal.write_bytes(encode(dict(self.selector, revision="0", path_0="Other")))
+        named = ("--selector-role", "attachment")
+        selector = self.cli("selector", "save", *self.identity, *named, "--input", str(proposal))
+        self.assertEqual(selector["path_0"], "Other")
+        self.attachment("save", expected=0, source="Hmd")
+        other_rule = self.attachment("save", *named, expected=0, source="Hmd")
+        calibration = self.attachment("save-calibration", *POSE, expected=0, source="Hmd")
+        other_calibration = self.attachment("save-calibration", *named, *POSE, expected=0, source="Hmd")
+
+        removed = self.attachment("remove", expected=1)
+        self.assertEqual((removed["removed"], removed["revision"]), ("true", "2"))
+        self.attachment("resolve", "--rule-revision", "1", "--calibration-revision", "1", ok=False)
+        self.assertEqual(self.attachment("load", *named), other_rule)
+        self.assertEqual(self.attachment("load-calibration", source="Hmd"), calibration)
+        self.assertEqual(self.attachment("load-calibration", *named, source="Hmd"), other_calibration)
+        self.assertEqual(self.cli("selector", "load", *self.identity, *named), selector)
+
     def test_resolve_pinned_snapshot(self):
         self.select(path_count="2", path_1="Handle")
         pins = ("--rule-revision", "1", "--calibration-revision", "3")
