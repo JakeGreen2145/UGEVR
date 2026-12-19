@@ -86,18 +86,22 @@ try
     }
     File.WriteAllText(registry, paths);
 
-    foreach (string fault in new[] { "ok", "hmd", "serial", "role", "duplicate", "physical", "unknown", "stale",
-                                     "profile", "driver", "unavailable", "pose", "headPose", "property", "late", "changed", "config", "throw" })
+    string[] inventoryFaults = { "ok", "hmd", "serial", "role", "duplicate", "physical", "unknown", "stale",
+                                     "profile", "driver", "unavailable", "pose", "headPose", "property", "late", "changed", "config", "throw" };
+    foreach (bool actions in new[] { false, true })
+    foreach (string fault in actions ? inventoryFaults.Concat(new[] {
+        "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"
+    }) : inventoryFaults)
     {
         File.WriteAllText(settings, valid);
         var calls = new List<(uint index, uint axis, ushort width)>();
         var times = new List<long>();
-        int gates = 0;
+        int gates = 0, actionCalls = 0;
         var table = new IVRSystem();
         table.GetTrackedDeviceIndexForControllerRole = role => role == Role.LeftHand || fault == "duplicate" ? 1u : 2u;
         table.GetControllerRoleForTrackedDeviceIndex = i => i == 1 || fault == "role" ? Role.LeftHand : Role.RightHand;
         table.GetTrackedDeviceClass = i => i == 0 ? Kind.HMD : i <= 2 ? Kind.Controller :
-            i == 63 && (fault is "physical" or "stale" || fault == "late" && gates == 2) ? Kind.GenericTracker : Kind.Invalid;
+            i == 63 && (fault is "physical" or "stale" || fault == "late" && gates == 2 || fault == "lastGate" && gates == 5) ? Kind.GenericTracker : Kind.Invalid;
         table.IsTrackedDeviceConnected = i => i < 3 || i == 63 && fault is "physical" or "unknown";
         table.IsInputAvailable = () => fault != "unavailable";
         table.GetDeviceToAbsoluteTrackingPose = (origin, prediction, poses, count) => {
@@ -121,7 +125,7 @@ try
                 Property.Prop_ModelNumber_String => "DIAGNOSTIC SIMULATED HMD",
                 Property.Prop_InputProfilePath_String => fault == "profile" ? "default" : "{unityvrtest}/input/haptic_profile.json",
                 Property.Prop_SerialNumber_String when i == 0 => fault == "hmd" ? "other" : "unityvr-diagnostic-simulated-hmd-001",
-                Property.Prop_SerialNumber_String when i == 1 => fault == "serial" || fault == "changed" && calls.Count > 0 ? "other" : "unityvr-diagnostic-left",
+                Property.Prop_SerialNumber_String when i == 1 => fault == "serial" || fault == "changed" && calls.Count + actionCalls > 0 ? "other" : "unityvr-diagnostic-left",
                 Property.Prop_SerialNumber_String => "unityvr-diagnostic-right",
                 _ => ""
             });
@@ -139,6 +143,15 @@ try
             Marshal.StructureToPtr(table, pointer, false);
             using var log = new StringWriter();
             bool Isolated() { gates++; return Read() == session; }
+            if (actions)
+            {
+                ActionChecks.Run(new CVRSystem(pointer), session, Isolated, log, fault, () => {
+                    actionCalls++;
+                    if (fault == "config") File.WriteAllText(settings, valid.Replace("recordHandHaptics", "disabled"));
+                });
+                Check(calls.Count == 0, "legacy fallback " + fault);
+                continue;
+            }
             bool success = Stimulus.Run(new CVRSystem(pointer), Isolated, log);
             Check(success == (fault == "ok"), fault);
             int count = success ? 3 : fault is "changed" or "config" or "throw" ? 1 : 0;
