@@ -1,7 +1,6 @@
 # OpenXR Built-in eye producer (#43)
 
-The net35 assembly includes OpenXRBuiltInOwner for a controlled player.
-There is no automatic activation or injector call site. The supported source
+The net35 injector selects OpenXRBuiltInOwner through [explicit standalone startup](openxr-d3d11-host.md#standalone-injector-startup). The supported source
 is one perspective desktop camera with a full color or skybox clear.
 
 ## Controlled player contract

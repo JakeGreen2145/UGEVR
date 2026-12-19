@@ -21,7 +21,8 @@ namespace Ugevr
             internal int EventId;
             internal Result Result;
             // Native bool fields are one byte. Keep the struct blittable for return by value.
-            byte outstanding, flight, retirement;
+            byte outstanding, flight, retirement, ownerPending;
+            internal bool OwnerPending { get { return ownerPending != 0; } }
             internal bool Outstanding { get { return outstanding != 0; } }
             internal bool InFlight { get { return flight != 0; } }
             internal bool RetirementRequired { get { return retirement != 0; } }
@@ -60,6 +61,28 @@ namespace Ugevr
         {
             internal Texture Left, Right, Target, SecondTarget;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Frame
+        {
+            internal ulong Generation, Number, Revision;
+        }
+
+        internal enum Submission { Copy, StaleFrame, Busy, Unavailable, Submitted, Rejected }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Outcome
+        {
+            internal Frame Frame;
+            internal Submission Status;
+            internal Result Transfer;
+            internal int Left, Right;
+        }
+
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12OpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
+        [DllImport(Library, ExactSpelling = true)]
+        internal static extern Outcome UgevrD3D12Outcome();
 
         const string Library = "UgevrUnityD3D12.dll";
         [DllImport(Library, ExactSpelling = true)] static extern Status UgevrD3D12Status();
@@ -117,7 +140,7 @@ namespace Ugevr
             try
             {
                 var status = UgevrD3D12Status();
-                if (!status.Outstanding && !status.InFlight && !status.RetirementRequired) Release();
+                if (!status.OwnerPending && !status.Outstanding && !status.InFlight && !status.RetirementRequired) Release();
                 return status;
             }
             finally { busy = false; }
@@ -133,7 +156,8 @@ namespace Ugevr
             catch
             {
                 // Our private command buffer has never been handed to Unity for execution.
-                if (UgevrD3D12Cancel(token)) token = IntPtr.Zero;
+                // The OpenVR owner still needs this identity to attest callback quiescence.
+                UgevrD3D12Cancel(token);
                 throw;
             }
             try { execute(commands); }
@@ -150,6 +174,18 @@ namespace Ugevr
         internal static bool Copy(ulong generation, IDisposable resources, Texture left, Texture right,
             Texture target, Texture? secondTarget = null)
         {
+            return Start(generation, resources, left, right, target, secondTarget, null, IntPtr.Zero);
+        }
+
+        internal static bool SubmitOpenVR(Frame frame, IntPtr owner, IDisposable resources,
+            Texture left, Texture right, Texture first, Texture second)
+        {
+            return Start(frame.Generation, resources, left, right, first, second, frame, owner);
+        }
+
+        static bool Start(ulong generation, IDisposable resources, Texture left, Texture right,
+            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner)
+        {
             if (resources == null) throw new ArgumentNullException("resources");
             if (ReferenceEquals(resources, lease)) return false; // Still owned by the earlier copy.
             Enter();
@@ -162,7 +198,9 @@ namespace Ugevr
                     SecondTarget = secondTarget.GetValueOrDefault() };
                 using (var commands = new CommandBuffer())
                 {
-                    var request = UgevrD3D12Copy(generation, ref pair);
+                    var frame = submission.GetValueOrDefault();
+                    var request = submission.HasValue ? UgevrD3D12OpenVR(ref frame, ref pair, owner)
+                                                      : UgevrD3D12Copy(generation, ref pair);
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;
@@ -200,7 +238,7 @@ namespace Ugevr
             try
             {
                 if (discarded == IntPtr.Zero || discarded != token || !UgevrD3D12Cancel(discarded)) return false;
-                token = IntPtr.Zero;
+                // Release clears the identity after owner and GPU retirement.
                 return true;
             }
             finally { busy = false; }

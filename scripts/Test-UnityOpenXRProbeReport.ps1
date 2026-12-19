@@ -15,6 +15,9 @@ try {
     $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
     $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    if ((Read-Fixture @($start,$stop.Replace('Skipped','Submitted'),$route,$cleanup.Replace('Skipped','Submitted'),$ok) -Injected).passed) {
+        throw 'Submitted final prediction accepted'
+    }
     if ((Read-Fixture @($route,$cleanup,$ok)).passed) { throw 'Unexpected injection accepted' }
     foreach ($lines in @(@($cleanup,$ok),@($route,$route,$cleanup,$ok),@($cleanup,$route,$ok),
         @($route.Replace('absent','loaded'),$cleanup,$ok),@($route.Replace('main','decoy'),$cleanup,$ok))) {

@@ -18,8 +18,11 @@ public:
     Result Copy(int event, uint64_t generation, const Stereo& pair) noexcept;
     Result Poll(int event, uint64_t generation) noexcept;
 
-private:
+    // Borrow only after Check, inside the serialized render event.
+    ID3D12Device* Device() const noexcept { return device; }
+    ID3D12CommandQueue* Queue() const noexcept { return queue; }
     Result Check(int event, uint64_t generation) noexcept;
+private:
     Result Invalidate(Result reason) noexcept;
 
     const int eventId;

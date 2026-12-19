@@ -22,6 +22,7 @@ OpenVR controller commands, presets, camera stacks and SRP are outside
 this route. Disable, destruction, application quit or a pump failure request
 terminal stop. A one-pixel readback flushes the queued drain on the Unity
 thread. If acknowledgement fails, retain resources and restart the player.
+If instance destruction fails, the Unity domain remains reserved until process exit. This refusal was checked offline after the controlled run.
 Inspect the BepInEx log for startup refusal, host failure and independent
 cleanup results. A drain by itself does not prove successful projection.
 

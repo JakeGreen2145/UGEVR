@@ -101,7 +101,7 @@ if (!$report.failure) {
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
     elseif ($injections -ne [int]$Injected.IsPresent -or ($Injected -and
             (!$report.injected -or $starts -ne 1 -or $hostCleanup -cne $report.cleanup -or
-             $report.tick -ne 10 -or $report.lastDisplayTime -ne 8*$period))) {
+             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne 10 -or $report.lastDisplayTime -ne 8*$period))) {
         $report.failure = 'Unexpected or incomplete injector evidence'
     }
     elseif ($resizeRecords -ne [int]$ResizeCycle.IsPresent -or

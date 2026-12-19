@@ -80,9 +80,9 @@ public partial class Injector
                 FlushOpenXR();
                 if (!openXR.TryDrain()) throw new InvalidOperationException("Render drain not acknowledged.");
             }
-            retainedXR = null;
             OpenXRD3D11Host.Status status;
             if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
+            retainedXR = null;
             Logger.LogInfo("OpenXR cleanup " + status + " color=" + status.DestroyColor +
                 " space=" + status.DestroySpace + " session=" + status.DestroySession + " instance=" + status.DestroyInstance);
         }
