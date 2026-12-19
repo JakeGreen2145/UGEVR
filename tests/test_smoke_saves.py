@@ -128,7 +128,9 @@ class SaveChecks(unittest.TestCase):
         scripts = root / "scripts"
         scripts.mkdir()
         for name in ("SmokeSaveIsolation.ps1", "Restore-SmokeSaves.ps1"):
-            shutil.copyfile(repo / "scripts" / name, scripts / name)
+            # Keep the disposable harness independent of any live scenario.
+            source = (repo / "scripts" / name).read_text()
+            (scripts / name).write_text(source.replace("UGEVR-Smoke", "UGEVR-Smoke-" + root.name))
         # No alternate account path is exposed by the production CLI.
         source = Path(saves.__file__).read_text()
         source = source[:source.index("def local_low()")] + (
@@ -140,7 +142,8 @@ class SaveChecks(unittest.TestCase):
 
         def ps(command):
             return subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                                   "$ErrorActionPreference='Stop'; . ./scripts/SmokeSaveIsolation.ps1; " + command],
+                                   "$ErrorActionPreference='Stop'; function Get-Process {}; "
+                                   "function Get-CimInstance {}; . ./scripts/SmokeSaveIsolation.ps1; " + command],
                                   cwd=root, capture_output=True, text=True, timeout=30)
 
         command = f"Invoke-SmokeSaveIsolation -Action prepare -Game Firewatch -Run {RUN}"
