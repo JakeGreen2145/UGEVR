@@ -28,6 +28,9 @@ static class EdgeOcclusionContract
         var left = Raster(246, 0, 0);
         var right = Raster(225, 226, 236);
         var moving = Raster(225, 228, 238);
+        // The baseline submission marker crosses all three center rows.
+        for (int x = 125; x < 151; ++x) left[x] = EdgeOcclusionOracle.Classify(255, 255, 255);
+        for (int x = 104; x < 130; ++x) right[x] = EdgeOcclusionOracle.Classify(255, 255, 255);
         for (int input = 0; input < 4; ++input) EdgeOcclusionOracle.CheckRow(0, input, left);
         EdgeOcclusionOracle.CheckRow(1, 0, right);
         EdgeOcclusionOracle.CheckRow(1, 1, moving);
@@ -38,8 +41,16 @@ static class EdgeOcclusionContract
         Reject(0, 0, new byte[256]);         // Desktop-frustum culling
         Reject(1, 0, Raster(225, 0, 0));     // Rear surface overwrites foreground
         Reject(1, 1, right);                 // Stale motion
+        var spill = (byte[])left.Clone();
+        spill[192] = EdgeOcclusionOracle.Classify(255, 255, 255);
+        Reject(0, 0, spill);
         right[219] = 2;
         Reject(1, 0, right);                 // Foreground outside its projected bounds
+        Require(EdgeOcclusionOracle.Classify(12, 0, 0) == 1);
+        Require(EdgeOcclusionOracle.Classify(0, 12, 0) == 2);
+        Require(EdgeOcclusionOracle.Classify(0, 0, 0) == 0);
+        Require(EdgeOcclusionOracle.Classify(3, 0, 0) == 3);
+        Require(EdgeOcclusionOracle.Classify(12, 12, 0) == 3);
 
         var first = new Sample(10, 1, 1, 0);
         Require(EdgeOcclusionOracle.SameTick(first, first));

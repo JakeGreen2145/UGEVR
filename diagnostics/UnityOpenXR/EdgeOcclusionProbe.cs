@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using UnityEngine;
 using Sample = EdgeOcclusionOracle.Sample;
 
@@ -18,24 +19,29 @@ internal sealed class EdgeOcclusionProbe : MonoBehaviour
     {
         if (QualitySettings.activeColorSpace != ColorSpace.Gamma || shader.name != "Unlit/Color")
             throw new InvalidOperationException("Edge occlusion requires the default Gamma probe");
+        var edgeShader = Resources.Load<Shader>("EdgeOcclusion");
+        if (!edgeShader || !edgeShader.isSupported)
+            throw new InvalidOperationException("Missing raw-code edge occlusion shader");
 
         // Render the foreground first. With depth disabled the rear quad overwrites it.
-        foreground = Quad(shader, new Color32(0, 12, 0, 255),
-            new Vector3(.193f, .074f, .2f), new Vector3(.016f, .05f, 1), 1999);
-        Quad(shader, new Color32(12, 0, 0, 255),
-            new Vector3(.384f, .148f, .4f), new Vector3(.096f, .10f, 1), 2000);
-        row = new Texture2D(EdgeOcclusionOracle.Size, 1, TextureFormat.RGB24, false);
+        foreground = Quad(edgeShader, new Vector4(0, 12, 0, 255),
+            new Vector3(.193f, 0, .2f), new Vector3(.016f, .05f, 1), 1999);
+        Quad(edgeShader, new Vector4(12, 0, 0, 255),
+            new Vector3(.384f, 0, .4f), new Vector3(.096f, .10f, 1), 2000);
+        row = new Texture2D(EdgeOcclusionOracle.Size, EdgeOcclusionOracle.ReadHeight, TextureFormat.RGBA32, false, true);
         Camera.onPreRender += BeforeEye;
         Camera.onPostRender += AfterEye;
     }
 
-    Transform Quad(Shader shader, Color color, Vector3 position, Vector3 scale, int queue)
+    Transform Quad(Shader shader, Vector4 code, Vector3 position, Vector3 scale, int queue)
     {
         var quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
         quad.transform.SetParent(transform, false);
         quad.transform.position = position;
         quad.transform.localScale = scale;
-        quad.GetComponent<Renderer>().material = new Material(shader) { color = color, renderQueue = queue };
+        var material = new Material(shader) { renderQueue = queue };
+        material.SetVector("_Code", code);
+        quad.GetComponent<Renderer>().sharedMaterial = material;
         return quad.transform;
     }
 
@@ -48,7 +54,7 @@ internal sealed class EdgeOcclusionProbe : MonoBehaviour
     {
         if (updates != 0 && Time.frameCount != tick.Frame + 1) invalid = true;
         int input = PollInput();
-        foreground.position = new Vector3(ForegroundX(input), .074f, .2f);
+        foreground.position = new Vector3(ForegroundX(input), 0, .2f);
         tick = new Sample(Time.frameCount, ++updates, polls, input);
     }
 
@@ -59,7 +65,7 @@ internal sealed class EdgeOcclusionProbe : MonoBehaviour
     bool AtGameTick()
     {
         return tick.Valid && tick.Frame == Time.frameCount &&
-            foreground.position == new Vector3(ForegroundX(tick.Input), .074f, .2f);
+            foreground.position == new Vector3(ForegroundX(tick.Input), 0, .2f);
     }
 
     void BeforeEye(Camera camera)
@@ -100,16 +106,11 @@ internal sealed class EdgeOcclusionProbe : MonoBehaviour
                 if (target.width != EdgeOcclusionOracle.Size || target.height != EdgeOcclusionOracle.Size)
                     throw new InvalidOperationException("Unexpected occlusion target size");
                 RenderTexture.active = target;
-                row.ReadPixels(new Rect(0, EdgeOcclusionOracle.Row, EdgeOcclusionOracle.Size, 1), 0, 0, false);
+                row.ReadPixels(new Rect(0, EdgeOcclusionOracle.FirstRow, EdgeOcclusionOracle.Size,
+                    EdgeOcclusionOracle.ReadHeight), 0, 0, false);
                 var colors = row.GetPixels32();
-                var scan = new byte[colors.Length];
-                for (int x = 0; x < scan.Length; ++x)
-                {
-                    var c = colors[x];
-                    scan[x] = c.b > 2 || c.r > 16 || c.g > 16 || (c.r > 2 && c.g > 2) ? (byte)3 :
-                        c.r > 2 ? (byte)1 : c.g > 2 ? (byte)2 : (byte)0;
-                }
-                EdgeOcclusionOracle.CheckRow(eye, entry.Input, scan);
+                for (int y = 0; y < EdgeOcclusionOracle.ReadHeight; y += EdgeOcclusionOracle.RowStride)
+                    CheckReadbackRow(eye, y, colors);
                 targets[eye] = null;
             }
         }
@@ -118,6 +119,32 @@ internal sealed class EdgeOcclusionProbe : MonoBehaviour
             " " + entry.Updates + " " + entry.Polls + " " + entry.Input + " " + callbacks);
         previousPair = entry;
         callbacks = 0;
+    }
+
+    void CheckReadbackRow(int eye, int y, Color32[] colors)
+    {
+        var scan = new byte[EdgeOcclusionOracle.Size];
+        int start = y * scan.Length;
+        for (int x = 0; x < scan.Length; ++x)
+        {
+            var c = colors[start + x];
+            scan[x] = EdgeOcclusionOracle.Classify(c.r, c.g, c.b);
+        }
+        try { EdgeOcclusionOracle.CheckRow(eye, entry.Input, scan); }
+        catch (InvalidOperationException ex)
+        {
+            var runs = new StringBuilder();
+            int count = 0;
+            for (int x = 0; x < scan.Length; ++x)
+            {
+                var c = colors[start + x];
+                if (x > 0 && c.Equals(colors[start + x - 1])) continue;
+                if (++count > 24) { runs.Append(" ..."); break; }
+                runs.AppendFormat(" {0}:{1}/{2}/{3}", x, c.r, c.g, c.b);
+            }
+            throw new InvalidOperationException(ex.Message + ", row " + (y + EdgeOcclusionOracle.FirstRow) +
+                "; RGB run starts" + runs, ex);
+        }
     }
 
     void OnDestroy()
