@@ -12,6 +12,7 @@ static void Check(bool ok, string name)
     if (!ok) throw new Exception(name);
 }
 
+ActionChecks.CheckBindingAbi();
 var repo = Directory.CreateTempSubdirectory("pulse-check-");
 try
 {
@@ -95,6 +96,8 @@ try
                                      "profile", "driver", "unavailable", "pose", "headPose", "property", "late", "changed", "config", "throw" };
     foreach (bool actions in new[] { false, true })
     foreach (string fault in actions ? inventoryFaults.Concat(new[] {
+        "inspectEmpty", "inspectDelayed", "inspectMissing", "inspectWrong", "inspectAlias", "inspectChange", "inspectTimeout",
+        "inspectLegacy", "inspectBindingError", "inspectSwap", "inspectLate", "inspectMulti",
         "nonfinite", "leftDisconnected", "axisError", "axisKind", "invalidIndex", "headIndex", "latePose", "swapDuringPose",
         "legacyInput", "legacyAtOutput", "legacyLater", "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"
     }).Concat(ActionChecks.BindingFaults.Keys) : inventoryFaults)
@@ -109,7 +112,7 @@ try
             fault == "invalidIndex" ? uint.MaxValue : fault == "headIndex" ? 0u : 2u;
         table.GetControllerRoleForTrackedDeviceIndex = i => i == 1 || fault == "role" ? Role.LeftHand : Role.RightHand;
         table.GetTrackedDeviceClass = i => i == 0 ? Kind.HMD : i <= 2 ? Kind.Controller :
-            i == 63 && (fault is "physical" or "stale" || fault == "late" && gates == 2 || fault == "lastGate" && gates == 5) ? Kind.GenericTracker : Kind.Invalid;
+            i == 63 && (fault is "physical" or "stale" || fault == "late" && gates == 2 || fault is ("lastGate" or "inspectLate") && gates == 5) ? Kind.GenericTracker : Kind.Invalid;
         table.IsTrackedDeviceConnected = i => i < 3 || i == 63 && fault is "physical" or "unknown";
         table.IsInputAvailable = () => fault != "unavailable";
         table.GetDeviceToAbsoluteTrackingPose = (origin, prediction, poses, count) => {
