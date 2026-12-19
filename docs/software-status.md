@@ -82,7 +82,9 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 ### OpenXR on Mono
 
-The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. Nondefault scaling has offline WARP coverage only.
+The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. The [scripted D3D11 player](openxr-scaled-depth-probe.md) at `051ca901` exercised 1.25 with a private scripted loader and WARP device. The camera kept its 0.05 and 10 metre clips and 64 mm eye spacing across eight stereo pairs. The color markers stayed aligned. The observer checked 7,056 reversed D24 samples against the expected 0.49375 metres for a surface 0.395 metres away.
+
+Changing the near plane to 0.1 metres triggered the expected refusal before another draw. Two empty frames followed and the player drained at tick 11. Replay and cleanup passed. The first preparation was withdrawn before launch because source line endings differed. The replacement used a clean checkout. The result covers the tested package only. No external compositor displayed the depth layer.
 
 The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly.
 
