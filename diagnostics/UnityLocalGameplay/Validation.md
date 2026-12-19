@@ -61,3 +61,20 @@ Evidence retained at `X:\local-gameplay-7afd220`.
 | build.log | `70b2fd484746fe08682946018aef40b42a9d191ec6f3851ada85a761c15022ef` |
 | cleanup.json | `efae6e7720b27e1e4d616c61e8019e4e396d442f4cef78682e33fccab924003e` |
 | queue-receipt.json | `638824d4765b5042150a58a37516c546f8850e50c9a6bee49e63824471a42811` |
+
+## Completed headless gameplay validation
+
+The separate queued attempt at `9b5eb0ae476688e242c3ffb4fde9c08c9a91ebbb` completed within both runbook limits. The editor exited zero in 88.257 seconds and the player exited zero in 5.161 seconds. The exact replay passed all 20 authored observations, including accepted movement, authoritative aim and target hits, refused input and remote-recipient preservation.
+
+The start and phase receipts bind the owned editor and player identities. Postflight confirmed zero remaining owned processes and the exact clean checkout. The disposable project was retained and the passing queue result released the lease. The earlier `7afd220` deadline failure remains a separate outcome.
+
+Evidence retained at `X:\local-gameplay-budget-9b5eb0a`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build-phase.json | `95c6548f4d51e833a905a675279742cd8141e29a888392b77f68e6796a8f083d` |
+| player-phase.json | `c12265ec1a7f4fbdb5265f7562c26e5036f122332c88fb5d7e13f9458423fdc5` |
+| gameplay.jsonl | `3ca5aa429ccf7005ed2ffdd281bffcb223dbd976f800fbab9e0d60e6a7b07cda` |
+| replay.txt | `c98cfbbe0df8c29352d1df4b6bbf9adf22ec97c890659c997c5e07f164752236` |
+| cleanup.json | `bd57bb9c0c7c0b189858eb5c884baa116c5102898aaaf7f1c9226ffbcdfccbc6` |
+| queue-receipt.json | `a682facaa836e90e8ac617fdf5295fa9883e84f15ad6a5fbecab932e5f8d19fb` |
