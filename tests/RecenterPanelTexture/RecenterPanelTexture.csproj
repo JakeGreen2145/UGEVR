@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/RecenterPanelTexture.cs;../../src/RecenterPanel.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+    <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
   </ItemGroup>
 </Project>

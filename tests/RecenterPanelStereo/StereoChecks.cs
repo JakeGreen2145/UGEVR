@@ -268,7 +268,7 @@ public partial class Injector
             sample.Down = true;
             Check(OpenControlledPanelSettings(read) && !OpenControlledPanel(read), "settings exclusive registration");
             Step();
-            Check(panel.Visible && panel.EditingPlacement && panelPlacement == defaultPanelPlacement, "settings opens at default");
+            Check(panel.Visible && panel.EditingPlacement && panelPlacement == session.AppliedPanelPlacement, "settings opens at default");
             sample.Down = false;
             Step();
         }
@@ -288,18 +288,19 @@ public partial class Injector
         Edit();
         Click(400,50);
         Check(panel.Visible && panelPlacement == ControlledPanelPlacement.HeadFollow &&
-            defaultPanelPlacement == ControlledPanelPlacement.Fixed, "stage follow independently of committed default");
+            session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed, "stage follow independently of committed default");
         head.Position.X += .2;
         Step();
         Check(Math.Abs(panel.Anchor.Position.X-head.Position.X)<1e-7,"staged follow actually previews motion");
         Click(400,140);
         Closed();
-        Check(defaultPanelPlacement == ControlledPanelPlacement.Fixed, "cancel rolls back staging");
+        Check(session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed, "cancel rolls back staging");
         Edit();
         Click(400,50);
         Click(100,140);
         Closed();
-        Check(defaultPanelPlacement == ControlledPanelPlacement.HeadFollow, "explicit apply changes default");
+        Check(session.AppliedPanelPlacement == ControlledPanelPlacement.HeadFollow, "explicit apply changes default");
+        CheckStatus();
         Check(OpenControlledPanel(read),"open using applied setting");
         Step();
         Check(panelPlacement == ControlledPanelPlacement.HeadFollow && !panel.EditingPlacement,"normal panel uses applied default");
@@ -327,10 +328,27 @@ public partial class Injector
             else if (loss == "expiry") { now += .26; Step(); }
             else CloseControlledPanel(read);
             Closed();
-            Check(defaultPanelPlacement == ControlledPanelPlacement.HeadFollow &&
+            Check(session.AppliedPanelPlacement == ControlledPanelPlacement.HeadFollow &&
                 Logger.applied == 1 && session.CameraShortcutCount == expectedCount,
                 "loss cancels staged apply without changing recenter or game state");
         }
+        Edit();
+        PointAt(100,140);
+        sample.Down = true;
+        Step();
+        Check(panel.Pressed == PanelAction.Apply,"apply pending when desktop changes setting");
+        ChangePlacementFromDesktop("fixed");
+        sample.Down = false;
+        Step();
+        Closed();
+        Check(session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed,
+            "desktop acknowledgment cancels older open preview before release");
+        Check(OpenControlledPanel(read, ControlledPanelPlacement.HeadFollow),"open explicit override");
+        Step();
+        Check(panelPlacement == ControlledPanelPlacement.HeadFollow &&
+            session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed, "explicit open overrides preference without saving");
+        CloseControlledPanel(read);
+        CheckStatus();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
     }
 }

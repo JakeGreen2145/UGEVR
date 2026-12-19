@@ -16,14 +16,20 @@ The one-argument call starts with a fixed placement one meter ahead of the head 
 
 With the same opt-in and exclusive reader, a trusted host can explicitly call
 `OpenControlledPanelSettings(reader)`. The panel starts at the current
-default and marks the staged choice. Release on **Fixed** or **Follow** to
+session default and marks the staged choice. Release on **Fixed** or **Follow** to
 preview that placement in both eyes. **Apply** commits the staged choice
-for later one-argument opens on this injector instance and closes the
-editor. **Cancel** closes the editor and keeps the prior default. Explicit
-placement opens, including Wrist, continue to use the supplied placement.
+for later one-argument opens in the same session and closes the editor.
+**Cancel** closes the editor and keeps the prior default. Explicit placement
+opens, including Wrist, use the supplied placement for that open. They leave
+the session default intact.
 
-The preview affects only this panel. It changes no game, pose, profile or
-configuration file, and the default is reset by a new injector instance.
+The desktop controller can also update the default with
+`configure --enabled true --panel-placement fixed|head-follow` on an
+already rendering session. The acknowledged value appears in desktop
+status and in the next settings editor. A valid desktop session command
+cancels any older panel draft. A draft never appears in desktop status.
+A new session begins at Fixed. Changes to this preference affect the
+controlled panel only and never alter a game, pose or saved profile.
 Loss of tracking or ownership, a rejected camera, stale samples, and
 host or injector teardown close the editor and discard its draft. A
 pressed Apply has no effect without a valid release on Apply. Settings

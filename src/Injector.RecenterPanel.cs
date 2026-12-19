@@ -26,9 +26,8 @@ public partial class Injector
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
     ControlledPanelPlacement panelPlacement;
-    ControlledPanelPlacement defaultPanelPlacement;
     ulong panelGeneration, panelRecoveryFrame;
-    long panelOrigin, panelSource;
+    long panelOrigin, panelSource, panelEditRevision;
     double panelTime;
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement;
 
@@ -45,19 +44,22 @@ public partial class Injector
     }
 
     bool PanelEligible() { return ShortcutEligible() && PanelEnvironmentEligible(); }
+    bool PanelEditCurrent() { return !panelEditingPlacement || session.AcknowledgedRevision == panelEditRevision; }
     bool PanelRegistrationEligible()
     {
+        if (!PanelEditCurrent()) return false;
         return panelSuspended ? ShortcutContextEligible() && PanelEnvironmentEligible() : PanelEligible();
     }
 
     public bool OpenControlledPanel(ReadControlledPanelPointer reader)
     {
-        return OpenControlledPanel(reader, defaultPanelPlacement);
+        return OpenControlledPanel(reader, session == null ? ControlledPanelPlacement.Fixed : session.AppliedPanelPlacement);
     }
 
     public bool OpenControlledPanelSettings(ReadControlledPanelPointer reader)
     {
-        if (!OpenControlledPanel(reader, defaultPanelPlacement)) return false;
+        if (session == null || !OpenControlledPanel(reader, session.AppliedPanelPlacement)) return false;
+        panelEditRevision = session.AcknowledgedRevision;
         panelEditingPlacement = true;
         return true;
     }
@@ -176,7 +178,7 @@ public partial class Injector
             pointer.Source <= 0 || pointer.OriginEpoch <= 0 ||
             (panelSource != 0 && (pointer.Source != panelSource || pointer.OriginEpoch != panelOrigin)) ||
             !RecenterPanel.Valid(pointer.Aim) ||
-            !PanelFresh(now) || !PanelEligible() || poseCommands.HasShortcut)
+            !PanelFresh(now) || !PanelEligible() || !PanelEditCurrent() || poseCommands.HasShortcut)
         {
             ResetPanel();
             return;
@@ -191,7 +193,7 @@ public partial class Injector
         var pointer = panelSample.Value;
         panelSample = null;
         if (panelGeneration != generation || pointer.Frame != frameId || selection != pendingCamera || !cameras.Valid(selection) ||
-            !CameraLifetime.DesktopCandidate(cameras.Current) || !PanelEligible() ||
+            !CameraLifetime.DesktopCandidate(cameras.Current) || !PanelEligible() || !PanelEditCurrent() ||
             poseCommands.HasShortcut || !PanelFresh(InputClock()))
         {
             ResetPanel();
@@ -223,7 +225,11 @@ public partial class Injector
             true, pointer.Aim, pointer.Down, panelTime, poseCommands);
         if (panelEditingPlacement)
         {
-            if (action == PanelAction.Apply) defaultPanelPlacement = panelPlacement;
+            if (action == PanelAction.Apply)
+            {
+                session.ApplyPanelPlacement(panelPlacement);
+                Publish(true);
+            }
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 var placement = action == PanelAction.PreviewFixed ? ControlledPanelPlacement.Fixed : ControlledPanelPlacement.HeadFollow;
@@ -264,7 +270,7 @@ public partial class Injector
     void DrawPanel(StereoOptics optics, RigidPose head)
     {
         if (!panel.Visible) return;
-        if (!PanelFresh(InputClock()) || !PanelEligible()) { ResetPanel(); return; }
+        if (!PanelFresh(InputClock()) || !PanelEligible() || !PanelEditCurrent()) { ResetPanel(); return; }
         if (panelStereo == null) panelStereo = new RecenterPanelStereo();
         panelStereo.Draw(panel, head, optics, eyes, panelPlacement);
     }

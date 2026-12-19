@@ -15,6 +15,7 @@ namespace Ugevr
         public CameraOffset Camera;
         public float? Units;
         public bool? Tilt;
+        public ControlledPanelPlacement? PanelPlacement;
         public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
         public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
@@ -31,6 +32,13 @@ namespace Ugevr
         long cancelledRevision;
         public EyeTargetSize EyeTarget;
         public string SpectatorMode { get; private set; }
+        public ControlledPanelPlacement AppliedPanelPlacement { get; private set; }
+
+        internal void ApplyPanelPlacement(ControlledPanelPlacement placement)
+        {
+            PanelPlacementSettings.FormatDefault(placement);
+            AppliedPanelPlacement = placement;
+        }
         public void ApplyStartupSpectator()
         {
             string selected = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey) : null;
@@ -167,7 +175,7 @@ namespace Ugevr
                 if (content==null) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
-                string units=null, tilt=null;
+                string units=null, tilt=null, panelPlacement=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -183,6 +191,7 @@ namespace Ugevr
                         case "camera": if (camera != null) throw new FormatException("Duplicate camera."); camera=value; break;
                         case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
                         case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
+                        case "panel_placement": if (panelPlacement!=null) throw new FormatException("Duplicate panel_placement."); panelPlacement=value; break;
                         default: throw new FormatException("Unsupported command key: " + key);
                     }
                 }
@@ -201,6 +210,12 @@ namespace Ugevr
                 if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
                 var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (panelPlacement!=null)
+                {
+                    if (!active || command.NeedsPose || units!=null || tilt!=null)
+                        throw new FormatException("Panel placement requires an enabled placement-only command.");
+                    command.PanelPlacement=PanelPlacementSettings.ParseDefault(panelPlacement);
+                }
                 if (units!=null || tilt!=null)
                 {
                     if (!active || trackingStatus.Length==0) throw new FormatException("Tracking changes require enabled VR and a launch profile.");
@@ -242,7 +257,12 @@ namespace Ugevr
             return true;
         }
 
-        public void Acknowledge(SessionCommand command) { AcknowledgedRevision=command.Revision; LastError=""; }
+        public void Acknowledge(SessionCommand command)
+        {
+            if (command.PanelPlacement.HasValue) ApplyPanelPlacement(command.PanelPlacement.Value);
+            AcknowledgedRevision=command.Revision;
+            LastError="";
+        }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
         readonly SessionTimeline timeline;
         internal string CaptureCorrelationJson()
@@ -294,6 +314,7 @@ namespace Ugevr
                 body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
                     "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
             if (SpectatorMode != null) body+="spectator_mode: "+Scalar(SpectatorMode)+"\n";
+            body+="panel_placement: "+Scalar(PanelPlacementSettings.FormatDefault(AppliedPanelPlacement))+"\n";
             if (EyeNearClipLimitMeters != null)
                 body+="eye_near_clip_limit_meters: "+Scalar(EyeNearClipLimitMeters)+"\n";
             if (PoseCompletionWaitMs.HasValue)

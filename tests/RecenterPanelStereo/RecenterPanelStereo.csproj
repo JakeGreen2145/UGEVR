@@ -13,5 +13,6 @@
     <Compile Include="../../src/CameraLifetime.cs;../../src/CameraViewport.cs;../../src/RenderActivity.cs" />
     <Compile Include="../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs" />
     <Compile Include="../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs" />
+    <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
   </ItemGroup>
 </Project>
