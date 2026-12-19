@@ -82,6 +82,34 @@ def grid_evidence(milli):
     return "\n".join(managed), "\n".join(proof)
 
 
+def odd_grid_rows():
+    # Physical world coordinates in 1/32 units. Count illuminated columns
+    # and rows separately instead of repeating the loader's texture lookup.
+    yield "session created=1 retired=0"
+    for n in range(1, 64):
+        w, h = (97, 49) if n <= 60 else (101, 53)
+        head = (0, 4, -4)[(n-1) % 3]
+        rows = sum(any(t*h >= 16*(h-2*y-1) > (t-2)*h for t in range(16, -16, -6))
+                   for y in range(h))
+        areas, edges = [], []
+        for side in (-1, 1):
+            # Eye offset +/-1 and asymmetric frustum offset +/-2.
+            columns = set()
+            for x in range(w):
+                world = (head + 3*side)*w + 32*(2*x+1-w)
+                if any(a*w <= world < (a+2)*w for a in range(-39, 42, 8)):
+                    columns.add(x)
+            areas.append(str(rows*w + (h-rows)*len(columns)))
+            edges.append(",".join(str(h if x in columns else rows) for x in (0, w-1)))
+        yield (f"pair {n} {123456789+(n-1)*11111111} {w*h} {w*h} grid={w}x{h} "
+               f"white={','.join(areas)} edges={'/'.join(edges)}")
+        if n == 60:
+            yield "session retired=60 97x49 CCLS"
+            yield "session created=2 retired=60"
+    yield "session retired=63 101x53 CCLSCLS"
+    yield "close CCLSCLSI"
+
+
 def recovery_evidence():
     log = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
     rows = []
@@ -782,6 +810,7 @@ class Package(unittest.TestCase):
         self.assertEqual((unit / "loader.receipt").read_bytes(), (tests / "resize/loader.receipt").read_bytes())
 
         for mode, flag, initial in (("scale75", "-v5FixtureGrid75", 96),
+                                    ("scale-odd", "-warpOddGrid", 97),
                                     ("scale125", "-v5FixtureGrid125", 160),
                                     ("msaa-scale125", "-v5FixtureGrid125", 160),
                                     ("scale-limit", "-v5FixtureGrid125", 0),
@@ -798,7 +827,9 @@ class Package(unittest.TestCase):
             check = subprocess.run(command, cwd=tests, capture_output=True, text=True, timeout=60)
             self.assertEqual(check.returncode, 0, mode + check.stdout + check.stderr)
             proof = (folder / "loader.receipt").read_text()
-            if initial:
+            if mode == "scale-odd":
+                self.assertEqual(proof.splitlines(), list(odd_grid_rows()))
+            elif initial:
                 milli = 750 if initial == 96 else 1250
                 managed, expected = grid_evidence(milli)
                 self.assertEqual(proof.splitlines(), expected.splitlines())

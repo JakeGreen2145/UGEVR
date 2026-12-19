@@ -137,6 +137,15 @@ the same WARP resize. Both must allocate exactly the recommended sizes
 and produce identical stereo receipts through shutdown. No default
 player run is needed for this software control.
 
+The WARP-only `scale-odd` control uses 0.75 with opposite eyes limiting
+width and height. Require 129×65 recommended to allocate 97×49 for 60
+pairs, then 134×70 to allocate 101×53 for three pairs. Both half-pixel
+extent ties round up. The camera harness projects and clips strips to the
+allocated viewport. The loader checks every pixel center and reports white
+area and both boundary columns per eye. An independent integer world-space
+calculation checks the receipt, including the two session retirements.
+This adds no player launch option or Unity evidence.
+
 ### Controlled paired result
 
 On 19 December 2026 the [#451](https://github.com/JakeGreen2145/UGEVR/pull/451)
