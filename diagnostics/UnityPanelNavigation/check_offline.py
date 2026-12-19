@@ -45,10 +45,25 @@ def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_unity_modules(stage, runtime_project):
+    manifest = json.loads(
+        (stage / "Project/Packages/manifest.json").read_text(encoding="utf-8-sig")
+    )
+    if manifest.get("dependencies") != {"com.unity.modules.vr": "1.0.0"}:
+        raise RuntimeError("Expected only the built-in Unity VR module in the staged manifest.")
+
+    vr = ElementTree.parse(runtime_project).findall(
+        "./ItemGroup/Reference[@Include='UnityEngine.VRModule']"
+    )
+    if len(vr) != 1 or vr[0].get("HintPath") != "$(UnityManaged)/UnityEngine/UnityEngine.VRModule.dll":
+        raise RuntimeError("Reference compile must explicitly bind the staged Unity VR module.")
+
+
 def check_stage(stage):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if (stage / "source-commit.txt").read_text().strip() != commit:
         raise RuntimeError("Staged source revision differs from HEAD.")
+    check_unity_modules(stage, ROOT / RUNTIME_PROJECT)
     assets = stage / "Project" / "Assets"
     expected = {}
     for project, folder in ((RUNTIME_PROJECT, assets), (EDITOR_PROJECT, assets / "Editor")):

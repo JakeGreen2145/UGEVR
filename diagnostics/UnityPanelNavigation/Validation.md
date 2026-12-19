@@ -1,6 +1,6 @@
 # I44 controlled panel navigation player fixture
 
-The private Unity 2019.4.31f1 Built-in Mono scene feeds authored navigation samples directly to the production `RecenterPanel` and renders with `RecenterPanelStereo`, the production texture and production eye projection. The fixture uses independent RGB24 D3D11 targets and managed stereo calibration with parallel eyes, asymmetric horizontal frusta and a 64 mm baseline. There is no game, injector bootstrap, XR package or native VR binding.
+The private Unity 2019.4.31f1 Built-in Mono scene feeds authored navigation samples directly to the production `RecenterPanel` and renders with `RecenterPanelStereo`, the production texture and production eye projection. The fixture uses independent RGB24 D3D11 targets and managed stereo calibration with parallel eyes, asymmetric horizontal frusta and a 64 mm baseline. The built-in VR module supplies the `XRSettings` API for the runtime refusal check. The editor disables legacy VR in the private project, and the fixture imports no XR loader, game, injector bootstrap or native VR binding.
 
 The trace covers a held direction at open, neutral rearm, directional focus, staged preview, Back rollback, source-token loss, held Submit on reopen, Apply and focus from the committed choice. An independent replay expects exact trace rows and compares both eyes for panel geometry, four button states, unchanged background outside the panel and byte-identical hidden frames. The scenario compares caller GL state across each draw and checks texture retirement after the deferred destruction frame.
 
@@ -24,7 +24,9 @@ python -B -m unittest discover -s diagnostics/UnityPanelNavigation -p test_verif
 powershell -NoProfile -File diagnostics/UnityPanelNavigation/Stage.ps1 -Destination X:/private/new-panel-navigation-stage
 ```
 
-Staging copies the complete compile inventory from a clean checkout and records the revision and source hashes. It does not invoke Unity. The Python tests use authored pixels and include hidden-frame mutation, crossed eye and wrong-preview negatives.
+Staging copies the complete compile inventory from a clean checkout and records the revision and source hashes. It does not invoke Unity. The offline check also requires the same built-in VR module in the staged package manifest and the reference compile. The Python tests use authored pixels and include hidden-frame mutation, crossed eye and wrong-preview negatives.
+
+The original `panel-navigation-3922e87` attempt failed before the fixture compiled because the validator launched a different editor command. Its successor `panel-navigation-3922e87-r1` used the correct command and failed with CS1069 because the staged manifest omitted the built-in VR module. Neither attempt reached the panel player or yielded paired pixels.
 
 ## Future controlled player check
 

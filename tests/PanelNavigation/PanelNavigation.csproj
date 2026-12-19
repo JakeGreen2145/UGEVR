@@ -11,5 +11,6 @@
     <Compile Include="../../src/TrackingMath.cs;../../src/EyeProjection.cs;../../src/EyeCameraProjection.cs;../../src/CameraFieldOfViewScope.cs;../../src/OverlayPanelGeometry.cs;../../src/StereoOptics.cs" />
     <Compile Include="../../src/RecenterPanel.cs;../../src/RecenterPanelTexture.cs;../../src/RecenterPanelStereo.cs;../../src/PoseCommands.cs;../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs;../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs;../../src/PanelPlacementSettings.cs;../../src/CameraOffset.cs" />
     <Reference Include="UnityEngine" HintPath="$(UnityManaged)/UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.VRModule" HintPath="$(UnityManaged)/UnityEngine/UnityEngine.VRModule.dll" Private="false" />
   </ItemGroup>
 </Project>
