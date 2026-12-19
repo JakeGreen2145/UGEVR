@@ -61,7 +61,7 @@ ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide, double distance =
     return texture;
 }
 
-static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* retired = nullptr) {
+static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* retiredFrame = nullptr) {
     auto dll = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     Check(dll != nullptr, "load local probe");
     auto bind = Load<int (__cdecl *)(Texture*)>(dll, "ProbeBind");
@@ -141,7 +141,7 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
         const bool oldRange = !wcscmp(argv[2], L"depth-scale-old-range");
         const bool oldPixels = !wcscmp(argv[2], L"depth-scale-old-pixels");
         const bool badClear = !wcscmp(argv[2], L"depth-scale-bad-clear");
-        const bool recalibrated = retired != nullptr || oldRange || oldPixels || badClear;
+        const bool recalibrated = retiredFrame != nullptr || oldRange || oldPixels || badClear;
         const bool mismatch = swapped || wrongDirection || expired || refused || identity || baked ||
             oldRange || oldPixels || badClear;
         for (int i = 0; i < 8; ++i) {
@@ -153,10 +153,10 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
                 .395, recalibrated, oldPixels, badClear);
             if (swapped) dl.Swap(dr);
             if (!i && firstFrame) *firstFrame = p.frame;
-            if (!i && retired) {
-                Check(p.frame.number == retired->number && p.frame.displayTime == retired->displayTime &&
-                    p.frame.generation > retired->generation, "new generation with repeated frame and time");
-                Check(!UgevrXr11QueueWithDepth(host, retired, left.Get(), right.Get(), dl.Get(), dr.Get(),
+            if (!i && retiredFrame) {
+                Check(p.frame.number == retiredFrame->number && p.frame.displayTime == retiredFrame->displayTime &&
+                    p.frame.generation > retiredFrame->generation, "new generation with repeated frame and time");
+                Check(!UgevrXr11QueueWithDepth(host, retiredFrame, left.Get(), right.Get(), dl.Get(), dr.Get(),
                     .125f, 10.f, 0), "refuse retired prediction with current attachments");
             }
             const bool newRange = recalibrated && !oldRange;
