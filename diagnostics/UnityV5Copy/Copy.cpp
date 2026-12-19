@@ -253,6 +253,11 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
 }
 
 #ifdef UGEVR_V5_PLAYER
+bool probe::Accepts(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    std::lock_guard lock(guard);
+    return gen && gen == generation && !job.token && Valid(inputs, format);
+}
+
 bool probe::Shutdown() {
     if (!graphics) return false;
 #else

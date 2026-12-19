@@ -1,5 +1,8 @@
 #include "../../tests/native/D3D12Warp.h"
 #include "Hooks.h"
+#ifdef UGEVR_V5_FIXTURE
+#include "../UnityV5Transport/Fixture.h"
+#endif
 #ifdef UGEVR_V5_CAMERA
 #include "../UnityV5Camera/Camera.h"
 #endif
@@ -90,21 +93,23 @@ void Prepare(ID3D12CommandQueue* engine, ID3D12Resource* texture, unsigned chann
 }
 }
 
-int main(int argc, char** argv) {
-    CHECK(argc == 2);
-    const std::string mode = argv[1];
+static ComPtr<ID3D12Device> owner;
+static ComPtr<ID3D12Fence> fence;
+static ComPtr<ID3D12CommandQueue> engine;
+struct WarpLifetime {
+    ~WarpLifetime() { engine.Reset(); fence.Reset(); owner.Reset(); }
+};
+static void LoadWarp() {
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> warp;
-    ComPtr<ID3D12Device> owner;
-    ComPtr<ID3D12Fence> fence;
     OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
     OK(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&owner)));
     device = owner.Get();
-    auto engine = Queue(device);
+    engine = Queue(device);
     OK(device->CreateFence(2, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
     completion = fence.Get();
-    IUnityInterfaces registry{};
+    static IUnityInterfaces registry{};
     registry.GetInterface = Lookup;
     graphics.GetRenderer = [] { return kUnityGfxRendererD3D12; };
     graphics.ReserveEventIDRange = [](int n) {
@@ -134,6 +139,16 @@ int main(int argc, char** argv) {
         return submission;
     };
     UnityPluginLoad(&registry);
+}
+
+#ifdef UGEVR_V5_FIXTURE
+#include "../UnityV5Transport/Checks.inl"
+#else
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    const std::string mode = argv[1];
+    WarpLifetime lifetime;
+    LoadWarp();
     auto boot = ProbeBootstrap();
     CHECK(boot && !lookups && !notify && !ProbeInitialized());
     if (mode == "late") {
@@ -313,3 +328,4 @@ int main(int argc, char** argv) {
     UnityPluginUnload();
 #endif
 }
+#endif
