@@ -109,7 +109,7 @@ try {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
     }
     $editorArgs = @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildOpenXRProbe.Build')
-    if ($MatchedDepth) { $editorArgs += '-nographics' }
+    if ($MatchedDepth) { $editorArgs += @('-force-d3d11','-ugevrBuildDepth') }
     if ($ColorSpace) { $editorArgs += @('-ugevrBuildColor',$ColorSpace) }
     $editorExit = Invoke-ProbeProcess $Editor $editorArgs "$logs\editor.log" 240
 
@@ -155,6 +155,8 @@ try {
     if ($MatchedDepth) {
         . "$PSScriptRoot\Read-UnityMatchedDepthEvidence.ps1"
         $editorIdentity = Read-MatchedDepthUnityIdentity "$logs\editor.log"
+        $editorIdentity.shader = Read-OpenXRDepthShader "$logs\editor.log" editor
+        $hashes['builderSource'] = (Get-FileHash -LiteralPath "$assets\Editor\BuildOpenXRProbe.cs").Hash
         $options += @('-force-driver-type-warp','-ugevrDepth')
         $hashes['depthSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRDepthProbe.h").Hash
     }
@@ -236,6 +238,7 @@ try {
         try {
             $report.matchedDepth.editor = $editorIdentity
             $report.matchedDepth.player = Read-MatchedDepthUnityIdentity $log
+            $report.matchedDepth.player.shader = Read-OpenXRDepthShader $log player
         } catch {
             if ($report.passed) { $report.failure = $_.Exception.Message }
             $report.passed = $false

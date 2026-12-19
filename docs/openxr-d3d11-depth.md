@@ -57,15 +57,20 @@ Only the assigned validator may run the following command after review and
 separate queue admission for the exact commit and package. Use a clean
 disposable checkout, Unity 2019.4.31f1 (bd5abf232a62) with Windows Mono build
 support, the reviewed development ZIP and its recorded SHA-256. Allow 360
-seconds. Use the headless editor and the private scripted loader with
-D3D11 WARP. The worker checks the chosen device before binding the fixture.
+seconds. Obtain explicit queue authorization for both the graphical D3D11
+editor build on its approved adapter and the standalone D3D11 WARP player
+with the private scripted loader. A null graphics device can strip the
+white marker's shader passes. The editor and player each check that
+`Unlit/Color` is supported and has at least one pass. The runner verifies
+the editor's device and pass record before it launches the player.
 
 ```powershell
 ./scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer -MatchedDepth -InjectorArchive $archive -ArchiveSha256 $sha256
 ```
 
 Require a zero exit and a passing result under `evidence/unity-openxr-*`.
-Retain both engine revisions, the selected Microsoft WARP device 1414:008c,
+Retain both engine revisions, both renderers and pass counts, the selected
+Microsoft WARP player device 1414:008c,
 package, binary, source and log hashes, distribution manifest and process
 cleanup outcome. The loader must verify eight released color/depth pairs,
 the moving cube at 0.395 m, clear background, reversed Z at 0.05 and 10 m,

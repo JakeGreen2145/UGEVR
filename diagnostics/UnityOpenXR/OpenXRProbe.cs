@@ -68,6 +68,25 @@ public sealed class OpenXRProbe : MonoBehaviour
 
     const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
     public Shader shader;
+
+    public void CheckDepthShader()
+    {
+        if (!shader || shader.name != "Unlit/Color" || !shader.isSupported)
+            throw new InvalidOperationException("Missing or unsupported depth marker shader");
+        var material = new Material(shader);
+        try
+        {
+            if (material.passCount < 1) throw new InvalidOperationException("No Unlit/Color pass for depth marker");
+            Debug.Log("OPENXR_PROBE_DEPTH_SHADER stage=" + (Application.isEditor ? "editor" : "player") +
+                " api=" + SystemInfo.graphicsDeviceType + " shader=" + shader.name +
+                " passes=" + material.passCount + " renderer=" + SystemInfo.graphicsDeviceName);
+        }
+        finally
+        {
+            if (Application.isPlaying) Destroy(material);
+            else DestroyImmediate(material);
+        }
+    }
     object owner;
     Behaviour injector;
     bool injected;
@@ -242,9 +261,12 @@ public sealed class OpenXRProbe : MonoBehaviour
                  SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11))
                 throw new InvalidOperationException("Matched depth observation requires packaged D3D11 WARP");
             if (Array.IndexOf(args, "-ugevrDepth") >= 0)
+            {
+                CheckDepthShader();
                 Debug.Log(String.Format("OPENXR_PROBE_DEPTH_DEVICE api={0} vendor={1:x4} device={2:x4} renderer={3}",
                     SystemInfo.graphicsDeviceType, SystemInfo.graphicsDeviceVendorID, SystemInfo.graphicsDeviceID,
                     SystemInfo.graphicsDeviceName));
+            }
             bool focusCycle = Array.IndexOf(args, "-ugevrFocusCycle") >= 0;
             bool restartCycle = Array.IndexOf(args, "-ugevrRestartCycle") >= 0;
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
