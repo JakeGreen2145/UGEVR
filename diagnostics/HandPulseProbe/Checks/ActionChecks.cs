@@ -116,7 +116,7 @@ internal static class ActionChecks
             string trace = log.ToString();
             Check(success == (fault == "ok") && trace.Length > 0, fault + trace);
             bool setup = BindingFaults.ContainsKey(fault) || fault is "ok" or "manifest" or "set" or "lookup" or "alias" or "update" or "ambiguous"
-                or "legacyInput" or "legacyAtOutput" or "legacyLater" or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate";
+                or "legacyInput" or "legacyAtOutput" or "legacyLater" or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate" or "latePose" or "swapDuringPose";
             Check(manifests.Count == (setup ? 1 : 0), fault + " manifest count");
             if (setup) VerifyManifest(manifests.Single(), session);
             int expected = success ? 3 : fault is "reject" or "throw" or "config" or "changed" or "lost" or "legacyLater" ? 1 : 0;
@@ -148,7 +148,7 @@ internal static class ActionChecks
                 string error = fault is "originsError" or "infoError" ? "InvalidParam" : "None";
                 Check(trace.Contains($"result=BindingChanged error={error} reason=binding_{detail}"), trace);
             }
-            if (fault == "lastGate") Check(trace.Contains("result=Inactive") && trace.Contains("inventory_or_input"), trace);
+            if (fault is "lastGate" or "latePose" or "swapDuringPose") Check(trace.Contains("result=Inactive") && trace.Contains("inventory_or_input"), trace);
             if (fault == "reject") Check(trace.Contains("result=Rejected error=WrongType"), trace);
             if (fault == "throw") Check(trace.Contains("result=Unconfirmed"), trace);
             if (fault == "lost") Check(trace.Contains("seq=2") && trace.Contains("result=BindingChanged"), trace);
