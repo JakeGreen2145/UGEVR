@@ -101,4 +101,14 @@ Give the resulting `request_id` to that controlled host through its manual appro
 
 The managed `LuaPackageHandoff.Consume` API spends a matching request before revalidating the normalized archive path, store, game, build, profile, current selection revision, revocation state and exact ZIP and Lua SHA-256 digests. A failed revalidation or callback spends that request. The API passes at most 16 KiB of raw Lua bytes and the lowercase digest directly to the synchronous caller while holding the package lease. The callback must not reenter package commands. The controlled host performs its own trust check before using those bytes. This handoff never extracts a file, starts a host or admits native or managed components.
 
+For ongoing use, `LuaPackageHandoff.ConsumeTracked` returns a receipt after the
+same synchronous callback succeeds. On the consuming thread, call
+`receipt.RunIfCurrent(action)` before each protected operation. This takes the
+store lease, revalidates the original plan including the selection revision,
+then runs the action synchronously under that lease. An exception during
+validation or delivery permanently retires the receipt. Dispose it on stop.
+Keep disk access outside render callbacks. The receipt cannot stop a client
+by itself. The [controlled Lua host](../tests/LuaHandoff/Handoff.md) owns
+detachment and requires fresh manual approval after retirement.
+
 Build the offline receiver with `dotnet build tests/ProfileLuaHandoff -c Release` and run `python tests/test_profile_lua_handoff.py`. The receiver verifies the bytes and lease without loading Lua.

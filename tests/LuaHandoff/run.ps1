@@ -7,7 +7,14 @@ try {
     $env:INCLUDE = $tools.Include
     $env:LIB = $tools.Lib
     & "$root\sdk\lua\build.ps1"
-    & "$root\scripts\Test-NativeFrameBridge.ps1"
+    # Build only the shipping DLL. The handoff uses no graphics device or runtime.
+    $out = New-Item -ItemType Directory -Force "$root\build\native-contract"
+    Push-Location $root
+    try {
+        & $tools.Compiler /nologo /LD /EHs /std:c++17 /MD /O2 /Isdk\include /Isdk\host src\RenderBridge.cpp src\OpenVrPoseHost.cpp sdk\host\PosePublisher.cpp vendor\openvr_api.lib "/Fe$out\UnityVRRenderBridge.dll" "/Fo$out/" /link /MACHINE:X64
+        if ($LASTEXITCODE) { throw 'Shipping bridge build failed' }
+        Copy-Item -LiteralPath vendor\openvr_api.dll -Destination $out -Force
+    } finally { Pop-Location }
     dotnet build "$PSScriptRoot\LuaHandoff.csproj" -c Release -p:Platform=AnyCPU
     if ($LASTEXITCODE) { throw 'Controlled handoff build failed' }
     $bin = "$PSScriptRoot\bin\Release\net10.0"

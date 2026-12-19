@@ -13,8 +13,50 @@ public static class LuaPackageHandoff
     public static void Consume(string storageRoot, string archive, string gameId, string buildSha256,
         string profileId, string hostId, string requestId, Action<byte[], string> consume)
     {
+        using var receipt = ConsumeTracked(storageRoot, archive, gameId, buildSha256, profileId, hostId, requestId, consume);
+    }
+
+    /// <summary>As Consume, returning a guard for subsequent synchronous owner operations.</summary>
+    public static Receipt ConsumeTracked(string storageRoot, string archive, string gameId, string buildSha256,
+        string profileId, string hostId, string requestId, Action<byte[], string> consume)
+    {
         ArgumentNullException.ThrowIfNull(consume);
-        ProfilePackages.ConsumeLuaRequest(storageRoot, archive, gameId, buildSha256, profileId, hostId, requestId, consume);
+        return ProfilePackages.ConsumeLuaRequest(storageRoot, archive, gameId, buildSha256, profileId, hostId, requestId, consume);
+    }
+
+    /// <summary>Owner-thread only. Failure or disposal permanently retires this guard.</summary>
+    public sealed class Receipt : IDisposable
+    {
+        readonly Thread owner = Thread.CurrentThread;
+        Action<Action>? run;
+        bool busy;
+
+        internal Receipt(Action<Action> run) => this.run = run;
+
+        void CheckOwner()
+        {
+            if (Thread.CurrentThread != owner || busy)
+                throw new InvalidOperationException("Expected the idle Lua handoff owner.");
+        }
+
+        /// <summary>Performs disk I/O before entering deliver under the package lease.
+        /// Do not reenter package operations or defer work. The caller owns client teardown.</summary>
+        public void RunIfCurrent(Action deliver)
+        {
+            CheckOwner();
+            ArgumentNullException.ThrowIfNull(deliver);
+            ObjectDisposedException.ThrowIf(run == null, this);
+            busy = true;
+            try { run(deliver); }
+            catch { run = null; throw; }
+            finally { busy = false; }
+        }
+
+        public void Dispose()
+        {
+            CheckOwner();
+            run = null;
+        }
     }
 }
 
@@ -95,7 +137,7 @@ internal static partial class ProfilePackages
         output["request_id"] = id;
     }
 
-    internal static void ConsumeLuaRequest(string storageRoot, string archive, string gameId, string buildSha256,
+    internal static LuaPackageHandoff.Receipt ConsumeLuaRequest(string storageRoot, string archive, string gameId, string buildSha256,
         string profileId, string hostId, string requestId, Action<byte[], string> consume)
     {
         if (!Path.IsPathFullyQualified(storageRoot)) throw new ArgumentException("Use an absolute store path.");
@@ -114,6 +156,16 @@ internal static partial class ProfilePackages
         if (saved != FlatYaml.Encode(plan))
             throw new FormatException("Lua request scope or selected version changed. Review and issue a new request.");
 
+        var expected = plan["plan_sha256"];
         consume(script.Bytes, script.Digest);
+        return new LuaPackageHandoff.Receipt(deliver =>
+        {
+            var current = new ProfileStore(storageRoot, gameId);
+            using var deliveryLease = LockShared(current);
+            var review = ReviewLuaRequest(current, LuaArchivePath(archive), buildSha256, profileId, hostId);
+            if (review.Plan["plan_sha256"] != expected)
+                throw new FormatException("Active Lua selection changed. A new approval is required.");
+            deliver();
+        });
     }
 }

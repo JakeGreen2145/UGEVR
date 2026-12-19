@@ -1,6 +1,8 @@
 """Exercise the installed controller contract and shipping bridge in separate processes."""
 from contextlib import contextmanager
+from copy import copy
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -69,12 +71,15 @@ class Handoff(unittest.TestCase):
     def send(self, command, expected):
         print(command, file=self.process.stdin, flush=True)
         self.assertEqual(self.process.stdout.readline().strip(), expected)
-        if command not in ("sample", "quit"):
+        if expected == "retired" or command.split()[0] not in ("sample", "save", "hold", "resume", "quit"):
             self.challenge()
 
     @contextmanager
     def consumer(self, archive=None):
-        with subprocess.Popen([BIN / "LuaHandoff.exe", self.root, archive or self.archive],
+        archive = archive or self.archive
+        key = hashlib.sha256(str(archive).encode()).hexdigest().upper()
+        (self.root / "lua-settings" / key).mkdir(parents=True, exist_ok=True)
+        with subprocess.Popen([BIN / "LuaHandoff.exe", self.root, archive],
                               cwd=BIN, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
             self.process = process
             timeout = threading.Timer(60, process.kill)
@@ -136,6 +141,106 @@ class Handoff(unittest.TestCase):
             self.cli("revoke-component", "--archive", self.archive, "--component", "lua")
             self.send("reload " + revoked, "refused request")
             self.send("sample", "disabled")
+
+    def activate(self, frame=1):
+        self.select()
+        self.send("approve " + self.issue(), "activated " + self.digest)
+        self.send("sample", f"sample 1 {frame} 0")
+
+    def revoke(self, archive=None, **kwargs):
+        self.cli("revoke-component", "--archive", archive or self.archive, "--component", "lua", **kwargs)
+
+    def test_delivery_order_and_revoked_settings(self):
+        with self.consumer():
+            self.activate()
+            self.send("hold", "admitted")
+            self.revoke(success=False)  # The admitted sample owns the selection lease.
+            self.send("resume", "sample 1 2 0.25")
+            self.send("save", "saved")
+            settings, = (self.root / "lua-settings").glob("*/*.yaml")
+            snapshot = settings.read_bytes()
+            self.revoke()
+            self.send("save", "retired")
+            self.assertEqual(settings.read_bytes(), snapshot)
+            self.send("sample", "disabled")
+            self.select()
+            self.send("sample", "disabled")
+            self.send("approve " + self.issue(), "activated " + self.digest)
+            self.send("sample", "sample 1 3 0")
+
+    def test_selection_revision_and_reapproval(self):
+        with self.consumer():
+            self.activate()
+            self.select()  # Idempotent review preserves the same revision.
+            self.send("sample", "sample 1 2 0.25")
+            original = self.archive.read_bytes()
+            self.archive.unlink()
+            (self.shared / "config.txt").write_text("[Tracking]\nUnitsPerMeter=4\n")
+            self.export()
+            self.select()
+            self.archive.write_bytes(original)
+            self.select()
+            pending = self.issue()
+            self.send("sample", "retired")  # A -> B -> A with identical Lua.
+            self.send("approve " + pending, "refused request")
+            self.send("approve " + self.issue(), "activated " + self.digest)
+            self.revoke()
+            self.select()
+            self.send("sample", "retired")
+            self.send("sample", "disabled")
+
+    def test_stale_settings_on_reload(self):
+        with self.consumer():
+            self.activate()
+            self.send("save", "saved")
+            settings, = (self.root / "lua-settings").glob("*/*.yaml")
+            saved = settings.read_bytes()
+            settings.write_bytes(saved.replace(self.digest.upper().encode(), b"0" * 64))
+            self.send("reload " + self.issue(), "refused activation")
+            settings.write_bytes(saved)
+            self.send("sample", "disabled")
+            self.activate(frame=2)
+
+    def test_failed_revalidation_is_terminal(self):
+        for reason in ("missing", "invalid", "profile", "script"):
+            with self.subTest(reason=reason), self.consumer():
+                self.activate()
+                original = self.archive.read_bytes()
+                self.archive.unlink()
+                if reason == "invalid":
+                    self.archive.write_bytes(b"broken")
+                elif reason == "profile":
+                    profiles.Profiles.shared_fixture(self, profile_id="adbad52d-06c9-42e2-bcaf-2574d266078b")
+                    self.export()
+                    profiles.Profiles.shared_fixture(self)
+                elif reason == "script":
+                    self.script.write_bytes(HEIGHT.read_bytes() + b"\n-- changed\n")
+                    self.export()
+                    self.script.write_bytes(HEIGHT.read_bytes())
+                self.send("sample", "retired")
+                self.archive.write_bytes(original)
+                self.send("sample", "disabled")
+
+    def test_independent_hardlink_and_game(self):
+        alias = self.root / "alias.zip"
+        os.link(self.archive, alias)
+        with self.consumer():
+            self.activate()
+            self.revoke(game="steam:123")
+            self.send("sample", "sample 1 2 0.25")
+            other = copy(self)
+            other.archive = alias
+            with other.consumer():
+                other.activate()
+                self.revoke()
+                other.send("sample", "sample 1 2 0.25")
+                self.send("sample", "retired")
+                other.send("sample", "sample 1 3 0.5")
+                self.activate(frame=3)
+                other.send("hold", "admitted")
+                self.send("sample", "retired")  # Contended store fails closed.
+                other.send("resume", "sample 1 4 0.75")
+                self.send("sample", "disabled")
 
     def test_process_path_and_replacement(self):
         self.select()
