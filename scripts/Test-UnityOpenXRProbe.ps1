@@ -13,9 +13,15 @@ param(
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion,
     [switch]$ActionClient,
+    [switch]$LocalActionClient,
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($LocalActionClient) {
+    if ($ActionClient) { throw 'Choose either the recording or local component recipient.' }
+    # Share the exact scripted loader, isolation checks and passive process custody.
+    $ActionClient = $true
+}
 if ($MatchedDepth -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
     $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $EdgeOcclusion -or
     $PoseClient -or $ActionClient)) {
@@ -172,6 +178,11 @@ try {
         if ($ActionClient -and (Get-Content "$project\package\distribution.yaml") -cnotcontains 'openxr_scripted_actions: "paired-v1"') {
             throw 'Missing action host package marker.'
         }
+        if ($LocalActionClient) {
+            # Older recording-only packages have the same marker. Check the actual API before starting Unity.
+            & "$source\BuildLocalActionObserver.ps1" -Injector "$payload\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll" `
+                -Core "$payload\BepInEx\core\BepInEx.dll" -Output "$project\LocalActionObserver.dll" -UnityManaged "$managed\UnityEngine"
+        }
         Copy-Item -LiteralPath "$project\package\distribution.yaml" -Destination $logs
     } else {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
@@ -193,6 +204,15 @@ try {
         $plugin = "$player\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll"
         $hashes['UnityVRInjector.dll'] = (Get-FileHash -LiteralPath $plugin).Hash
         $hashes['winhttp.dll'] = (Get-FileHash -LiteralPath "$player\winhttp.dll").Hash
+        if ($LocalActionClient) {
+            $binaries += "$project\LocalActionObserver.dll"
+            $config = "$player\BepInEx\config\dev.codex.unityvrinjector.cfg"
+            if (Test-Path -LiteralPath $config) { throw 'Expected an unconfigured local probe.' }
+            '[Input]','EnableOpenXRLocalPlayer = true' | Set-Content -Encoding ASCII -LiteralPath $config
+            foreach ($path in $config,"$source\LocalActionObserver.cs","$source\BuildLocalActionObserver.ps1","$source\ReadLocalActions.ps1") {
+                $hashes[(Split-Path $path -Leaf)] = (Get-FileHash -LiteralPath $path).Hash
+            }
+        }
         if ($PoseClient) {
             $observer = "$player\BepInEx\plugins\PoseObserver"
             & "$source\BuildPoseObserver.ps1" -Payload $payload -OutputDirectory $observer -UnityManaged "$managed\UnityEngine"
@@ -221,6 +241,7 @@ try {
     if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) {
         if ($ActionClient) {
             $options += '-ugevrPairedActions'
+            if ($LocalActionClient) { $options += '-ugevrLocalActionClient' }
             $hashes['actionSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRActionScript.h").Hash
         }
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
@@ -318,7 +339,9 @@ try {
     }
     if ($ActionClient -or $EdgeOcclusion) {
         try {
-            if ($ActionClient) {
+            if ($LocalActionClient) {
+                $report.localActions = & "$source\ReadLocalActions.ps1" -Log $log
+            } elseif ($ActionClient) {
                 $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log
             } else {
                 $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime

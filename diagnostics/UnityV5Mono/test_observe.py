@@ -34,6 +34,21 @@ def evidence(resize=False):
             "\n".join(native + ["close CCLSI"]))
 
 
+def loss_evidence():
+    lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
+    proof = []
+    for n, generation in enumerate((1, 1, 1, 2, 2, 2), 1):
+        time = 123456789 + (n-1)*11111111
+        lines.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 7 128x64 serial={n}")
+        proof.append(f"pair {n} {time} 8192 8192")
+        if n == 3:
+            lines.append("UGEVR_MONO loss retired=3 right=lost left=created")
+            proof.append("session retired=3 128x64 CCLS")
+    lines.append("UGEVR_MONO pass draws=12 restored=1 closed=1 stalePosted=3 staleRejected=1 released=1")
+    proof.extend(["session retired=6 128x64 CCLSCLS", "close CCLSCLSI"])
+    return "\n".join(lines), "\n".join(proof)
+
+
 class Checks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -66,7 +81,7 @@ class Checks(unittest.TestCase):
             log.write_text("build")
             return subprocess.CompletedProcess(args, 0)
         self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5", str(self.root / o.LOADER)])
-        managed, proof = evidence("-v5FixtureResize" in args)
+        managed, proof = loss_evidence() if "-v5FixtureTargetLoss" in args else evidence("-v5FixtureResize" in args)
         if self.code:
             log.write_text("UGEVR_MONO refused=boot")
         else:
@@ -88,18 +103,27 @@ class Checks(unittest.TestCase):
             o.replay(self.root, self.sha)
 
     def test_resize_command_and_replay(self):
+        result = self.bound_recovery("v5-mono-resize", "-v5FixtureResize")
+        self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
+                         (63, 126, [1, 9], [2, 9]))
+
+    def test_target_loss_command_and_replay(self):
+        result = self.bound_recovery("v5-mono-target-loss", "-v5FixtureTargetLoss")
+        self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
+                         (6, 12, [1, 7], [2, 7]))
+        self.assertEqual((result["lostEye"], result["firstReplacedPair"], result["stalePosted"]), ("right", 4, 3))
+
+    def bound_recovery(self, profile, flag):
         path = self.root / "preflight.json"
         info = json.loads(path.read_bytes())
-        info["profile"] = "v5-mono-resize"
+        info["profile"] = profile
         path.unlink()
         self.sha = o.save(path, info)
         result = self.capture()
-        self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
-                         (63, 126, [1, 9], [2, 9]))
         request, receipt, run = [self.root / name for name in ("player-request.json", "player-exit.json", "run.json")]
         args, ended, record = (json.loads(p.read_bytes()) for p in (request, receipt, run))
-        self.assertEqual(args.count("-v5FixtureResize"), 1)
-        args.remove("-v5FixtureResize")
+        self.assertEqual([a for a in args if a.startswith("-v5Fixture")], [flag])
+        args.remove(flag)
         request.write_text(json.dumps(args))
         ended["request"] = o.digest(request)
         receipt.write_text(json.dumps(ended))
@@ -107,6 +131,29 @@ class Checks(unittest.TestCase):
         run.write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, "Unexpected player arguments"):
             o.replay(self.root, self.sha)
+        return result
+
+    def test_target_loss_boundaries(self):
+        managed, proof = loss_evidence()
+        for resize in (False, True):
+            with self.assertRaises(ValueError):
+                o.verify(managed, proof, resize)
+            with self.assertRaises(ValueError):
+                o.verify(*evidence(resize), loss=True)
+        with self.assertRaises(ValueError):
+            o.verify(managed, proof, resize=True, loss=True)
+        for old, new in [("right=lost", "right=created"), ("left=created", "left=lost"),
+                         ("retired=3", "retired=2"), ("pair 2 4", "pair 1 4"), ("2 7 128", "1 7 128"),
+                         ("2 7 128", "2 8 128"), ("serial=4", "serial=3"), ("128x64", "256x128"),
+                         ("stalePosted=3", "stalePosted=4"), ("staleRejected=1", "staleRejected=0"),
+                         ("restored=1", "restored=0"), ("released=1", "released=0"), ("closed=1", "closed=0")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                o.verify(managed.replace(old, new, 1), proof, loss=True)
+        for old, new in [("8192 8192", "8192 8191"), ("retired=3", "retired=2"),
+                         ("retired=6", "retired=5"), ("128x64", "256x128"),
+                         ("pair 4", "cancel 4"), ("close CCLSCLSI", "close CCLSI")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                o.verify(managed, proof.replace(old, new, 1), loss=True)
 
     def test_resize_boundaries(self):
         managed, proof = evidence(True)
@@ -237,17 +284,18 @@ class Package(unittest.TestCase):
             root = Path(temp).resolve() / "stage"
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-Resize"],
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-TargetLoss"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass",
-                     "reset", "texture", "timeout", "resize", "private", "limit", "invalid")
+                     "reset", "texture", "timeout", "resize", "private", "limit", "invalid",
+                     "target-loss", "target-producer", "target-private")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
             info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
-            self.assertEqual(info["profile"], "v5-mono-resize")
-            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureResize"), 1)
+            self.assertEqual(info["profile"], "v5-mono-target-loss")
+            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureTargetLoss"), 1)
             self.assertEqual(o.subset(info, "Project").keys(), {
                 "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs",
                 "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
@@ -289,13 +337,17 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
                 elif mode in ("xr-loss", "graphics-loss", "timeout", "invalid"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
-                elif mode in ("reset", "texture"):
+                elif mode in ("reset", "texture", "target-producer"):
                     self.assertEqual(proof.read_text().splitlines(), [
                         "cancel 123456789", "pair 1 134567900 8192 8192",
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
                     self.assertEqual(proof.read_text().splitlines(), evidence(True)[1].splitlines())
-                elif mode == "private":
+                elif mode == "target-loss":
+                    managed, expected = loss_evidence()
+                    self.assertEqual(proof.read_text().splitlines(), expected.splitlines())
+                    self.assertTrue(o.verify(managed, proof.read_text(), loss=True)["staleRejected"])
+                elif mode in ("private", "target-private"):
                     self.assertEqual(proof.read_text().splitlines(), ["pair 1 123456789 8192 8192", "close CCLSCLSI"])
                 elif mode == "limit":
                     self.assertEqual(proof.read_text().splitlines(), ["close C" + "CLS" * 4 + "I"])

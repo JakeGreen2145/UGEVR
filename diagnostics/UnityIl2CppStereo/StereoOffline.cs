@@ -21,12 +21,45 @@ namespace Ugevr
     {
         internal static bool DesktopCandidate(Camera camera) { return camera.isActiveAndEnabled && camera.gameObject.scene.isLoaded; }
     }
-    static class OpenXRD3D11Host { internal struct Status {} }
-    static class OpenXRD3D11Scheduler { internal enum Pass { Submitted } }
-    static class OpenXRD3D11Handoff { internal struct Frame {} }
-
-    sealed class OpenXRBuiltInOwner
+    sealed class OpenXRD3D11Host
     {
+        internal enum Phase { Running, Drained }
+        internal enum Outcome { Skipped }
+        internal struct Status
+        {
+            internal Phase State;
+            internal Outcome LastOutcome;
+            internal ulong Generation, Finished;
+            internal int Tick, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
+        }
+        internal bool acceptStale;
+        internal int attempts;
+        internal Status boundary = new Status { State = Phase.Running, Generation = 2, Tick = 4,
+            Finished = 3, LastOutcome = Outcome.Skipped };
+        internal bool Read(out Status status) { status = boundary; return true; }
+        internal bool Skip(Action issue, OpenXRD3D11Handoff.Frame frame)
+        {
+            if (frame.Generation != 1 || frame.Number != 4 || frame.DisplayTime != 33333333)
+                throw new Exception("Stale control must change only generation");
+            ++attempts;
+            if (acceptStale) issue();
+            return acceptStale;
+        }
+    }
+
+    internal sealed partial class OpenXRD3D11Scheduler
+    {
+        internal enum Pass { Submitted }
+        internal readonly OpenXRD3D11Host host = new OpenXRD3D11Host();
+    }
+
+    internal sealed partial class OpenXRBuiltInOwner
+    {
+        internal readonly OpenXRD3D11Scheduler scheduler = new OpenXRD3D11Scheduler();
+        internal readonly TrackingOrigin origin = new TrackingOrigin();
+        internal ulong calibratedGeneration;
+        partial void CapturePose(OpenXRStereo pair);
+        internal void Observe(OpenXRStereo pair) { CapturePose(pair); }
         readonly Func<bool> exclusive;
         internal static Action duringEyes;
         internal static int submissions, drains, owners;
@@ -94,6 +127,60 @@ static class StereoOffline
             throw new Exception("Lost desktop state");
     }
 
+    static OpenXRStereo Pair(int period, ulong generation, float left, float right)
+    {
+        var eye = new OpenXRD3D11Handoff.Eye { Qw = 1, AngleLeft = -.7f, AngleRight = .7f,
+            AngleDown = -.7f, AngleUp = .7f, X = left - .032f };
+        var prediction = new OpenXRD3D11Handoff.Prediction { Left = eye, Width = 256, Height = 256 };
+        eye.X = right + .032f;
+        prediction.Right = eye;
+        prediction.Id = new OpenXRD3D11Handoff.Frame { Number = (ulong)period + 1,
+            DisplayTime = period * 11111111L, Generation = generation };
+        return new OpenXRStereo(prediction);
+    }
+
+    static void LocalChange()
+    {
+        var owner = new OpenXRBuiltInOwner("offline", delegate { return true; }, 1, true);
+        var host = owner.scheduler.host;
+        var proof = OpenXRBuiltInOwner.Local = new LocalProof();
+        var first = Pair(1, 1, 0, 0);
+        owner.origin.Recenter("true", first.Head);
+        owner.calibratedGeneration = 1;
+        owner.Observe(first);
+        var next = Pair(3, 2, .125f, .125f);
+        Refused(delegate { owner.Observe(next); });
+        owner.calibratedGeneration = 2;
+        Refused(delegate { owner.Observe(next); });
+        owner.origin.Recenter("true", next.Head);
+        Refused(delegate { owner.Observe(Pair(2, 2, .125f, .125f)); });
+        Refused(delegate { owner.Observe(Pair(3, 1, .125f, .125f)); });
+        Refused(delegate { owner.Observe(Pair(3, 2, .125f, 0)); });
+        Refused(delegate { owner.Observe(Pair(3, 2, .13f, .12f)); });
+        host.boundary.Finished = 2;
+        Refused(delegate { owner.Observe(next); });
+        host.boundary.Finished = 3;
+        host.acceptStale = true;
+        Refused(delegate { owner.Observe(next); });
+        if (proof.Observed != 1 || host.attempts != 1) throw new Exception("Bad LOCAL refusal");
+        host.acceptStale = false;
+        for (int period = 3; period <= 9; ++period) owner.Observe(Pair(period, 2, .125f, .125f));
+        Refused(delegate { owner.Observe(Pair(10, 2, .125f, .125f)); });
+        if (proof.Observed != 8 || host.attempts != 2 || !owner.TryDrain() || OpenXRBuiltInOwner.drains != 1)
+            throw new Exception("Bad LOCAL sequence");
+        var drained = new OpenXRD3D11Host.Status { State = OpenXRD3D11Host.Phase.Drained, Tick = 11,
+            Finished = 11, LastOutcome = OpenXRD3D11Host.Outcome.Skipped,
+            DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0 };
+        proof.VerifyDrain(drained, 1, 1);
+        Refused(delegate { proof.VerifyDrain(drained, 2, 1); });
+        Refused(delegate { proof.VerifyDrain(drained, 1, 0); });
+        drained.Tick = 10;
+        Refused(delegate { proof.VerifyDrain(drained, 1, 1); });
+        drained.Tick = 11;
+        drained.DestroySpace = -1;
+        Refused(delegate { proof.VerifyDrain(drained, 1, 1); });
+    }
+
     static int Main(string[] args)
     {
         try { Run(args); return 0; }
@@ -102,6 +189,7 @@ static class StereoOffline
 
     static void Run(string[] args)
     {
+        if (args[0] == "local") { LocalChange(); return; }
         StartupCamera.Boot();
         Camera source = Make();
         Offline.owner.LateUpdate();
