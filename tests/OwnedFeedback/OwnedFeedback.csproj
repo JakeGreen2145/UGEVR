@@ -7,6 +7,6 @@
   <ItemGroup>
     <Compile Include="../../src/PublicOwnedGamepad.cs;../../src/PublicOwnedGamepadFeedback.cs" />
     <Compile Include="../ManagedBoundary/OwnedGamepadFixture.cs" Condition="'$(TargetFramework)'=='net10.0'" />
-    <Compile Remove="Checks.cs" Condition="'$(TargetFramework)'=='net35'" />
+    <Compile Remove="Checks.cs;CommandFixture.cs" Condition="'$(TargetFramework)'=='net35'" />
   </ItemGroup>
 </Project>
