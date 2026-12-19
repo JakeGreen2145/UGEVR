@@ -27,6 +27,9 @@ public:
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D11Device*, DXGI_FORMAT, bool linearScene = false);
     [[nodiscard]] bool Poll() { return session && session->Poll(); }
+    [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput> input) noexcept {
+        return session && session->AttachInput(std::move(input));
+    }
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource& source) noexcept {
         if (session) return session->Run(generation, number, source);
         return {{{generation, number, 0}}, {}, {}};

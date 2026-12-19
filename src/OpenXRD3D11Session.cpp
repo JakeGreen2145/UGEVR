@@ -106,7 +106,17 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     return true;
 }
 
+bool D3D11Session::AttachInput(std::unique_ptr<SessionInput> requested) noexcept {
+    if (!requested || input || !binding.session || status.state != XR_SESSION_STATE_UNKNOWN) return false;
+    input = std::move(requested);
+    const auto result = input->Attach(instance, binding.session, binding.space);
+    if (result == XR_SUCCESS) return true;
+    status.inputFailure = result;
+    return Retire(Stage::Configuration, result);
+}
+
 void D3D11Session::Invalidate() noexcept {
+    if (input) input->Cancel();
     status.generation = 0;
     if (frame) frame->Stop();
     frame.reset();
@@ -114,6 +124,12 @@ void D3D11Session::Invalidate() noexcept {
 
 void D3D11Session::Close() noexcept {
     Invalidate();
+    if (input) {
+        status.destroyInput = input->Close();
+        input.reset();
+        if (*status.destroyInput != XR_SUCCESS && status.restart != Restart::Exit)
+            status.restart = Restart::Instance;
+    }
     if (binding.depth) status.destroyDepth = xr.destroyColor(binding.depth);
     if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
     if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
@@ -141,6 +157,7 @@ void D3D11Session::Transition(XrSessionState next) {
     const auto previous = status.state;
     if (previous == next && next != XR_SESSION_STATE_UNKNOWN) return;
     status.state = next;
+    if (input && next != XR_SESSION_STATE_FOCUSED) input->Cancel();
     switch (next) {
     case XR_SESSION_STATE_READY: {
         if (frame || counter == UINT64_MAX ||
@@ -197,6 +214,10 @@ bool D3D11Session::Poll() {
     if (result == XR_EVENT_UNAVAILABLE) return false;
     if (result != XR_SUCCESS) return Retire(Stage::Poll, result);
     switch (event.type) {
+    case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+        if (input && reinterpret_cast<const XrEventDataInteractionProfileChanged&>(event).session == binding.session)
+            input->Cancel();
+        break;
     case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
         const auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
         if (change.session == binding.session) Transition(change.state);
@@ -221,15 +242,49 @@ bool D3D11Session::Poll() {
     return binding.session != XR_NULL_HANDLE;
 }
 
+Report D3D11Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+    auto report = frame->Predict(generation, number, views);
+    if (!input || report.outcome == Outcome::Stale) return report;
+    if (report.outcome != Outcome::Predicted || status.state != XR_SESSION_STATE_FOCUSED) {
+        input->Cancel();
+        return report;
+    }
+    const auto result = input->Sample(report.frame);
+    if (result != XR_SUCCESS) {
+        status.inputFailure = result;
+        // Match the frame protocol: loss pending still owes an empty end.
+        // Once the session is unavailable even that call is invalid.
+        if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
+            result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
+            frame.reset();
+            report.outcome = Outcome::LossPending;
+        } else {
+            report = frame->Finish(report.frame, nullptr).protocol;
+            if (result == XR_SESSION_LOSS_PENDING) report.outcome = Outcome::LossPending;
+        }
+        report.teardownRequired = true;
+    }
+    return report;
+}
+
 StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSource& source) noexcept {
     if (!frame) return {{{generation, number, 0}}, {}, {}};
-    return Observe(frame->Run(generation, number, source));
+    if (!input) return Observe(frame->Run(generation, number, source));
+    std::array<XrView, 2> views{};
+    auto report = Predict(generation, number, views);
+    if (report.outcome != Outcome::Predicted) return Observe({report, {}, {}});
+    return Observe(frame->Finish(report.frame, &source));
 }
 
 StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == TransferResult::DeviceLost ? Restart::Device : Restart::Session;
+        if (status.inputFailure) {
+            if (p.end == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
+            Retire(Stage::Frame, status.inputFailure, restart);
+            return report;
+        }
         // Keep the first refusal, even if a later cleanup call requires a
         // stronger restart. A discarded previous frame still permits rendering.
         std::optional<XrResult> first;
@@ -254,7 +309,7 @@ StereoReport D3D11Session::Observe(StereoReport report) noexcept {
         observe("xrReleaseSwapchainImage", p.release);
         observe("xrEndFrame", p.end);
         Retire(Stage::Frame, first, restart);
-    } else if (localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
+    } else if (frame && localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
         // WaitFrame suppressed rendering and xrEndFrame succeeded without a layer.
         if (counter == UINT64_MAX || !frame->loop.AdvanceGeneration(counter + 1)) {
             Retire(Stage::ReferenceChange);

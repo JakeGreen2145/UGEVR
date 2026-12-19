@@ -1,0 +1,67 @@
+#pragma once
+#include "OpenXRSessionInput.h"
+
+namespace ugevr::openxr {
+enum class HandProfile : uint32_t { None, Touch, Index };
+enum class InputState : uint32_t { Idle, Active, Inactive, Profile, Tracking, Invalid, Failed, Closed };
+
+struct ActionHand {
+    XrVector2f stick{};
+    float trigger{}, squeeze{};
+    XrBool32 primary{};
+    XrPosef aim{}, grip{};
+};
+struct ActionPair {
+    Frame frame{};
+    HandProfile profile{};
+    ActionHand hands[2]{}; // left, right in the session LOCAL reference space
+};
+
+// A callback borrows one complete pair, or receives nullptr once to cancel a
+// previously published stream. Copy synchronously. Never enter OpenXR from it.
+class Actions final : public SessionInput {
+public:
+    using Publish = void (*)(const ActionPair*, InputState);
+    Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish) noexcept : get(resolve), send(publish) {}
+    Actions(const Actions&) = delete;
+    Actions& operator=(const Actions&) = delete;
+    ~Actions() override { Close(); }
+    XrResult Attach(XrInstance, XrSession, XrSpace) noexcept override;
+    XrResult Sample(const Frame&) noexcept override;
+    void Cancel() noexcept override {
+        if (state == InputState::Active) Reset(InputState::Idle);
+    }
+    XrResult Close() noexcept override;
+    InputState State() const noexcept { return state; }
+private:
+    enum Channel { Stick, Trigger, Squeeze, Primary, Aim, Grip, Count };
+    XrResult Setup(XrInstance) noexcept;
+    XrResult Read(ActionPair&) noexcept;
+    void Reset(InputState) noexcept;
+    PFN_xrGetInstanceProcAddr get;
+    Publish send;
+    PFN_xrStringToPath path{};
+    PFN_xrCreateActionSet createSet{};
+    PFN_xrCreateAction create{};
+    PFN_xrSuggestInteractionProfileBindings suggest{};
+    PFN_xrCreateActionSpace createSpace{};
+    PFN_xrAttachSessionActionSets attach{};
+    PFN_xrSyncActions sync{};
+    PFN_xrGetCurrentInteractionProfile profile{};
+    PFN_xrGetActionStateBoolean button{};
+    PFN_xrGetActionStateFloat scalar{};
+    PFN_xrGetActionStateVector2f vector{};
+    PFN_xrGetActionStatePose pose{};
+    PFN_xrLocateSpace locate{};
+    PFN_xrDestroySpace destroySpace{};
+    PFN_xrDestroyActionSet destroySet{};
+    XrSession session{};
+    XrSpace local{}, spaces[2][2]{};
+    XrPath users[2]{}, profiles[2]{};
+    XrActionSet set{};
+    XrAction actions[Count]{};
+    Frame last{};
+    HandProfile current{};
+    InputState state = InputState::Idle;
+};
+}
