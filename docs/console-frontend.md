@@ -6,6 +6,8 @@ This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the publ
 
 Run `UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip` with absolute paths. Review the destination, profile, build and shared setting changes. Enter the displayed confirmation to publish. Any other input cancels. Keep the rollback ID when replacing a file. See [package review](profile-packages.md#review-before-import).
 
+Use `convert-uevr-profile` to review a full UEVR config and create a ZIP containing the selected setting. Then use `import-profile` to review that ZIP against the destination store. See [UEVR conversion](uevr-profile-conversion.md).
+
 ## Select an object
 
 Use [select-object](object-authoring.md#select-a-camera-object-from-the-desktop) to filter a private camera hierarchy snapshot and save one build-specific selector after confirmation. This operation does not change live objects.
