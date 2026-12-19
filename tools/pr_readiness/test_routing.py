@@ -550,12 +550,31 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                          ["dotnet", "build", "controller/UGEVR.Controller", "-c", "Release"])
         self.assertEqual(catalog["shipped-interop"]["argv"],
                          ["python", "-B", "tests/test_il2cpp_admission.py"])
-        for path in ("scripts/inspect_il2cpp.py", "tests/test_il2cpp_admission.py"):
+        for path in ("scripts/inspect_il2cpp.py", "tests/test_il2cpp_admission.py",
+                     "scripts/il2cpp_declarations.py", "diagnostics/UnityIl2CppStereo/generated_core.py"):
             with self.subTest(path=path):
                 route = r.plan(subject(path))
                 self.assertEqual(route["route"], "repo")
                 self.assertLess(route["tests"].index("profile-build"), route["tests"].index("shipped-interop"))
                 self.assertEqual(route["exclusive"], [])
+
+    def test_retained_il2cpp_probe_covers_shared_reader_without_launch(self):
+        for path in ("diagnostics/UnityIl2Cpp/replay.py", "diagnostics/UnityIl2Cpp/test_probe.py",
+                     "diagnostics/UnityIl2CppStereo/generated_core.py"):
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertIn("il2cpp-probe-replay", route["tests"])
+                self.assertEqual(route["exclusive"], [])
+
+    def test_v7_queue_controls_and_separate_player(self):
+        player = ("BuildQueue.cs", "Flight.h", "Prepare.ps1", "Probe.cpp", "QueueProbe.cs", "observe.py")
+        for name in player + ("Checks.cpp", "check_offline.py", "test_observe.py"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityV7Queue/" + name))
+                self.assertEqual(route["route"], "mixed" if name in player else "repo")
+                self.assertIn("v7-queue-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["v7-queue-player"] if name in player else [])
 
     def test_contributor_reference_checks_preserve_release_and_mixed_routes(self):
         paths = ["scripts/Build-Contributor.ps1", "tests/ContributorBuild/Test-PhysicsReference.ps1"]
