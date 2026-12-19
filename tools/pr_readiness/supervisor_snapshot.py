@@ -132,7 +132,7 @@ def summarize_queue_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-DEFAULT_QUEUE_CLI = Path(__file__).resolve().parent / "validation_queue" / "validation_queue.py"
+DEFAULT_QUEUE_CLI = Path(__file__).resolve().parent.parent / "validation_queue" / "validation_queue.py"
 
 
 def collect_queue_snapshot(

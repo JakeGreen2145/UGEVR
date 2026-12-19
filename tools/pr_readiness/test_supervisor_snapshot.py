@@ -1,4 +1,4 @@
-"""Unit tests for tools.supervisor_snapshot."""
+"""Unit tests for tools.pr_readiness.supervisor_snapshot."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools import supervisor_snapshot
+from tools.pr_readiness import supervisor_snapshot
 
 
 class SupervisorSnapshotTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class SupervisorSnapshotTests(unittest.TestCase):
         self.assertEqual([p["number"] for p in classified["production_prs"]], [324, 322])
 
     def test_offline_snapshot_runs_against_repo_and_temp_queue(self) -> None:
-        repo = Path(__file__).resolve().parent.parent
+        repo = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as tmp:
             qpath = Path(tmp) / "queue.json"
             snap = supervisor_snapshot.build_snapshot(repo=repo, queue_path=qpath, offline=True)
