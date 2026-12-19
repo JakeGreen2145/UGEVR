@@ -32,6 +32,13 @@ $dependencies = (Get-Content -Raw -LiteralPath "$goodProject/Packages/manifest.j
 if ($dependencies.'com.unity.modules.uielements' -ne '1.0.0') {
     throw 'Prepared project must enable the editor UIElements module.'
 }
+$embeddedPackage = "$goodProject/Packages/com.unity.inputsystem"
+if ((Test-Path -LiteralPath "$embeddedPackage/Tests") -or (Test-Path -LiteralPath "$embeddedPackage/Tests.meta")) {
+    throw 'Prepared project must exclude the embedded package NUnit suite.'
+}
+if (-not (Test-Path -LiteralPath "$embeddedPackage/InputSystem/Unity.InputSystem.asmdef")) {
+    throw 'Prepared project must retain the production package assembly.'
+}
 
 try {
     & "$PSScriptRoot/Prepare.ps1" -Project $badProject -Package $source | Out-Null
@@ -44,4 +51,4 @@ if (Test-Path -LiteralPath "$badProject/Packages") { throw 'Unpinned archive was
 foreach ($project in @($goodProject, $badProject)) {
     if (Get-ChildItem -LiteralPath $project -Filter '*.tgz') { throw 'Staged archive was retained.' }
 }
-Write-Output 'Preparation checks passed: cache replacement isolated, unpinned archive refused, UIElements pinned.'
+Write-Output 'Preparation checks passed: cache replacement isolated, unpinned archive refused, UIElements pinned, NUnit suite omitted.'

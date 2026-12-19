@@ -8,7 +8,7 @@ The disposable player uses a supported-layout list that excludes native devices.
 
 ## Offline checks
 
-Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` copies the archive into a new project directory, verifies the staged SHA-256 and extracts from that copy while holding it read-only. Supply `-Package` to use the same archive at a different local path.
+Use the desktop's Unity 2019.4.31f1 reference assemblies, .NET SDK and cached Input System 1.0.2 archive. `Prepare.ps1` copies the archive into a new project directory, verifies the staged SHA-256 and extracts from that copy while holding it read-only. It omits the embedded package's top-level `Tests/` and `Tests.meta` so Unity imports the original runtime and editor assembly without compiling the package's NUnit suite. Supply `-Package` to use the same archive at a different local path.
 
 ```powershell
 $project = Join-Path (Get-Location) "build/local-input-$([guid]::NewGuid().ToString('N'))"
@@ -20,7 +20,7 @@ dotnet run --project tests/ManagedBoundary -c Release -- --gamepad
 
 The compile check uses the real package source, built-in Unity UI sources, and installed Unity references. It compiles the package and fixture with separate Windows player and editor defines, including the package's editor integrations. It supplies the UIElements reference when declared in the staged project manifest. The build step below verifies Unity's actual package import and player configuration.
 
-The first exclusive attempt at `d26b72e` stopped during editor import with CS1069 in `InputSettingsProvider.cs`. The package's settings UI requires `com.unity.modules.uielements`, which the original minimal manifest omitted. The editor exited 1 before producing a player and the validator reported zero remaining processes. The corrected manifest includes the built-in module. A separate exclusive attempt is required for runtime evidence.
+The first exclusive attempt at `d26b72e` stopped during editor import with CS1069 in `InputSettingsProvider.cs`. The package's settings UI requires `com.unity.modules.uielements`, which the original minimal manifest omitted. With that module pinned, the attempt at `473db55` reached the embedded package's own test assembly and stopped with CS0246 for NUnit in `Tests/TestFixture/InputTestFixture.cs`. Both editor attempts exited 1 before building a player and the validator reported zero remaining processes. Runtime evidence requires a separate exclusive attempt from fresh staging.
 
 ## Exclusive validation runbook
 
