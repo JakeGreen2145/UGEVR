@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diagnostics.release_candidate import verify
 
 
-def run(*args, check=True):
-    result = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=60)
+def run(*args, check=True, cwd=None):
+    result = subprocess.run(list(map(str, args)), input="", capture_output=True, text=True, timeout=60, cwd=cwd)
     if check and result.returncode:
         raise AssertionError(result.stdout + result.stderr)
     return result
@@ -25,6 +25,23 @@ def run(*args, check=True):
 def inventory(root):
     return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
             for p in root.rglob("*")}
+
+
+def check_frontend(frontend, game, root):
+    home, store = root / "frontend-home", root / "profile-store"
+    store.mkdir()
+    os.environ["UGEVR_FRONTEND_HOME"] = str(home)
+    ui = ("dotnet", frontend)
+    original = inventory(game)
+    preferences = run(*ui, "preferences", "show", cwd=root)
+    assert "compact" in preferences.stdout and "short" in preferences.stdout
+    view = run(*ui, "inspect", game / "Example.exe", cwd=root)
+    assert "File inspection only" in view.stdout and "mono_candidate" in view.stdout
+    edit = (*ui, "edit-profile", "--storage-root", store, "--game-id", "steam:123", "--scope", "personal")
+    assert "Tracking.BaseYHalfLifeMs" in run(*edit, cwd=root).stdout
+    cancelled = run(*edit, "--setting", "Tracking.BaseYHalfLifeMs", "--value", "120", check=False, cwd=root)
+    assert cancelled.returncode == 2 and "Cancelled. Nothing written." in cancelled.stdout
+    assert not home.exists() and not inventory(store) and inventory(game) == original
 
 
 def check(archive, sha, symbols, pwsh, root):
@@ -48,6 +65,9 @@ def check(archive, sha, symbols, pwsh, root):
     assert report["backend"]["interpretation"] == "mono_content_candidate"
     assert report["writes_performed"] is False and report["runtime_support_established"] is False
     assert inventory(game) == before
+    frontend = extracted / "controller/UGEVR.Frontend.dll"
+    if frontend.is_file():
+        check_frontend(frontend, game, root)
 
     shell = (pwsh, "-NoProfile", "-NonInteractive", "-File", extracted / "scripts/Deploy-Session.ps1")
     locations = ("-GameRoot", game, "-SessionDirectory", session)
@@ -68,7 +88,8 @@ def check(archive, sha, symbols, pwsh, root):
     receipt = yaml.safe_load((session / "deployment-receipt.yaml").read_bytes())
     assert receipt["state"] == "restored"
     print(json.dumps(dict(archiveSha256=package["archiveSha256"], componentCount=package["payloadFiles"],
-                          inspection="mono-content-file-evidence", rollback="verified")))
+                          inspection="mono-content-file-evidence", rollback="verified",
+                          frontendReadOnlyCheck=frontend.is_file())))
 
 
 if __name__ == "__main__":

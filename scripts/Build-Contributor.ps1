@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$BepInExArchive,
     [string]$PackageCache = $(if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME\.nuget\packages" }),
     [string]$CompilerRoot, [string]$SdkRoot,
-    [string]$LuaSourceArchive
+    [string]$LuaSourceArchive,
+    [switch]$IncludeFrontend
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -68,7 +69,9 @@ if ($LASTEXITCODE) { throw 'Cannot identify source commit.' }
 # Only committed inputs, with fresh intermediates even when the checkout has stale bin/obj.
 New-Item -ItemType Directory -Path $root,"$root\feed","$root\out" | Out-Null
 foreach ($id in $packages.Keys) { Copy-Item -LiteralPath "$PackageCache\$id\1.0.3\$id.1.0.3.nupkg" -Destination "$root\feed" }
-git -C $repo archive --format=zip "--output=$root\source.zip" $revision src sdk controller/UGEVR.Controller vendor tests/PoseSdk tests/ContributorBuild
+$sourcePaths = @("src","sdk","controller/UGEVR.Controller","vendor","tests/PoseSdk","tests/ContributorBuild")
+if ($IncludeFrontend) { $sourcePaths += "frontend/UGEVR.Frontend" }
+git -C $repo archive --format=zip "--output=$root\source.zip" $revision @sourcePaths
 if ($LASTEXITCODE) { throw 'Source export failed.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory("$root\source.zip", "$root\work")
@@ -93,6 +96,9 @@ try {
     $env:DOTNET_PROCESSOR_COUNT = '1'
     Build-Managed src\UnityVRInjector.csproj
     Build-Managed controller\UGEVR.Controller\UGEVR.Controller.csproj
+    if ($IncludeFrontend) {
+        Build-Managed frontend\UGEVR.Frontend\UGEVR.Frontend.csproj -p:BuildProjectReferences=false -p:UseAppHost=false
+    }
     Build-Managed sdk\managed\UGEVR.Pose.csproj '-p:TargetFrameworks=net35'
     Build-Managed tests\ContributorBuild\PoseRegistration.csproj
     $env:INCLUDE = $tools.Include
@@ -114,6 +120,16 @@ try {
     foreach ($suffix in 'dll','pdb','exe','deps.json','runtimeconfig.json') {
         Copy-Item -LiteralPath "controller\UGEVR.Controller\bin\Release\net10.0\UGEVR.Controller.$suffix" -Destination $out
     }
+    if ($IncludeFrontend) {
+        $frontend = "frontend\UGEVR.Frontend\bin\Release\net10.0"
+        if ((Get-FileHash -LiteralPath "$frontend\UGEVR.Controller.dll").Hash -ne
+            (Get-FileHash -LiteralPath "$out\UGEVR.Controller.dll").Hash) {
+            throw "Frontend did not resolve the exact contributor controller."
+        }
+        foreach ($suffix in "dll","pdb","deps.json","runtimeconfig.json") {
+            Copy-Item -LiteralPath "$frontend\UGEVR.Frontend.$suffix" -Destination $out
+        }
+    }
     if ($lua) {
         & .\sdk\lua\build.ps1 -ContributorArchive $luaArchive -ContributorOutput $out -Compiler $compiler.FullName -PathMapRoot $root -Tar $tar
     }
@@ -133,6 +149,7 @@ try {
         outputSha256 = $hashes
     }
     if ($lua) { $provenance.luaOfflineExample = $lua }
+    if ($IncludeFrontend) { $provenance.consoleFrontend = $true }
     $provenance | ConvertTo-Json -Depth 4 | Set-Content "$root\provenance.json" -Encoding UTF8
 } finally {
     Pop-Location

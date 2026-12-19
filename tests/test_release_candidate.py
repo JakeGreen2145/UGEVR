@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from diagnostics.release_candidate import (BEPINEX, COMMITTED, LOADER_FILES, PUBLIC, ROOT,
+from diagnostics.release_candidate import (BEPINEX, COMMITTED, FRONTEND, LOADER_FILES, PUBLIC, ROOT,
                                            encoded, loader_payload, pack, verify)
 
 
@@ -74,6 +74,43 @@ class Candidate(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             verify(archive, result["archiveSha256"], self.symbols, self.root / "wrong-symbols")
         self.assertFalse((self.root / "wrong-symbols").exists())
+
+    def test_opt_in_frontend_and_exact_controller_are_paired(self):
+        public = self.artifacts / "public"
+        manifest_path, private_path = public / "manifest.json", self.symbols / "manifest.json"
+        provenance_path = self.symbols / "provenance.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        private = json.loads(private_path.read_bytes())
+        provenance = json.loads(provenance_path.read_bytes())
+        for name in FRONTEND:
+            content = name.encode()
+            (public / name).write_bytes(content)
+            manifest["sha256"][name] = provenance["outputSha256"][name] = digest(content)
+        symbol = "UGEVR.Frontend.pdb"
+        (self.symbols / symbol).write_bytes(b"frontend symbols")
+        private["sha256"][symbol] = provenance["outputSha256"][symbol] = digest(b"frontend symbols")
+        provenance["consoleFrontend"] = manifest["consoleFrontend"] = True
+        provenance_path.write_bytes(encoded(provenance))
+        private["sha256"]["provenance.json"] = digest(provenance_path.read_bytes())
+        private_path.write_bytes(encoded(private))
+        manifest["symbolManifestSha256"] = digest(private_path.read_bytes())
+        manifest_path.write_bytes(encoded(manifest))
+        with patch("diagnostics.release_candidate.loader_payload", return_value={name: b"loader" for name in LOADER_FILES}):
+            result = pack(self.artifacts, digest(manifest_path.read_bytes()), self.loader,
+                          "1.2.3-rc.2", self.destination)
+        archive = self.destination / result["archive"]
+        with ZipFile(archive) as bundle:
+            self.assertTrue(set(FRONTEND.values()) <= set(bundle.namelist()))
+            self.assertNotIn("controller/UGEVR.Frontend.pdb", bundle.namelist())
+            self.assertNotIn("controller/UGEVR.Frontend.exe", bundle.namelist())
+            self.assertNotIn("console frontend", json.loads(bundle.read("distribution.yaml"))["omissions"])
+        detached = self.root / "detached"
+        verify(archive, result["archiveSha256"], self.symbols, detached)
+        self.assertEqual((detached / "controller/UGEVR.Controller.dll").read_bytes(),
+                         (public / "UGEVR.Controller.dll").read_bytes())
+        (self.symbols / symbol).write_bytes(b"wrong frontend symbols")
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify(archive, result["archiveSha256"], self.symbols, self.root / "wrong-symbols")
 
     def test_export_distinguishes_regex_escapes_from_unc_paths(self):
         out = self.root / "build/out"
