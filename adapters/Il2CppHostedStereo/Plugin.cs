@@ -47,7 +47,7 @@ public sealed class StereoPlugin : BasePlugin
                 !OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
                 Application.unityVersion != "2019.4.31f1" || Application.productName != "Desktop Color Chart")
                 throw new InvalidOperationException("wrong player or concurrent camera probe");
-            Run = new StereoRun(Report);
+            Run = new StereoRun(Report, Environment.GetEnvironmentVariable("UGEVR_CHART_STOP_ID"));
             observer = AddComponent<Observer>();
             if (!observer) throw new InvalidOperationException("component registration");
         }
@@ -171,7 +171,7 @@ internal sealed partial class StereoRun
         Check(++passes <= 320, "projection timeout");
         if (owner == null) Start();
         VerifyDesktop();
-        if (pairs == 8)
+        if (pairs == PairCount)
         {
             if (owner.Read(out var status)) ObserveCompletion(status);
             return;
@@ -210,7 +210,7 @@ internal sealed partial class StereoRun
     {
         Check(ProbeRead(out var submitted, out var valid, out var time, out var error) == 1, "ProbeRead");
         report($"submitted={submitted} valid={valid} time={time} error={error}");
-        Check(submitted == 8 && valid == 8 && time == 88888888 && error == 0, "stereo pixels");
+        Check(submitted == (ulong)PairCount && valid == submitted && time == submitted * 11111111 && error == 0, "stereo pixels");
         VerifyDesktop();
         Check(GetModuleHandleW("openvr_api.dll") == IntPtr.Zero, "OpenVR conflict");
     }

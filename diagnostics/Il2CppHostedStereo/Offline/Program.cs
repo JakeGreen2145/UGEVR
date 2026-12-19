@@ -61,5 +61,61 @@ internal sealed partial class StereoRun
                 log[0].StartsWith("cleanup phase=Drained") && log[1].StartsWith("failed=") &&
                 log[1].Contains("bad pixels"));
         Console.WriteLine("Delayed tick, successful drain, early failure, destroy failure and pixel failure passed.");
+        if (OperatingSystem.IsWindows()) ControlledStop();
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static void ControlledStop()
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var log = new List<string>();
+        var run = new StereoRun(log.Add, id);
+        var status = new Host.Status { State = Host.Phase.Running, Tick = 2, Finished = 2,
+            LastOutcome = Host.Outcome.Submitted, Failure = int.MinValue };
+        run.ObserveCompletion(status);
+        Require(!run.stopping && log.Count == 0);
+        status.Tick = 3;
+        run.ObserveCompletion(status);
+        Require(!run.stopping && log.Single() == "waiting=stop pair=1 tick=3");
+        using (var signal = EventWaitHandle.OpenExisting($@"Local\UGEVR.Chart.{id}.{Environment.ProcessId}"))
+        {
+            Require(signal.Set());
+            run.ObserveCompletion(status);
+        }
+        Require(run.stopping && log.Last() == "stop=received");
+        status.State = Host.Phase.Drained;
+        status.Finished = 3;
+        status.LastOutcome = Host.Outcome.Skipped;
+        bool released = false;
+        run.Finish(status, () => released = true, () => Require(released));
+        Require(!run.failed && released);
+
+        var root = Directory.CreateTempSubdirectory("chart-receipt-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "player.log"),
+                "CHART start 2019.4.31f1 Linear Direct3D11\nCHART unchanged=480\n");
+            var bep = root.CreateSubdirectory("Hosted/BepInEx");
+            var path = Path.Combine(bep.FullName, "LogOutput.log");
+            var trace = "UGEVR_HOST inactive=opt_in_required\n" +
+                "HOST_STEREO bound=Linear D3D11 Built-in format=28 openvr=absent\n" +
+                "HOST_STEREO pair=1 generation=1 frame=2 time=11111111 restored=yes\n" +
+                string.Concat(log.Select(s => "HOST_STEREO " + s + "\n")) +
+                "HOST_STEREO submitted=1 valid=1 time=11111111 error=0\n" +
+                "HOST_STEREO restored=yes drained=yes openvr=absent passes=9\n";
+            File.WriteAllText(path, trace);
+            UGEVR.Controller.ChartReceipt.Verify(root.FullName, true);
+            foreach (var invalid in new[] { trace.Replace("stop=received", "stop=missing"),
+                        trace.Replace("tick=3 failedCall", "tick=2 failedCall"), trace.Replace("valid=1", "valid=0"),
+                        trace.Replace("instance=0", "instance=-1"), trace + trace })
+            {
+                File.WriteAllText(path, invalid);
+                try { UGEVR.Controller.ChartReceipt.Verify(root.FullName, true); }
+                catch (InvalidOperationException) { continue; }
+                throw new Exception("Invalid stop receipt accepted");
+            }
+        }
+        finally { root.Delete(true); }
+        Console.WriteLine("One-pair stop signal, drain and controller receipt checks passed.");
     }
 }

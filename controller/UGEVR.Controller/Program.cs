@@ -19,6 +19,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
+                Console.WriteLine("UGEVR hosted-chart prepare|launch|status|stop --session-dir ABSOLUTE_PATH (controlled IL2CPP chart only, see hosted-chart help)");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
@@ -28,6 +29,7 @@ internal static partial class Program
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
             if (args[0] == "selector") return AuthoringCli.Run(args[1..]);
             if (args[0] == "attachment") return AttachmentCli.Run(args[1..]);
+            if (args[0] == "hosted-chart") return await HostedChart(args[1..]);
             if (args[0] == "inspect") return PlayerInspectionCli.Run(args.Skip(1).ToArray());
             var o = new Options(args.Skip(1).ToArray());
             if (o.Has("cancel-after-seconds")) Cancellation.CancelAfter(TimeSpan.FromSeconds(o.Integer("cancel-after-seconds", 30, 1, 300)));
