@@ -12,7 +12,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     readonly RecenterPanel panel = new RecenterPanel();
     readonly RigidPose head = new RigidPose(new Position(0, 0, 0), Orientation.Identity);
     ControlledPanelPlacement applied, preview;
-    RecenterPanelStereo renderer;
+    RecenterPanelStereo panelDrawer;
     RenderTexture[] eyes;
     Texture2D readback;
     string output;
@@ -55,7 +55,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             throw new InvalidOperationException("Supply one fresh absolute -panelEvidence directory.");
         Directory.CreateDirectory(args[index + 1]);
         output = args[index + 1];
-        renderer = new RecenterPanelStereo();
+        panelDrawer = new RecenterPanelStereo();
         eyes = new RenderTexture[2];
         for (int i = 0; i < eyes.Length; i++)
         {
@@ -146,7 +146,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
                 GL.Clear(true, true, eye == 0 ? Color.red : Color.blue);
             }
             RenderTexture.active = previous;
-            if (panel.Visible) renderer.Draw(panel, head, optics, eyes, preview);
+            if (panel.Visible) panelDrawer.Draw(panel, head, optics, eyes, preview);
             if (RenderTexture.active != previous || GL.sRGBWrite != write || GL.invertCulling != invert)
                 throw new InvalidOperationException("Panel draw changed caller GL state.");
             for (int eye = 0; eye < eyes.Length; eye++)
@@ -163,7 +163,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     void Release()
     {
         panel.Close();
-        if (renderer != null) renderer.Dispose();
+        if (panelDrawer != null) panelDrawer.Dispose();
         if (readback) Destroy(readback);
         if (eyes == null) return;
         foreach (var eye in eyes)

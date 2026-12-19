@@ -5,7 +5,6 @@ from pathlib import Path
 WIDTH, HEIGHT = 800, 600
 WHITE = bytes((248, 252, 255))
 ACCENT = bytes((88, 231, 213))
-IDLE = bytes((84, 110, 134))
 BACKGROUNDS = (bytes((255, 0, 0)), bytes((0, 0, 255)))
 BUTTONS = {"PreviewFixed": (20, 20), "PreviewFollow": (310, 20),
            "Apply": (20, 110), "Cancel": (310, 110)}
@@ -72,19 +71,16 @@ def inspect_eye(image, eye, focus, preview):
         if cy - 29 <= y < cy + 29:
             if any(pixel(image, x, y) == background for x in range(left + 1, right - 1)):
                 raise ValueError("Missing panel interior")
+    selected = "PreviewFixed" if preview == "Fixed" else "PreviewFollow"
     for button, (u, v) in BUTTONS.items():
         x = int(cx + (u + 15 - 300) * .4)
-        # Sample the left border for idle controls (2 texels) using a patch
-        # of the flat interior instead. Focus/preview use a 5-texel top edge.
-        y = int(cy + (100 - v - 2.5) * .3)
-        if button == focus:
-            expected = WHITE
-        elif button == ("PreviewFixed" if preview == "Fixed" else "PreviewFollow"):
-            expected = ACCENT
-        else:
-            expected = bytes((24, 43, 63))
-            y = int(cy + (100 - v - 12) * .3)
-        if pixel(image, x, y) != expected:
+        if button in (focus, selected):
+            edge = int(cy + (100 - v - 2.5) * .3)
+            if pixel(image, x, edge) != (WHITE if button == focus else ACCENT):
+                raise ValueError("Wrong focus or preview border for " + button)
+        interior = int(cy + (100 - v - 12) * .3)
+        fill = (14, 77, 87) if button in (focus, selected) else (24, 43, 63)
+        if pixel(image, x, interior) != bytes(fill):
             raise ValueError("Wrong focus or preview color for " + button)
 
 

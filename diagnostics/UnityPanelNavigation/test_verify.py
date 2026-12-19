@@ -19,6 +19,8 @@ class OracleChecks(unittest.TestCase):
             for x, color in ((focus_x, WHITE), (preview_x, ACCENT)):
                 start = (323 * WIDTH + x) * 3
                 scene[start:start + 3] = color
+                interior = (320 * WIDTH + x) * 3
+                scene[interior:interior + 3] = bytes((14, 77, 87))
             inspect_eye(scene, eye, "PreviewFollow", "Fixed")
             with self.assertRaises(ValueError):
                 inspect_eye(scene, 1 - eye, "PreviewFollow", "Fixed")
