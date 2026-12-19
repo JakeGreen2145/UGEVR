@@ -721,9 +721,9 @@ internal static partial class Program
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         bool guarded = o.Has("expected-command-revision");
         if (guarded && (!o.Has("expected-run-id") || (enabled &&
-            (!o.Has("retain-game-tilt") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
+            (o.Has("retain-game-tilt") == o.Has("panel-placement") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
              o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
-            throw new ArgumentException("A revision guard requires --expected-run-id and either disable or a tilt-only configuration.");
+            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, tilt-only or panel-placement-only command.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "false") && !IsRecenter(recenter)) throw new ArgumentException("Unsupported recenter operation.");
@@ -741,7 +741,7 @@ internal static partial class Program
         var panelPlacement = o.Has("panel-placement") ? Ugevr.PanelPlacementSettings.FormatDefault(
             Ugevr.PanelPlacementSettings.ParseDefault(o.Required("panel-placement"))) : null;
         if (panelPlacement != null && (!enabled || recenter != null || units != null || tilt != null ||
-            camera != null || waitForRender || guarded))
+            camera != null || waitForRender))
             throw new ArgumentException("Panel placement requires an enabled placement-only command.");
         if (!enabled && camera != null) throw new ArgumentException("Camera adjustment requires enabled rendering.");
         if (!IsAlive(session)) throw new InvalidOperationException("The owned process is no longer alive.");
@@ -767,7 +767,7 @@ internal static partial class Program
                 var view = View(directory, locked);
                 if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
                     view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Tilt changes require an owned session with active rendering and no pending command.");
+                    throw new InvalidOperationException("Guarded changes require an owned session with active rendering and no pending command.");
             }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
