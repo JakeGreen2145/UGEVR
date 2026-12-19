@@ -158,6 +158,8 @@ static partial class Program
         Reset();
         SettingsChecks(Path.Combine(Path.GetDirectoryName(args[1]), "adjusted-trigger.lua"));
         Reset();
+        TravelExample(Path.Combine(Path.GetDirectoryName(args[1]), "trigger-travel.lua"));
+        Reset();
         Check(Start(bytes, pin, RunIfCurrent) == ActionStatus.Ok);
         input.Unbind();
         Check(script.Closed && values.Count == 0 && script.Disable() == ActionStatus.Ok);

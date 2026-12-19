@@ -12,9 +12,9 @@ The runner builds the separate action adapter with `sdk/lua/build.ps1 -Actions`,
 runs the native pose and local action checks, then exercises the Lua consumer
 on both managed targets. `-ManagedOnly` on the runner checks registration
 refusals without native compilation or Lua execution. The normal example
-requires `--approved-example` and only accepts the reviewed [trigger.lua](trigger.lua)
-bytes and the separately pinned [adjusted-trigger.lua](adjusted-trigger.lua)
-for the settings checks. The plain trigger sequence reports 0, 0.75, 0.75, 0
+requires `--approved-example` and checks separate source pins for [trigger.lua](trigger.lua),
+[adjusted-trigger.lua](adjusted-trigger.lua) and [trigger-travel.lua](trigger-travel.lua).
+The plain trigger sequence reports 0, 0.75, 0.75, 0
 across neutral admission, two samples and neutral cancellation.
 
 ## Trust and lifetime
@@ -96,6 +96,24 @@ The [independent checks](../examples/lua-actions/SettingsChecks.cs) use a
 private fixture directory and the existing owner save operation. With the
 adjusted trigger, a sample of 0.75 reports 0.75 by default and -1.5 after
 reloading with inversion and a gain of 200 percent. This value is for display.
+
+### Worked example with reload and revocation
+
+[trigger-travel.lua](trigger-travel.lua) displays a position on a virtual
+100 mm slider. The [controlled host](../examples/lua-actions/TravelExample.cs)
+uses a private settings directory and offers the same quarter press twice.
+
+| Host operation | Display | What Lua sees |
+| --- | --- | --- |
+| Save inversion, 200% gain and a 10 mm offset while active | 25 mm | The original defaults still apply |
+| Reload the same approved bytes | 0 mm | The old callback receives cancellation, then the new one receives neutral admission |
+| Offer the quarter press again | −40 mm | The new offset minus twice the 25 mm travel |
+| Revoke approval, then offer another sample | Cleared | No callback, including cancellation |
+| Restore approval without registering again | Cleared | The retired script stays detached |
+
+The host clears the live display when observation closes. The last reported
+number remains in test history only. Revocation leaves the settings record
+and the player's gameplay binding intact.
 
 ## Replace an active script
 
