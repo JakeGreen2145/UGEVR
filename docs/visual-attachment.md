@@ -67,3 +67,27 @@ The snapshot describes the records at read time. It grants no permission and act
 ## Checks and limits
 
 Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python -m unittest discover -s tests/Authoring -p test_attachments.py` for offline attachment checks. Run `dotnet run --project tests/VisualAttachment -c Release` for controlled checks with a Unity stand-in. The two net35 reference builds check API compatibility only. No player, GPU, tracking runtime, gameplay behavior or physical device is qualified here. Session wiring, game-state attachments, mounts and material controls remain separate work.
+
+## Controlled stored-rule host
+
+The opt-in [stored attachment fixture](../diagnostics/UnityAttachment/README.md#stored-attachment-fixture-v1)
+connects a real pinned controller response to `StoredVisualAttachment`. The
+host checks the response against the reviewed game and build, GameObject
+scene and path, selector, rule and calibration revisions, and rule source.
+The controller validates record binding and selector digest. The host also
+checks the calibration fields and requires the tracking owner to supply a
+trusted source-matched world pose for the current, strictly increasing render
+frame. Each new target needs separate approval of the exact handle returned
+by `ResolveTarget` under the caller's approved roots.
+
+The controlled caller owns the resolver and serializes profile edits with
+each synchronous draw. Its resolver runs the exact pinned command against the
+same store and returns successful stdout in the same representation, or null
+on refusal. The controller lock covers its read. It is released before the
+draw, so this contract requires the controlled caller to exclude concurrent
+writers in that interval. The host retires after a changed or refused snapshot
+or an exception. Scene changes and ambiguity refuse stale handles. The caller
+can resolve and independently approve a replacement under a current scope.
+The host reuses the synchronous visual render and restoration API. The fixture
+uses a controller process per admitted scope for validation and has no
+automatic startup or production render hook.

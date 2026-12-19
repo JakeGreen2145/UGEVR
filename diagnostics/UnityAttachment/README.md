@@ -56,3 +56,33 @@ restoration, ambiguity, replacement or motion pixels failed replay.
 This establishes the controlled selector and synchronous render boundary.
 In-game activation, tracking, live browser UI, calibration persistence,
 stereo submission and hardware behavior remain separate.
+
+## Stored attachment fixture v1
+
+Run `python -B diagnostics/UnityAttachment/stored_probe.py` from the repository
+root. The default command compiles against the Unity 2019.4.31f1 references,
+uses the Release controller to save and review a selector, saves a RightGrip
+rule and distinct RightGrip and RightAim calibrations, then passes the real
+pinned resolve response to the host running against the Unity stand-in.
+
+Only the exclusive player validator may add `--run-player`. That opt-in
+builds a disposable Unity 2019.4.31f1 Built-in D3D11 Mono player, binds the
+selector to the built Assembly-CSharp.dll hash, and runs one controlled scene
+with explicit synthetic world poses. The player re-runs the pinned controller
+resolve immediately before each admitted render. All writes use the dedicated
+temporary fixture store.
+
+| Image | Expected green rectangle (x, y, width, height) |
+| --- | --- |
+| Before, restored images and replacement | 140, 110, 40, 20 |
+| First source pose with stored translation and quarter turn | 90, 60, 20, 40 |
+| Rotated source with the same stored calibration | 200, 170, 40, 20 |
+
+The player also checks XYZ and quaternion composition with rotations around
+different axes, repeated and stale frames, duplicate targets, a moved scene
+root, renewed approval of a replacement, restoration after a draw exception,
+and refusals after a real rule edit and removal. The fixture asserts local
+pose and the changed flag after cleanup. Run
+`python -B diagnostics/UnityAttachment/stored_probe.py --replay <evidence-folder>`
+to check the retained controller output, player markers and exact RGB images.
+Player and graphics results require a successful authorized run.

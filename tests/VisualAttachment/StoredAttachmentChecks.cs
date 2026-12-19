@@ -1,0 +1,99 @@
+using System;
+using System.IO;
+using System.Threading;
+using Ugevr;
+using UnityEngine;
+
+static class StoredAttachmentChecks
+{
+    static void Check(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidOperationException(reason);
+    }
+
+    public static void Run(string directory)
+    {
+        var context = File.ReadAllLines(Path.Combine(directory, "stored-context.txt"));
+        var cli = new StoredAttachmentCli(context[0], context[1], context[2], context[3]);
+        var snapshot = File.ReadAllText(Path.Combine(directory, "resolved.yaml")).Replace("\r\n", "\n");
+        var selector = new AuthoringSelector("Attachment", new[] { "Approved", "Marker" });
+        StoredVisualAttachment Enable(string input, string build, VisualSource source, long ruleRevision)
+        {
+            return new StoredVisualAttachment(Thread.CurrentThread, input, context[2], build, selector,
+                1, ruleRevision, 1, source, cli.Resolve);
+        }
+
+        void Invalid(string input, string build, VisualSource source, long revision)
+        {
+            try { Enable(input, build, source, revision); }
+            catch (FormatException) { return; }
+            throw new Exception("accepted inappropriate snapshot");
+        }
+        var source = VisualSource.RightGrip;
+        Invalid(snapshot, new string('a', 64), source, 1);
+        Invalid(snapshot, context[3], VisualSource.RightAim, 1);
+        Invalid(snapshot, context[3], source, 2);
+        Invalid(snapshot.Replace("\"Marker\"", "\"Other\""), context[3], source, 1);
+        Invalid(snapshot + "source: \"RightGrip\"\n", context[3], source, 1);
+        Invalid(snapshot.Replace("0.5,0.25,0.125", "0.5,NaN,0.125"), context[3], source, 1);
+
+        var host = Enable(snapshot, context[3], source, 1);
+        var root = new GameObject("Approved") { scene = new("Attachment", 10) };
+        var leaf = new GameObject("Marker", root) { scene = root.scene };
+        leaf.Attached.Add(new MeshRenderer());
+        var roots = new[] { root };
+        Check(host.ResolveTarget(roots, out var target) == AuthoringStatus.Unique, "stored target");
+        var t = leaf.transform;
+        var saved = (t.localPosition, t.localRotation, t.hasChanged);
+        var pose = new RigidPose(new Position(10, 20, 30), new Orientation(0, 1, 0, 1));
+        VisualAttachmentSample Sample(long frame) => new(source, frame, pose, true);
+        Action forbidden = () => throw new Exception("unexpected draw");
+        Check(!host.TryRender(roots, target, 0, new(VisualSource.RightAim, 0, pose, true), forbidden),
+              "wrong source");
+        Check(host.TryRender(roots, target, 1, Sample(1), () =>
+        {
+            Check(t.position == new Vector3(10.125f, 20.25f, 29.5f), "three-axis offset");
+            Check(t.rotation == new Quaternion(.5f, .5f, .5f, .5f), "noncommuting rotations");
+            Check(!host.TryRender(roots, target, 2, Sample(2), forbidden), "reentrant render");
+        }), "actual CLI snapshot draw");
+        Check(saved == (t.localPosition, t.localRotation, t.hasChanged), "restore pose and flag");
+        Check(!host.TryRender(roots, target, 1, Sample(1), forbidden) &&
+              !host.TryRender(roots, target, 2, Sample(1), forbidden), "consumed or stale frame");
+
+        var duplicate = new GameObject("Marker", root) { scene = root.scene };
+        Check(!host.TryRender(roots, target, 2, Sample(2), forbidden), "duplicate");
+        duplicate.name = "Retired";
+        root.scene = leaf.scene = duplicate.scene = new("Attachment", 11);
+        Check(!host.TryRender(roots, target, 2, Sample(2), forbidden) &&
+              host.ResolveTarget(roots, out _) == AuthoringStatus.Unique, "scene lifetime invalidates approval");
+
+        var replacementRoot = new GameObject("Approved") { scene = new("Attachment", 12) };
+        var replacement = new GameObject("Marker", replacementRoot) { scene = replacementRoot.scene };
+        replacement.Attached.Add(new MeshRenderer());
+        var replacementRoots = new[] { replacementRoot };
+        Check(!host.TryRender(replacementRoots, target, 2, Sample(2), forbidden), "replacement refused");
+        Check(host.ResolveTarget(replacementRoots, out var fresh) == AuthoringStatus.Unique, "new approval");
+        var fault = new Exception("draw failure");
+        try
+        {
+            host.TryRender(replacementRoots, fresh, 2, Sample(2), () => throw fault);
+            throw new Exception("approved replacement did not draw");
+        }
+        catch (Exception error) when (ReferenceEquals(error, fault)) { }
+        var r = replacement.transform;
+        Check(saved == (r.localPosition, r.localRotation, r.hasChanged) &&
+              !host.TryRender(replacementRoots, fresh, 3, Sample(3), forbidden), "restored and retired");
+
+        var modified = Enable(snapshot, context[3], source, 1);
+        var revoked = Enable(snapshot, context[3], source, 1);
+        Check(modified.ResolveTarget(replacementRoots, out var modifiedTarget) == AuthoringStatus.Unique, "modified target");
+        Check(revoked.ResolveTarget(replacementRoots, out var revokedTarget) == AuthoringStatus.Unique, "revoked target");
+        int writes = r.Writes;
+        cli.Run("save", "--expected-revision 1 --source LeftGrip");
+        Check(!modified.TryRender(replacementRoots, modifiedTarget, 1, Sample(1), forbidden), "modified rule refused");
+        cli.Run("remove", "--expected-revision 2");
+        Check(!revoked.TryRender(replacementRoots, revokedTarget, 1, Sample(1), forbidden) &&
+              r.Writes == writes, "removed rule made no writes");
+        Console.WriteLine("Stored attachment checks passed with real controller snapshots");
+    }
+}

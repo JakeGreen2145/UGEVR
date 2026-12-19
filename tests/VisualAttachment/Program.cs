@@ -146,3 +146,4 @@ Check(next.TryRender(browser, roots, fresh, 7, good, () => replacement.transform
 Check(replacement.transform.Writes == 2, "no dead wrapper writes");
 Restored();
 Console.WriteLine("Visual attachment checks passed");
+if (args.Length == 1) StoredAttachmentChecks.Run(args[0]);

@@ -1,0 +1,168 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Threading;
+using UnityEngine;
+
+namespace Ugevr
+{
+    // Explicit synchronous host for a controlled environment. The owner must
+    // supply successful stdout from the pinned controller resolve command.
+    public sealed class StoredVisualAttachment
+    {
+        static readonly Regex Field = new Regex(
+            @"\A([a-z0-9_]+): ""((?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)""\z");
+        static readonly Regex Escape = new Regex(@"\\(u[0-9a-fA-F]{4}|.)");
+
+        readonly Thread thread;
+        readonly AuthoringBrowser browser;
+        readonly AuthoringSelector selector;
+        readonly VisualSource source;
+        readonly RigidPose offset;
+        readonly string reviewed;
+        readonly Func<string> resolveCurrent;
+        long lastFrame = -1;
+        bool retired, drawing;
+
+        public StoredVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
+            AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
+            VisualSource reviewedSource, Func<string> resolveCurrent)
+        {
+            if (mainThread == null || mainThread != Thread.CurrentThread)
+                throw new ArgumentException("Enable the attachment on its Unity thread.");
+            if (reviewedSelector == null || resolveCurrent == null || string.IsNullOrEmpty(gameId) ||
+                gameId.Length > 64 || !IsHash(buildSha256) ||
+                reviewedSource < VisualSource.Hmd || reviewedSource > VisualSource.RightGrip)
+                throw new ArgumentException("Incomplete attachment approval.");
+
+            var fields = Parse(snapshot);
+            var path = reviewedSelector.Path;
+            if (fields.Count != 14 + path.Length || reviewedSelector.ComponentType != null ||
+                Get(fields, "schema_version") != "1" || Get(fields, "kind") != "visual_attachment_snapshot" ||
+                Get(fields, "game_id") != gameId || Get(fields, "build_sha256") != buildSha256 ||
+                Get(fields, "scene_name") != reviewedSelector.SceneName || Get(fields, "component_type") != "" ||
+                Get(fields, "path_count") != path.Length.ToString(CultureInfo.InvariantCulture) ||
+                !RevisionMatches(fields, "selector_revision", selectorRevision) ||
+                !RevisionMatches(fields, "rule_revision", ruleRevision) ||
+                !RevisionMatches(fields, "calibration_revision", calibrationRevision) ||
+                !IsHash(Get(fields, "selector_sha256")) || Get(fields, "source") != reviewedSource.ToString())
+                throw new FormatException("Snapshot does not match the reviewed attachment.");
+            for (int i = 0; i < path.Length; i++)
+                if (Get(fields, "path_" + i.ToString(CultureInfo.InvariantCulture)) != path[i])
+                    throw new FormatException("Snapshot does not match the reviewed path.");
+
+            var p = Numbers(Get(fields, "offset_world"), 3);
+            var q = Numbers(Get(fields, "rotation_xyzw"), 4);
+            if (Math.Abs(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3] - 1) > 0.000001)
+                throw new FormatException("Snapshot rotation must have unit length.");
+            offset = new RigidPose(new Position(p[0], p[1], p[2]), new Orientation(q[0], q[1], q[2], q[3]));
+            thread = mainThread;
+            browser = new AuthoringBrowser(mainThread, true);
+            selector = reviewedSelector;
+            source = reviewedSource;
+            reviewed = snapshot;
+            this.resolveCurrent = resolveCurrent;
+        }
+
+        public AuthoringStatus ResolveTarget(GameObject[] approvedRoots, out AuthoringHandle candidate)
+        {
+            candidate = null;
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (retired || drawing) return AuthoringStatus.Disabled;
+            return browser.Resolve(approvedRoots, selector, out candidate);
+        }
+
+        public bool TryRender(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
+            long frame, VisualAttachmentSample sample, Action draw)
+        {
+            if (draw == null) throw new ArgumentNullException("draw");
+            if (Thread.CurrentThread != thread || retired || drawing || frame <= lastFrame ||
+                sample == null || !sample.Trusted || sample.Source != source || sample.Frame != frame ||
+                approvedTarget == null || !selector.Matches(approvedTarget.Selector)) return false;
+
+            drawing = true;
+            try
+            {
+                if (browser.Validate(approvedRoots, approvedTarget) != AuthoringStatus.Unique) return false;
+                // Consume the frame even if the live lookup or a draw fails.
+                lastFrame = frame;
+                if (!String.Equals(resolveCurrent(), reviewed, StringComparison.Ordinal))
+                {
+                    retired = true;
+                    return false;
+                }
+                return new VisualAttachment(approvedTarget, source, offset)
+                    .TryRender(browser, approvedRoots, approvedTarget, frame, sample, draw);
+            }
+            catch
+            {
+                retired = true;
+                throw;
+            }
+            finally { drawing = false; }
+        }
+
+        static bool IsHash(string value)
+        {
+            return value != null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z");
+        }
+
+        static bool RevisionMatches(Dictionary<string, string> fields, string key, long expected)
+        {
+            return expected > 0 && Get(fields, key) == expected.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static string Get(Dictionary<string, string> fields, string key)
+        {
+            string value;
+            if (!fields.TryGetValue(key, out value)) throw new FormatException("Missing snapshot field: " + key);
+            return value;
+        }
+
+        static Dictionary<string, string> Parse(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length > 65536)
+                throw new FormatException("Missing or oversized attachment snapshot.");
+            var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+            var lines = text.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (i == lines.Length - 1 && lines[i].Length == 0) break;
+                var match = Field.Match(lines[i].TrimEnd('\r'));
+                if (!match.Success || fields.ContainsKey(match.Groups[1].Value))
+                    throw new FormatException("Invalid or duplicate snapshot field.");
+                fields.Add(match.Groups[1].Value, Escape.Replace(match.Groups[2].Value, Decode));
+            }
+            return fields;
+        }
+
+        static string Decode(Match match)
+        {
+            var token = match.Groups[1].Value;
+            switch (token[0])
+            {
+                case 'u': return ((char)int.Parse(token.Substring(1), NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture)).ToString();
+                case 'b': return "\b";
+                case 'f': return "\f";
+                case 'n': return "\n";
+                case 'r': return "\r";
+                case 't': return "\t";
+                default: return token;
+            }
+        }
+
+        static double[] Numbers(string value, int length)
+        {
+            var parts = value.Split(',');
+            if (parts.Length != length) throw new FormatException("Wrong calibration vector length.");
+            var result = new double[length];
+            for (int i = 0; i < length; i++)
+                if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out result[i]) ||
+                    !(Math.Abs(result[i]) <= float.MaxValue))
+                    throw new FormatException("Invalid calibration number.");
+            return result;
+        }
+    }
+}
