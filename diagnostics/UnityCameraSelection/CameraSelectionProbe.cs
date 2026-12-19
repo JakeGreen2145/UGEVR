@@ -36,6 +36,12 @@ public sealed class CameraSelectionProbe : MonoBehaviour
                 if (status != AuthoringStatus.Complete) throw new InvalidOperationException("snapshot failed");
                 File.WriteAllText(Path.Combine(dir, name + ".yaml"), yaml, new System.Text.UTF8Encoding(false));
             }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-controlledCameraOperations") >= 0)
+            {
+                gameObject.AddComponent<CameraOperationsProbe>().Begin(approved, browser);
+                Debug.Log("SELECTION exit 0");
+                return;
+            }
             code = 0;
         }
         catch (Exception e) { Debug.LogException(e); }
