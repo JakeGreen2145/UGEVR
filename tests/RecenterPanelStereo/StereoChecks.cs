@@ -208,17 +208,31 @@ public partial class Injector
             else Step(ETrackingResult.Running_OutOfRange);
             Check(panelReader==read && !panel.Visible && panel.Pressed==PanelAction.None &&
                 GL.vertices.Count==0 && Material.last.destroyed, "loss hides and disposes moving panel");
+            // The outer render loop may successfully submit a degraded HMD
+            // frame, leaving ordinary render activity eligible throughout loss.
+            AcknowledgePanelSubmit();
+            Check(!panelRecoverySubmitted,"degraded frame cannot authorize recovery");
             if (wrist) sample.Wrist = moved;
             else
             {
-                rendering = false;
                 sample.Down = false;
                 Step();
+                Check(rendering && !panel.Visible && !panelRecoverySubmitted,
+                    "a healthy pose with active rendering still needs its acknowledged submit");
+                Step(ETrackingResult.Running_OutOfRange);
+                AcknowledgePanelSubmit();
+                Check(!panelRecoverySubmitted,"repeated loss clears the previously healthy candidate");
+                rendering = false;
                 Check(panelReader==read && !panel.Visible && PanelRegistrationEligible(),
                     "wait for resumed scene submission");
+                Step();
+                Check(!panel.Visible && !panelRecoverySubmitted,"unsubmitted healthy frame stays hidden");
                 rendering = true;
                 sample.Down = true;
             }
+            Step();
+            AcknowledgePanelSubmit();
+            Check(panelRecoverySubmitted && !panel.Visible,"healthy frame acknowledges recovery gate");
             Step();
             Check(!panel.Visible && GL.vertices.Count==0,"held input cannot wake moving panel");
             sample.Down = false;
@@ -235,6 +249,8 @@ public partial class Injector
             // Native invalid-pose callbacks enter this same suspension path.
             SuspendPanelTracking();
             sample.OriginEpoch++;
+            Step();
+            AcknowledgePanelSubmit();
             Step();
             Closed();
             Check(OpenControlledPanel(read, placement),"open for recovery timeout");

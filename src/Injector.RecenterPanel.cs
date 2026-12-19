@@ -26,10 +26,10 @@ public partial class Injector
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
     ControlledPanelPlacement panelPlacement;
-    ulong panelGeneration;
+    ulong panelGeneration, panelRecoveryFrame;
     long panelOrigin, panelSource;
     double panelTime;
-    bool readingPanel, panelSuspended;
+    bool readingPanel, panelSuspended, panelRecoverySubmitted;
 
     void OnApplicationFocus(bool focused)
     {
@@ -83,6 +83,8 @@ public partial class Injector
     {
         panelReader = null;
         panelSuspended = false;
+        panelRecoveryFrame = 0;
+        panelRecoverySubmitted = false;
         panelSource = panelOrigin = 0;
         HidePanel();
     }
@@ -106,7 +108,17 @@ public partial class Injector
             return;
         }
         panelSuspended = true;
+        panelRecoveryFrame = 0;
+        panelRecoverySubmitted = false;
         HidePanel();
+    }
+
+    // Called only after native acknowledgement and desktop camera validation.
+    void AcknowledgePanelSubmit()
+    {
+        if (panelSuspended && panelGeneration == generation && panelRecoveryFrame != 0 &&
+            panelRecoveryFrame == frameId)
+            panelRecoverySubmitted = true;
     }
 
     bool PanelFresh(double now)
@@ -128,7 +140,13 @@ public partial class Injector
             SuspendPanelTracking();
             return;
         }
-        // A recovered HMD pose must first earn a successful scene submission.
+        // An Active render interval may include submissions from degraded HMD
+        // frames. Only an acknowledged, valid post-loss frame rearms this gate.
+        if (panelSuspended && !panelRecoverySubmitted)
+        {
+            panelRecoveryFrame = frameId;
+            return;
+        }
         if (!PanelEligible()) return;
 
         ControlledPanelPointer pointer;

@@ -1218,7 +1218,11 @@ public partial class Injector : BaseUnityPlugin
             int bridgeStatus=GetBridgeStatus();
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
-            if(cameras.Submitted(pendingCamera,InputClock())) lastSubmittedAt=Time.realtimeSinceStartup;
+            if(cameras.Submitted(pendingCamera,InputClock()))
+            {
+                lastSubmittedAt=Time.realtimeSinceStartup;
+                AcknowledgePanelSubmit();
+            }
             phase=0;
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
