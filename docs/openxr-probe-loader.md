@@ -272,3 +272,32 @@ foreach ($item in $receipt.logs.PSObject.Properties) {
 Test-OpenXRProbeLoader.ps1 exercises the two native lifetimes on WARP.
 The packaged player supplies the independent proof that the injector
 decides when to replace and when to stop.
+
+## Packaged color matrix result at 9ea4534
+
+One Windows x64 Unity 2019.4.31f1 Mono Built-in D3D11 build per color
+space ran the four offers in order. All eight player exits were zero.
+Each accepted format produced eight validated pairs and four successful
+destroy results. Each expected refusal produced zero pairs and destroyed
+the session and instance successfully. Replay accepted both receipts
+against the same verified IncludeOpenXRHost archive.
+
+| Color space | 28 | 29 | 91 | 87 | Build and run |
+| --- | --- | --- | --- | --- | --- |
+| Linear | Copy | RGBA sRGB encode | BGRA sRGB encode | Refused | 53.10 s |
+| Gamma | Copy | Refused | Refused | Refused | 44.32 s |
+
+Packaging took 17.85 s. Distribution verification took 304.28 s and
+checked 74 hashes along with packaging, deployment and controller behavior.
+The archive and replay output are retained as `X:\u43color-9ea4534.zip`
+and `X:\u43color-9ea4534-replay.json`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive | `8c7acf58a04b9b42239e25304cb3b82de5698d7654ff95190474001d77379ce9` |
+| Linear receipt in `evidence/unity-openxr-f62e379b8236479191609d30b1c1f2a5` | `aaaeda1747c3143d77d3bbd9bcdc01d6ac0790ec0064d72649ec354127cae078` |
+| Gamma receipt in `evidence/unity-openxr-a9e87534917747ab9d6df33c06d4a344` | `dd659024b2c7011126e97fd73ef33e283ddf1485f72e2c2ebc6b2003dd30eedf` |
+
+This result covers format selection, conversion and cleanup on the private
+scripted loader in the controlled Built-in player. External runtime and
+physical headset acceptance remain deferred.
