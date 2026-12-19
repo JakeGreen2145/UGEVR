@@ -9,12 +9,15 @@ namespace Ugevr
     // and sample all headings in one common yaw basis for this input tick.
     internal struct MovementSample
     {
-        internal object Recipient;
-        internal bool IsLocal;
-        internal StickContext Context;
-        internal ulong Generation;
-        internal double Tick;
-        internal double? Body,Head,LeftHand,RightHand;
+        internal object Recipient { get; set; }
+        internal bool IsLocal { get; set; }
+        internal StickContext Context { get; set; }
+        internal ulong Generation { get; set; }
+        internal double Tick { get; set; }
+        internal double? Body { get; set; }
+        internal double? Head { get; set; }
+        internal double? LeftHand { get; set; }
+        internal double? RightHand { get; set; }
     }
 
     internal sealed class MovementConversion
