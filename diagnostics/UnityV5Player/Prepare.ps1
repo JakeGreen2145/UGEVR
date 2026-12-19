@@ -4,6 +4,7 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$CheckWarp,
     [switch]$ScriptedXR,
+    [switch]$Camera,
     [Parameter(Mandatory)][string]$Root
 )
 $ErrorActionPreference = 'Stop'
@@ -27,8 +28,9 @@ $plugin = "$project\Assets\Plugins\x86_64"
 $null = New-Item -ItemType Directory -Path $plugin,"$project\Assets\Editor","$project\Packages","$project\ProjectSettings"
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
-Copy-Item -LiteralPath "$PSScriptRoot\V5PlayerProbe.cs" -Destination "$project\Assets"
-Copy-Item -LiteralPath "$PSScriptRoot\BuildV5Player.cs" -Destination "$project\Assets\Editor"
+$fixture = if ($Camera) { "$PSScriptRoot\..\UnityV5Camera" } else { $PSScriptRoot }
+Copy-Item -LiteralPath "$fixture\V5PlayerProbe.cs" -Destination "$project\Assets"
+Copy-Item -LiteralPath "$fixture\BuildV5Player.cs" -Destination "$project\Assets\Editor"
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
 Push-Location $project
@@ -40,16 +42,26 @@ try {
     $managedInputs = @()
     $extraModes = @()
     $kind = 'v5-player'
-    if ($ScriptedXR) {
+    if ($ScriptedXR -or $Camera) {
         $kind = 'v5-scripted'
         $flags += '/DUGEVR_SCRIPTED_XR'
         $native = @("$PSScriptRoot\..\UnityV5Scripted\Script.cpp", "$PSScriptRoot\..\UnityV5OpenXR\StagedD3D12OpenXR.cpp")
         foreach ($source in 'D3D12Transfer','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Session') {
             $native += "$repo\src\$source.cpp"
         }
-        Copy-Item -LiteralPath "$PSScriptRoot\..\UnityV5Scripted\Prediction.cs" -Destination "$project\Assets"
-        $managedInputs += 'Assets\Prediction.cs'
-        $extraModes = 'revision','generation','number','time','epoch'
+        if ($Camera) {
+            $kind = 'v5-camera'
+            $flags += '/DUGEVR_V5_CAMERA'
+            foreach ($source in 'V5StereoCamera','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset',
+                                'TrackingMath','EyeProjection','CameraCurrentScope') {
+                Copy-Item -LiteralPath "$repo\src\$source.cs" -Destination "$project\Assets"
+                $managedInputs += "Assets\$source.cs"
+            }
+        } else {
+            Copy-Item -LiteralPath "$PSScriptRoot\..\UnityV5Scripted\Prediction.cs" -Destination "$project\Assets"
+            $managedInputs += 'Assets\Prediction.cs'
+            $extraModes = 'revision','generation','number','time','epoch'
+        }
     }
     & $tools.Compiler @flags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" "$PSScriptRoot\Probe.cpp" @native /FeUgevrV5Player.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
@@ -58,6 +70,7 @@ try {
         if ($LASTEXITCODE) { throw 'WARP test compilation failed' }
         $modes = 'pass','pixels','reset','max','thread','late','boot','pending','marker',
                  'issuer','wrongId','sealed','duplicate'
+        if ($Camera) { $modes = 'pass','swapped','stale','revision','pending','late','boot','issuer' }
         foreach ($mode in ($modes + $extraModes)) {
             $start = [Diagnostics.ProcessStartInfo]::new("$project\Checks.exe", $mode)
             $start.UseShellExecute = $false
