@@ -289,8 +289,8 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
     def test_refused_headset_routes_as_repo_only_without_changing_boot_hold(self):
-        paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-RefusedHeadset.ps1"]
-        for changed in ([paths[0]], [paths[1]], paths):
+        paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-BootOwnership.ps1", "scripts/Test-RefusedHeadset.ps1"]
+        for changed in ([paths[0]], [paths[1]], [paths[2]], paths):
             route = r.plan(dict(subject(*changed), pr=332))
             self.assertEqual(route["route"], "repo")
             self.assertEqual(route["tests"], ["refused-headset-offline", "syntax"])
