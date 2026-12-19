@@ -49,6 +49,73 @@ internal static class EyeCullingChecks
         camera.worldToCameraMatrix = View(-side*.2f);
     }
 
+    static void Sweep(Action<bool,string> assert, bool matrix, bool disable)
+    {
+        // Ten translated copies of one quad at z=-2. A vertical bar at z=-1
+        // advances 0.1 per pair. Model a one-frame-late per-instance occlusion mask.
+        int[] centers = {-32,-28,-24,-18,-14,14,18,24,28,32};
+        float[] horizontalEdges = {-.04f,.04f};
+        var hidden = new bool[2,centers.Length];
+        var camera = Desktop();
+        camera.useOcclusionCulling = true;
+        camera.cullingMatrix = Projection(1.05f);
+        int[] work = new int[2], missed = new int[2], visible = new int[2], edgeMiss = new int[2];
+        for (int step = -17; step <= 17; step++)
+        {
+            using (var state = matrix ? Borrow(camera) : new CameraState(camera))
+            for (int eye = 0; eye < 2; eye++)
+            {
+                int side = 2*eye-1;
+                Eye(camera,side);
+                if (disable) camera.useOcclusionCulling = false;
+                if (matrix) state.PrepareEyeCulling();
+                Camera.onPreRender?.Invoke(camera);
+                var clip = camera.cullingMatrix;
+                for (int i = 0; i < centers.Length; i++)
+                {
+                    bool inBounds = false, covered = true;
+                    foreach (float corner in horizontalEdges)
+                    {
+                        float x = centers[i]/10f + corner;
+                        inBounds |= Visible(clip,x);
+                        float rayAtBar = (x-camera.worldToCameraMatrix[0,3])*.5f;
+                        covered &= Math.Abs(rayAtBar-step*.1f) <= .06f;
+                    }
+                    bool draw = inBounds && !(camera.useOcclusionCulling && hidden[eye,i]);
+                    hidden[eye,i] = covered;
+                    if (draw) work[eye]++;
+
+                    // Independent integer oracle in tenths. At this spacing no
+                    // quad partially straddles a frustum or bar boundary.
+                    int outward = centers[i]*side;
+                    assert(covered == (centers[i]+2*side == step*2) &&
+                           inBounds == (matrix ? outward >= -20 && outward <= 29 : Math.Abs(outward) <= 19),
+                           "Each translated instance agrees with the independent bar and frustum bounds");
+                    bool expected = outward >= -20 && outward <= 29 && centers[i]+2*side != step*2;
+                    if (!expected) continue;
+                    visible[eye]++;
+                    if (!draw)
+                    {
+                        missed[eye]++;
+                        if (outward > 20) edgeMiss[eye]++;
+                    }
+                }
+                if (matrix) state.VerifyEyeCulling();
+            }
+            assert(camera.useOcclusionCulling && Same(camera.cullingMatrix,Projection(1.05f)) &&
+                   !camera.AutomaticCulling, "Restore desktop visibility after each moving pair");
+        }
+        for (int eye = 0; eye < 2; eye++)
+        {
+            int submitted = matrix ? 6 : 4;
+            assert(visible[eye] == 204 && work[eye] == submitted*(disable ? 35 : 34) &&
+                   missed[eye] == (matrix ? 0 : 68)+(disable ? 0 : submitted) &&
+                   edgeMiss[eye] == (matrix ? (disable ? 0 : 2) : 68),
+                   $"Moving bar eye {eye} matrix={matrix} disable={disable} work={work[eye]} misses={missed[eye]}");
+        }
+        Console.WriteLine($"Instance sweep matrix={matrix} disable={disable} misses={missed[0]+missed[1]}/408 submitted={work[0]+work[1]}");
+    }
+
     public static void Run(Action<bool,string> assert)
     {
         var untouched = Desktop();
@@ -60,6 +127,7 @@ internal static class EyeCullingChecks
         foreach (bool matrix in new[] { false, true })
         foreach (bool disable in new[] { false, true })
         {
+            Sweep(assert,matrix,disable);
             var borrowedCamera = Desktop();
             borrowedCamera.useOcclusionCulling = true;
             borrowedCamera.cullingMask = 37;

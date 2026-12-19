@@ -132,6 +132,23 @@ The opt-in path requires exactly one observed scene camera pre-render callback p
 
 Run `dotnet run --project tests/ManagedBoundary -c Release -- --eye-culling` for asymmetric edge-point, callback and restoration fixtures. Live visibility and occlusion still need independent game evidence.
 
+The offline sweep moves a vertical bar across ten instances of one quad over
+35 stereo pairs. A synthetic one-frame-old visibility mask simulates stale
+occlusion. The camera's culling matrix and occlusion flag select which
+instances reach the draw. Independent current-frame bounds require 204
+visible instances per eye, including 68 on each eye's outer edge.
+
+| UseEyeCullingMatrix | DisableOcclusionCulling | Missed visible instances across both eyes | Submitted instances |
+| --- | --- | ---: | ---: |
+| false | false | 144 | 272 |
+| false | true | 136 | 280 |
+| true | false | 12 | 408 |
+| true | true | 0 | 420 |
+
+The last setting sends twelve currently occluded instances through for depth
+testing. These are modeled work counts. They do not measure Unity batching,
+GPU time or the game's actual occlusion algorithm.
+
 ### Shared desktop jitter sample
 
 For a Built-in perspective camera that exposes its current sample after desktop rendering, set `UseDesktopJitter = true` under `[Rendering]` without a game or render preset. Leave this experimental option off unless the game's projection difference is known to be temporal jitter. A small lens shift can look identical. Games that clear their sample before the manual eye pair will supply zero jitter.
