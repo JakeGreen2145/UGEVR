@@ -56,7 +56,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 '{"sdk":{"version":"10.0.300","rollForward":"disable"}}' | Set-Content "$root\global.json" -Encoding ASCII
 
 function Build-Managed($Project) {
-    & dotnet build $Project -c Release -m:1 --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false `
+    & dotnet build $Project @args -c Release -m:1 --source "$root\feed" --packages "$root\packages" -p:NuGetAudit=false `
         "-p:GameManaged=$managed" "-p:PathMap=$root=/_/ugevr" -p:UseSharedCompilation=false -p:ConcurrentBuild=false
     if ($LASTEXITCODE) { throw "Managed build failed: $Project" }
 }
@@ -70,15 +70,15 @@ try {
     $env:DOTNET_PROCESSOR_COUNT = '1'
     Build-Managed src\UnityVRInjector.csproj
     Build-Managed controller\UGEVR.Controller\UGEVR.Controller.csproj
-    Build-Managed sdk\managed\UGEVR.Pose.csproj
+    Build-Managed sdk\managed\UGEVR.Pose.csproj '-p:TargetFrameworks=net35'
     Build-Managed tests\ContributorBuild\PoseRegistration.csproj
     $env:INCLUDE = $tools.Include
     $env:LIB = $tools.Lib
-    & $compiler.FullName /nologo /LD /EHs /std:c++17 /MD /O2 /Z7 /Brepro /Isdk\include /Isdk\host `
+    & $compiler.FullName /nologo /LD /EHs /std:c++17 /MD /O2 /Z7 /experimental:deterministic "/pathmap:$root=/_/ugevr" /Isdk\include /Isdk\host `
         src\RenderBridge.cpp src\OpenVrPoseHost.cpp sdk\host\PosePublisher.cpp vendor\openvr_api.lib `
         /FeUnityVRRenderBridge.dll /link /MACHINE:X64 /Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:UnityVRRenderBridge.pdb
     if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
-    & $compiler.FullName /nologo /O2 /W4 /WX /Brepro /Isdk\include /TC /c tests\PoseSdk\client.c /Fopose-client.obj
+    & $compiler.FullName /nologo /O2 /W4 /WX /experimental:deterministic "/pathmap:$root=/_/ugevr" /Isdk\include /TC /c tests\PoseSdk\client.c /Fopose-client.obj
     if ($LASTEXITCODE) { throw 'Standalone C pose client build failed.' }
 
     $out = "$root\out"
