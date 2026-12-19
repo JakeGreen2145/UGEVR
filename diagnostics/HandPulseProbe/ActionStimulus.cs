@@ -54,6 +54,7 @@ internal static class ActionStimulus
         if (!Stimulus.TryPair(system, log, out var pair)) return false;
         string step = "setup";
         string reason = "";
+        bool stateUpdated = false;
         bool Valid()
         {
             try
@@ -66,6 +67,8 @@ internal static class ActionStimulus
                         live.Left.Identity != pair.Left.Identity || live.Right.Identity != pair.Right.Identity)
                         reason = "pair_changed";
                     else if (!Stimulus.Matches(system, pair)) reason = "inventory_or_input";
+                    // Check after the legacy pair reads, at both production admission gates.
+                    else if (stateUpdated && input.IsUsingLegacyInput()) reason = "legacy_input_active";
                 }
             }
             catch (Exception e) { reason = "validation_" + e.GetType().Name; }
@@ -106,6 +109,7 @@ internal static class ActionStimulus
                 step = FormattableString.Invariant($"seq={++seq} hand={hand} amplitude={amplitude} frequency_hz={hz} duration_ms=100");
                 if (!Valid()) throw new InvalidOperationException(reason);
                 Require(input.UpdateActionState(active, (uint)Marshal.SizeOf<VRActiveActionSet_t>()), "UpdateActionState");
+                stateUpdated = true;
                 bool requested = output.Pulse(hand, amplitude, hz, 100);
                 timer.Restart();
                 if (output.Last == Output.Result.BindingChanged)

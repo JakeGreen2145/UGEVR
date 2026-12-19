@@ -102,6 +102,16 @@ handles matched. GetActionOrigins returned success with a zero first
 slot. The right route was never evaluated. The logs do not establish
 why the origin was missing.
 
+The server logged legacy classification both before manifest registration
+and while loading the new binding. This does not establish the client's
+input mode during origin lookup. The updated probe checks
+`IVRInput.IsUsingLegacyInput()` after the first successful state update,
+including after pair reads before binding validation and again before
+submission. A positive result stops the sequence with
+`reason=legacy_input_active`. Offline checks cover legacy mode before
+origin lookup, after both origins resolve and on the second update.
+These checks have no live result yet.
+
 Both clients exited 1 without submitting a pulse. Both servers exited
 gracefully, recorded zero haptic events and failed the independent
 `--actions` replay with an incomplete trace. Keep the single-origin
