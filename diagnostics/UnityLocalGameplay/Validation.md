@@ -2,7 +2,29 @@
 
 The adapter uses the [movement reference conversion](../../docs/movement-reference.md) at the local recipient. Apply it after the upstream input owner has delivered filtered, exclusively paired input and resolved the actual recipient. Bind on the Unity thread to the stable recipient and paired source identities plus the current admission generation. A second binding to the same recipient is refused while the first is active. Pass the consumer's current tick independently of the sampled tick. Supply game muzzle and body heading from that recipient and tracked poses sampled for the same tick in common Unity world coordinates. Pass null for lost tracking. Retire this binding before a caller can deliver input from a revoked admission. The last admitted generation stays fenced for the lifetime of the recipient object. Every replacement must have a strictly newer upstream generation, even if the source also changes.
 
-Game-relative movement and game muzzle aim are defaults. Select movement reference and aim independently. Head and selected hand aim use their tracked forward direction. Two-hand aim points from the designated primary hand toward the support hand and requires at least .05 world units of separation. An invalid, coincident or missing support pose falls back to the current primary hand. Loss of the primary hand or selected single pose uses the current game ray. The gameplay muzzle stays the ray origin in every mode. A missing selected movement heading neutralizes movement independently. Refusal yields no adaptation intent. The game owns normal menu input and any behavior outside the authored local binding.
+Game-relative movement and game muzzle aim are defaults. Select movement reference and aim independently. Head and selected hand aim use their tracked forward direction. Loss of the primary hand or selected single pose uses the current game ray. The gameplay muzzle stays the ray origin in every mode. A missing selected movement heading neutralizes movement independently. Refusal yields no adaptation intent. The game owns normal menu input and any behavior outside the authored local binding.
+
+## Passing the support hand across the primary
+
+With either primary selected, the two-hand target points toward the support
+hand at separations of 0.15 world units or more. At 0.05 or less it uses
+primary-hand forward and reports that single hand as the effective aim.
+Between these distances a smoothstep weight blends the angle along the
+shorter arc. At 0.10 the target is halfway around the arc. An exactly
+opposite target uses a deterministic turning plane.
+
+An active tracked toggle stays selected during a close pass with two valid
+poses. The optional time filter follows the blended target through contact.
+An invalid or missing support pose immediately falls back to the primary
+hand for direct aim or to Game for toggled aim. Restoring tracking after
+actual loss still requires a fresh toggle press in toggle mode.
+
+The offline contract sweeps from +0.20 to -0.20 and back in 0.001-unit
+steps, with a fixed primary and both choices of hand. It checks transverse
+and axial motion, full re-entry, unit length, unchanged muzzle and movement,
+and a filtered transverse pass with the toggle active. Its peak step
+measurements describe those paths only. The archived player checks cover
+coincidence and loss, not the crossing sweep.
 
 The adapter resolves intent synchronously and leaves execution to the actual consumer. The fixture's recipient casts the delivered gameplay ray into a known physics scene, transforms the delivered stick using its body rotation, and calls `CharacterController.Move`. This is neither a visual weapon orientation nor a camera override. In the first case the same owner performs its separate [roomscale phase](../UnityRoomscale/Validation.md) after the ordinary movement call. The oracle checks the independently observed gameplay displacement before the roomscale sweep and the roomscale displacement separately.
 
@@ -26,8 +48,8 @@ toward controller up for positive values, including on a primary-hand
 fallback. Head aim, the line between two hands, movement and the game
 muzzle receive no controller pitch correction.
 
-The first tracked sample and any change of effective aim take effect
-immediately. Game aim always bypasses interpolation. Loss, interrupted local
+The first tracked sample takes effect immediately. Game aim always bypasses
+interpolation. Loss, interrupted local
 input and a new generation discard prior direction. Call `CancelAimToggle()`
 when delivery stops, even for a direct binding with smoothing enabled.
 The offline checks measure direction only. The archived Unity player runs

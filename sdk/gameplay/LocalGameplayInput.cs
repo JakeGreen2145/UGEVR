@@ -134,15 +134,20 @@ namespace Ugevr.Gameplay
             intent.RayOrigin = sample.GameMuzzle.Position;
             intent.RayDirection = sample.GameMuzzle.Rotation.Rotate(ForwardAxis);
             intent.EffectiveAim = GameplayAim.Game;
-            if (enableAimToggle) ResolveAimToggle(sample, ref intent);
+            bool pairTracked = (aim == GameplayAim.TwoHandLeftPrimary || aim == GameplayAim.TwoHandRightPrimary)
+                && ValidPose(sample.LeftHand) && ValidPose(sample.RightHand);
+            if (enableAimToggle) ResolveAimToggle(sample, pairTracked, ref intent);
             else ResolveAim(sample, ref intent);
             if (aimHalfLifeSeconds > 0)
             {
-                if (intent.EffectiveAim != GameplayAim.Game && previousAim == intent.EffectiveAim)
+                // A close pass changes the effective ray, but neither pose was
+                // lost. Keep smoothing through the pass, never through loss.
+                GameplayAim historyAim = pairTracked && intent.EffectiveAim != GameplayAim.Game ? aim : intent.EffectiveAim;
+                if (historyAim != GameplayAim.Game && previousAim == historyAim)
                     intent.RayDirection = Interpolate(previousDirection, intent.RayDirection,
                         1 - Math.Pow(.5, elapsed / aimHalfLifeSeconds));
                 previousDirection = intent.RayDirection;
-                previousAim = intent.EffectiveAim;
+                previousAim = historyAim;
             }
             return true;
         }
@@ -169,7 +174,7 @@ namespace Ugevr.Gameplay
             return result * (1 / Math.Sqrt(Dot(result, result)));
         }
 
-        void ResolveAimToggle(OwnedGameplayTick sample, ref GameplayIntent intent)
+        void ResolveAimToggle(OwnedGameplayTick sample, bool pairTracked, ref GameplayIntent intent)
         {
             var candidate = intent;
             ResolveAim(sample, ref candidate);
@@ -178,7 +183,7 @@ namespace Ugevr.Gameplay
                 interrupted = false;
                 intent.AimChange = GameplayAimChange.InputInterrupted;
             }
-            if (candidate.EffectiveAim != aim)
+            if (candidate.EffectiveAim != aim && !(trackedAim && pairTracked))
             {
                 if (trackedAim) intent.AimChange = GameplayAimChange.TrackingLost;
                 trackedAim = toggleArmed = false;
@@ -225,8 +230,13 @@ namespace Ugevr.Gameplay
             if (!ValidPose(support)) return;
             Position baseline = support.Value.Position - primary.Value.Position;
             double span = Math.Sqrt(baseline.X * baseline.X + baseline.Y * baseline.Y + baseline.Z * baseline.Z);
-            if (span < .05) return;
-            intent.RayDirection = baseline * (1 / span);
+            // At contact the line between the hands is undefined. Restore its
+            // influence gradually on either side, with zero slope at both ends.
+            const double contact = .05, full = .15;
+            if (span <= contact) return;
+            Position line = baseline * (1 / span);
+            double t = Math.Min(1, (span - contact) / (full - contact));
+            intent.RayDirection = Interpolate(intent.RayDirection, line, t*t*(3 - 2*t));
             intent.EffectiveAim = aim;
         }
 
