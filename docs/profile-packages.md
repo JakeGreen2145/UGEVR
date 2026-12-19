@@ -29,12 +29,32 @@ The original typed profiles already used v1 metadata and INI-style settings, and
 
 ## Version 1
 
-Only unchanged ZIPs produced by the controller are supported, including [UEVR settings conversions](uevr-profile-conversion.md). The ZIP is limited to 128 KiB and contains exactly two stored entries in this order.
+The controller exports a canonical ZIP, including for [UEVR settings conversions](uevr-profile-conversion.md). The ZIP is limited to 128 KiB and the canonical export contains exactly two stored entries in this order.
 
 1. `manifest.yaml` (4 KiB maximum) uses the controller's flat UTF-8 YAML mapping. In order, it carries `schema_version` ("1"), `profile_id` (canonical nonzero lowercase GUID), `game_id`, `build_sha256`, `package_schema_version` ("1"), `component` ("config.txt"), `config_sha256` (lowercase SHA-256 of the second entry) and `dependencies` ("none").
 2. `config.txt` (64 KiB maximum) contains the serialized shared layer with its revision and supported Tracking and Rendering settings. Authored shared world scale and camera presets travel with the profile. Review those values before sharing.
 
-Import reads bounded entries in memory, validates identity and typed settings, then compares the entire ZIP with the canonical controller encoding. This includes timestamps, attributes, entry names, headers and trailing data. Repacking or editing the ZIP can cause rejection. Edit the source profile and export again. No archive path is extracted. Extra or duplicate entries, subdirectories, links, traversal, nested archives, scripts, binaries, unknown fields, unsupported versions and dependencies are refused.
+Settings-only import also accepts the same canonical manifest and config bytes
+repacked flat or under one root folder, with an optional empty directory
+record for that root. A root has 1–64 ASCII letters, digits, spaces,
+underscores or hyphens and begins and ends with a letter or digit. Reserved
+Windows device names are refused. Repacked entries may be stored or deflated
+and may appear in either order. Review reports `archive_layout` and
+`package_sha256`. Importing a repack requires the inspected
+`--expected-plan`, which binds the exact repacked bytes as well as the
+canonical profile identity and destination state. Export remains flat and
+canonical.
+
+Import reads bounded entries in memory and validates identity and typed
+settings. Repacked ZIPs need matching local and central names, lengths,
+checksums and other entry headers, with no gaps, prefixes or trailers.
+Archive comments, extra fields, encryption, split archives, ZIP64 and
+streamed data-descriptor headers are outside the supported repack format.
+No archive path is extracted. Extra or duplicate entries, deeper folders,
+mixed roots, links, traversal, nested archives, scripts, binaries, unknown
+fields, unsupported versions and dependencies are refused. Edit the source
+profile and export again to change the settings. Component ZIPs still
+require the exact canonical v2 encoding.
 
 Export rebuilds both files from validated fields. It omits free-form comments, global and session values, personal overrides and calibration, local paths, secrets, evidence, activation records, game assemblies, interop caches and every other file. It stages beside the requested ZIP and refuses to overwrite an existing destination.
 

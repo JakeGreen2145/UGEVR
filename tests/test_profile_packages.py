@@ -34,6 +34,85 @@ class Packages(unittest.TestCase):
     def package(self, action="import", **kwargs):
         return self.cli(action, "--archive", self.archive, "--build-sha256", self.build, **kwargs)
 
+    def repack(self, root="", *, folder=False, extra=(), config_name="config.txt"):
+        result = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(self.original)) as source, zipfile.ZipFile(
+            result, "w", compression=zipfile.ZIP_DEFLATED
+        ) as target:
+            if folder:
+                target.mkdir(root.rstrip("/"))
+            target.writestr(root + config_name, source.read("config.txt"))
+            target.writestr(root + "manifest.yaml", source.read("manifest.yaml"))
+            for name, data in extra:
+                target.writestr(name, data)
+        return result.getvalue()
+
+    def test_flat_and_rooted_repack_review_install_and_rollback(self):
+        self.shared.rename(self.root / "author")
+        flat = self.repack()
+        self.archive.write_bytes(flat)
+        plan = self.package("inspect-package")
+        self.assertEqual((plan["archive_layout"], plan["change"]), ("flat", "install"))
+        self.assertEqual(plan["package_sha256"], hashlib.sha256(flat).hexdigest())
+        self.package(success=False)
+        self.assertFalse(self.shared.exists())
+        rooted = self.repack("Portable profile/", folder=True)
+        self.archive.write_bytes(rooted)
+        apply = ("--archive", self.archive, "--build-sha256", self.build, "--expected-plan")
+        self.cli("import", *apply, plan["plan_sha256"], success=False)
+        fresh = self.package("inspect-package")
+        self.assertEqual(fresh["archive_layout"], "single-root")
+        self.assertEqual(fresh["shared_profile"], self.receipt["shared_profile"])
+        self.assertEqual(fresh["config_sha256"], self.receipt["config_sha256"])
+        self.assertNotIn("rollback_id", self.cli("import", *apply, fresh["plan_sha256"]))
+        previous = b"# local comment\r\n[Tracking]\r\nUnitsPerMeter=8\r\n"
+        self.config.write_bytes(previous)
+        personal = self.personal.read_bytes()
+        self.archive.write_bytes(flat)
+        update = self.package("inspect-package")
+        receipt = self.cli("import", *apply, update["plan_sha256"])
+        self.assertEqual(receipt["runtime_applied"], "false")
+        self.assertEqual(receipt["executable_components"], "none")
+        self.assertEqual(self.cli("resolve", "--build-sha256", self.build)["Tracking_UnitsPerMeter"], "4")
+        self.rollback(receipt["rollback_id"])
+        self.assertEqual(self.config.read_bytes(), previous)
+        self.assertEqual(self.personal.read_bytes(), personal)
+
+    def test_repack_refuses_ambiguous_roots_headers_and_file_types(self):
+        symlink = zipfile.ZipInfo("root/config.txt")
+        symlink.create_system = 3
+        symlink.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(io.BytesIO(self.original)) as source:
+            config = source.read("config.txt")
+        special = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(self.original)) as source, zipfile.ZipFile(special, "w") as target:
+            target.writestr("root/manifest.yaml", source.read("manifest.yaml"))
+            target.writestr(symlink, config)
+        valid = self.repack("root/")
+        cases = [
+            self.repack("root/sub/"), self.repack("../"), self.repack("CON/"),
+            self.repack("root/", config_name="sub/config.txt"),
+            self.repack("root/", extra=(("other/config.txt", config),)),
+            self.repack("root/", extra=(("root/CONFIG.TXT", config),)),
+            self.repack("root/", extra=(("root/nested.zip", self.original),)),
+            self.repack("root/", extra=(("other/", b""),)),
+            valid.replace(b"root/config.txt", b"fake/config.txt", 1),
+            valid + b"trailer", special.getvalue(),
+        ]
+        prior = self.config.read_bytes()
+        for index, candidate in enumerate(cases):
+            with self.subTest(case=index):
+                self.archive.write_bytes(candidate)
+                self.package("inspect-package", success=False)
+                self.package(success=False)
+                self.assertEqual(self.config.read_bytes(), prior)
+        self.assertFalse((self.game_dir / "shared.lock").exists())
+        self.archive.write_bytes(valid)
+        self.cli("inspect-package", "--archive", self.archive, "--build-sha256", "b" * 64, success=False)
+        self.cli("inspect-package", "--archive", self.archive, "--build-sha256", self.build,
+                 game="steam:999", success=False)
+        self.assertEqual(self.config.read_bytes(), prior)
+
     def test_review_binds_snapshot_and_incoming_settings(self):
         def apply(plan, success=False):
             return self.cli("import", "--archive", self.archive, "--build-sha256", self.build,
