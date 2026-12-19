@@ -20,6 +20,37 @@ namespace UGEVR.Examples
             return dial;
         }
 
+        static void Admission()
+        {
+            var owner = Thread.CurrentThread;
+            var root = new GameObject("Private dial");
+            var supplied = Attach(root);
+            DialLookup scope;
+            int reads = UnityEngine.Object.Reads;
+            foreach (int level in new[] { -1, 101 })
+                DialScenario.Require(DialLookup.Open(owner, supplied, out scope, true, level)
+                                     == AuthoringStatus.InvalidScope && scope == null &&
+                                     UnityEngine.Object.Reads == reads, "reject invalid level before Unity access");
+
+            var duplicate = Attach(root);
+            DialScenario.Require(DialLookup.Open(owner, supplied, out scope, true, 37)
+                                 == AuthoringStatus.Ambiguous && scope == null, "ambiguous at admission");
+            root.Attached.RemoveAll(item => ReferenceEquals(item, supplied));
+            DialScenario.Require(supplied == duplicate && !ReferenceEquals(supplied, duplicate), "ID reuse model");
+            DialScenario.Require(DialLookup.Open(owner, supplied, out scope, true, 37)
+                                 == AuthoringStatus.Stale && scope == null, "same-ID substitution at admission");
+            DialScenario.Require(supplied.Calls == 0 && duplicate.Calls == 0 &&
+                                 supplied.Level == 0 && duplicate.Level == 0, "refused admission side effects");
+
+            AuthoringHandle handle;
+            DialScenario.Require(DialLookup.Open(owner, duplicate, out scope, true, 37)
+                                 == AuthoringStatus.Unique, "explicit replacement");
+            DialScenario.Require(scope.Lookup(out handle) == AuthoringStatus.Unique, "replacement handle");
+            DialScenario.Require(scope.Revoke() == AuthoringStatus.Complete &&
+                                 scope.ApplyOnce(handle) == AuthoringStatus.Stale &&
+                                 duplicate.Level == 0 && duplicate.Calls == 0, "withdraw unused approval");
+        }
+
         static void Lost(Action<GameObject, ProbeDial> change, AuthoringStatus expected)
         {
             var root = new GameObject("Approved");
@@ -37,6 +68,7 @@ namespace UGEVR.Examples
 
         static void Main()
         {
+            Admission();
             var root = new GameObject("Private dial");
             var supplied = Attach(root);
             AuthoringHandle retained;
