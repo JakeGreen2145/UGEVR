@@ -24,7 +24,7 @@ function Get-BootProcesses {
             }
             [pscustomobject]@{
                 Name=$p.ProcessName; Id=$p.Id; Path=$p.Path; Ticks=$p.StartTime.ToUniversalTime().Ticks
-                Sid=$owner.Sid; Session=$p.SessionId
+                Sid=$owner.Sid; Session=$p.SessionId; ParentId=[int]$row.ParentProcessId
             }
         } finally { $p.Dispose() }
     }
@@ -53,12 +53,16 @@ function New-RefusedHeadsetBoot {
     }
     $before = @(Get-BootProcesses)
     if ($before | Where-Object Name -NotIn 'steam','steamwebhelper') { throw 'Game or runtime already present.' }
-    @{
+    $boot = @{
         Policy=$policy; Images=$images; Hashes=$hashes; Before=$before
         Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         Session=[Diagnostics.Process]::GetCurrentProcess().SessionId
         Earliest=[DateTime]::UtcNow.Ticks; Log="$env:VR_LOG_PATH\vrserver.txt"
     }
+    $initial = @{}
+    foreach ($p in $before) { $initial.Add($p.Id,$p) }
+    $null = Get-NewBootWebHelpers $boot $initial
+    return $boot
 }
 
 function Read-BootLog($Boot) {
@@ -83,6 +87,45 @@ function Read-BootLog($Boot) {
     finally { $sha.Dispose() }
 }
 
+function Get-NewBootWebHelpers($Boot,$ById) {
+    $before = @{}
+    foreach ($old in $Boot.Before) {
+        if ($before.ContainsKey($old.Id) -or $old.Name -notin 'steam','steamwebhelper' -or
+            $old.Sid -ne $Boot.Sid -or $old.Session -ne $Boot.Session -or
+            $old.Path -ne $Boot.Images[$old.Name] -or $old.Ticks -le 0 -or $old.Ticks -ge $Boot.Earliest) {
+            throw 'Ambiguous preboot Steam ownership.'
+        }
+        $before[$old.Id] = $old
+    }
+    $newHelpers = @{}
+    foreach ($p in $ById.Values) {
+        if ($p.Name -notin 'steam','steamwebhelper') { continue }
+        $pin = $before[$p.Id]
+        if ($pin) {
+            if ($pin.Name -ne $p.Name -or $pin.Ticks -ne $p.Ticks -or $pin.ParentId -ne $p.ParentId) {
+                throw 'Replaced Steam process.'
+            }
+        } elseif ($p.Name -eq 'steamwebhelper' -and $p.Ticks -gt $Boot.MonitorTicks) {
+            $newHelpers[$p.Id] = $p
+        } else { throw 'New Steam client.' }
+    }
+    if (@($before.Values | Where-Object Name -eq 'steam').Count -ne 1 -or
+        @($ById.Values | Where-Object Name -eq 'steam').Count -ne 1) { throw 'Missing or ambiguous Steam parent.' }
+    foreach ($helper in $newHelpers.Values) {
+        # All ancestors must still be the exact processes pinned before launch.
+        # Strictly decreasing creation ticks exclude cycles and recycled parents.
+        $child = $helper
+        do {
+            $parent = $ById[$child.ParentId]
+            if (!$parent -or !$before[$parent.Id] -or $parent.Ticks -ge $child.Ticks) {
+                throw 'Unverified Steam web helper ancestry.'
+            }
+            $child = $parent
+        } while ($child.Name -ne 'steam')
+    }
+    return $newHelpers
+}
+
 function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{}) {
     $byId = @{}
     foreach ($p in $Processes) {
@@ -90,13 +133,10 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
             $p.Path -ne $Boot.Images[$p.Name] -or $p.Sid -ne $Boot.Sid -or $p.Session -ne $Boot.Session) {
             throw 'Game, unrelated client or ambiguous owner.'
         }
-        if ($p.Name -in 'steam','steamwebhelper') {
-            if (!($Boot.Before | Where-Object { $_.Id -eq $p.Id -and $_.Ticks -eq $p.Ticks -and $_.Path -eq $p.Path })) {
-                throw 'New Steam client.'
-            }
-        } elseif ($p.Ticks -lt $Boot.MonitorTicks) { throw 'Stale runtime process.' }
+        if ($p.Name -notin 'steam','steamwebhelper' -and $p.Ticks -lt $Boot.MonitorTicks) { throw 'Stale runtime process.' }
         $byId[$p.Id] = $p
     }
+    $newHelpers = Get-NewBootWebHelpers $Boot $byId
     $monitor = $byId[$Boot.MonitorId]
     if ($Boot.MonitorTicks -lt $Boot.Earliest -or $monitor.Name -ne 'vrmonitor' -or
         $monitor.Ticks -ne $Boot.MonitorTicks) { throw 'Monitor boot mismatch.' }
@@ -150,7 +190,7 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
             }
             $id = [int]$Matches[3]
             $client = $byId[$id]
-            if (!$client -or $seen[$id] -or $client.Path -ne $Matches[1] -or $types[$client.Name] -cne $Matches[2]) {
+            if (!$client -or $newHelpers[$id] -or $seen[$id] -or $client.Path -ne $Matches[1] -or $types[$client.Name] -cne $Matches[2]) {
                 throw 'Unrelated or repeated connection.'
             }
             $seen[$id] = $true
@@ -171,6 +211,36 @@ function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connec
     return $server.Id
 }
 
+function Write-BootOwnership($Boot,[string]$Reason) {
+    # Retain only identity evidence, never a reusable token or process arguments.
+    $folder = Split-Path $Boot.Policy.Paths -Parent
+    $root = Join-Path (Split-Path $PSScriptRoot -Parent) 'evidence'
+    if ((Split-Path $folder -Parent) -ne $root -or
+        (Split-Path $folder -Leaf) -cnotmatch '^openvr-[a-f0-9]{32}$' -or
+        $Boot.Log -ne (Join-Path $folder 'logs\vrserver.txt')) { throw 'Invalid ownership receipt location.' }
+    foreach ($dir in $root,$folder) {
+        $item = Get-Item -LiteralPath $dir -ErrorAction Stop
+        if (!$item.PSIsContainer -or $item.FullName -ne $dir -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Linked ownership directory.' }
+    }
+    $name = if ($Reason) { 'boot-cleanup-refusal.json' } else { 'boot-ownership.json' }
+    $receipt = [ordered]@{
+        session=$folder; recordedUtc=[DateTime]::UtcNow.ToString('o'); ownerSid=$Boot.Sid
+        windowsSession=$Boot.Session; earliestTicks=$Boot.Earliest
+        monitorId=$Boot.MonitorId; monitorTicks=$Boot.MonitorTicks; core=$Boot.Core
+        registrySha256=$Boot.Policy.PathsHash; bootstrapSha256=$Boot.Policy.BootstrapHash
+        driverSha256=$Boot.Policy.DriverHash; images=$Boot.Hashes; before=$Boot.Before
+        observed=$Boot.Observed; logSha256=$Boot.ObservedLogHash
+        quitRequested=[bool]$Boot.QuitRequested; refusal=$Reason
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Depth 6))
+    $file = [IO.File]::Open((Join-Path $folder $name),'CreateNew','Write','None')
+    try {
+        $file.Write($bytes,0,$bytes.Length)
+        $file.Flush($true)
+    } finally { $file.Dispose() }
+}
+
 function Get-BootSnapshot($Boot) {
     if ([DateTime]::UtcNow.Ticks -gt ($Boot.Earliest + 1200000000L) -or
         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $Boot.Sid -or
@@ -180,7 +250,10 @@ function Get-BootSnapshot($Boot) {
         if ((Get-FileHash -LiteralPath $file).Hash -ne $Boot.Hashes[$file]) { throw 'Changed installed image.' }
     }
     $processes = @(Get-BootProcesses | Sort-Object Id)
+    $Boot.Observed = $processes
+    $Boot.ObservedLogHash = $null
     $log = Read-BootLog $Boot
+    $Boot.ObservedLogHash = $log.Hash
     $connected = @{}
     $serverId = Assert-BootClients $Boot $processes $log.Text $connected
     @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected}
@@ -199,12 +272,13 @@ function Request-BootQuit($Boot,$Snapshot) {
             if ($p.Name -eq 'vrmonitor') { $monitor = $live }
             if ($p.Name -eq 'vrserver') { $server = $live }
         }
-        $remaining = @(Get-Process | Where-Object ProcessName -In 'vrmonitor','vrserver','vrcompositor','vrwebhelper','Unity','Firewatch','OuterWilds','VRProbe','PanelValidation')
+        $remaining = @(Get-Process | Where-Object ProcessName -In 'vrmonitor','vrserver','vrcompositor','vrwebhelper','Unity','Firewatch','OuterWilds','VRProbe','PanelValidation','steam','steamwebhelper','vrdashboard','vrstartup','vrscene')
         if ((@($remaining.Id | Sort-Object) -join ',') -ne
-            (@($Snapshot.Processes | Where-Object Name -NotIn 'steam','steamwebhelper' | Select-Object -ExpandProperty Id) -join ',') -or
+            ($Snapshot.Processes.Id -join ',') -or
             (Read-BootLog $Boot).Hash -ne $Snapshot.Log.Hash -or ($handles | Where-Object HasExited)) {
             throw 'Boot changed immediately before quit.'
         }
+        $Boot.QuitRequested = $true
         Start-Process -FilePath $Boot.Images.vrmonitor -ArgumentList 'vrmonitor://quit' -WindowStyle Hidden
         if (!$server.WaitForExit(110000) -or !$monitor.WaitForExit(5000)) { throw 'Unconfirmed runtime exit.' }
         $timer = [Diagnostics.Stopwatch]::StartNew()

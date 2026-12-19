@@ -19,6 +19,7 @@ Run in Windows PowerShell from the pinned checkout.
 & ./diagnostics/RecenterPanelValidation/Test-Preflight.ps1
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
+& ./scripts/Test-BootOwnership.ps1
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
@@ -56,7 +57,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-IsolatedB
 Allow 240 seconds for planning. Never time out by killing a process. Retain
 the complete new evidence/openvr-* directory including start.log, path
 registry, bootstrap, persisted policy, logs/vrserver.txt, boot-inventory.json,
-boot-shutdown.json and boot-complete.json, or boot-refusal.txt on refusal.
+boot-ownership.json, boot-shutdown.json and boot-complete.json, or
+boot-refusal.txt for admission failure and boot-cleanup-refusal.json for
+cleanup failure. The ownership receipts are private diagnostic evidence.
+They include user SID, Windows session, exact process times, parent PIDs,
+paths and hashes. Keep them local and redact before sharing. The cleanup
+receipt includes the latest available process snapshot and log digest.
+Neither receipt grants authority to retry or reconstruct the one-use token.
 Pin the final log independently. Verify the registered paths and exact
 disabled sections, one simulator provider, exact activation and serial at
 both audits, unchanged startup identity, monitor-attributed quit, graceful
@@ -80,12 +87,22 @@ The one-use token expires after two minutes. Recovery requires the original
 monitor and initial server/compositor pair, exact process times, paths, user
 and Windows session, stable bootstrap and registry, and matching private
 startup and connection records. Only the installed monitor, compositor,
-VR web helpers and preexisting same-user Steam and Steam web helpers are
-eligible. Each New Connect record must match one completed ProcessConnected
+VR web helpers and preexisting same-user Steam and Steam web helpers may
+connect. Each New Connect record must match one completed ProcessConnected
 pair by PID, executable, numeric role and application key. A disconnect before
 quit prevents the request. A new connection during shutdown or a missing,
 unknown or repeated disconnect invalidates the final evidence.
-Missing ownership records, process churn, a changing log or unknown
+The original 084d8b4 boot failed automatic cleanup. The retained recovery
+ownership record identified a new unconnected steamwebhelper (31848) under
+the original web helper (48164) and Steam (17340). Only the latter two
+connected. Separately authorized recovery does not turn this into a pass.
+
+One preexisting Steam process is required. A new steamwebhelper can coexist
+with cleanup only if it started after the monitor and never connected.
+Its exact installed image, SID and session must match. Every ancestor back
+to Steam must still match its preboot PID, parent, image, start time, SID
+and session, with strictly increasing creation times toward the child.
+Missing ownership records, changes between cleanup snapshots, a changing log or unknown
 clients prevent quit. Incomplete driver activation may still permit cleanup
 when all ownership evidence is intact. A missing server or compositor does
 not. The helper requests one graceful quit through the installed monitor.
