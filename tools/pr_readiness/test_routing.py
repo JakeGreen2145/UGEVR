@@ -473,6 +473,22 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertEqual(len(commands), 6)
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
+    def test_profile_replay_runs_offline_without_replacing_live_checks(self):
+        paths = ["diagnostics/replay_headset_profiles.py", "tests/test_headset_profile_replay.py"]
+        for path in paths:
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["tests"], ["profile-replay", "syntax"])
+                self.assertEqual(route["exclusive"], [])
+        self.assertEqual(r.CATALOG["tests"]["profile-replay"]["argv"],
+                         ["python", "-B", "-m", "unittest", "discover", "-s", "tests",
+                          "-p", "test_headset_profile_replay.py"])
+        mixed = r.plan(subject(*paths, "scripts/Test-HeadsetProfiles.ps1"))
+        self.assertIn("profile-replay", mixed["tests"])
+        self.assertIn("refused-headset-offline", mixed["tests"])
+        self.assertEqual(mixed["exclusive"], ["profile-readback"])
+
     def test_refused_headset_routes_as_repo_only_without_changing_boot_hold(self):
         paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-BootOwnership.ps1", "scripts/Test-RefusedHeadset.ps1"]
         for changed in ([paths[0]], [paths[1]], [paths[2]], paths):
