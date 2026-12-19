@@ -79,3 +79,30 @@ tick bounds. Pixel validation remains in the scripted loader.
 
 This exercises one controlled Built-in player. A real OpenXR runtime,
 game integration, runtime timing and physical headset behavior remain unverified.
+
+## Opt-in focus cycle
+
+Add `-FocusCycle` to `scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer`
+and to the offline report reader for this route. The default route keeps
+its original startup states. The focus fixture uses the same eight moving
+markers, production Built-in owner and post-drain pixel checks.
+
+After four projections the scripted loader leaves FOCUSED. It requests a
+projection in VISIBLE, marks the next frame non-rendering in SYNCHRONIZED,
+requests another projection in VISIBLE and returns to FOCUSED for two
+more projections. The non-rendering period must end without locating,
+acquiring or submitting a layer. The owner must preserve its generation
+and skip exactly that period in both frame numbers and predicted times.
+The loader counts actual projections and empty ends separately.
+
+Run `unity-openxr-d49290b70692431597f76c6dc3eb0fab` passed on the
+controlled Unity 2019.4.31f1 Built-in D3D11 player. Generation 1 delivered
+eight validated pairs in 33 passes. The last projection was at 99,999,999 ns.
+The unused prediction drained at tick 11 with all four destroy results zero.
+The report reader rejected this log when the focus option was omitted.
+
+The offline WARP contract additionally stops in the non-rendering gap
+and requires zero resumed pairs. It checks refusal of the prior frame
+identity and detects stale eye pixels on the first returning projection.
+This exercise covers rendering across scripted session states. It does
+not establish action focus, external runtime behavior or headset recovery.

@@ -20,6 +20,13 @@ public sealed class OpenXRProbe : MonoBehaviour
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadPixels(out ulong submitted, out ulong validPairs, out ulong lastDisplayTime, out int failure);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int EnableFocus();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int ReadFocus(out uint visible, out uint empty, out uint resumed);
+    ReadFocus focus;
+    ulong generation;
+
     IntPtr module;
     ReadPixels pixels;
     ulong scheduled, lastTime, lastFrame;
@@ -69,6 +76,14 @@ public sealed class OpenXRProbe : MonoBehaviour
             // Restrict dependency lookup to the private fixture directory and System32.
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevrFocusCycle") >= 0)
+            {
+                var enable = (EnableFocus)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeEnableFocusCycle"), typeof(EnableFocus));
+                focus = (ReadFocus)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeReadFocus"), typeof(ReadFocus));
+                if (enable() != 1) throw new InvalidOperationException("Focus fixture refused");
+            }
             var bind = (Bind)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module, "ProbeBind"), typeof(Bind));
             pixels = (ReadPixels)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module, "ProbeRead"), typeof(ReadPixels));
             if (!bootstrap.Create() || bind(bootstrap.GetNativeTexturePtr()) != 1)
@@ -136,6 +151,16 @@ public sealed class OpenXRProbe : MonoBehaviour
                         var number = (ulong)Field(frame, "Number");
                         if (time <= lastTime || number <= lastFrame)
                             throw new InvalidOperationException("Stale prediction");
+                        if (focus != null)
+                        {
+                            // IDLE has no prediction. The sixth period is non-rendering.
+                            ulong period = scheduled + (scheduled < 5 ? 1UL : 2UL);
+                            ulong current = (ulong)Field(frame, "Generation");
+                            if (scheduled == 0) generation = current;
+                            if (current == 0 || current != generation || number != period + 1 ||
+                                time != period * 11111111UL)
+                                throw new InvalidOperationException("Focus cycle frame identity mismatch");
+                        }
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
@@ -186,6 +211,15 @@ public sealed class OpenXRProbe : MonoBehaviour
                     desktop.transform.rotation != Quaternion.identity)
                     throw new InvalidOperationException("Invalid stereo evidence or restoration " +
                         submitted + "/" + valid + " time=" + time + " failure=" + error);
+                if (focus != null)
+                {
+                    uint visible, empty, resumed;
+                    if (focus(out visible, out empty, out resumed) != 1 ||
+                        visible != 2 || empty != 1 || resumed != 2)
+                        throw new InvalidOperationException("Missing focus transition evidence");
+                    Debug.Log("OPENXR_PROBE_FOCUS visible=" + visible + " empty=" + empty +
+                        " resumed=" + resumed + " generation=" + generation);
+                }
                 Debug.Log("OPENXR_PROBE_OK pairs=" + valid + " time=" + time + " passes=" + passes);
             }
         }

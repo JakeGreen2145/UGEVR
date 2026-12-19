@@ -1,11 +1,13 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
     cleanup=$null; cleanupFailure=$null; drained=$false; tick=$null
     pairs=$null; lastDisplayTime=$null; passes=$null
 }
+$focusRecords = 0
+if ($FocusCycle) { $report.focusCycle = $null }
 $completed = 0
 $cleanups = 0
 $period = 11111111L # Scripted loader xrWaitFrame, nanoseconds
@@ -30,6 +32,12 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
         } else {
             if (!$report.cleanupFailure) { $report.cleanupFailure = 'Invalid, duplicate or late cleanup' }
         }
+    } elseif ($line -cmatch '^OPENXR_PROBE_FOCUS\b') {
+        ++$focusRecords
+        if ($FocusCycle -and $cleanups -eq 1 -and !$completed -and
+            $line -cmatch '^OPENXR_PROBE_FOCUS visible=2 empty=1 resumed=2 generation=([1-9][0-9]{0,18})\s*$') {
+            $report.focusCycle = [ordered]@{visible=2; empty=1; resumed=2; generation=[uint64]$Matches[1]}
+        }
     } elseif ($line -cmatch '^OPENXR_PROBE_OK\b') {
         ++$completed
         if ($line -cmatch '^OPENXR_PROBE_OK pairs=([0-9]{1,3}) time=([0-9]{1,12}) passes=([0-9]{1,3})\s*$') {
@@ -47,6 +55,10 @@ if (!$report.failure) {
     if ($ExitCode) { $report.failure = "Player exit $ExitCode" }
     elseif ($report.beforeDrain) { $report.failure = 'Unexpected pre-drain failure record' }
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
+    elseif ($focusRecords -ne [int]$FocusCycle.IsPresent -or
+            ($FocusCycle -and (!$report.focusCycle -or $report.lastDisplayTime -ne 9*$period -or $report.tick -ne 11))) {
+        $report.failure = 'Unexpected or incomplete focus cycle'
+    }
     elseif ($completed -ne 1 -or $report.pairs -ne 8 -or $report.passes -lt 8 -or $report.passes -gt 360 -or
             $report.lastDisplayTime % $period -ne 0 -or $report.lastDisplayTime -lt 8*$period -or
             $report.tick -gt $report.passes -or $report.lastDisplayTime -gt $report.tick*$period) {
