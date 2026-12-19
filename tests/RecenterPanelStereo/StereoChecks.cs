@@ -579,7 +579,7 @@ public partial class Injector
             var sceneCenter=origin.Center;
             var sceneYaw=origin.Yaw;
 
-            void CheckPair(double distance,double scale)
+            void CheckPair(double distance,double scale,double headRight=0,double headUp=0)
             {
                 Check(GL.vertices.Count==8,"independent panel emits four corners per eye");
                 for(int i=0;i<8;i++)
@@ -587,11 +587,11 @@ public partial class Injector
                     var corner=GL.vertices[i];
                     int sign=i<4?-1:1;
                     double u=i%4>=2?1:0, v=i%4==1 || i%4==2?1:0;
-                    double x=(u-.5)*.6*scale-sign*.032, z=distance-.01;
+                    double x=(u-.5)*.6*scale-sign*.032-headRight, z=distance-.01;
                     double s=Math.Sin(sign*.1), c=Math.Cos(.1);
                     Check(corner.target==eyes[i/4] && corner.u==u && corner.v==v &&
                         Math.Abs(corner.x-(c*x-s*z))<1e-6 &&
-                        Math.Abs(corner.y-(v-.5)*.2*scale)<1e-6 &&
+                        Math.Abs(corner.y-((v-.5)*.2*scale-headUp))<1e-6 &&
                         Math.Abs(corner.z+(s*x+c*z))<1e-6,"independent scaled eye corner "+i);
                 }
                 Check(Camera.allCameras==sceneCameras && cameras.Current==desktop &&
@@ -599,20 +599,39 @@ public partial class Injector
                     !hudTarget.destroyed && origin.Center.Equals(sceneCenter) && origin.Yaw.Equals(sceneYaw),
                     "game HUD camera, viewport, target and tracking stay unchanged");
             }
+            void Probe(double distance,double scale,double slope,double height,PanelAction expected,
+                       double headRight=0,double headUp=0)
+            {
+                // The ray is authored from the opening pose, never from the model's anchor or hit bounds.
+                var start=opening.Position+opening.Rotation.Rotate(new Position(0,height,0));
+                var rotation=opening.Rotation*Orientation.Yaw(Math.Atan(slope));
+                sample.Aim=new RigidPose(start,rotation);
+                Step();
+                Check(panel.Hover==expected,$"ray slope {slope}, height {height}, distance {distance}, scale {scale}");
+                CheckPair(distance,scale,headRight,headUp);
+            }
             foreach(var invalid in new[] {(.0,1.0),(5.01,1.0),(double.NaN,1.0),(1.0,.24),(1.0,4.01),(1.0,double.PositiveInfinity)})
                 Check(!OpenControlledPanel(read,ControlledPanelPlacement.Fixed,invalid.Item1,invalid.Item2),
                     "refuse invalid panel geometry");
             Check(panelReader==null,"geometry refusal does not retain a registration");
-            foreach(var geometry in new[] {(1.0,1.0),(2.0,1.0),(1.0,1.5),(2.0,1.5)})
+            foreach(var geometry in new[] {
+                (distance:1.0, scale:1.0, right:PanelAction.Close, left:PanelAction.Recenter, top:PanelAction.None),
+                (distance:2.0, scale:1.0, right:PanelAction.None, left:PanelAction.None, top:PanelAction.None),
+                (distance:1.0, scale:1.5, right:PanelAction.None, left:PanelAction.Recenter, top:PanelAction.Recenter),
+                (distance:2.0, scale:1.5, right:PanelAction.Close, left:PanelAction.None, top:PanelAction.Recenter)
+            })
             {
-                Check(OpenControlledPanel(read,ControlledPanelPlacement.Fixed,geometry.Item1,geometry.Item2),"explicit panel geometry");
+                Check(OpenControlledPanel(read,ControlledPanelPlacement.Fixed,geometry.distance,geometry.scale),"explicit panel geometry");
                 Step();
-                CheckPair(geometry.Item1,geometry.Item2);
-                sample.Aim=new RigidPose(head.Position+head.Rotation.Rotate(new Position(.33,0,0)),head.Rotation);
-                Step();
-                Check(panel.Hover==(geometry.Item2>1 ? PanelAction.Close : PanelAction.None),
-                    "scaled rendered control and hit region agree outside the default extent");
+                CheckPair(geometry.distance,geometry.scale);
+                // These fixed rays put the right hit in Close, the button gap, or outside the panel.
+                Probe(geometry.distance,geometry.scale,.165,0,geometry.right);
+                Probe(geometry.distance,geometry.scale,-.25,0,geometry.left);
+                Probe(geometry.distance,geometry.scale,0,.085,geometry.top);
+                head=new RigidPose(opening.Position+opening.Rotation.Rotate(new Position(.12,.03,0)),opening.Rotation);
+                Probe(geometry.distance,geometry.scale,.165,0,geometry.right,.12,.03);
                 CloseControlledPanel(read);
+                head=opening;
                 sample.Aim=head;
             }
             Check(OpenControlledPanel(read,ControlledPanelPlacement.HeadFollow,1.75,1.25),"custom head follow");
