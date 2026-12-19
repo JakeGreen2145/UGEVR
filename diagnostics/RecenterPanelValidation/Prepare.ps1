@@ -26,7 +26,8 @@ $editorRefs = $core + @("$managed\UnityEditor.dll","$unity\UnityEngine.InputLega
 Build-ReferenceAssembly EditorReferenceCheck $editorRefs @("$PSScriptRoot\PanelValidationGame.cs","$PSScriptRoot\BuildPanelValidation.cs")
 Copy-Item -LiteralPath "$PSScriptRoot\PanelValidationGame.cs" -Destination "$project\Assets"
 Copy-Item -LiteralPath "$PSScriptRoot\BuildPanelValidation.cs" -Destination "$project\Assets\Editor"
-'{"dependencies":{"com.unity.modules.inputlegacy":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
+# Unity 2019.4 ships InputLegacyModule as an engine assembly without a UPM package.
+'{"dependencies":{}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
 if (!$BuildPlayer) { return }
 $process = Start-Process -FilePath $Editor -WorkingDirectory $project -WindowStyle Hidden -PassThru -ArgumentList @(
