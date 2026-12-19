@@ -19,7 +19,7 @@ sealed class Player : MonoBehaviour, IOpenXRLocalPlayer
     }
 }
 
-static class Program
+static partial class Program
 {
     [DllImport("LocalActions", CallingConvention = CallingConvention.Cdecl)]
     static extern ActionStatus BeginLocal(ref ActionDescriptor descriptor);
@@ -71,6 +71,7 @@ static class Program
     static void Report(ActionEvent phase, double value)
     {
         Check(inside && script.Disable() == ActionStatus.Busy);
+        Check(script.ReloadTrusted(serial + 1, Rebind, null, null, null, out _, out _) == ActionStatus.Busy);
         values.Add(value);
         phases.Add(phase);
     }
@@ -81,7 +82,7 @@ static class Program
         phases.Clear();
         return LuaActions.TriggerTrusted(input, player,
             new ActionOrigin { Binding = ++serial, Source = ActionSource.OpenXR, Profile = ActionProfile.Index },
-            Begin, EndLocal, PublishLocal, "demo", file, bytes, pin, guard, Report, out script, out error);
+            Begin, StopHost, PublishLocal, "demo", file, bytes, pin, guard, Report, out script, out error);
     }
 
     // Only fixed test literals use generated digests. External bytes must match the reviewed pins.
@@ -153,6 +154,8 @@ static class Program
         if (args[0] == "--managed-only") return;
 
         reserve = true;
+        ReloadChecks(bytes, pin);
+        Reset();
         Check(Start(bytes, pin, RunIfCurrent) == ActionStatus.Ok);
         input.Unbind();
         Check(script.Closed && values.Count == 0 && script.Disable() == ActionStatus.Ok);

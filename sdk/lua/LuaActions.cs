@@ -29,7 +29,20 @@ namespace UGEVR.Examples
         readonly Action<ActionEvent, double> report;
         IntPtr script;
         LocalActionBridge bridge;
-        bool busy;
+        bool busy, stopping;
+
+        // Keep replacement on the same component, player and publisher. Each
+        // registration gets a distinct origin, approval guard and Lua state.
+        struct Target
+        {
+            internal OpenXRLocalInput Input;
+            internal MonoBehaviour Player;
+            internal ActionOrigin Origin;
+            internal ActionClient.StartHost Start;
+            internal ActionClient.StopHost Stop;
+            internal LocalActionBridge.PublishHost Publish;
+        }
+        Target target;
 
         public readonly string Name, Sha256;
         public string Error { get; private set; }
@@ -74,10 +87,21 @@ namespace UGEVR.Examples
             Action<Action> runIfCurrent, Action<ActionEvent, double> report,
             out LuaActions registration, out string error)
         {
+            var target = new Target {
+                Input = input, Player = player, Origin = origin, Start = start, Stop = stop, Publish = publish
+            };
+            return Activate(target, null, profile, file, source, approvedActionSha256, runIfCurrent, report,
+                            out registration, out error);
+        }
+
+        static ActionStatus Activate(Target target, Action prepareBinding, string profile, string file,
+            byte[] source, string approvedActionSha256, Action<Action> runIfCurrent,
+            Action<ActionEvent, double> report, out LuaActions registration, out string error)
+        {
             registration = null;
             error = null;
             if (!Label(profile) || !Label(file) || source == null || source.Length == 0 || source.Length > 16384 ||
-                runIfCurrent == null || report == null) return ActionStatus.Invalid;
+                target.Stop == null || runIfCurrent == null || report == null) return ActionStatus.Invalid;
 
             var bytes = (byte[])source.Clone();
             string digest;
@@ -89,12 +113,14 @@ namespace UGEVR.Examples
                 return ActionStatus.Invalid;
             }
 
-            var next = new LuaActions(name, digest, runIfCurrent, report);
+            var next = new LuaActions(name, digest, runIfCurrent, report) { target = target };
             ActionStatus status = ActionStatus.Expired;
             try {
                 if (!next.Authorized(() => {
+                    if (prepareBinding != null) prepareBinding();
                     // Reserve the exact source and player before executing even the text chunk.
-                    status = LocalActionBridge.Start(input, player, origin, start, stop, publish,
+                    status = LocalActionBridge.Start(target.Input, target.Player, target.Origin,
+                                                     target.Start, next.StopHost, target.Publish,
                                                      next.Consume, out next.bridge);
                     if (status != ActionStatus.Ok) return;
                     next.script = CreateActionsLua();
@@ -161,13 +187,58 @@ namespace UGEVR.Examples
             script = IntPtr.Zero;
         }
 
+        // Binding loss can also initiate a synchronous stop outside Disable.
+        ActionStatus StopHost()
+        {
+            bool wasStopping = stopping;
+            stopping = true;
+            try { return target.Stop(); }
+            finally { stopping = wasStopping; }
+        }
+
         public ActionStatus Disable()
         {
             if (Thread.CurrentThread != owner) return ActionStatus.WrongThread;
-            if (busy) return ActionStatus.Busy;
-            var status = bridge == null ? ActionStatus.Ok : bridge.Stop();
-            if (status == ActionStatus.Ok) Release();
-            return status;
+            if (busy || stopping) return ActionStatus.Busy;
+            stopping = true;
+            try {
+                var status = bridge == null ? ActionStatus.Ok : bridge.Stop();
+                if (status == ActionStatus.Ok) {
+                    Release();
+                    target = default(Target);
+                }
+                return status;
+            } finally { stopping = false; }
+        }
+
+        // Stop-first, like LuaPose. Never replay the old script if approval,
+        // fresh neutral binding or replacement load fails.
+        public ActionStatus ReloadTrusted(ulong binding, Action prepareBinding, byte[] source,
+            string approvedActionSha256, Action<Action> runIfCurrent,
+            out LuaActions replacement, out string error)
+        {
+            replacement = null;
+            error = null;
+            if (Thread.CurrentThread != owner) return ActionStatus.WrongThread;
+            if (busy || stopping) return ActionStatus.Busy;
+            if (Closed || script == IntPtr.Zero) return ActionStatus.Expired;
+            if (binding <= target.Origin.Binding || prepareBinding == null) return ActionStatus.Invalid;
+
+            var next = target;
+            var status = Disable();
+            if (status != ActionStatus.Ok) {
+                error = Name + " stop unconfirmed";
+                return status;
+            }
+            if (Error != null || bridge.Status != ActionStatus.Ok) {
+                error = Error ?? Name + " cancellation failed";
+                return ActionStatus.CallbackFailed;
+            }
+
+            next.Origin.Binding = binding;
+            int slash = Name.IndexOf('/');
+            return Activate(next, prepareBinding, Name.Substring(0, slash), Name.Substring(slash + 1),
+                            source, approvedActionSha256, runIfCurrent, report, out replacement, out error);
         }
     }
 }
