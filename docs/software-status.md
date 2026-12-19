@@ -18,7 +18,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | Mono, OpenVR, D3D11 | Five-profile gameplay above. Separate [Unity 2019.4.31f1 inventory](compatibility-matrix.md) covers Built-in, URP 7 and HDRP 7, three of 24 combinations. | Revalidate changed builds and extend game coverage. |
 | Mono, OpenXR, D3D11 | [Controlled Unity player](openxr-probe-loader.md) with scripted loader. Eight validated pairs per scenario across baseline, focus, restart and target replacement. | The [opt-in packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. [Timed tracking-origin recovery](openxr-d3d11-session.md#timed-local-space-changes) passed scripted checks. Verify real runtimes and games. |
 | D3D12, OpenVR and OpenXR | The [Unity plugin](unity-d3d12-plugin.md) submitted stereo through scripted OpenVR and [OpenXR](openxr-d3d12-session.md) with CPU WARP readback and managed scheduling. | Verify Unity queue access and resource states. OpenVR also needs independent compositor and GPU release evidence. |
-| Windows x64 IL2CPP | [Cooperative Unity 2019.4.31f1 AOT player](../diagnostics/UnityIl2Cpp/README.md) passed startup, eight native camera samples, four generations and clean drain. | Verify stereo rendering and retained access in existing games. |
+| Windows x64 IL2CPP | [Cooperative Unity 2019.4.31f1 AOT player](../diagnostics/UnityIl2Cpp/README.md) passed startup, eight native camera samples, four generations and clean drain. | A [cooperative D3D11 stereo player](../diagnostics/UnityIl2CppStereo/README.md) passed eight pairs in 18 passes with scripted OpenXR. Later camera ownership guards passed offline only. Existing games remain open. |
 
 ## Evidence and next software work
 
@@ -31,4 +31,4 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 ## Current work
 
-Prioritize IL2CPP stereo rendering, OpenXR runtime qualification and D3D12 submission. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
+Prioritize existing-player IL2CPP access, OpenXR runtime qualification and Unity D3D12 queue ownership. The installed Unity 2019 headers stop at v5. The plugin needs v7. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
