@@ -10,7 +10,24 @@ Keep one `Ugevr.ReadControlledPanelPointer` delegate until dismissal. The host m
 
 The callback runs synchronously before shortcut application for each valid pose. Return one fresh `Ugevr.ControlledPanelPointer` with the supplied Generation and Frame, a stable positive Source and OriginEpoch, current Aim in standing tracking meters (+Z forward), Down and Exclusive. Change OriginEpoch on any tracking-space reset or replacement of the wrist pose source. Return default on loss of pointer ownership. Keep the callback short and free of game side effects. Use `injector.CloseControlledPanel(reader)` for explicit cancellation or host teardown.
 
-The one-argument call keeps the panel fixed one meter ahead of the head pose at opening. To select another placement, call `OpenControlledPanel(reader, placement)` with a `Ugevr.ControlledPanelPlacement` value. `HeadFollow` uses the current head pose at the same distance. `Wrist` uses the freshly supplied nullable `Wrist` pose and places the center 12 cm along its local +Z. The host supplies the desired panel-axis orientation in that pose. A missing or invalid wrist pose hides the wrist panel. The game and injector do not discover or select a controller for this purpose.
+The one-argument call starts with a fixed placement one meter ahead of the head pose at opening. To select placement for a specific open, call `OpenControlledPanel(reader, placement)` with a `Ugevr.ControlledPanelPlacement` value. `HeadFollow` uses the current head pose at the same distance. `Wrist` uses the freshly supplied nullable `Wrist` pose and places the center 12 cm along its local +Z. The host supplies the desired panel-axis orientation in that pose. A missing or invalid wrist pose hides the wrist panel. The game and injector do not discover or select a controller for this purpose.
+
+## Preview and apply the default placement
+
+With the same opt-in and exclusive reader, a trusted host can explicitly call
+`OpenControlledPanelSettings(reader)`. The panel starts at the current
+default and marks the staged choice. Release on **Fixed** or **Follow** to
+preview that placement in both eyes. **Apply** commits the staged choice
+for later one-argument opens on this injector instance and closes the
+editor. **Cancel** closes the editor and keeps the prior default. Explicit
+placement opens, including Wrist, continue to use the supplied placement.
+
+The preview affects only this panel. It changes no game, pose, profile or
+configuration file, and the default is reset by a new injector instance.
+Loss of tracking or ownership, a rejected camera, stale samples, and
+host or injector teardown close the editor and discard its draft. A
+pressed Apply has no effect without a valid release on Apply. Settings
+editing must be explicitly opened again after loss.
 
 Opening requires a neutral sample before a press can start. Fixed placement retires on tracking loss. Moving placements clear the press, hide the panel and release its stereo resources during brief head or wrist tracking loss. Recovery requires a successful scene submission acknowledged for a post-loss frame with a valid HMD pose and running tracking. It also requires a current valid placement, unchanged generation, source and origin epoch, and a neutral pointer within 250 ms of the last accepted sample. A held pointer cannot wake the panel or extend that window. A frame gap outside suspension, origin or source change, invalid aim, lost focus, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call.
 
