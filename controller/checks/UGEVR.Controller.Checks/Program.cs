@@ -113,7 +113,14 @@ async Task<(int Code, string Output)> Cli(params string[] arguments)
     try { await process.WaitForExitAsync(deadline.Token); }
     catch (OperationCanceledException) { process.Kill(); throw new Exception("CLI exceeded deadline: " + string.Join(' ', arguments)); }
     if ((await error).Length != 0) throw new Exception("Unexpected CLI stderr.");
-    return (process.ExitCode, await output);
+    var receipt = await output;
+    // Each fixture directory belongs to one run. Keep the fallback sweep for
+    // sessions without a terminal stop receipt, including interrupted tests.
+    if (arguments is ["stop", "--session-dir", var directory, ..] &&
+        process.ExitCode is 0 or 3 &&
+        Field(receipt, "process_alive", "false") && Field(receipt, "cleanup_complete", "true"))
+        owned.Remove(directory);
+    return (process.ExitCode, receipt);
 }
 void Require(bool value, string label) { if (!value) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
 bool Field(string output, string key, string value) => output.Split('\n').Contains(key + ": " + JsonSerializer.Serialize(value));
@@ -866,7 +873,7 @@ finally
 {
     Environment.SetEnvironmentVariable("SteamAppId", previousSteamAppId);
     Environment.SetEnvironmentVariable("SteamGameId", previousSteamGameId);
-    foreach (var directory in owned)
+    foreach (var directory in owned.ToArray())
     {
         if (!File.Exists(Path.Combine(directory, "session.yaml"))) continue;
         try { await Cli("stop", "--session-dir", directory, "--force", "true", "--timeout-seconds", "3"); }

@@ -143,11 +143,17 @@ try {
 
     # This source-side fixture is not shipped; the extracted runtime operations
     # receive only their packaged DLL/script paths and controlled child identity.
-    & dotnet run --project (Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj') -c Release -- (Join-Path $extracted 'controller/UGEVR.Controller.dll') $deploy
+    $checksProject=Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj'
+    $checksOutput=Join-Path $fixture 'controller-checks'
+    & dotnet build $checksProject -c Release --output $checksOutput
+    Assert ($LASTEXITCODE -eq 0) 'Could not build the source-side controller fixtures.'
+    $checks=Join-Path $checksOutput 'UGEVR.Controller.Checks.exe'
+    $controller=Join-Path $extracted 'controller/UGEVR.Controller.dll'
+    & $checks $controller $deploy
     Assert ($LASTEXITCODE -eq 0) 'Extracted controller public CLI fixture checks failed.'
-    & dotnet run --no-build --project (Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj') -c Release -- (Join-Path $extracted 'controller/UGEVR.Controller.dll') --provider-only
+    & $checks $controller --provider-only
     Assert ($LASTEXITCODE -eq 0) 'Extracted controller cooperative provider checks failed.'
-    & dotnet run --no-build --project (Join-Path $repo 'controller/checks/UGEVR.Controller.Checks/UGEVR.Controller.Checks.csproj') -c Release -- (Join-Path $extracted 'controller/UGEVR.Controller.dll') --callbacks-only
+    & $checks $controller --callbacks-only
     Assert ($LASTEXITCODE -eq 0) 'Extracted controller callback checks failed.'
     $success=$true
     Write-Output ('PASS development distribution: '+$manifest.files.Count+' hashes, omissions/private paths, apphost/.NET10 metadata, payload deployment/restoration, tamper rejection and extracted controller fixture CLI.')
