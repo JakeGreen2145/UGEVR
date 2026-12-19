@@ -8,6 +8,7 @@ namespace Ugevr
     public sealed class ControllerIdentitySnapshot {}
     internal class CameraShortcuts
     {
+        internal bool UsesRightTrigger { get { throw new NotSupportedException(); } }
         internal CameraShortcuts Fresh() { throw new NotSupportedException(); }
         internal bool Consume(params object[] args) { throw new NotSupportedException(); }
     }
