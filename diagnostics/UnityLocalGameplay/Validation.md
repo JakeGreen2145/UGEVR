@@ -6,6 +6,33 @@ Game-relative movement and game muzzle aim are defaults. Select movement referen
 
 The adapter resolves intent synchronously and leaves execution to the actual consumer. The fixture's recipient casts the delivered gameplay ray into a known physics scene, transforms the delivered stick using its body rotation, and calls `CharacterController.Move`. This is neither a visual weapon orientation nor a camera override. In the first case the same owner performs its separate [roomscale phase](../UnityRoomscale/Validation.md) after the ordinary movement call. The oracle checks the independently observed gameplay displacement before the roomscale sweep and the roomscale displacement separately.
 
+## Opt-in aim response
+
+For a tracked aim method, choose a response speed by passing a half-life in
+seconds. With smoothing enabled, supply the same monotonic timestamp in
+seconds for the consumer tick and sample tick. Frame numbers are unsuitable.
+
+```csharp
+var input = new LocalGameplayInput(recipient, pairedSource, generation,
+    GameplayAim.RightHand, GameplayMovement.Game, enableAimToggle: false,
+    aimHalfLifeSeconds: 0.1, controllerPitchDegrees: 12);
+```
+
+Each half-life closes half the remaining angle along the shorter arc. A
+90° step reaches 45° at 100 ms and 67.5° at 200 ms in this example. A
+shorter half-life turns faster. Zero bypasses smoothing. The legacy overloads
+use zero half-life and zero pitch. Pitch in [-90°, 90°] tilts local forward
+toward controller up for positive values, including on a primary-hand
+fallback. Head aim, the line between two hands, movement and the game
+muzzle receive no controller pitch correction.
+
+The first tracked sample and any change of effective aim take effect
+immediately. Game aim always bypasses interpolation. Loss, interrupted local
+input and a new generation discard prior direction. Call `CancelAimToggle()`
+when delivery stops, even for a direct binding with smoothing enabled.
+The offline checks measure direction only. The archived Unity player runs
+did not use these options.
+
 ## Opt-in aim toggle
 
 To start in Game and switch to a configured tracked method, pass

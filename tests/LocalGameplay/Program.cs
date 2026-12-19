@@ -67,7 +67,94 @@ static class Program
             Check(!input.TryConsume(local, 5, sample, out _), "disposed");
         }
         CheckToggle();
+        CheckAimResponse();
         Console.WriteLine("Local gameplay ownership, aim, movement and fallback checks passed.");
+    }
+
+    static void CheckAimResponse()
+    {
+        var local = new object();
+        var source = new object();
+        var sample = new OwnedGameplayTick {
+            Recipient = local, PairedSource = source, IsLocalGameplay = true, Forward = 1,
+            GameMuzzle = Pose(new Position(4, 5, 6), Math.PI)
+        };
+        LocalGameplayInput Bind(double seconds, double pitch, bool toggle = false) =>
+            new LocalGameplayInput(local, source, ++sample.Generation, GameplayAim.RightHand,
+                GameplayMovement.Game, toggle, seconds, pitch);
+        GameplayIntent Step(LocalGameplayInput input, double time, double? degrees)
+        {
+            sample.Tick = time;
+            sample.RightHand = degrees.HasValue ? (RigidPose?)Pose(default(Position), degrees.Value * Math.PI/180) : null;
+            Check(input.TryConsume(local, time, sample, out var result), "response sample");
+            return result;
+        }
+        void Angle(GameplayIntent intent, double yaw)
+        {
+            Expected(intent, GameplayAim.RightHand, 0, 1, Math.Sin(yaw*Math.PI/180), Math.Cos(yaw*Math.PI/180));
+            Console.WriteLine("Aim generation={0} seconds={1:F3} measured yaw={2:F3}",
+                sample.Generation, sample.Tick, Math.Atan2(intent.RayDirection.X, intent.RayDirection.Z) * 180/Math.PI);
+        }
+        foreach (double invalid in new[] { double.NaN, double.PositiveInfinity, -1.0 })
+        {
+            try { using (Bind(invalid, 0)) { } throw new Exception("invalid half-life accepted"); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        foreach (double invalid in new[] { double.NaN, double.NegativeInfinity, 90.01, -90.01 })
+        {
+            try { using (Bind(0, invalid)) { } throw new Exception("invalid pitch accepted"); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        using (var slow = Bind(.1, 0))
+        {
+            Angle(Step(slow, 0, 0), 0);
+            Angle(Step(slow, .1, 90), 45);
+            Check(!slow.TryConsume(local, .1, sample, out _), "duplicate cannot advance");
+            Check(!slow.TryConsume(new object(), .2, sample, out _), "peer cannot reset");
+            Angle(Step(slow, .2, 90), 67.5);
+            Expected(Step(slow, .21, null), GameplayAim.Game, 0, 1, 0, -1);
+            Angle(Step(slow, .22, -90), -90);
+            Check(!slow.TryConsume(local, .23, sample, out _), "stale owner input");
+            Angle(Step(slow, .24, 0), 0);
+            sample.IsLocalGameplay = false;
+            sample.Tick = .25;
+            Check(!slow.TryConsume(local, .25, sample, out _), "context loss");
+            sample.IsLocalGameplay = true;
+            Angle(Step(slow, .26, 90), 90);
+        }
+        using (var fast = Bind(.05, 0))
+        {
+            Angle(Step(fast, 0, 0), 0);
+            Angle(Step(fast, .1, 90), 67.5);
+            fast.CancelAimToggle();
+            Angle(Step(fast, .2, 0), 0);
+            Angle(Step(fast, .25, 180), 90);
+        }
+        using (var direct = Bind(0, 0))
+        {
+            Angle(Step(direct, 0, 0), 0);
+            Angle(Step(direct, .001, -90), -90);
+        }
+        using (var corrected = Bind(0, 30))
+        {
+            var ray = Step(corrected, 0, 90).RayDirection;
+            Near(ray.X, Math.Sqrt(.75)); Near(ray.Y, .5); Near(ray.Z, 0);
+            sample.RightHand = new RigidPose(default(Position), new Orientation(0, 0, Math.Sqrt(.5), Math.Sqrt(.5)));
+            sample.Tick = 1;
+            Check(corrected.TryConsume(local, 1, sample, out var rolled), "rolled basis");
+            Near(rolled.RayDirection.X, -.5); Near(rolled.RayDirection.Y, 0); Near(rolled.RayDirection.Z, Math.Sqrt(.75));
+        }
+        using (var toggle = Bind(.1, 0, true))
+        {
+            Expected(Step(toggle, 0, 0), GameplayAim.Game, 0, 1, 0, -1);
+            sample.AimToggleDown = true;
+            Angle(Step(toggle, .01, 90), 90);
+            sample.AimToggleDown = false;
+            Angle(Step(toggle, .11, 0), 45);
+            sample.AimToggleDown = true;
+            Expected(Step(toggle, .12, 90), GameplayAim.Game, 0, 1, 0, -1);
+        }
+        Console.WriteLine("PASS tracked aim step response, speed, bypass, pitch and resets");
     }
 
     static void CheckToggle()
