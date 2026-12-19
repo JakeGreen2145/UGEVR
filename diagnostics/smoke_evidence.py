@@ -44,6 +44,13 @@ def profile_hash(receipt):
     for key in ("requested_pose_completion_wait_ms", "pose_completion_wait_ms", "pose_completion_wait_ms_source"):
         if key in receipt:
             profile[key] = receipt[key]
+    spectator = receipt.get("requested_spectator_mode", "")
+    if spectator != receipt.get("spectator_mode", "") or spectator not in (
+            "", "off", "left-upright", "right-upright", "left-flipped", "right-flipped"):
+        raise ValueError("Spectator startup mismatch")
+    if spectator:
+        profile["spectator_mode"] = spectator
+        profile["spectator_mode_source"] = receipt["spectator_mode_source"]
     for axis in ("X", "Y", "Z", "Yaw"):
         key = f"requested_Tracking_Base{axis}HalfLifeMs"
         if key in receipt:

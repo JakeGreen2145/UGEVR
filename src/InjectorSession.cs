@@ -30,6 +30,12 @@ namespace Ugevr
         public long AcknowledgedRevision;
         long cancelledRevision;
         public EyeTargetSize EyeTarget;
+        public string SpectatorMode { get; private set; }
+        public void ApplyStartupSpectator()
+        {
+            string selected = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey) : null;
+            if (selected != null) SpectatorMode = SpectatorSettings.Validate(selected);
+        }
         public int? PoseCompletionWaitMs { get; private set; }
         public int ApplyStartupPoseWait(int fallback)
         {
@@ -267,6 +273,7 @@ namespace Ugevr
             if (CameraShortcutCount.HasValue)
                 body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
                     "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
+            if (SpectatorMode != null) body+="spectator_mode: "+Scalar(SpectatorMode)+"\n";
             if (PoseCompletionWaitMs.HasValue)
                 body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
             body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";

@@ -49,6 +49,27 @@ Omit either tracking option to keep its current value. Scale changes physical tr
 
 Look for `operation_result` equal to `acknowledged`. The launch values stay in `Tracking_*`. After the first live edit, read both active values from `live_Tracking_UnitsPerMeter` and `live_Tracking_RetainGamePitchAndRoll`. The last tracking edit has its own `tracking_revision`. Disable and resume preserve the edit. To revert, send the original values again. To keep changes across runs, save the corresponding profile settings separately.
 
+## Saved spectator output
+
+Set `Rendering.Spectator` to select the desktop image at the next profile launch.
+The default `plugin` leaves the [plugin configuration](spectator.md) in control.
+Use `off` to force normal desktop rendering, even if the plugin enables a copy.
+Choose `left-upright`, `right-upright`, `left-flipped` or `right-flipped` for a
+specific eye. Flipped reverses the vertical source coordinates. Desktop-only
+controls can be obscured. Use the orientation verified for your route.
+
+For a temporary selection, put these lines in the session overlay.
+
+```ini
+[Rendering]
+Spectator=right-upright
+```
+
+The controller clears inherited `UGEVR_SPECTATOR` and passes only explicit
+selections. A missing or different startup acknowledgement blocks readiness.
+The receipt records the selection, not visible desktop pixels. Profile preview
+reports changes as restart-required. Older injectors can launch with `plugin`.
+
 ## Saved pose completion wait
 
 `Rendering.PoseCompletionWaitMs` is a restart-only integer in milliseconds. Use decimal digits from `0` through `15` without signs or leading zeros. The default `plugin` delegates to the plugin or preset and clears any inherited launch override. Explicit `0` forces asynchronous polling. Positive budgets let the injector briefly wait for the exact render-thread pose callback at the end of a Unity frame. This can improve temporal history continuity and can slow the game thread. See [pose completion wait](injector-session-protocol.md#pose-completion-wait).

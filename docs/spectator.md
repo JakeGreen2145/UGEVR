@@ -1,7 +1,7 @@
 # Primary desktop spectator output
 
 The OpenVR injector can show either completed eye on the primary desktop.
-The default leaves normal game output alone. In the injector configuration,
+The default leaves normal game output alone. An explicit [saved profile selection](profiles.md#saved-spectator-output) overrides the two plugin fields for that launch. In the injector configuration,
 select an eye and specify the known source orientation for the game.
 
 ```ini

@@ -3,8 +3,6 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    public enum SpectatorEye { Off, Left, Right }
-    public enum SpectatorSource { Unspecified, Upright, UpsideDown }
     public enum SpectatorStatus
     {
         Disabled, InvalidSettings, StalePair, IncompletePair, DesktopUnavailable, BlitIssued, Failed
