@@ -56,6 +56,33 @@ ASCII space for Unity or none for the direct host. All 144 mutated traces
 were rejected. This comparison validates the reader only. The original
 result is unchanged and supplies no passing runtime evidence for a new build.
 
+## Controlled result at 081df76
+
+On 19 December 2026, [#291](https://github.com/JakeGreen2145/UGEVR/pull/291)
+passed on a disposable Unity 2019.4.31f1 Mono D3D11 player with a private
+scripted loader. The previous `4310366` failure remains recorded above.
+This new attempt used a fresh package and the corrected action reader.
+
+Both readers accepted the same log. The graphics reader verified eight
+stereo pairs through 88,888,888 ns. The action reader matched 18 ordered
+records across the scripted Touch and Index phases. Each phase admitted
+one recording recipient, wrote the mapped input and ended with a neutral
+cancellation and removal. Nine synchronizations produced 36 pose locations.
+The host released four action spaces, drained at tick 10 with `Skipped`
+and returned zero from all four graphics destruction calls.
+
+The editor, player and runner exited zero. Replay verified four logs and
+six process receipts. Independent cleanup found no owned processes.
+The recording recipient establishes scripted delivery only. A real game,
+physical controllers, haptic output and an external runtime remain untested
+by this fixture.
+
+| Retained artifact | SHA-256 |
+| --- | --- |
+| Distribution archive | `09e4a43895cb99d3433d766156d234b9acc32c0b42a1714b432fbabc6944b61d` |
+| Result | `634f3ff845f04d466985f26e0ec1e420f36168886928b6a4c92b17adddd0757b` |
+| Validator record | `f7502359642df70cc41ca9a2115e28a142501a2bd8611b303519c410b59017c6` |
+
 ## Exclusive validator only
 
 Requires exact review, queue authorization and the exclusive lease. Use one
