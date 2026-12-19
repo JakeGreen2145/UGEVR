@@ -37,7 +37,7 @@ Use a clean test copy of a game you own. **A copied game can still write to your
 
 1. [Build a development package](docs/development-distribution.md#build-once-and-package) with PowerShell 7, the .NET 10 SDK, MSVC x64 tools, a Windows SDK and a compatible game's managed Unity assemblies. The repository does not distribute game files.
 2. Configure SteamVR and start the game through the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
-3. Use the [console frontend](docs/console-frontend.md) to check readiness, review settings, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
+3. Use the [console frontend](docs/console-frontend.md) to check readiness, [edit saved settings](docs/console-frontend.md#edit-saved-settings), review live changes, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.
 

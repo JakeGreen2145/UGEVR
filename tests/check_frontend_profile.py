@@ -22,6 +22,46 @@ class ProfileReview(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
 
+    def test_offline_edit(self):
+        with tempfile.TemporaryDirectory(prefix="UGEVR edit ") as root:
+            store = Path(root) / "profiles"
+            selection = ["--storage-root", store, "--game-id", "steam:123"]
+            edit = [UI, "edit-profile", *selection, "--scope"]
+            key = ["--setting", "Tracking.BaseYHalfLifeMs"]
+            personal = [*edit, "personal", *key]
+            self.assertIn(key[1], self.call(*edit, "personal"))
+            self.assertIn("Cancelled", self.call(*personal, "--value", "-1", expected=2))
+            self.call(*personal, "--value", "-2", expected=2)
+            self.call(*edit, "personal", "--reset", "true", expected=2)
+            self.assertFalse(store.exists())
+            self.assertIn("Restart required", self.call(*personal, "--value", "-1", reply="SAVE personal 0\n"))
+            self.assertIn("Nothing written", self.call(*personal, "--value", "-1"))
+            masked = self.call(*edit, "global", *key, "--value", "150", reply="SAVE global 0\n")
+            self.assertIn("-1 (personal) to -1 (personal)", masked)
+            reset = self.call(*personal, "--reset", "true", reply="RESET personal 1\n")
+            self.assertIn("-1 (personal) to 150 (global)", reset)
+            state = yaml.safe_load(self.call(CLI, "profile", "resolve", *selection))
+            self.assertEqual((state["personal_revision"], state["Tracking_BaseYHalfLifeMs"]), ("2", "150"))
+            with subprocess.Popen([*personal, "--value", "80"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as prompt:
+                deadline = Timer(15, prompt.kill)
+                deadline.start()
+                try:
+                    for line in prompt.stdout:
+                        if line.startswith("Type SAVE personal 2"):
+                            break
+                    else:
+                        self.fail("Missing edit prompt")
+                    self.call(CLI, "profile", "save", *selection, "--scope", "global", *key,
+                              "--value", "120", "--expected-revision", "1")
+                    output, _ = prompt.communicate("SAVE personal 2\n", timeout=10)
+                    self.assertEqual(prompt.returncode, 2, output)
+                    self.assertIn("changed during review", output)
+                finally:
+                    deadline.cancel()
+            state = yaml.safe_load(self.call(CLI, "profile", "resolve", *selection))
+            self.assertEqual((state["personal_revision"], state["Tracking_BaseYHalfLifeMs"]), ("2", "120"))
+
     def test_review(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR profile ") as root:
             session = Path(root) / "session"

@@ -1,0 +1,60 @@
+using UGEVR.Controller;
+
+namespace UGEVR.Frontend;
+
+internal static partial class Program
+{
+    static int EditProfile(string[] arguments)
+    {
+        var options = new Options(arguments);
+        options.Allow("storage-root", "game-id", "scope", "setting", "value", "reset");
+        var root = options.Required("storage-root");
+        if (!Path.IsPathFullyQualified(root)) throw new ArgumentException("Use an absolute profile store path.");
+        var store = new ProfileStore(root, options.Required("game-id"));
+        var scope = options.Required("scope");
+        preferences.Field("Game ID", store.GameId);
+        preferences.Field("Settings file", Display(store.ScopeFile(scope)));
+        if (scope == "global") Console.WriteLine("Global changes affect every game in this store.");
+        Console.WriteLine("Values exclude launch presets and temporary session overrides.");
+        if (!options.Has("setting"))
+        {
+            if (options.Has("value") || options.Has("reset")) throw new ArgumentException("Select one --setting.");
+            var resolved = store.Resolve(null, null);
+            foreach (var (key, descriptor) in ProfileModel.Settings)
+            {
+                var current = resolved.Values[key];
+                preferences.Field(key, $"{current.Value} ({current.Source}, {descriptor.Apply})");
+            }
+            Console.WriteLine("To edit one setting, add --setting KEY and either --value VALUE or --reset true.");
+            return 0;
+        }
+        var name = options.Required("setting");
+        bool reset = options.Has("reset");
+        if (reset == options.Has("value") || (reset && options.Required("reset") != "true"))
+            throw new ArgumentException("Choose exactly one of --value VALUE or --reset true.");
+        var value = reset ? null : ProfileModel.Validate(name, options.Required("value"));
+        var preview = store.PreviewEdit(scope, name, value);
+        preferences.Field("Setting", name);
+        preferences.Field("Edit", $"{scope} revision {preview.Revision}, {preview.Previous ?? "unset"} to {value ?? "unset"}");
+        preferences.Field("Effective", $"{preview.Before.Value} ({preview.Before.Source}) to {preview.After.Value} ({preview.After.Source})");
+        preferences.Field("Application", ProfileModel.Settings[name].Apply == ApplyRequirement.Restart
+            ? "Restart required for a changed value" : "Review separately before applying in a running session");
+        if (preview.Previous == value)
+        {
+            Console.WriteLine("No change. Nothing written.");
+            return 0;
+        }
+        string confirm = $"{(reset ? "RESET" : "SAVE")} {scope} {preview.Revision}";
+        Console.WriteLine($"Type {confirm} to change this file. Enter cancels.");
+        if (Console.ReadLine() != confirm)
+        {
+            Console.WriteLine("Cancelled. Nothing written.");
+            return 2;
+        }
+        if (store.PreviewEdit(scope, name, value) != preview)
+            throw new IOException("Profile changed during review. Review again.");
+        var revision = store.Edit(scope, preview.Revision, name, value, reset);
+        Console.WriteLine($"Saved {scope} revision {revision}. No running session was changed.");
+        return 0;
+    }
+}

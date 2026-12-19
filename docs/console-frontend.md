@@ -91,6 +91,21 @@ The receipt separates disable acknowledgement, process exit, cleanup and deploym
 
 For a fresh matching profile session, the status screen also shows the render scale, tracking units, tilt, camera offset and last acknowledged command revision. See [profile preview and apply](profiles.md) to review saved changes.
 
+## Edit saved settings
+
+Use an absolute store path and the canonical game ID. Start without a setting to list the resolved values, source layers and application requirements. These values exclude launch presets and temporary session overrides.
+
+```powershell
+$profileArgs = @('edit-profile', '--storage-root', 'X:\Profiles', '--game-id', 'steam:383870', '--scope', 'personal')
+& $ui @profileArgs
+& $ui @profileArgs --setting Tracking.BaseYHalfLifeMs --value 100
+& $ui @profileArgs --setting Tracking.BaseYHalfLifeMs --reset true
+```
+
+Each edit shows the selected file, stored value, effective value before and after the edit, and the confirmation text. Enter cancels. A reset removes only the named key from the selected layer. The global layer affects every game in the store. A higher-priority value can mask an edit.
+
+The frontend rechecks the preview before saving. The controller checks the selected layer revision under its write lock. Other layers can change independently. Saving does not change a running session. Use the review command below to apply eligible live settings or restart for settings such as camera smoothing.
+
 ## Review saved settings
 
 Use the same profile store, game ID and optional session overlay as the running game. The session must own the live process and have a fresh, actively rendering injector with no pending command.
