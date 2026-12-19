@@ -40,3 +40,20 @@ server. Sequential runtime reads cannot exclude changes after the last
 check, identify spoofed devices, or detect hardware outside OpenVR.
 Requested indicates a returned API call. Driver receipt, width translation
 and physical actuation each require independent evidence.
+
+## Isolated startup refusal
+
+Run `openvr-c0cd767d2b3a4309a8e9090ba2d901b0` used SteamVR 2.19.7,
+the unnamed diagnostic HMD and two simulated hands. The only loaded
+server driver was `unityvrtest` (SHA-256
+`8eff64d408130295bb4b7f070a1d678c969621bdf6144e706230eca0e0aafbd8`).
+The client exited 1 before OpenVR initialization. Its default log reader
+conflicted with the server's write handle. Stdout was empty. The driver
+bound left index 1 and right index 2, recorded no events and reported
+zero binding failures and drops. Shutdown was graceful. Replay correctly
+refused the incomplete trace. This run provides no pulse delivery evidence.
+
+The client now opens the live log read-only with `FileShare.ReadWrite`
+and checks the server identity before and after reading. The offline
+checks cover an active writer, wrong PID, wrong configuration and an
+exclusive lock. A new isolated run is required to verify live behavior.

@@ -37,6 +37,22 @@ try
     File.WriteAllText(settings, valid);
     Isolation Read() => Isolation.ReadSession(repo.FullName, key => env.GetValueOrDefault(key));
     var session = Read();
+    string serverLog = Path.Combine(logs, "vrserver.txt");
+    using (var writer = new StreamWriter(new FileStream(serverLog, FileMode.CreateNew, FileAccess.Write, FileShare.Read)))
+    {
+        writer.WriteLine($"vrserver startup with PID=123, config={config}-other, runtime={root}, arch=win64");
+        writer.Flush();
+        Check(!session.MatchesServerLog(123), "wrong configuration with active writer");
+        writer.WriteLine($"vrserver startup with PID=123, config={config}, runtime={root}, arch=win64");
+        writer.Flush();
+        Check(!session.MatchesServerLog(12), "wrong PID with active writer");
+        Check(session.MatchesServerLog(123), "matching startup with active writer");
+    }
+    using (File.Open(serverLog, FileMode.Open, FileAccess.Write, FileShare.None))
+    {
+        try { session.MatchesServerLog(123); throw new Exception("Read an exclusively locked log"); }
+        catch (IOException) { }
+    }
     void Refuse(string fault)
     {
         try { Read(); }
