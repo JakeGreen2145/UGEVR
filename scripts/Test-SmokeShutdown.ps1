@@ -6,6 +6,7 @@ $session=Join-Path $sandbox 'evidence\openvr-fixture'
 $savedPath=$env:PATH
 $savedLocal=$env:LOCALAPPDATA
 $savedRegistry=$env:VR_PATHREG_OVERRIDE
+$checkOptedInStore=$false
 function Write-Fixture($Name,$Content) {
     $path=Join-Path $sandbox $Name
     $null=[IO.Directory]::CreateDirectory((Split-Path $path -Parent))
@@ -16,9 +17,8 @@ function Get-Process($Name,$ErrorAction) {
 }
 function Get-PSDrive($Name) { [pscustomobject]@{Free=100GB} }
 function Test-Path($LiteralPath,$PathType) {
-    if ($LiteralPath -eq 'X:\UGEVR\RawStereo') { return $true }
-    if ($LiteralPath -eq 'X:\UGEVR\mock') { return $true }
-    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+    if ($LiteralPath -in 'X:\UGEVR\RawStereo','X:\UGEVR\mock') { return !$PathType -or $PathType -eq 'Container' }
+    Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
 }
 function Get-Command($Name,$CommandType,$ErrorAction) {
     if ($Name -ne 'python' -or $CommandType -ne 'Application') { throw 'Unexpected fixture lookup' }
@@ -35,6 +35,7 @@ function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOut
     if ($FilePath -eq 'fake-housekeeping.exe') {
         $events.Add('sweep')
         Write-Fixture 'UGEVR/raw-bmp-prune.json' 'synthetic sweep stamp'
+        Write-Fixture 'fake-bitmap-store/retained.bmp' 'synthetic sweep changed the capture'
     } elseif ($FilePath -eq 'robocopy.exe') {
         $null=[IO.Directory]::CreateDirectory($root)
         [IO.File]::WriteAllText("$root/Firewatch.exe",'fake')
@@ -76,6 +77,13 @@ function Assert-Route($Runner,$Case,$Expected) {
     if (($events -join ',') -cne $Expected -or $failed -ne ($Case -ne 'success')) {
         throw "$Runner $Case got $events expected $Expected failed=$failed $reason $out"
     }
+    if ($Runner -eq 'profiles' -and $Case -in 'nopin','badpin') {
+        $expectedReason=if ($Case -eq 'nopin') {
+            'An independently staged profile input digest is required'
+        } else { 'Profile staging pin mismatch' }
+        if ($reason -cne $expectedReason) { throw "Wrong preboot refusal: $reason" }
+        "PASS profiles ${Case}: $reason, startup calls=0"
+    }
     if ($Runner -eq 'game') {
         if ($Case -in 'early','unowned','late','active' -and
             ($report.runtimeStopped -or !$report.shutdownFailure -or $report.copyRemoved)) { throw 'Unverified run lost' }
@@ -84,6 +92,16 @@ function Assert-Route($Runner,$Case,$Expected) {
             throw 'Missing refusal receipt'
         }
     }
+}
+function Assert-NoHousekeepingWrites([string]$Phase) {
+    if (!$checkOptedInStore) { return }
+    if ($events.Contains('sweep') -or
+        (Test-Path -LiteralPath "$sandbox/UGEVR/raw-bmp-prune.json") -or
+        [IO.File]::ReadAllText("$sandbox/fake-bitmap-store/retained.bmp") -cne 'retained capture' -or
+        [IO.File]::ReadAllText("$sandbox/UGEVR/raw-bmp-root.txt") -cne 'X:\UGEVR\RawStereo') {
+        throw "Unexpected opted-in housekeeping side effect during $Phase"
+    }
+    $noWritePhases.Add($Phase)
 }
 try {
     $null=[IO.Directory]::CreateDirectory($session)
@@ -122,6 +140,7 @@ $events.Add('start')
 if ($Runner -eq 'profiles') {
     if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne '1') { throw 'Profile startup housekeeping not suppressed' }
     & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
+    Assert-NoHousekeepingWrites 'startup'
 }
 if ($RefusalBoot.Count -or $case -eq 'early') { throw 'No startup token' }
 $env:VR_PATHREG_OVERRIDE="$session/openvrpaths.vrpath"
@@ -162,6 +181,7 @@ $events.Add('ordinary')
 if ($Runner -eq 'profiles') {
     if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne '1') { throw 'Profile shutdown housekeeping not suppressed' }
     & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
+    Assert-NoHousekeepingWrites 'teardown'
 }
 @{GracefulExit=$true}
 '@
@@ -186,16 +206,24 @@ if ($Runner -eq 'profiles') {
     $configured=Join-Path $sandbox 'UGEVR/raw-bmp-root.txt'
     $stamp=Join-Path $sandbox 'UGEVR/raw-bmp-prune.json'
     Write-Fixture 'UGEVR/raw-bmp-root.txt' 'X:\UGEVR\RawStereo'
+    Write-Fixture 'fake-bitmap-store/retained.bmp' 'retained capture'
+    $noWritePhases=[Collections.Generic.List[string]]::new()
+    $checkOptedInStore=$true
     # Keep the game fixture separate from this opted-in profile workstation.
     Assert-Route profiles success 'start,Admit,Check,probe,Check,BeforeStop,ordinary,Complete'
-    if (Test-Path -LiteralPath $stamp) { throw 'Scoped profile run wrote a housekeeping stamp' }
-    if ([IO.File]::ReadAllText($configured) -cne 'X:\UGEVR\RawStereo') { throw 'Workstation opt-in changed' }
+    if (($noWritePhases -join ',') -cne 'startup,teardown' -or
+        [IO.File]::ReadAllText($configured) -cne 'X:\UGEVR\RawStereo') { throw 'Missing opted-in no-write controls' }
+    'PASS opted-in startup and teardown: zero sweeps, no stamp, unchanged capture and settings'
     $events=[Collections.Generic.List[string]]::new()
     $savedSkip=$env:UGEVR_SKIP_BITMAP_HOUSEKEEPING
     try {
         $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING=$null
         & "$scripts/Invoke-BitmapHousekeeping.ps1"
-        if (($events -join ',') -cne 'sweep' -or !(Test-Path -LiteralPath $stamp)) { throw 'Unrelated housekeeping was not preserved' }
+        if (($events -join ',') -cne 'sweep' -or !(Test-Path -LiteralPath $stamp) -or
+            [IO.File]::ReadAllText("$sandbox/fake-bitmap-store/retained.bmp") -cne 'synthetic sweep changed the capture') {
+            throw 'Unrelated housekeeping was not preserved'
+        }
+        'PASS unrelated opted-in control: simulated sweep wrote stamp and capture sentinel'
     } finally { $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING=$savedSkip }
     'PASS offline smoke shutdown routes'
 } finally {
