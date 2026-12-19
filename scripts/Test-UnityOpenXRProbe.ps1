@@ -10,6 +10,7 @@ param(
     [switch]$MatchedDepth,
     [switch]$ScaledDepth,
     [switch]$FocusCycle,
+    [switch]$SleepCycle,
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion,
@@ -19,6 +20,11 @@ param(
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($SleepCycle -and (!$RunPlayer -or !$InjectorArchive -or !$ArchiveSha256 -or $FocusCycle -or
+    $RestartCycle -or $ResizeCycle -or $SessionLoss -or $LocalSpace -or $ColorSpace -or $EdgeOcclusion -or
+    $MatchedDepth -or $ScaledDepth -or $ActionClient -or $BindingClient -or $LocalActionClient -or $PoseClient)) {
+    throw 'SleepCycle requires a standalone pinned injector with no other probe mode.'
+}
 if ($ScaledDepth) {
     if ($MatchedDepth) { throw 'Choose either baseline or scaled depth.' }
     $MatchedDepth = $true
@@ -84,7 +90,7 @@ function Get-ActionStartUtc($child) {
 
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
     $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
-    if ($ActionClient -or $ScaledDepth) {
+    if ($ActionClient -or $ScaledDepth -or $SleepCycle) {
         # Keep the stage on any uncertainty, including failure to persist ownership.
         if (!$script:canRemove) { throw 'Previous action process unresolved or failed. Keep lease.' }
         $script:canRemove = $false
@@ -265,7 +271,8 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient -or $SleepCycle) {
+        if ($SleepCycle) { $options += '-ugevrSleepCycle' }
         if ($ActionClient) {
             $options += '-ugevrPairedActions'
             if ($BindingClient) { $options += @('-ugevrProbeBindings',$selection) }
@@ -367,7 +374,7 @@ try {
             }
         }
     } else {
-        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
+        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -SleepCycle:$SleepCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
     }
     if ($ActionClient -or $EdgeOcclusion) {
         try {
@@ -396,17 +403,17 @@ try {
             $report.passed = $false
         }
     }
-    if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth) {
+    if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth -or $SleepCycle) {
         $report.logs = [ordered]@{}
         $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
-        if ($ActionClient -or $ScaledDepth) {
+        if ($ActionClient -or $ScaledDepth -or $SleepCycle) {
             foreach ($phase in 'editor','player') {
                 $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
             }
         }
         foreach ($name in $names) {
             if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
-            elseif (($ActionClient -or $ScaledDepth) -and $report.passed) {
+            elseif (($ActionClient -or $ScaledDepth -or $SleepCycle) -and $report.passed) {
                 $report.passed = $false
                 $report.failure = "Missing probe evidence $name"
             }
@@ -418,7 +425,7 @@ try {
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 5
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient -or $SleepCycle) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {

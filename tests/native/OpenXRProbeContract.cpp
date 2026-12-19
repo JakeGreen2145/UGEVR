@@ -68,14 +68,21 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
     auto read = Load<int (__cdecl *)(uint64_t*, uint64_t*, uint64_t*, int*)>(dll, "ProbeRead");
     const bool cancelRestart = !wcscmp(argv[2], L"restart-stop");
     const bool restart = cancelRestart || !wcscmp(argv[2], L"restart");
-    const bool stopEarly = cancelRestart || !wcscmp(argv[2], L"focus-stop");
-    const bool staleEye = !wcscmp(argv[2], L"focus-stale");
-    const bool focus = restart || stopEarly || staleEye || !wcscmp(argv[2], L"focus");
+    const bool stopAsleep = !wcscmp(argv[2], L"sleep-stop");
+    const bool oldPose = !wcscmp(argv[2], L"sleep-old-pose");
+    const bool staleWake = !wcscmp(argv[2], L"sleep-stale");
+    const bool sleep = stopAsleep || oldPose || staleWake || !wcscmp(argv[2], L"sleep");
+    const bool stopEarly = cancelRestart || stopAsleep || !wcscmp(argv[2], L"focus-stop");
+    const bool staleEye = staleWake || !wcscmp(argv[2], L"focus-stale");
+    const bool focus = sleep || restart || stopEarly || staleEye || !wcscmp(argv[2], L"focus");
     auto enable = Load<int (__cdecl *)()>(dll, "ProbeEnableFocusCycle");
     auto counts = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadFocus");
     auto enableRestart = Load<int (__cdecl *)()>(dll, "ProbeEnableRestartCycle");
     auto sessions = Load<int (__cdecl *)(unsigned*, unsigned*)>(dll, "ProbeReadRestart");
-    if (restart) Check(enableRestart() && !enable() && !enableRestart(), "exclusive restart cycle");
+    auto armSleep = Load<int (__cdecl *)()>(dll, "ProbeEnableSleepCycle");
+    auto readSleep = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadSleep");
+    if (sleep) Check(armSleep() && !enable() && !enableRestart() && !armSleep(), "exclusive sleep cycle");
+    else if (restart) Check(enableRestart() && !enable() && !enableRestart(), "exclusive restart cycle");
     else if (focus) Check(enable() && !enable() && !enableRestart(), "enable cycle once");
     const bool loss = !wcscmp(argv[2], L"session-loss");
     const bool overlap = !wcscmp(argv[2], L"local-overlap");
@@ -114,8 +121,9 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
     };
     auto predict = [&] {
         tick();
+        const float displacement = sleep && previous >= 55555555 ? .025f : 0.f;
         Check(UgevrXr11Take(host, &p) && p.width == 256 && p.height == 256 &&
-            p.left.pose.position.x == -.032f && p.right.pose.position.x == .032f &&
+            p.left.pose.position.x == -.032f + displacement && p.right.pose.position.x == .032f + displacement &&
             p.frame.displayTime > previous, "stereo prediction");
         previous = p.frame.displayTime;
     };
@@ -381,8 +389,19 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
         Frame prior{};
         for (int i = 0; i < 8; ++i) {
             if (i == 5) {
-                tick();
-                Check(!UgevrXr11Take(host, &p), "no prediction during non-rendering interval");
+                const int gaps = sleep ? (stopAsleep ? 2 : 5) : 1;
+                for (int gap = 0; gap < gaps; ++gap) {
+                    tick();
+                    Check(!UgevrXr11Take(host, &p), "no prediction during non-rendering interval");
+                    if (sleep) {
+                        LossStatus s{};
+                        Check(UgevrXr11Read(host, &s) && s.phase == 2 && s.generation == prior.generation &&
+                            s.tick == 7 + gap && s.finished == static_cast<uint64_t>(s.tick) && !s.abandoned &&
+                            s.outcome == static_cast<int>(gap == 4 ? Outcome::ViewsUnavailable : Outcome::Skipped) &&
+                            !UgevrXr11Queue(host, &prior, left.Get(), right.Get()),
+                            "empty sleep/wake end, no stale queue");
+                    }
+                }
                 if (restart) {
                     tick(); // STOPPING
                     Check(!UgevrXr11Take(host, &p), "no prediction after end session");
@@ -399,9 +418,11 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
             }
             predict();
             const bool replaced = restart && i >= 5;
-            const auto period = i + 1 + (replaced ? 3 : i >= 5 ? 1 : 0);
+            const bool woke = sleep && i >= 5;
+            const auto period = i + 1 + (woke ? 5 : replaced ? 3 : i >= 5 ? 1 : 0);
             Check(p.frame.number == static_cast<uint64_t>(period + (replaced ? 3 : 1)) &&
-                p.frame.displayTime == period * 11111111LL && p.frame.generation == (replaced ? 2u : 1u),
+                p.frame.displayTime == period * 11111111LL + (woke ? 5000000000LL : 0) &&
+                p.frame.generation == (replaced ? 2u : 1u),
                 "cycle identity");
             if (restart && i == 5) {
                 Frame staleGeneration = p.frame;
@@ -412,8 +433,9 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
             if (i == 5)
                 Check(!UgevrXr11Queue(host, &prior, left.Get(), right.Get()), "expired pre-gap identity");
             if (!(staleEye && i == 5)) {
-                left = Square(warp, 124 + 4*i);
-                right = Square(warp, 103 + 4*i);
+                const int shift = woke && !(oldPose && i == 5) ? -8 : 0;
+                left = Square(warp, 124 + 4*i + shift);
+                right = Square(warp, 103 + 4*i + shift);
             }
             prior = p.frame;
             int ticket = UgevrXr11Queue(host, &p.frame, left.Get(), right.Get());
@@ -421,21 +443,31 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
             render(ticket, host);
         }
         unsigned visible{}, empty{}, resumed{};
-        Check(!counts(&visible, &empty, &resumed) && UgevrXr11Stop(host) && !UgevrXr11Tick(host),
+        Check(!counts(&visible, &empty, &resumed) && !readSleep(&visible, &empty, &resumed) &&
+            UgevrXr11Stop(host) && !UgevrXr11Tick(host),
             "stop prevents recovery");
         render(0, host);
+        if (sleep) {
+            LossStatus s{};
+            unsigned started{}, stopped{}, invalid{};
+            Check(UgevrXr11Read(host, &s) && s.phase == 5 && !s.color && !s.space && !s.session &&
+                !s.instance && !s.abandoned && readSleep(&started, &stopped, &invalid) &&
+                started == 1 && stopped == 0 && invalid == (stopAsleep ? 0u : 1u),
+                "same session, invalid wake view suppressed, clean sleep drain");
+        }
         Check(UgevrXr11Release(host) && counts(&visible, &empty, &resumed), "drain cycle");
         uint64_t total{}, valid{}, time{};
         int error{};
         Check(read(&total, &valid, &time, &error) && total == (stopEarly ? 5u : 8u) &&
-            valid == total - (staleEye ? 1u : 0u) && time == static_cast<uint64_t>(previous) &&
-            error == (staleEye ? 5 : 0), "focus pixel evidence");
+            valid == total - (staleEye || oldPose ? 1u : 0u) && time == static_cast<uint64_t>(previous) &&
+            error == (staleEye || oldPose ? 5 : 0), "focus pixel evidence");
         if (restart) {
             unsigned begins{}, ends{};
             Check(sessions(&begins, &ends) && begins == (stopEarly ? 1u : 2u) && ends == 1,
                 "restart begin and end counts");
         }
-        Check(visible == (stopEarly ? 1u : 2u) && empty == (restart && !stopEarly ? 3u : 1u) &&
+        Check(visible == (stopEarly ? 1u : 2u) &&
+            empty == (sleep ? (stopAsleep ? 2u : 4u) : restart && !stopEarly ? 3u : 1u) &&
             resumed == (stopEarly ? 0u : 2u),
             "focus transitions");
         std::printf("%ls: visible=%u empty=%u resumed=%u valid=%llu error=%d\n",

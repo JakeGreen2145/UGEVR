@@ -1,5 +1,5 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
@@ -34,6 +34,19 @@ $hostCleanup = $null
 $completed = 0
 $cleanups = 0
 $period = 11111111L # Scripted loader xrWaitFrame, nanoseconds
+$expectedTime = 8*$period
+$clockGap = 0L
+if ($SleepCycle) {
+    if (!$Injected -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $MatchedDepth -or $ScaledDepth) {
+        throw 'Sleep requires isolated injected evidence.'
+    }
+    $expectedTick = 15
+    $clockGap = 5000000000L
+    $expectedTime = 13*$period + $clockGap
+    $wakeFrames = @(2,3,4,5,6,12,13,14)
+    $sleepPairs = 0
+    $report.sleepCycle = $null
+}
 $cleanupPattern = '^OPENXR_PROBE_CLEANUP phase=Drained tick=([1-9][0-9]{0,2}) failedCall=none loaderError=0 ' +
     'failure=-2147483648 restart=None reason=0 outcome=(Skipped|Submitted) finished=\1 ' +
     'color=0 space=0 session=0 instance=0\s*$'
@@ -48,6 +61,24 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     } elseif ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR cleanup (phase=.+)$') {
         if ($hostCleanup -or $starts -ne 1 -or $injections) { $report.cleanupFailure = 'Invalid injector cleanup order' }
         $hostCleanup = 'OPENXR_PROBE_CLEANUP ' + $Matches[1].TrimEnd()
+    } elseif ($line -match '^OPENXR_PROBE_SLEEP') {
+        if (!$SleepCycle -or $starts -ne 1 -or $completed -or $report.sleepCycle) {
+            $report.failure = 'Unexpected sleep evidence'
+        } elseif ($sleepPairs -lt 8) {
+            $frame = $wakeFrames[$sleepPairs]
+            $time = ($frame - 1)*$period
+            if ($frame -ge 12) { $time += $clockGap }
+            $expected = "OPENXR_PROBE_SLEEP_PAIR pair=$($sleepPairs+1) generation=1 frame=$frame time=$time"
+            if ($hostCleanup -or $injections -or $cleanups -or
+                ($line -cne $expected -and $line -cne "$expected ")) {
+                $report.failure = 'Wrong sleep pair order, generation, frame or time'
+            } else { ++$sleepPairs }
+        } elseif (!$hostCleanup -or !$report.injected -or $cleanups -ne 1 -or
+            $line -cnotmatch '^OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 ?$') {
+            $report.failure = 'Wrong sleep lifecycle or drain order'
+        } else {
+            $report.sleepCycle = [ordered]@{frames=$wakeFrames; generation=1; empty=4; invalid=1; gapNs=$clockGap}
+        }
     } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH_DEVICE\b') {
         if (!$MatchedDepth -or $depthDevice -or $injections -or $hostCleanup -or
             $line -cnotmatch '^OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver[ ]*$') {
@@ -116,7 +147,7 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     } elseif ($line -cmatch '^OPENXR_PROBE_INJECTOR\b') {
         ++$injections
         if ($Injected -and !$cleanups -and !$completed -and
-            (!$ScaledDepth -or ($hostCleanup -and $refusal)) -and
+            (!$ScaledDepth -or ($hostCleanup -and $refusal)) -and (!$SleepCycle -or $hostCleanup) -and
             $line.TrimEnd() -ceq "OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=$stopMode") {
             $report.injected = $true
         }
@@ -188,9 +219,10 @@ if (!$report.failure) {
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
     elseif ($injections -ne [int]$Injected.IsPresent -or ($Injected -and
             (!$report.injected -or $starts -ne 1 -or $hostCleanup -cne $report.cleanup -or
-             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne $expectedTick -or $report.lastDisplayTime -ne 8*$period))) {
+             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne $expectedTick -or $report.lastDisplayTime -ne $expectedTime))) {
         $report.failure = 'Unexpected or incomplete injector evidence'
     }
+    elseif ($SleepCycle -and !$report.sleepCycle) { $report.failure = 'Missing sleep lifecycle evidence' }
     elseif ($resizeRecords -ne [int]$ResizeCycle.IsPresent -or
             ($ResizeCycle -and (!$report.resizeCycle -or $report.lastDisplayTime -ne 9*$period))) {
         $report.failure = 'Unexpected or incomplete resize cycle'
@@ -204,8 +236,8 @@ if (!$report.failure) {
         $report.failure = 'Unexpected or incomplete focus cycle'
     }
     elseif ($completed -ne 1 -or $report.pairs -ne 8 -or $report.passes -lt 8 -or $report.passes -gt 360 -or
-            $report.lastDisplayTime % $period -ne 0 -or $report.lastDisplayTime -lt 8*$period -or
-            $totalTicks -gt $report.passes -or $report.lastDisplayTime -gt $totalTicks*$period) {
+            ($report.lastDisplayTime - $clockGap) % $period -ne 0 -or $report.lastDisplayTime -lt 8*$period -or
+            $totalTicks -gt $report.passes -or ($report.lastDisplayTime - $clockGap) -gt $totalTicks*$period) {
         $report.failure = 'Invalid projection counts or display time'
     }
 }

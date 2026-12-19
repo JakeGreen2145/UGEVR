@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth -SleepCycle:$SleepCycle
 }
 
 try {
@@ -15,6 +15,36 @@ try {
     $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
     $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    $frames = 2,3,4,5,6,12,13,14
+    $times = 11111111,22222222,33333333,44444444,55555555,5122222221L,5133333332L,5144444443L
+    $sleepTrace = @($start) + @(0..7 | ForEach-Object {
+        "OPENXR_PROBE_SLEEP_PAIR pair=$($_+1) generation=1 frame=$($frames[$_]) time=$($times[$_]) "
+    }) + @($stop.Replace('=10','=15'),$route,$cleanup.Replace('=10','=15'),
+        'OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 ',
+        $ok.Replace('88888888','5144444443'))
+    $observed = Read-Fixture $sleepTrace -SleepCycle -Injected
+    if (!$observed.passed -or $observed.sleepCycle.gapNs -ne 5000000000L -or $observed.tick -ne 15) {
+        throw "Valid sleep trace rejected $($observed.failure)"
+    }
+    if ((Read-Fixture $sleepTrace -Injected).passed -or (Read-Fixture $sleepTrace 1 -Injected -SleepCycle).passed) {
+        throw 'Unexpected sleep trace or wrong process outcome accepted'
+    }
+    foreach ($mutation in @(
+        @('generation=1','generation=2'), @('frame=12','frame=7'), @('5122222221','122222221'),
+        @('5144444443','5144444444'), @('empty=4','empty=3'), @('invalid=1','invalid=0'),
+        @('begins=1','begins=2'), @('=15 ','=14 '), @('session=0','session=-1')
+    )) {
+        if ((Read-Fixture ($sleepTrace -replace $mutation[0],$mutation[1]) -Injected -SleepCycle).passed) {
+            throw "Invalid wake accepted $mutation"
+        }
+    }
+    foreach ($indices in @((0..5 + 7..13), (0..6 + 6..13), (0..5 + 7,6 + 8..13),
+        (0..10 + 12,11,13), (0..11 + 13), (0..13 + 12))) {
+        if ((Read-Fixture $sleepTrace[$indices] -Injected -SleepCycle).passed) {
+            throw "Invalid wake order accepted $indices"
+        }
+    }
+    Write-Output 'Sleep replay passed same-session timing, invalid wake, stale pair and cleanup controls.'
     $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
     $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
     $source = 'UGEVR OpenXR depth source DXGI left=19 right=19 writeRefusal=none '
