@@ -13,6 +13,29 @@ namespace Ugevr
     public enum OpenXRLocalModifier { None, West, South }
     public enum OpenXRLocalDirection { None, Up, Right, Down, Left }
     public enum OpenXRLocalVectorOutput { None, Confirm, DpadUp, DpadRight, DpadDown, DpadLeft }
+    public enum OpenXRLocalButtonSource
+    {
+        LeftPrimary, RightPrimary, LeftTriggerClick, RightTriggerClick, LeftGrip, RightGrip
+    }
+
+    [Flags]
+    public enum OpenXRLocalGameButton
+    {
+        None = 0, South = 1, East = 2, West = 4, North = 8,
+        LeftStickClick = 16, RightStickClick = 32, LeftShoulder = 64, RightShoulder = 128
+    }
+
+    public struct OpenXRLocalButtonMap
+    {
+        public readonly OpenXRLocalButtonSource Source;
+        public readonly OpenXRLocalGameButton Button;
+
+        public OpenXRLocalButtonMap(OpenXRLocalButtonSource source, OpenXRLocalGameButton button)
+        {
+            Source = source;
+            Button = button;
+        }
+    }
 
     public struct OpenXRLocalEvent
     {
@@ -27,6 +50,14 @@ namespace Ugevr
         public uint Profile;
         public double MoveX, MoveY, LookX, LookY, Trigger;
         public bool West, South, East, Start;
+        internal OpenXRLocalGameButton ExtraButtons;
+        public OpenXRLocalGameButton GameButtons {
+            get {
+                return ExtraButtons | (South ? OpenXRLocalGameButton.South : OpenXRLocalGameButton.None) |
+                    (East ? OpenXRLocalGameButton.East : OpenXRLocalGameButton.None) |
+                    (West ? OpenXRLocalGameButton.West : OpenXRLocalGameButton.None);
+            }
+        }
         public OpenXRLocalMenuAction MenuAction;
         public OpenXRLocalConfirmSource ConfirmSource;
         public bool Confirm;
@@ -112,6 +143,72 @@ namespace Ugevr
             internal double MoveDeadzone { get; private set; }
             internal double LookDeadzone { get; private set; }
             bool selectedDeadzones;
+            OpenXRLocalButtonMap[] buttonMap;
+            OpenXRLocalGameButton mappedLevels;
+
+            internal void MapButtons(IOpenXRLocalPlayer player, OpenXRLocalButtonMap[] maps)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || DeviceId != 0 || SamplingOpenXR || Admitted ||
+                    buttonMap != null || maps == null || maps.Length < 1 || maps.Length > 6)
+                    throw new InvalidOperationException("Select one OpenXR button map before the first paired sample");
+                var candidate = (OpenXRLocalButtonMap[])maps.Clone();
+                int sources = 0, outputs = 0;
+                foreach (var entry in candidate) {
+                    int source = (int)entry.Source, output = (int)entry.Button;
+                    if (source < 0 || source > (int)OpenXRLocalButtonSource.RightGrip ||
+                        output <= 0 || output > (int)OpenXRLocalGameButton.RightShoulder || (output & (output - 1)) != 0 ||
+                        (sources & (1 << source)) != 0 || (outputs & output) != 0)
+                        throw new ArgumentException("Expected distinct supported sources and game buttons", "maps");
+                    sources |= 1 << source;
+                    outputs |= output;
+                }
+                buttonMap = candidate;
+            }
+
+            internal bool CanMapButtons(ActionPair pair)
+            {
+                return buttonMap == null || ((pair.Profile == 1 || pair.Profile == 2) &&
+                    ValidButtons(pair.Left) && ValidButtons(pair.Right));
+            }
+
+            static bool ValidButtons(ActionHand hand)
+            {
+                return hand.Primary <= 1 && hand.Trigger >= 0 && hand.Trigger <= 1 &&
+                    hand.Squeeze >= 0 && hand.Squeeze <= 1;
+            }
+
+            static double ButtonLevel(ActionPair pair, OpenXRLocalButtonSource source)
+            {
+                switch (source) {
+                    case OpenXRLocalButtonSource.LeftPrimary: return pair.Left.Primary;
+                    case OpenXRLocalButtonSource.RightPrimary: return pair.Right.Primary;
+                    case OpenXRLocalButtonSource.LeftTriggerClick: return pair.Left.Trigger;
+                    case OpenXRLocalButtonSource.RightTriggerClick: return pair.Right.Trigger;
+                    case OpenXRLocalButtonSource.LeftGrip: return pair.Left.Squeeze;
+                    case OpenXRLocalButtonSource.RightGrip: return pair.Right.Squeeze;
+                    default: throw new InvalidOperationException("Unsupported OpenXR button source");
+                }
+            }
+
+            internal void ApplyButtons(ActionPair pair, ref OpenXRLocalEvent input)
+            {
+                if (buttonMap == null) return;
+                OpenXRLocalGameButton next = OpenXRLocalGameButton.None;
+                if (input.Phase == OpenXRLocalPhase.Sample) {
+                    foreach (var map in buttonMap) {
+                        double level = ButtonLevel(pair, map.Source);
+                        float threshold = (mappedLevels & map.Button) == 0 ? .8f : .6f;
+                        if (level >= threshold) next |= map.Button;
+                    }
+                }
+                mappedLevels = next;
+                input.South = (next & OpenXRLocalGameButton.South) != 0;
+                input.East = (next & OpenXRLocalGameButton.East) != 0;
+                input.West = (next & OpenXRLocalGameButton.West) != 0;
+                input.ExtraButtons = next &
+                    ~(OpenXRLocalGameButton.South | OpenXRLocalGameButton.East | OpenXRLocalGameButton.West);
+            }
 
             internal void MapStickDeadzones(IOpenXRLocalPlayer player, float move, float look)
             {
@@ -142,7 +239,7 @@ namespace Ugevr
             {
                 if (DeviceId != 0) return;
                 long now = input.DisplayTime;
-                if (now <= 0 || input.West || input.South || input.East || input.Start ||
+                if (now <= 0 || input.GameButtons != OpenXRLocalGameButton.None || input.Start ||
                     input.Trigger != 0 || input.MoveX != 0 || input.MoveY != 0 ||
                     input.LookX != 0 || input.LookY != 0) {
                     idleSince = 0;
@@ -309,14 +406,14 @@ namespace Ugevr
                 }
             }
 
-            internal bool Confirm(OwnedDualPadState pad)
+            internal bool Confirm(double pressure, bool south)
             {
-                if (ConfirmSource == OpenXRLocalConfirmSource.SouthButton) return pad.SouthDown;
+                if (ConfirmSource == OpenXRLocalConfirmSource.SouthButton) return south;
                 if (ConfirmSource != OpenXRLocalConfirmSource.RightTrigger) return false;
                 // A partial release cannot produce another press until the trigger returns to rest.
-                if (pad.RightTrigger <= TriggerRest) trigger = TriggerState.Ready;
-                else if (trigger == TriggerState.Pressed && pad.RightTrigger < triggerRelease) trigger = TriggerState.Releasing;
-                else if (trigger == TriggerState.Ready && pad.RightTrigger >= triggerPress) trigger = TriggerState.Pressed;
+                if (pressure <= TriggerRest) trigger = TriggerState.Ready;
+                else if (trigger == TriggerState.Pressed && pressure < triggerRelease) trigger = TriggerState.Releasing;
+                else if (trigger == TriggerState.Ready && pressure >= triggerPress) trigger = TriggerState.Pressed;
                 return trigger == TriggerState.Pressed;
             }
 
@@ -397,6 +494,10 @@ namespace Ugevr
             if (binding.LastUnityFrame.HasValue && unityFrame <= binding.LastUnityFrame.Value) return false;
             binding.LastUnityFrame = unityFrame;
             if (binding.DeviceId == 0) {
+                if (!binding.CanMapButtons(pair)) {
+                    binding.Dispose();
+                    return false;
+                }
                 binding.SamplingOpenXR = true;
                 return true;
             }
@@ -445,9 +546,11 @@ namespace Ugevr
                 Generation = pair.Generation, Frame = pair.Number, DisplayTime = pair.DisplayTime,
                 Profile = pair.Profile, Epoch = epoch, MoveX = pad.Pad.X, MoveY = pad.Pad.Y,
                 LookX = pad.LookX, LookY = pad.LookY, Trigger = pad.RightTrigger,
-                ConfirmSource = binding.ConfirmSource, Confirm = binding.Confirm(pad),
+                ConfirmSource = binding.ConfirmSource,
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
+            binding.ApplyButtons(pair, ref input);
+            input.Confirm = binding.Confirm(pad.RightTrigger, input.South);
             binding.TrackIdle(input);
             binding.ApplyDpad(ref input);
             binding.ApplyPauseSelect(ref input);
