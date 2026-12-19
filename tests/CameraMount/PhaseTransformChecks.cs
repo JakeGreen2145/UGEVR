@@ -108,9 +108,10 @@ static class PhaseTransformChecks
             });
             throw new InvalidOperationException("foreign pose was accepted");
         }
-        catch (AggregateException error)
+        catch (AuthoringPhaseRestorationException error)
         {
-            Check(error.InnerExceptions.Count == 2 && ReferenceEquals(error.InnerExceptions[0], fault),
+            Check(error.RestorationErrors.Count == 1 && error.RestorationErrors[0] is InvalidOperationException &&
+                  ReferenceEquals(error.Operation, fault) && ReferenceEquals(error.InnerException, fault),
                   "retain receiver fault and ownership conflict");
         }
         Check(prop.transform.localPosition == foreign && prop.transform.localRotation == orientation &&
@@ -131,9 +132,11 @@ static class PhaseTransformChecks
                 () => replacement.transform.Reparent(sibling.transform));
             throw new InvalidOperationException("reparented scope cleaned up into a different coordinate system");
         }
-        catch (AggregateException error)
+        catch (AuthoringPhaseRestorationException error)
         {
-            Check(error.InnerExceptions.Count == 1 && ReferenceEquals(replacement.transform.parent, sibling.transform) &&
+            Check(error.Operation == null && error.RestorationErrors.Count == 1 &&
+                  ReferenceEquals(error.InnerException, error.RestorationErrors[0]) &&
+                  ReferenceEquals(replacement.transform.parent, sibling.transform) &&
                   replacement.transform.localPosition == borrowedPosition && replacement.transform.PoseWrites == 2 &&
                   replacement.transform.hasChanged, "parent change preserves the new hierarchy and makes no cleanup writes");
         }
