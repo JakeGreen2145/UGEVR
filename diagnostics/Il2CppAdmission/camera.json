@@ -1,0 +1,159 @@
+{
+  "export_pair_observed": true,
+  "metadata_state": "observed",
+  "metadata_header_version": 24,
+  "partial_interop": false,
+  "missing_loader_files": [],
+  "unverified_loader_files": [],
+  "interop_methods": [
+    {
+      "signature": "UnityEngine.Camera UnityEngine.Camera::get_main()",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "engine_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "System.Boolean UnityEngine.Object::op_Equality(UnityEngine.Object,UnityEngine.Object)",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "body_only",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "UnityEngine.Vector3 UnityEngine.Transform::get_position()",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "engine_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "UnityEngine.Quaternion UnityEngine.Transform::get_rotation()",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "engine_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "System.Void UnityEngine.Camera::Render()",
+      "body": "delegate_invoke_marker",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.Camera::CopyFrom(UnityEngine.Camera)",
+      "body": "delegate_invoke_marker",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "callback_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "UnityEngine.Camera/CameraCallback UnityEngine.Camera::get_onPreRender()",
+      "body": "static_field_marker",
+      "generated_cpp": "not_observed",
+      "observation": "field_access_only"
+    },
+    {
+      "signature": "System.Void UnityEngine.Camera::set_onPreRender(UnityEngine.Camera/CameraCallback)",
+      "body": "static_field_marker",
+      "generated_cpp": "not_observed",
+      "observation": "field_access_only"
+    },
+    {
+      "signature": "System.IntPtr UnityEngine.Texture::GetNativeTexturePtr()",
+      "body": "delegate_invoke_marker",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.Rendering.CommandBuffer::.ctor()",
+      "body": "not_observed",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    },
+    {
+      "signature": "System.Void UnityEngine.Rendering.CommandBuffer::Dispose()",
+      "body": "other_il",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.Rendering.CommandBuffer::Dispose(System.Boolean)",
+      "body": "throwing_stub",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    },
+    {
+      "signature": "System.Void UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndData(System.IntPtr,System.Int32,System.IntPtr)",
+      "body": "other_il",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.Graphics::ExecuteCommandBuffer(UnityEngine.Rendering.CommandBuffer)",
+      "body": "delegate_invoke_marker",
+      "generated_cpp": "not_observed",
+      "observation": "unknown"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::Internal_ActiveSceneChanged(UnityEngine.SceneManagement.Scene,UnityEngine.SceneManagement.Scene)",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "callback_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::Internal_SceneUnloaded(UnityEngine.SceneManagement.Scene)",
+      "body": "runtime_invoke_marker",
+      "generated_cpp": "callback_dispatch_marker",
+      "observation": "markers_observed"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::add_activeSceneChanged(UnityEngine.Events.UnityAction`2<UnityEngine.SceneManagement.Scene,UnityEngine.SceneManagement.Scene>)",
+      "body": "throwing_stub",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::remove_activeSceneChanged(UnityEngine.Events.UnityAction`2<UnityEngine.SceneManagement.Scene,UnityEngine.SceneManagement.Scene>)",
+      "body": "throwing_stub",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::add_sceneUnloaded(UnityEngine.Events.UnityAction`1<UnityEngine.SceneManagement.Scene>)",
+      "body": "throwing_stub",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    },
+    {
+      "signature": "System.Void UnityEngine.SceneManagement.SceneManager::remove_sceneUnloaded(UnityEngine.Events.UnityAction`1<UnityEngine.SceneManagement.Scene>)",
+      "body": "throwing_stub",
+      "generated_cpp": "not_observed",
+      "observation": "wrapper_gap"
+    }
+  ],
+  "diagnostic_player": "Unity 2019.4.31f1 Windows x64 HostedCamera.exe",
+  "diagnostic_loader": "BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7",
+  "launch_supported": false,
+  "offline_evidence": {
+    "inputs_sha256": "c272103ab25dbdcb58f93279f2082546b28ecdf3a7b14b6ab7bb2f7cc6319d30",
+    "player_sha256": {
+      "selected_executable": "927f19697fb950ef1754bab63e28edebf578cee0b1ae901cc8bd100ce040fa79",
+      "unity_player_module": "38dffe4531aac55bcf33287c2d3713875af554943cc5aba9fdefb9d2e530d4a1",
+      "il2cpp_native_candidate": "5ece9d313e47b752dbc9ded73cc68fd1b8a7846fc5f30547b8c57f57fb1a6cef",
+      "il2cpp_metadata_candidate": "29988d658339ea5ef5de204ef3b3f9eb79daf5af90665ecbf513cbbdbb55b387"
+    },
+    "generated_sha256": {
+      "UnityEngine.CoreModule.cpp": "5c5c396952aa47315cb89cd73e3c3a09449a9744637edd5d996b54a8cf5c890f",
+      "UnityEngine.CoreModule1.cpp": "b1a6cb6837111cc12f00e0d128e3e8b185982fdb08a0579c0d823e59f0aabd32"
+    },
+    "core_wrapper_sha256": "47a530ad2522b8a894d20c42a1b453355adb49f57767030c989ed7dbfdc91262",
+    "identity_sha256": "73ce91794871a2b1a0fd4c8d0ab60f82b4a42723f160aba09d3509d35893fbc9",
+    "loader_pins_matched": true,
+    "source_pairing": "four_player_hashes_matched",
+    "native_callability": "unknown",
+    "callback_delivery": "unknown",
+    "stripping": "unknown"
+  }
+}

@@ -7,7 +7,7 @@ namespace UGEVR.Controller;
 
 internal sealed record WrapperFacts(string[] Observed, string[] Missing, string[] Sources);
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
-    string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles)
+    string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods)
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
     // match here says nothing about config, generated interop or callable methods.
@@ -49,7 +49,9 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
         }
         return new(exports.Contains("il2cpp_domain_get") && exports.Contains("il2cpp_runtime_invoke"),
             metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial,
-            missing.ToArray(), unverified.ToArray());
+            missing.ToArray(), unverified.ToArray(),
+            files.SingleOrDefault(a => a.Role == "interop_wrapper_candidate")?.Pe?.Managed?.InteropMethods
+                ?? InteropInspection.Unavailable());
     }
 }
 

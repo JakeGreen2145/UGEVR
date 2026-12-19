@@ -1,0 +1,42 @@
+# Offline IL2CPP capability inspection
+
+Use a local, stationary copy of a Windows build you control. The [controller inspector](installed-player-inspection.md) reports `engine_adapter.il2_cpp.interop_methods` for 21 selected camera, pose, rendering, scheduling and scene signatures. The optional Python command adds generated C++ observations to those rows. Neither command starts a player, loads inspected assemblies, generates wrappers or installs a loader. Generic IL2CPP launch stays refused.
+
+## Collect a report
+
+Run from the repository on Windows x64 with the .NET 10 SDK and Python 3.11 or later. Keep the destination outside the inspected folders. Use the executable in the prepared copy with its existing BepInEx files and generated `BepInEx/interop/UnityEngine.CoreModule.dll`. Missing dependencies remain visible. Do not run a player to fill gaps.
+
+```powershell
+dotnet build controller/UGEVR.Controller -c Release
+$exe = 'X:\Example\Hosted\Example.exe'
+$original = 'X:\Example\Player'
+scripts/UGEVR.ps1 inspect --game-exe $exe --format json
+python -I scripts/inspect_il2cpp.py --game-exe $exe --player $original > report.json
+if ($LASTEXITCODE -ne 0) { throw 'Inspection failed' }
+$report = Get-Content -Raw report.json | ConvertFrom-Json
+$report.engine_adapter.il2_cpp.interop_methods | Format-Table body, generated_cpp, observation, signature -Wrap
+```
+
+Omit `--player` when the original build is unavailable. The generated column then reads `not_supplied`. Supplying it requires the same executable name and matching SHA-256 for the executable, UnityPlayer, GameAssembly and global metadata. Use Unity 2019's original `Example_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput` folder alongside the original executable. The reader accepts contiguous CoreModule C++ fragments from the unsuffixed file, up to 32 files, 16 MiB each, 64 MiB total and 4,096 directory entries. Linked paths, mismatched player files and missing source sets fail the command. Use the wrapper-only command if these requirements cannot be met.
+
+## Interpret the evidence
+
+- Check the controller route, native export pair, metadata header and loader file lists first. The eight loader pins cover selected binaries. A match leaves configuration and the rest of the package unverified.
+- `body` records what the data-only IL reader saw at an exact public signature. A missing or unreadable assembly gives `unknown`. A readable assembly lacking the signature gives `not_observed`. A recognized unconditional throw gives `throwing_stub`. An invocation, delegate or static-field marker records a reference in the IL. `other_il` includes managed fallbacks. No control-flow or binding proof is implied.
+- `generated_cpp` looks for an emitted definition with the matching signature comment and symbol in a single fragment. `body_only` records the definition. Engine markers require an in-body resolver and invocation, following the named internal dispatch for plugin events, buffer construction and injected pose getters. Callback markers require both the expected field access and delegate invocation. The generated field accessors for Camera.onPreRender have no corresponding C++ methods.
+- `observation` summarizes each row independently. Always check both Dispose overloads and both subscription directions alongside the scene callbacks. A missing marker may reflect stripping, a different emitter, incomplete sources or a different implementation. Engine availability and callback delivery stay unknown.
+- `offline_evidence.identity_sha256` hashes compact sorted-key JSON containing the controller input digest, four player hashes, CoreModule wrapper hash and generated file hashes. Incomplete controller inventory leaves this digest null. Compare the hashes against the build producer's retained evidence. The directory layout and player comparison cannot authenticate the supplied C++ or prove that the wrappers came from this build. This report covers selected methods and records no runtime qualification.
+
+## Retained examples
+
+The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
+
+| Observation | Camera | Graphics |
+| --- | --- | --- |
+| Main camera, position and rotation | Engine dispatch markers | Engine dispatch markers |
+| Pre-render and both scene dispatchers | Callback markers | Callback markers |
+| Scene event add and remove | Four throwing stubs | Four generated bodies |
+| Buffer constructor and Dispose(bool) | Missing constructor and throwing disposal | Engine dispatch and disposal body |
+| IssuePluginEventAndData and ExecuteCommandBuffer | Declarations, no matching C++ bodies | Both linked engine dispatches |
+
+Run `python -B tests/test_il2cpp_admission.py` after the Release build for synthetic offline controls. The cooperative fixture's existing `check_aot_faults.py` exercises the same scheduler definition and dispatch reader.
