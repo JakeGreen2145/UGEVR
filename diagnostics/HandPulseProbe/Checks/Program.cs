@@ -43,10 +43,15 @@ try
         writer.WriteLine($"vrserver startup with PID=123, config={config}-other, runtime={root}, arch=win64");
         writer.Flush();
         Check(!session.MatchesServerLog(123), "wrong configuration with active writer");
+        writer.BaseStream.SetLength(0);
+        writer.BaseStream.Position = 0;
         writer.WriteLine($"vrserver startup with PID=123, config={config}, runtime={root}, arch=win64");
         writer.Flush();
         Check(!session.MatchesServerLog(12), "wrong PID with active writer");
         Check(session.MatchesServerLog(123), "matching startup with active writer");
+        writer.WriteLine($"vrserver startup with PID=123, config={config}, runtime={root}, arch=win64");
+        writer.Flush();
+        Check(!session.MatchesServerLog(123), "refuse repeated startup even with the same PID");
     }
     using (File.Open(serverLog, FileMode.Open, FileAccess.Write, FileShare.None))
     {

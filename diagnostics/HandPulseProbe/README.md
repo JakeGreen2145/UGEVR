@@ -25,8 +25,8 @@ Keep the Release build in its normal output directory in this checkout.
 The legacy mode requires the single argument `--send-isolated-pattern`.
 It expects an already running isolated server in the dedicated shell set up
 by `scripts/Use-IsolatedTestHeadset.ps1 -SimulateHands -RecordHandHaptics`
-without a named profile. Keep physical devices disconnected. The probe
-checks the server path and startup log before background initialization.
+without a named profile. Keep physical devices disconnected. Use a fresh isolated directory for each run. The probe
+checks the server path and requires exactly one matching startup in the log before background initialization.
 It pins the session and pair, checks settings and all OpenVR slots before
 each request, and rejects even disconnected slots with a device class.
 Only the diagnostic HMD and two role-matched hands with the haptic input
@@ -63,7 +63,7 @@ Capture stdout for the manifest path, step parameters, UTC results and
 first refusal, and stderr for startup and shutdown errors. The process
 uses synthetic context IDs and compiles the same adapter contracts as the
 offline feedback checks. It does not acquire a Unity gamepad. Requested
-records API acceptance only. Keep driver evidence separate from the
+records API acceptance only. After shutdown use `python -m diagnostics.hand_trace --actions PATH_TO_VRSERVER_LOG`. Keep driver evidence separate from the
 legacy width trace and from any physical actuator observation.
 
 ## Isolated startup refusal
@@ -81,4 +81,4 @@ refused the incomplete trace. This run provides no pulse delivery evidence.
 The client now opens the live log read-only with `FileShare.ReadWrite`
 and checks the server identity before and after reading. The offline
 checks cover an active writer, wrong PID, wrong configuration and an
-exclusive lock. A new isolated run is required to verify live behavior.
+exclusive lock. The [subsequent legacy run](../test-hmd-driver/hand-haptics.md#observed-steamvr-translation) read the log and reached both hands. The driver changed all three durations.
