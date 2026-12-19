@@ -49,7 +49,8 @@ internal static class ActionStimulus
             throw new InvalidOperationException($"{operation} error={error}" + (handle == 0 ? " zero_handle" : ""));
     }
 
-    public static bool Run(CVRSystem system, CVRInput input, Isolation session, Func<bool> isolated, TextWriter log)
+    public static bool Run(CVRSystem system, CVRInput input, Isolation session, Func<bool> isolated, TextWriter log,
+                           bool observe = false, Func<long> elapsed = null, Action<int> sleep = null)
     {
         // Pin role indices without requesting legacy controller input in this client.
         uint left = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
@@ -74,9 +75,11 @@ internal static class ActionStimulus
             if (input == null) throw new InvalidOperationException("input_unavailable");
             if (!Valid()) throw new InvalidOperationException(reason);
             string manifest = WriteManifest(session);
-            log.WriteLine($"mode=actions policy=FiniteWithoutCancellation manifest={manifest}");
+            log.WriteLine(observe ? $"mode=inspect policy=ReadOnly manifest={manifest}" :
+                $"mode=actions policy=FiniteWithoutCancellation manifest={manifest}");
             if (!Valid()) throw new InvalidOperationException(reason);
             Require(input.SetActionManifestPath(manifest), "SetActionManifestPath");
+            var registration = Stopwatch.StartNew();
             ulong set = 0;
             Require(input.GetActionSetHandle(Set, ref set), Set, set);
             Output.Route Route(string path, string source, uint index, string serial)
@@ -93,6 +96,13 @@ internal static class ActionStimulus
             };
             var selection = new Output.Selection(Output.Policy.FiniteWithoutCancellation, context, Set, set,
                 Route(Left, LeftSource, left, Stimulus.LeftSerial), Route(Right, RightSource, right, Stimulus.RightSerial));
+            if (observe)
+            {
+                step = "inspect";
+                return BindingObservation.Run(input, selection, () => {
+                    if (!Valid()) throw new InvalidOperationException(reason);
+                }, log, elapsed ?? (() => registration.ElapsedMilliseconds), sleep ?? Thread.Sleep);
+            }
             var output = new Output(input, system, selection, _ => Valid(), () => context);
             var active = new[] { new VRActiveActionSet_t { ulActionSet = set } };
             var timer = new Stopwatch();

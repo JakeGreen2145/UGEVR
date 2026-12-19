@@ -41,6 +41,26 @@ check, identify spoofed devices, or detect hardware outside OpenVR.
 Requested indicates a returned API call. Driver receipt, width translation
 and physical actuation each require independent evidence.
 
+## Read-only action inspection
+
+Use only `--inspect-isolated-actions` under the same isolated server and
+inventory restrictions. This mode registers the same private manifest
+and returns before constructing the pulse adapter. It never sends a pulse.
+Inspect both hand routes before updating the action set and after five
+updates targeted at 0, 50, 250, 1000 and 2000 ms from manifest return.
+Elapsed times are measured at each query result. A three-second deadline
+between calls bounds observation, with the separate client process timeout
+covering stalled native calls.
+
+Each JSON line reports binding metadata and origin identity independently.
+A final ready result requires exactly one matching device and haptic path
+and one origin with the pinned source and index on each hand in the last
+sample. Missing data cannot pass. A conflicting path, ambiguous identity,
+changed handle, legacy mode or lost isolation stops observation. Check the
+driver log separately for two active bindings, zero events, no drops or
+binding failures and graceful cleanup. The pulse replay requires actual
+events and cannot certify a read-only run.
+
 ## Finite action mode (separate authorization required)
 
 The single argument `--send-isolated-finite-actions` opts into production
@@ -133,11 +153,26 @@ nor the final submission gate ran. Shutdown was graceful in 41.23 s.
 
 Removing the legacy reads alone did not restore the origin. These logs
 cannot distinguish an unavailable vibration origin from a binding that
-was still pending. A useful next observation would be a read-only
-comparison of action binding info and origins for the same handles.
-Keep the exact identity checks even if a matching path is reported.
+was still pending.
 
 All three clients exited 1 without submitting a pulse. All servers exited
 gracefully, recorded zero haptic events and failed the independent
 `--actions` replay with an incomplete trace. Keep the single-origin
 requirement. Loading a binding file alone cannot prove routing.
+
+### Read-only observation on SteamVR 2.19.7
+
+In `openvr-4bf52af79cf1497880be79fe0b6e6a46`, both binding and origin
+queries returned `NoData` before the first update (left 17 ms, right
+28 ms). After one update the left queries succeeded at 54 ms. The binding
+count was one with empty device and input paths, and the origin count was
+zero. Legacy mode was false throughout. The initial inspector stopped on
+this empty row with exit 1 before sampling the right hand again. The driver
+recorded zero events, drops and binding failures. Shutdown took 41.21 s.
+
+An offline unmanaged callback populated the 544-byte IVRInput_011 binding
+record and verified that the wrapper returns both paths and the source
+type. This does not reveal what SteamVR wrote. The updated inspector
+records mode, slot and source type, and treats two empty paths as missing
+data for continued observation only. The retained run cannot establish
+whether the paths or origins become available later.

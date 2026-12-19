@@ -1,10 +1,11 @@
 using System.Diagnostics;
 using Valve.VR;
 
-bool actions = args is ["--send-isolated-finite-actions"];
+bool observe = args is ["--inspect-isolated-actions"];
+bool actions = observe || args is ["--send-isolated-finite-actions"];
 if (!OperatingSystem.IsWindows() || !(actions || args is ["--send-isolated-pattern"]))
 {
-    Console.Error.WriteLine("Requires Windows and either --send-isolated-pattern or --send-isolated-finite-actions");
+    Console.Error.WriteLine("Requires Windows and --inspect-isolated-actions, --send-isolated-pattern or --send-isolated-finite-actions");
     return 2;
 }
 
@@ -33,7 +34,7 @@ try
     try
     {
         if (actions)
-            return ActionStimulus.Run(system, OpenVR.Input, session, StillIsolated, Console.Out) ? 0 : 1;
+            return ActionStimulus.Run(system, OpenVR.Input, session, StillIsolated, Console.Out, observe) ? 0 : 1;
         return Stimulus.Run(system, StillIsolated, Console.Out) ? 0 : 1;
     }
     finally { OpenVR.Shutdown(); }
