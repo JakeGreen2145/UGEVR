@@ -79,6 +79,14 @@ The profile adds right OpenVR A as a sixth axis targeting Rewired action 23 (`Co
 
 ## Camera shortcuts
 
+The offline managed gamepad test checks the four viewpoint selections, four
+position nudges and one held recenter against the public pad state after each
+normal input update. The gameplay observer reads sticks, buttons and pressure
+independently of the command callbacks. It sees ordinary right-trigger
+pressure and resumed movement after neutral, with no gameplay controls
+during the ApplicationMenu chord or its release tail. This verifies the
+owned feed in the software fixture.
+
 Set `CameraShortcuts = true` under `[Input]` alongside one of the paired gameplay profiles above. Launch with [saved camera presets](profiles.md#saved-camera-viewpoints). Shortcuts default to off and require a right controller exposing OpenVR ApplicationMenu. The simulated right B button has that binding. Physical controller mappings may differ.
 
 Hold the modifier first, then push one stick at least 80% along a single axis. Release the modifier, buttons and both sticks to rearm. A held direction acts once.
