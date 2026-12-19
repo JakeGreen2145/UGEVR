@@ -498,8 +498,66 @@ async Task CheckClipControls()
     Require((await Cli([command,..Inputs()])).Code == 2, "require explicit route for a clip preview");
 }
 
+async Task CheckHistoryControls()
+{
+    const string command = "eye-history-controls";
+    string[] Route(string version="2019.4.31f1", string major="7", string aa="taa") =>
+        ["--route","openvr","--pipeline","hdrp","--unity-version",version,"--hdrp-major",major,"--aa",aa];
+    string[] Preview(string enabled, string delta) => ["--reset-on-frame-gap",enabled,"--frame-delta",delta];
+    var info = await Cli(command);
+    Require((await Cli("help")).Output.Contains(command) && info.Code == 0
+        && Field(info.Output,"operation","describe") && Field(info.Output,"reset_apply","startup")
+        && Field(info.Output,"setting","Rendering.ResetHdrpHistoryOnFrameGap")
+        && Field(info.Output,"reset_default","false") && Field(info.Output,"runtime_verified","false")
+        && info.Output.Contains("exposure") && info.Output.Contains("motion blur")
+        && !info.Output.Contains("reset_requested:"), "describe private HDRP history without selecting a reset");
+    foreach (var (enabled, delta, requested, decision) in new[]
+    {
+        ("true","first","false","no_prior_write"), ("false","first","false","no_prior_write"),
+        ("true","1","false","consecutive"), ("true","2","true","nonconsecutive"),
+        ("true","0","true","nonconsecutive"), ("false","2","false","disabled"),
+        ("true","12","true","nonconsecutive")
+    })
+    {
+        var result = await Cli([command,..Route(),..Preview(enabled,delta)]);
+        Require(result.Code == 0 && Field(result.Output,"operation","preview")
+            && Field(result.Output,"reset_on_frame_gap",enabled) && Field(result.Output,"frame_delta",delta)
+            && Field(result.Output,"reset_requested",requested) && Field(result.Output,"decision",decision)
+            && Field(result.Output,"pose_prediction_changed","false")
+            && Field(result.Output,"scope","private_eye_post_processing_before_render"),
+            $"private history reset {enabled} with delta {delta}");
+    }
+    async Task Unavailable(string[] args)
+    {
+        var details = await Cli([command,..args]);
+        var denied = await Cli([command,..args,..Preview("true","2")]);
+        Require(details.Code == 0 && Field(details.Output,"reset_apply","unavailable")
+            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("reset_requested:"),
+            "refuse history reset " + string.Join(' ',args));
+    }
+    foreach (string[] args in new string[][]
+    {
+        ["--route","openvr"], ["--route","openvr","--pipeline","builtin"], ["--route","openvr","--pipeline","urp"],
+        ["--route","standalone-openxr-d3d11"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
+        Route(version:"2019.4.32f1"), Route(major:"8"), Route(aa:"none"), Route(aa:"smaa"), Route()[..^2]
+    }) await Unavailable(args);
+    foreach (string flag in new[]{"dynamic-resolution","custom-render","fullscreen-passthrough","camera-stack",
+        "capture-overlay-canvases","desktop-jitter","use-eye-culling-matrix","restore-borrowed-camera-current",
+        "outer-wilds-taa","use-universal-camera-pass"})
+        await Unavailable([..Route(),"--"+flag,"true"]);
+    foreach (string[] invalid in new string[][]
+    {
+        Preview("true","2"), [..Route(),"--reset-on-frame-gap","true"], [..Route(),"--frame-delta","1"],
+        [..Route(),..Preview("yes","2")], [..Route(),..Preview("true","-1")], [..Route(),..Preview("true","2.0")],
+        [..Route(),..Preview("true","2147483648")], [..Route(),..Preview("true","2"),"--frame-delta","1"],
+        [..Route(),"--session-dir",root], [..Route(),"--prediction-ms","10"]
+    })
+        Require((await Cli([command,..invalid])).Code == 2, "refuse history input " + string.Join(' ',invalid));
+}
+
 async Task CheckEyeControls()
 {
+    await CheckHistoryControls();
     await CheckClipControls();
     await CheckCullingControls();
     await CheckShadowControls();
