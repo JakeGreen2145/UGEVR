@@ -34,6 +34,14 @@ namespace Ugevr
             return binding.RecordFeedback(player as IOpenXRLocalPlayer);
         }
 
+        // For adapters with independently addressed motor commands. Never infer
+        // the command's destination from whichever player is currently active.
+        public OpenXRLocalFeedback RecordFeedback(MonoBehaviour player, OpenXRLocalSource source, int deviceId)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            return binding.RecordAddressedFeedback(player as IOpenXRLocalPlayer, source, deviceId);
+        }
+
         public void Bind(Injector source, MonoBehaviour player)
         {
             var sink = player as IOpenXRLocalPlayer;

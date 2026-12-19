@@ -98,12 +98,20 @@ namespace Ugevr
             internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
             internal OpenXRLocalFeedback Feedback;
-            internal OpenXRLocalFeedback RecordFeedback(IOpenXRLocalPlayer player, Func<long> clock = null)
+            internal OpenXRLocalFeedback RecordAddressedFeedback(IOpenXRLocalPlayer player,
+                OpenXRLocalSource source, int deviceId, Func<long> clock = null)
+            {
+                if (deviceId != DeviceId || source != (DeviceId == 0 ? OpenXRLocalSource.OpenXR : OpenXRLocalSource.Gamepad))
+                    throw new InvalidOperationException("Feedback destination does not match the selected source");
+                return RecordFeedback(player, clock, true);
+            }
+            internal OpenXRLocalFeedback RecordFeedback(IOpenXRLocalPlayer player, Func<long> clock = null,
+                bool addressed = false)
             {
                 Owner.RequireSelection(this);
                 if (!ReferenceEquals(player, Player) || Feedback != null)
                     throw new InvalidOperationException("Expected the selected player without a recorder");
-                return Feedback = new OpenXRLocalFeedback(player, clock,
+                return Feedback = new OpenXRLocalFeedback(player, clock, addressed,
                     () => Bound && !Owner.dispatching && Owner.Ready);
             }
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
