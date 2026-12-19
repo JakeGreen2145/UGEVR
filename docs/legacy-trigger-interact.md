@@ -1,0 +1,7 @@
+# Legacy trigger-click interaction diagnostic
+
+Select `DiagnosticProfile = outer-1.4.1-dual-hand-right-trigger-west-sticks-v1` for the timed Outer Wilds gamepad diagnostic when the right controller lacks a usable legacy A binding. This explicit profile uses the supported right axis 1 trigger click for West and keeps both declared joysticks for movement and look. Right A, touch, and analog pressure do not act as West. Pressure is not forwarded to the gamepad. No South or East output is assigned by this profile.
+
+The runtime must declare both axis 0 joysticks, the right axis 1 trigger, and the right trigger click bit in its supported-buttons property. Both original hand identities, roles and finite joint poses are required. A capability or pose refusal closes the diagnostic through the existing neutral drain, and reconnecting with a held click cannot reopen the window. Choose a fresh window and release both controllers before admission. This profile is available for the timed diagnostic only and is never selected as an automatic fallback.
+
+The managed `--gamepad` checks use the retained simulator's 0.4 and 1.0 trigger levels and declared click observations as software test inputs. The paired ABI fixture compares the ordinary A route and this fallback through the same gamepad binding, including held admission, touch and pressure refusal, missing metadata and pose, coherent sticks, loss and reconnect. Results apply to the synthetic replay.

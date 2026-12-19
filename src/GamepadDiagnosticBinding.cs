@@ -12,7 +12,7 @@ namespace Ugevr
         {
             if(String.IsNullOrEmpty(profile) || profile=="none") return GameplayRoute.None;
             if(!session || gamepadDiagnostic || rewiredDiagnostic || engineExperiment) return GameplayRoute.Refused;
-            if(OuterGamepadCompatibilityProfile.SupportsDual(profile)) return GameplayRoute.Gamepad;
+            if(OuterGamepadCompatibilityProfile.SupportsGameplayDual(profile)) return GameplayRoute.Gamepad;
             if(PublicOwnedRewiredInput.IsPairProfile(profile)) return GameplayRoute.Rewired;
             return GameplayRoute.Refused;
         }
@@ -57,7 +57,8 @@ namespace Ugevr
             ownerThread=Thread.CurrentThread.ManagedThreadId;LastError="";
             if(!activation) return;
             if(!sessionAvailable || rewiredActivation || engineExperiment) throw new ArgumentException("Select a valid session and disable simultaneous Rewired and E experiments.");
-            if(sessionInput && !OuterGamepadCompatibilityProfile.SupportsDual(profile)) throw new ArgumentException("Session input requires a supported dual-stick gamepad profile.");
+            if(sessionInput && !OuterGamepadCompatibilityProfile.SupportsGameplayDual(profile))
+                throw new ArgumentException("Session input requires a supported paired gameplay profile.");
             // Dual profiles must never enter the legacy single-hand backend or reader.
             if(OuterGamepadCompatibilityProfile.SupportsDualCancel(profile))
             {
@@ -69,7 +70,7 @@ namespace Ugevr
                 if(neutralReads!=OpenVrDualGamepadDiagnostic.RequiredNeutralReads) throw new ArgumentException("The dual-hand profile requires DiagnosticNeutralReads exactly 3.");
                 if(readDual==null) throw new ArgumentNullException("readDual");
                 Dual=new OpenVrDualGamepadDiagnostic(dualFactory,seconds,deadzone,conflictPolicy,OuterGamepadCompatibilityProfile.UsesConfirm(profile),sessionInput,OuterGamepadCompatibilityProfile.UsesCancel(profile),
-                    OuterGamepadCompatibilityProfile.UsesAnalog(profile),profile==OuterGamepadCompatibilityProfile.RightConfirmName);
+                    OuterGamepadCompatibilityProfile.UsesAnalog(profile),profile==OuterGamepadCompatibilityProfile.RightConfirmName,OuterGamepadCompatibilityProfile.UsesTriggerInteract(profile));
                 this.readDual=readDual;
             }
             else if(OuterGamepadCompatibilityProfile.Supports(profile))
