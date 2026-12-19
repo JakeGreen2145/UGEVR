@@ -39,6 +39,36 @@ internal static partial class Program
                 throw new InvalidOperationException("Stale invitation. Select the exact running desktop.");
     }
 
+    // The process can exit or its receipt can change before the first loader
+    // callback, even after a pipe connects. Keep just one read-only exchange.
+    private static async Task<State> WaitForReceiver(Task<State> response, Action verify,
+        CancellationTokenSource deadline)
+    {
+        while (!response.IsCompleted && !deadline.IsCancellationRequested)
+        {
+            var interval = Task.Delay(150, deadline.Token);
+            if (await Task.WhenAny(response, interval) == response || deadline.IsCancellationRequested) break;
+            try { verify(); }
+            catch
+            {
+                // Send owns the pipe. Wait for its finally before reporting
+                // the identity failure, even if the server never responds.
+                deadline.Cancel();
+                try { await response; }
+                catch (Exception e) when (e is OperationCanceledException or IOException or TimeoutException) { }
+                throw;
+            }
+        }
+        var observed = await response;
+        verify();
+        deadline.Token.ThrowIfCancellationRequested();
+        return observed;
+    }
+
+    private static bool InvitationClosed(Dictionary<string,string> receipt) =>
+        receipt.GetValueOrDefault("state") is not ("prepared" or "running") ||
+        receipt.GetValueOrDefault("cleanup_complete") != "false" || receipt.ContainsKey("exit_code");
+
     private static async Task<int> ChartConnection(string operation, Options options, string root,
         Dictionary<string,string> session, Func<Dictionary<string,string>> read)
     {
@@ -59,9 +89,9 @@ internal static partial class Program
                 if (session["run_id"] != expected || session["executable"] != exe ||
                     session.GetValueOrDefault("receiver_sha256") != ChartFiles.Receiver)
                     throw new IOException("Stale or replaced desktop invitation.");
-                if (session["state"] == "running") break;
-                if (session["state"] != "prepared")
+                if (InvitationClosed(session))
                     throw new IOException("Desktop invitation window closed. Check status and prepare a fresh session.");
+                if (session["state"] == "running") break;
                 if (session["process_id"] != "0" || session["process_start_utc_ticks"] != "0")
                     throw new IOException("Inconsistent prepared desktop identity.");
                 try { await Task.Delay(50, token); }
@@ -100,9 +130,13 @@ internal static partial class Program
         void Verify()
         {
             var now = read();
-            foreach (string key in new[] { "run_id", "process_id", "process_start_utc_ticks", "mode", "state",
+            foreach (string key in new[] { "run_id", "process_id", "process_start_utc_ticks", "mode",
                                            "receiver_sha256", "owned_process", "executable" })
                 if (session[key] != now.GetValueOrDefault(key)) throw new IOException("Desktop session replaced.");
+            if (now.GetValueOrDefault("state") != "running" || (waiting && InvitationClosed(now)))
+                throw new IOException(waiting
+                    ? "Desktop invitation window closed before receiver confirmation. Check status and prepare a fresh session."
+                    : "Desktop session replaced.");
             string identity = ProcessIdentity(session);
             if (identity != "matched") throw new IOException("Desktop process identity: " + identity);
         }
@@ -161,7 +195,8 @@ internal static partial class Program
         {
             if (status)
             {
-                var observed = await Send(Verb.Status);
+                var response = Send(Verb.Status);
+                var observed = waiting ? await WaitForReceiver(response, Verify, deadline) : await response;
                 Print(observed);
                 if (waiting) return observed == State.Invited ? 0 : 3;
                 return observed is State.Unavailable or State.Expired or State.ClientLost or State.LeaseExpired ? 3 : 0;
@@ -207,6 +242,8 @@ internal static partial class Program
         }
         catch (Exception error) when (error is TimeoutException or OperationCanceledException)
         {
+            if (waiting)
+                throw new IOException("Receiver timeout or cancellation before invitation confirmation. Check desktop status and startup opt-in. No attachment attempted.", error);
             throw new IOException("Receiver timeout or cancellation. No process control taken. Recheck live status and drain.", error);
         }
         finally { lease?.Dispose(); }

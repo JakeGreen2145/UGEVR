@@ -17,6 +17,14 @@ if ($LASTEXITCODE -ne 0) { throw 'No confirmed invitation' }
 Get-Content -LiteralPath $invite
 ~~~
 
+While the loader starts, the wait rechecks the selected run, PID, creation time
+and executable even if the pipe has connected but the first callback has not
+answered. It sends at most one status request. If the desktop exits, the
+receipt changes identity or the invitation window closes, the wait closes its
+connection and fails without attaching. Discard any output from a failed wait.
+Check `hosted-chart status --session-dir $s` and the desktop's startup opt-in.
+Use a fresh prepared session if the window closed.
+
 Check the invited run, executable, PID and creation ticks. In A explicitly select it and keep the attachment client connected. Once it reports attachment after pair 1 and tick 3, use terminal C for status and cooperative stop. Set `$cli`, `$s` and `$invite` identically in each terminal.
 
 ~~~powershell
