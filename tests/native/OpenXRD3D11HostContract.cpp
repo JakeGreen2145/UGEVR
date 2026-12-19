@@ -9,9 +9,29 @@ struct Fixture {
 };
 Fixture* test;
 Fixture* replacement;
+unsigned burst;
+XrResult EventQueue(XrInstance i, XrEventDataBuffer* out) {
+    if (!burst) return Poll(i, out);
+    trace += 'P';
+    if (--burst) {
+        XrEventDataSessionStateChanged visible{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
+            session, XR_SESSION_STATE_VISIBLE};
+        std::memcpy(out, &visible, sizeof(visible));
+    } else {
+        XrEventDataReferenceSpaceChangePending change{XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING,
+            nullptr, session, XR_REFERENCE_SPACE_TYPE_LOCAL, predicted};
+        std::memcpy(out, &change, sizeof(change));
+    }
+    return XR_SUCCESS;
+}
 }
 
 extern "C" __declspec(dllexport) XrResult ScriptedGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    if (!std::strcmp(name, "xrPollEvent")) {
+        PFN_xrPollEvent poll = EventQueue;
+        std::memcpy(out, &poll, sizeof(poll));
+        return XR_SUCCESS;
+    }
     return Resolve(i, name, out);
 }
 extern "C" __declspec(dllexport) XrResult ScriptedDestroy(XrInstance i) { return Fallback(i); }
@@ -55,5 +75,8 @@ extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned reta
     test->warp.Verify(image, 0, copied ? 38 : 10, "left");
     test->warp.Verify(image, 1, copied ? 93 : 11, "right");
 }
-extern "C" __declspec(dllexport) void Fault(const char* value) { fault = value; }
+extern "C" __declspec(dllexport) void Fault(const char* value) {
+    if (!std::strcmp(value, "burst")) burst = 18;
+    else fault = value;
+}
 extern "C" __declspec(dllexport) void Finish() { delete replacement; delete test; }

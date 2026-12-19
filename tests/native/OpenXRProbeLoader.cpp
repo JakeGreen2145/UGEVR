@@ -25,6 +25,7 @@ const auto chain = reinterpret_cast<XrSwapchain>(uintptr_t{4});
 LUID luid{};
 bool bound, running, destroyed;
 unsigned eventIndex;
+bool eventDelivered;
 bool focusProbe, restartProbe, cycling;
 unsigned begins, ends;
 XrSessionState currentState = XR_SESSION_STATE_UNKNOWN;
@@ -158,6 +159,11 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     constexpr XrSessionState restart[]{XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_SYNCHRONIZED,
         XR_SESSION_STATE_STOPPING, XR_SESSION_STATE_IDLE, XR_SESSION_STATE_READY,
         XR_SESSION_STATE_SYNCHRONIZED, XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
+    // Expose one scheduled event per host tick, followed by an empty queue.
+    if (eventDelivered) {
+        eventDelivered = false;
+        return XR_EVENT_UNAVAILABLE;
+    }
     if (eventIndex >= 2 && !running && !(restartProbe && ends == 1 && begins == 1))
         return XR_EVENT_UNAVAILABLE;
     if (eventIndex < _countof(states)) currentState = states[eventIndex];
@@ -171,6 +177,7 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance i, XrEventDataBuffer* out) {
     }
     XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
         session, currentState, predicted + 1 + eventIndex};
+    eventDelivered = true;
     ++eventIndex;
     memcpy(out, &event, sizeof(event));
     return XR_SUCCESS;
@@ -386,6 +393,7 @@ EXPORT int __cdecl ProbePrepareResize() {
     height = 320;
     destroyed = false;
     currentState = XR_SESSION_STATE_UNKNOWN;
+    eventDelivered = false;
     eventIndex = begins = ends = 0;
     return 1;
 }

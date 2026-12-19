@@ -25,8 +25,9 @@ is one perspective desktop camera with a full color or skybox clear.
    A constructor exception leaves no owner to pump.
 3. Call `owner.Pump(selectedDesktopCamera)` once per main-thread pass outside
    camera callbacks. Pass null during camera gaps. Never pump the producer or
-   scheduler separately. The first valid stereo prediction captures position
-   and yaw even during a camera gap. Camera switches preserve calibration.
+   scheduler separately. The first valid stereo prediction per generation captures position
+   and yaw even during a camera gap. Camera switches preserve calibration
+   within a generation. Session restart and a [timed LOCAL change](openxr-d3d11-session.md#timed-local-space-changes) start a new one.
    The first selected valid pair allocates two dedicated depth-backed,
    linear ARGB32 targets at the predicted dimensions. The requested DXGI
    format is 28. Only native validation can establish actual typed storage.
