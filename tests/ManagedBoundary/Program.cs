@@ -599,6 +599,7 @@ class Program
 
     static void SessionChecks()
     {
+        RecenterPanelChecks.Run(Assert);
         string directory=Path.Combine(Path.GetTempPath(),"UGEVR managed boundary "+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
