@@ -79,3 +79,25 @@ or any additional plugin event. Verify the loader reports successful
 generation from this copy. Retain the complete new BepInEx/interop directory
 and its sorted SHA-256 inventory including UnityEngine.CoreModule.dll and
 Il2Cppmscorlib.dll with the build and source identities. Stop here.
+
+## Controlled result at d967fdd
+
+Unity 2019.4.31f1 (bd5abf232a62), MSVC 14.29.30133 and Windows SDK
+10.0.16299.0 built the x64 IL2CPP fixture in 80.69 s. The pristine run
+took 1.50 s and the inactive run took 10.55 s. All three exits were zero.
+Both players logged the required chart lines. The inactive sibling
+generated interop and logged exactly one plugin event,
+`inactive=opt_in_required`. The full original inventory matched after
+each step. The sibling's copied player files matched before and after
+its run.
+
+The receipt, logs and inventories are retained in `X:\u41chart-d967fdd`.
+The receipt records source, build and log hashes. The following digests
+pin the dependency set, the player inventory and the generated interop.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| inputs.json | `44fb229a64477fc24b23ec76c75e3283b71f1c064c17209c066cbdbf25830b4e` |
+| pristine.json | `2b7976b09cf74b27ab2fd3192b512bc2b10b43b6e5389e7b8f25a979927aef7d` |
+| staged.json | `bd96cf28f2b8c1cc4c3ccde61ba640fe4dc9ca9a5cfa8cc6778350be06b07ff3` |
+| interop.json | `fa37c03155a6bd9c8fe287ed8d2a01f871bf313d50a89c58d7c2d1d058f1e110` |
