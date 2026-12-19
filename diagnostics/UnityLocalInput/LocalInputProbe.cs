@@ -15,15 +15,19 @@ public sealed class LocalInputProbe : MonoBehaviour
     int phase, dynamicUpdates, neutralSamples, firstDevice, firstUser, device;
     uint lastDynamicUpdate;
     float deadline;
-    bool active, reported;
+    bool active, reported, feedbackMode;
 
     void Start()
     {
-        if (Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevr-local-input") < 0) return;
+        var args = Environment.GetCommandLineArgs();
+        bool inputMode = Array.IndexOf(args, "-ugevr-local-input") >= 0;
+        feedbackMode = Array.IndexOf(args, "-ugevr-local-feedback") >= 0;
+        if (!inputMode && !feedbackMode) return;
         active = true;
         deadline = Time.realtimeSinceStartup + 10;
         try
         {
+            Require(!(inputMode && feedbackMode), "Choose one local fixture mode");
             var settings = InputSystem.settings;
             Require(settings.updateMode == InputSettings.UpdateMode.ProcessEventsInDynamicUpdate &&
                 settings.supportedDevices.Count == 1 && settings.supportedDevices[0] == DisabledNativeLayout &&
@@ -54,9 +58,23 @@ public sealed class LocalInputProbe : MonoBehaviour
             if (dynamicUpdates == 0) return;
             Require(dynamicUpdates == 1, "Expected exactly one normal Dynamic input update");
             dynamicUpdates = 0;
-            Step();
+            if (feedbackMode) StepFeedback();
+            else Step();
         }
         catch (Exception error) { Finish(error); }
+    }
+
+    void StepFeedback()
+    {
+        if (phase++ < 3)
+        {
+            AdmitSample(0);
+            return;
+        }
+        using (var check = new LocalFeedbackCheck(backend, local, peer, peerPad, device))
+            check.Run();
+        Require(local.Receipts.Count == 0 && peer.Receipts.Count == 0, "Feedback triggered a gameplay action");
+        Finish(null);
     }
 
     void Step()
@@ -234,7 +252,7 @@ public sealed class LocalInputProbe : MonoBehaviour
             if (peerPad != null && peerPad.added) InputSystem.RemoveDevice(peerPad);
         }
         catch (Exception cleanup) { Debug.LogException(cleanup); if (error == null) error = cleanup; }
-        if (error == null) Debug.Log("LOCAL_INPUT passed local=16 peer=1 dynamic=true");
+        if (error == null) Debug.Log(feedbackMode ? "LOCAL_FEEDBACK passed" : "LOCAL_INPUT passed local=16 peer=1 dynamic=true");
         else Debug.LogException(error);
         Application.Quit(error == null ? 0 : 1);
     }
