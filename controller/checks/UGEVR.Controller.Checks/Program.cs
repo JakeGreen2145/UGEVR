@@ -436,8 +436,71 @@ async Task CheckCullingControls()
         Require((await Cli([command, ..bad])).Code == 2, "refuse culling input " + string.Join(' ', bad));
 }
 
+async Task CheckClipControls()
+{
+    const string command = "eye-clip-controls";
+    string[] route = ["--route","openvr","--pipeline","builtin"];
+    string[] Inputs(string near="0.1", string far="20", string scale="0.875", string start="0.5", string end="80") =>
+        ["--near-limit-meters",near,"--far-limit-meters",far,"--units-per-meter",scale,
+         "--camera-near-units",start,"--camera-far-units",end];
+    var info = await Cli(command);
+    Require((await Cli("help")).Output.Contains(command) && info.Code == 0
+        && Field(info.Output,"operation","describe") && Field(info.Output,"clip_limits_apply","startup")
+        && Field(info.Output,"near_setting","Rendering.EyeNearClipLimitMeters")
+        && Field(info.Output,"near_default","plugin") && Field(info.Output,"far_default","off")
+        && Field(info.Output,"limit_type","Meters") && !info.Output.Contains("player_argument:"),
+        "discover clip limits without selecting them");
+    foreach (var (inputs, near, far) in new[]
+    {
+        (Inputs(),"0.0875","17.5"), (Inputs(scale:"1.25"),"0.125","25"),
+        (Inputs("0","off"),"0.5","80"), (Inputs("0","20.125","1"),"0.5","20.125"),
+        (Inputs("0.01","off","1"),"0.01","80"), (Inputs("1","10000","1"),"0.5","80"),
+        (Inputs("0.1","1","1","2","3"),"0.1","1")
+    })
+    {
+        var preview = await Cli([command,..route,..inputs]);
+        Require(preview.Code == 0 && Field(preview.Output,"operation","preview")
+            && Field(preview.Output,"runtime_verified","false") && Field(preview.Output,"units_per_meter",inputs[5])
+            && Field(preview.Output,"effective_near_units",near) && Field(preview.Output,"effective_far_units",far)
+            && (inputs[3]=="off" ? !preview.Output.Contains("player_argument:")
+                : Field(preview.Output,"player_argument","-ugevrEyeFarClipMeters="+inputs[3])),
+            "clip preview " + string.Join(' ',inputs));
+    }
+    foreach (string[] unavailable in new string[][]
+    {
+        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
+        [..route,"--game-preset","firewatch-v1"], [..route,"--render-preset","slice-copy-tilt-v1"],
+        [..route,"--camera-stack","true"], [..route,"--capture-overlay-canvases","true"],
+        [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]
+    })
+    {
+        var details = await Cli([command,..unavailable]);
+        var denied = await Cli([command,..unavailable,..Inputs()]);
+        Require(details.Code == 0 && Field(details.Output,"clip_limits_apply","unavailable")
+            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("player_argument:"),
+            "unavailable clip combination " + string.Join(' ',unavailable));
+    }
+    foreach (string[] invalid in new string[][]
+    {
+        Inputs("plugin"), Inputs("0.10"), Inputs("0.001"), Inputs(far:"0"), Inputs(far:"1e2"),
+        Inputs(far:"10001"), Inputs(scale:"0"), Inputs(scale:"NaN"), Inputs(scale:"1e38"),
+        Inputs(start:"0"), Inputs(end:"Infinity"), Inputs(start:"80"), Inputs(start:"81"),
+        Inputs("0","1","1","1","2"), Inputs("1","1","1","2","3"),
+        Inputs("0","1","1","0.999999999","3"), Inputs("0","10","1","0.000000000001","80"),
+        Inputs()[2..], Inputs()[..^2], [..Inputs(),"--units-per-meter","2"], [..Inputs(),"--session-dir",root]
+    })
+    {
+        var denied = await Cli([command,..route,..invalid]);
+        Require(denied.Code == 2 && !denied.Output.Contains("player_argument:") && !denied.Output.Contains("effective_far_units:"),
+            "reject invalid clip combination " + string.Join(' ',invalid));
+    }
+    Require((await Cli([command,..Inputs()])).Code == 2, "require explicit route for a clip preview");
+}
+
 async Task CheckEyeControls()
 {
+    await CheckClipControls();
     await CheckCullingControls();
     await CheckShadowControls();
     await CheckEyeHdrControls();
