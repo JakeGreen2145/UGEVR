@@ -60,7 +60,7 @@ namespace UnityEngine
 
     public sealed class Transform : Component
     {
-        public readonly Transform parent;
+        public Transform parent { get; private set; }
         public readonly List<Transform> Children = new();
         public System.Numerics.Vector3 LocalPosition;
         public System.Numerics.Quaternion LocalRotation = System.Numerics.Quaternion.Identity;
@@ -110,8 +110,20 @@ namespace UnityEngine
             get => new(LocalRotation.X, LocalRotation.Y, LocalRotation.Z, LocalRotation.W);
             set { LocalRotation = new(value.x, value.y, value.z, value.w); PoseWrites++; hasChanged = true; }
         }
-        public Vector3 localScale => new(1, 1, 1);
+        Vector3 scale = new(1, 1, 1);
+        public Vector3 localScale
+        {
+            get => scale;
+            set { scale = value; hasChanged = true; }
+        }
         public Vector3 lossyScale => localScale;
+        public void Reparent(Transform value)
+        {
+            parent?.Children.Remove(this);
+            parent = value;
+            parent?.Children.Add(this);
+            hasChanged = true;
+        }
         System.Numerics.Matrix4x4 WorldMatrix => System.Numerics.Matrix4x4.CreateFromQuaternion(WorldRotation) *
             System.Numerics.Matrix4x4.CreateTranslation(WorldPosition);
         public Matrix4x4 localToWorldMatrix => new(WorldMatrix);

@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AuthoringPhaseTransformScope.cs" />
     <Compile Include="../../src/AuthoringTransformInspection.cs" />
     <Compile Include="../../src/AuthoringSelector.cs;../../src/AuthoringBrowser.cs;../../src/CameraMount.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
     <Compile Include="../../src/CameraLocalRestoration.cs;../../src/CameraRestorationPoseDiagnostics.cs" />
