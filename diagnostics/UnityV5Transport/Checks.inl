@@ -1,5 +1,40 @@
 #ifdef UGEVR_V5_MONO
 #include <d3dcompiler.h>
+#include <d3d12sdklayers.h>
+#include <vector>
+static bool debugLifetime;
+extern "C" __declspec(dllexport) void WarpDebugLifetime() {
+    CHECK(!owner);
+    ComPtr<ID3D12Debug> debug;
+    OK(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));
+    debug->EnableDebugLayer();
+    debugLifetime = true;
+}
+
+static void CheckLifetime() {
+    if (!debugLifetime) return;
+    OK(device->GetDeviceRemovedReason());
+    ComPtr<ID3D12InfoQueue> messages;
+    OK(owner.As(&messages));
+    CHECK(!messages->GetNumMessagesDiscardedByMessageCountLimit());
+    for (UINT64 i = 0; i < messages->GetNumStoredMessagesAllowedByRetrievalFilter(); ++i) {
+        SIZE_T bytes{};
+        OK(messages->GetMessage(i, nullptr, &bytes));
+        std::vector<BYTE> storage(bytes);
+        auto msg = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+        OK(messages->GetMessage(i, msg, &bytes));
+        // The chart deliberately clears black and white regions on the same
+        // target. Neither optimized clear color can represent both regions.
+        if (msg->ID == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE &&
+            msg->Severity == D3D12_MESSAGE_SEVERITY_WARNING) continue;
+        if (msg->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
+            std::fprintf(stderr, "D3D12 %d: %s\n", static_cast<int>(msg->ID), msg->pDescription);
+            std::fflush(stderr);
+            CHECK(false);
+        }
+    }
+    messages->ClearStoredMessages();
+}
 ComPtr<ID3D12RootSignature> signature;
 ComPtr<ID3D12PipelineState> state;
 static void SamplePipeline() {
@@ -197,6 +232,7 @@ HOST void WarpReplace(UINT eyeWidth, UINT eyeHeight, ID3D12Resource** a, ID3D12R
     CHECK(!work && References(targets[0].Get()) == 1 && References(targets[1].Get()) == 1);
     previous.Reset();
     for (auto& target : targets) target.Reset();
+    CheckLifetime();
     CreateEyes(eyeWidth, eyeHeight);
     *a = targets[0].Get();
     *b = targets[1].Get();
@@ -236,6 +272,14 @@ HOST void WarpEnd() {
     signature.Reset();
     state.Reset();
     delete former;
+    if (debugLifetime) {
+        CHECK(!work && !previous && !gate && References(targets[1].Get()) == 1);
+        for (auto& target : targets) target.Reset();
+        engine.Reset();
+        fence.Reset();
+        CheckLifetime();
+        std::puts("PASS WARP debug retirement");
+    }
 #endif
     EyesLifetime release;
 }
