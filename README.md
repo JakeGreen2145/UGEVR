@@ -4,7 +4,7 @@ UGEVR adds stereoscopic rendering and head tracking to flat-screen Unity games. 
 
 **Development preview for Windows x64.** The working game path uses Unity Mono, Direct3D 11 and OpenVR through SteamVR. Firewatch and Outer Wilds have reached gameplay with simulated headsets. Physical gameplay, comfort and sustained 90 Hz remain unverified.
 
-[Software status](docs/software-status.md) · [Build and package](docs/development-distribution.md) · [Session controller](docs/session-controller.md) · [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24)
+[Software status](docs/software-status.md) � [Contributor build](docs/contributor-build.md) � [Validation queue](tools/validation_queue/USAGE.md) · [Build and package](docs/development-distribution.md) · [Session controller](docs/session-controller.md) · [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24)
 
 ## What works today
 
@@ -55,7 +55,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | Extension SDK | The [opt-in OpenVR pose host](sdk/README.md#opt-in-openvr-publication) delivered four synthetic callbacks through the shipping DLL in a [Unity Mono player](diagnostics/UnityPoseHost/README.md). | Verify game delivery and extend the SDK beyond head poses. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
-OpenXR and D3D12 are outside the default game path. The [D3D12 plugin](docs/unity-d3d12-plugin.md) passed scripted OpenVR and OpenXR submission with CPU WARP. The [Unity 2019.4.31f1 registry probe](diagnostics/UnityD3D12/README.md) found v5 only, so this v7 plugin cannot run on that player. Live activation also requires verified Unity queue access and texture states. OpenVR also requires proof of compositor release. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.
+OpenXR and D3D12 are outside the default game path. The [D3D12 plugin](docs/unity-d3d12-plugin.md) passed scripted OpenVR and OpenXR submission with CPU WARP. The [Unity 2019.4.31f1 registry probe](diagnostics/UnityD3D12/README.md) found v5 only, so this v7 plugin cannot run on that player. The [separate v5 player probe](diagnostics/UnityV5Player/Validation.md) refused its first copy because callbacks ran on different threads. Live activation requires verified ordering and texture states. OpenVR also requires proof of compositor release. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.
 
 ## Development and validation
 

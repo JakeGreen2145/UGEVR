@@ -2,6 +2,8 @@
 
 18 December 2026. Two games passed simulated gameplay on Windows x64, Unity Mono, D3D11 and OpenVR. Each used a different pinned package. Current main requires fresh evidence before inheriting either result. Physical verification is deferred.
 
+[Validation queue](../tools/validation_queue/USAGE.md) tracks reviewed commits, prerequisites, expected runtime, acceptance criteria, priority and results. Authors and reviewers coordinate directly. One validator runs controlled players and simulations. The [contributor build](contributor-build.md) reproduced 13 of 14 outputs across two desktop paths. The native PDB differed.
+
 ## Headset coverage
 
 | Game and distribution | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
@@ -18,8 +20,8 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | Mono, OpenVR, D3D11 | Five-profile gameplay above. Separate [Unity 2019.4.31f1 inventory](compatibility-matrix.md) covers Built-in, URP 7 and HDRP 7, three of 24 combinations. | Revalidate changed builds and extend game coverage. |
 | Mono, OpenXR, D3D11 | [Scripted Unity player](openxr-probe-loader.md) passed baseline, focus, restart and resize. The [packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Build a85896f separately rendered before and after one scripted session loss, then drained on a second loss. | Verify [tracking-origin changes](openxr-d3d11-session.md#timed-local-space-changes) in a player. Qualify two runtime families. |
 | IL2CPP, OpenXR, D3D11 | [Cooperative startup](../diagnostics/UnityIl2Cpp/README.md) passed eight camera samples and four generations. The [633b462 stereo player](../diagnostics/UnityIl2CppStereo/README.md) passed eight pairs in 18 passes with a scripted loader. | Verify camera replacement during stereo. |
-| Hosted IL2CPP, Windows x64 | [BepInEx 6 on a staged player](../diagnostics/Il2CppHosted/validation.md#controlled-result-at-2e913cd) passed 40 camera readbacks, six frame checkpoints, four generations and clean drain. Pristine files stayed unchanged. | Verify stereo through this loader. The original fixture lacks some rendering APIs. |
-| Mono, D3D12, Unity 2019 | [Player registry](../diagnostics/UnityD3D12/README.md) exposed v5 only. [Engine-scheduled stereo copies](../diagnostics/UnityV5Copy/README.md) passed second-queue readback and [private-queue OpenXR submission](unity-v5-openxr.md) on CPU WARP with scripted interfaces. | Verify actual Unity state tracking and frame-fence completion before using the copied eyes. |
+| Hosted IL2CPP, Windows x64 | [BepInEx 6 on a staged player](../diagnostics/Il2CppHosted/validation.md#controlled-result-at-2e913cd) passed 40 camera readbacks, six frame checkpoints, four generations and clean drain. Pristine files stayed unchanged. | The [graphics fixture](../diagnostics/Il2CppHostedStereo/fixture.md) passed pristine and inactive checks. Validate the [active stereo plugin](../diagnostics/Il2CppHostedStereo/active.md). |
+| Mono, D3D12, Unity 2019 | [Player registry](../diagnostics/UnityD3D12/README.md) exposed v5 only. [Engine-scheduled stereo copies](../diagnostics/UnityV5Copy/README.md) passed second-queue readback and [private-queue OpenXR submission](unity-v5-openxr.md) on CPU WARP with scripted interfaces. | The [first player attempt](../diagnostics/UnityV5Player/Validation.md) stopped before submission on a callback thread mismatch. Verify the single GL callback path and frame fence. |
 | D3D12, OpenVR and OpenXR | [Unity v7 plugin](unity-d3d12-plugin.md) passed scripted OpenVR and [OpenXR](openxr-d3d12-session.md) submission with CPU WARP. | The direct path needs v7 and exclusive queue access. OpenVR also needs independent compositor and GPU release evidence. |
 
 ## Evidence and next software work
