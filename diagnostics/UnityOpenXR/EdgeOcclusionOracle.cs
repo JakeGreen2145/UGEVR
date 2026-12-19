@@ -4,7 +4,9 @@ using System;
 internal static class EdgeOcclusionOracle
 {
     internal const int Size = 256;
-    internal const int Row = 175;
+    internal const int FirstRow = 120;
+    internal const int RowStride = 8;
+    internal const int ReadHeight = 2 * RowStride + 1;
 
     internal struct Sample
     {
@@ -31,6 +33,15 @@ internal static class EdgeOcclusionOracle
     {
         return before.Valid && after.Valid && after.Frame > before.Frame &&
             after.Updates - before.Updates == after.Frame - before.Frame;
+    }
+
+    internal static byte Classify(byte red, byte green, byte blue)
+    {
+        if (blue > 1) return 3;
+        if (red <= 1 && green <= 1) return 0;
+        if (red >= 11 && red <= 13 && green <= 1) return 1;
+        if (green >= 11 && green <= 13 && red <= 1) return 2;
+        return 3;
     }
 
     internal static void CheckRow(int eye, int input, byte[] pixels)

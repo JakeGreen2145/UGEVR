@@ -87,6 +87,10 @@ try {
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
     foreach ($name in $edgeSources) { Copy-Item -LiteralPath "$source\$name" -Destination $assets }
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
+    if ($EdgeOcclusion) {
+        New-Item -ItemType Directory -Path "$assets\Resources" | Out-Null
+        Copy-Item -LiteralPath "$source\EdgeOcclusion.shader" -Destination "$assets\Resources"
+    }
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
     & $loaderBuilder -OutputDirectory "$project\loader"
     if ($InjectorArchive) {
@@ -144,6 +148,7 @@ try {
     if ($EdgeOcclusion) {
         $options += '-ugevrEdgeOcclusion'
         foreach ($name in $edgeSources) { $hashes[$name] = (Get-FileHash -LiteralPath "$assets\$name").Hash }
+        $hashes['EdgeOcclusion.shader'] = (Get-FileHash -LiteralPath "$assets\Resources\EdgeOcclusion.shader").Hash
     }
     if ($FocusCycle) { $options += '-ugevrFocusCycle' }
     if ($RestartCycle) { $options += '-ugevrRestartCycle' }

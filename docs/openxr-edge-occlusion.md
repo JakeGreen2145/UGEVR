@@ -12,12 +12,13 @@ the depth test to preserve it.
 
 Independent pre-render and post-render callbacks verify that the two eye
 draws observe the same game tick, input poll and foreground position. The
-observer reads both distinct eye targets after the pair. The scanline oracle
+observer reads three center scanlines from both distinct eye targets after the pair. The scanline oracle
 projects authored world coordinates through the scripted eye origins and FOV,
 then checks foreground, rear and background pixels away from raster edges.
 It does not derive visibility from the rendered camera's matrices. The
-probe uses low-valued saturated colors so the scripted loader's existing
-white-marker submission oracle still runs on both submitted slices.
+fixture shader writes explicit low-valued UNORM codes so the scripted loader's
+existing white-marker submission oracle still runs on both submitted slices.
+The readback uses linear RGBA32 and a failed scanline logs raw RGB run starts.
 
 ## Offline checks
 
@@ -67,3 +68,10 @@ render targets alongside the loader's separate submitted-slice checks. URP
 and HDRP are outside this fixture because the packaged OpenXR eye owner
 requires Built-in. Shipped-game input and physics, lit or temporal effects,
 external runtimes, and physical presentation require their own evidence.
+
+The first authorized attempt used harness `66740a4` and package `9ea4534`.
+The left eye read black at x=246 where the oracle expected the rear quad.
+The player exited 1 and all four OpenXR destroy calls succeeded. The failed
+attempt recorded the classified pixel alone, so its cause remains unresolved.
+The dedicated shader and expanded readback remove implicit color conversions
+and capture diagnostic RGB runs while preserving the horizontal edge checks.

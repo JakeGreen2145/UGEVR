@@ -40,6 +40,11 @@ static class EdgeOcclusionContract
         Reject(1, 1, right);                 // Stale motion
         right[219] = 2;
         Reject(1, 0, right);                 // Foreground outside its projected bounds
+        Require(EdgeOcclusionOracle.Classify(12, 0, 0) == 1);
+        Require(EdgeOcclusionOracle.Classify(0, 12, 0) == 2);
+        Require(EdgeOcclusionOracle.Classify(0, 0, 0) == 0);
+        Require(EdgeOcclusionOracle.Classify(3, 0, 0) == 3);
+        Require(EdgeOcclusionOracle.Classify(12, 12, 0) == 3);
 
         var first = new Sample(10, 1, 1, 0);
         Require(EdgeOcclusionOracle.SameTick(first, first));
