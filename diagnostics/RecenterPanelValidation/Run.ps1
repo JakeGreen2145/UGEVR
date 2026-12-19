@@ -67,6 +67,11 @@ try {
     }
     @{scenario=$Scenario;exit=$process.ExitCode;timedOut=$timedOut;elapsedMs=$elapsed.ElapsedMilliseconds;pid=$process.Id} |
         ConvertTo-Json | Set-Content -Encoding ASCII "$attempt\exit.json"
+    $isolation = Get-Content -LiteralPath (Join-Path $attempt 'simulator-isolation.json') -Raw | ConvertFrom-Json
+    $finalConfig = Get-PanelSimulatorConfig $repo $overrides
+    Assert-PanelConfigContinuity $isolated $finalConfig
+    Invoke-PanelDriverAudit $repo $finalConfig $isolation.serverPid |
+        ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 (Join-Path $attempt 'simulator-final-driver-audit.json')
 } finally {
     try {
         if ($process -and !$process.HasExited) {

@@ -22,9 +22,11 @@ function Assert-PanelMotionTarget($Repo,$Isolation,$Attempt) {
     if ($server.Count -ne 1 -or $server[0].Id -ne $receipt.serverPid -or
         $server[0].Path -ne $expectedPath -or
         $server[0].StartTime.ToUniversalTime().ToString('o') -ne $receipt.serverStartUtc -or
-        $session.ConfigHash -ne $receipt.configSha256 -or $session.PathsHash -ne $receipt.pathRegistrySha256) {
+        $session.BootstrapHash -ne $receipt.bootstrapSha256 -or
+        $session.DriverHash -ne $receipt.driverSha256 -or $session.PathsHash -ne $receipt.pathRegistrySha256) {
         throw 'Isolated simulator changed before panel motion.'
     }
+    $null = Invoke-PanelDriverAudit $Repo $session $server[0].Id
     $pose = Join-Path $Repo 'diagnostics\test-hmd-driver\pose.txt'
     $file = Get-Item -LiteralPath $pose
     $activation = 'DIAGNOSTIC SIMULATED HMD activated. Pose file: ' + $pose.Replace('\','/')
