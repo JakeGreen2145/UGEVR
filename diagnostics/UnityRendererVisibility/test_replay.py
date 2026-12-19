@@ -12,7 +12,7 @@ def paint(image, box, color):
         image[start:start + (x1 - x0) * 3] = color * (x1 - x0)
 
 
-def export_fixture():
+def export_fixture(*, legacy=False):
     # Explicit pixel coordinates, independent of the replay's masks.
     black, blue, red, green = b"\0\0\0", b"\0\0\xff", b"\xff\0\0", b"\0\xff\0"
     colors = {}
@@ -22,7 +22,8 @@ def export_fixture():
         image = bytearray(background * (160 * 120))
         paint(image, (x_sibling - 9, x_sibling + 9, 49, 71), green)
         colors["hidden_" + name] = bytes(image)
-        paint(image, (x_body - 9, x_body + 9, 49, 71), green)
+        paint(image, (x_body - 9, x_body, 49, 71), green)
+        paint(image, (x_body, x_body + 9, 49, 71), green if legacy else b"\0\xff\xff")
         colors["baseline_" + name] = bytes(image)
     del colors["hidden_additional"]
     full_light = bytes((170, 170, 170)) * (160 * 120)
@@ -67,6 +68,28 @@ class VisibilityReplay(unittest.TestCase):
         paint(image, (145, 151, 57, 63), b"\0\0\0")
         with self.assertRaisesRegex(ValueError, "left hidden image"):
             replay.verify(self.images | {"hidden_left": image}, replay.MARKERS)
+
+    def test_legacy_pass_does_not_satisfy_two_slot_evidence(self):
+        legacy = export_fixture(legacy=True)
+        self.assertEqual(replay.verify(legacy, replay.LEGACY_MARKERS, legacy=True), {})
+        with self.assertRaisesRegex(ValueError, "markers"):
+            replay.verify(legacy, replay.LEGACY_MARKERS)
+        with self.assertRaisesRegex(ValueError, "body slot 1"):
+            replay.verify(legacy, replay.MARKERS)
+
+    def test_measurable_shared_sibling_and_material_markers(self):
+        self.assertEqual(replay.verify(self.images, replay.MARKERS),
+                         {"left": 396, "right": 396, "additional": 396})
+        inconsistent = {}
+        for name in ("baseline_right", "hidden_right"):
+            image = bytearray(self.images[name])
+            paint(image, (131, 149, 49, 57), b"\0\0\xff")
+            inconsistent[name] = image
+        with self.assertRaisesRegex(ValueError, "insufficient visible green pixels"):
+            replay.verify(self.images | inconsistent, replay.MARKERS)
+        incomplete = tuple(marker for marker in replay.MARKERS if marker != "slots fault restored")
+        with self.assertRaisesRegex(ValueError, "material markers"):
+            replay.verify(self.images, incomplete)
 
     def test_shadow_off_control_must_change_selected_shadow(self):
         for altered in (

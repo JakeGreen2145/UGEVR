@@ -7,6 +7,8 @@ The editor and player paths require separate authorization.
 
 ## Recorded player observation
 
+### Original single-slot fixture
+
 [PR #445](https://github.com/JakeGreen2145/UGEVR/pull/445) passed one
 authorized private Unity 2019.4.31f1 Built-in D3D11 Mono run at
 `e17c7ff7293b247c926e34a98b6d631feb12dab2` on December 19, 2026.
@@ -21,6 +23,22 @@ project, controller and profile store with zero owned processes remaining.
 - Player `Assembly-CSharp.dll` SHA-256 `217efdad40ff6784ccb736e224b9e853c838da4d20aecbeab044e78b33058651`
 - Private `UGEVR.Controller.dll` SHA-256 `f6043ab38462ee5938816c28e343ae255669b1fe67b5547da67270781be86c80`
 - Independent validation record SHA-256 `02671c787e0eb975f883f622df68473dac2af1bf392a74fcc8b0d62ded61e222`
+
+That result uses receipt schema `i59-separate-passes-v1`. It establishes
+the original fixture scope only. The two-slot successor below has offline
+checks but no player result.
+
+### Two-slot successor
+
+The selected body has two separate visible submeshes, with green in slot 0
+and cyan in slot 1. The sibling shares the actual slot-0 material. The
+fixture checks both body slot references and the shared sibling reference
+before and during the color borrow, between the two eyes, and after normal
+and throwing draws. The two halves preserve the body's original silhouette.
+Replay requires both colors in the ordinary body views and counts at least
+350 green pixels in each sibling region, then compares those regions
+exactly during suppression and after restoration. A missing slot or count
+that differs from the replayed images fails the receipt.
 
 ## Controlled host boundary
 
@@ -66,9 +84,12 @@ python -B diagnostics/UnityRendererVisibility/replay.py PATH_TO_RETAINED_CAPTURE
 python -B diagnostics/UnityRendererVisibility/run_fixture.py --replay PATH_TO_RETAINED_EVIDENCE
 ```
 
-The pixel replay checks the images and ordered capture markers. The full
+The pixel replay checks the images and ordered capture markers. For
+captures from the original single-slot run, pass `--legacy-single-slot`
+to `replay.py`. The full
 replay also verifies recorded source and binary pin inventory, captured file
-hashes, controller context and the saved/unsaved profile records. Neither
+hashes, controller context and the saved/unsaved profile records. It selects
+the original or two-slot oracle from the retained receipt schema. Neither
 command launches Unity or rewrites evidence. Synthetic receipt inputs test
 replay independently of the actual player.
 
