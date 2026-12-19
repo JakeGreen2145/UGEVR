@@ -183,3 +183,37 @@ creation times through the connected parent to the pinned monitor.
 Every recorded connection still requires a full lifecycle. The two
 observed shutdown aliases require an exact pre-quit assignment to the
 disconnecting browser client. The hold remains in force.
+
+## Isolated boot at c4a0fc3
+
+The 19 December boot of SteamVR 2.19.7 loaded only `unityvrtest` with
+the expected simulator identity. The automatic stop compared two process
+and client-log snapshots and refused before requesting quit. The runner
+exited 1 after 28.141 seconds. Only the second snapshot survived, so the
+original difference cannot be attributed to a specific line or process.
+
+During a separate ownership check, both process inventories matched the
+refusal snapshot. The server log retained the complete refusal prefix
+and grew by five Steam binding-load messages and one rate-limit error
+between fresh snapshots. The full client check accounted for eight
+connections. These observations explain how an unchanged set of clients
+can coincide with a changing log.
+
+The original session is `openvr-159070374a9a4bb49b8323dbacc10b93`.
+The refusal receipt SHA-256 is
+`a35fd08814087812b0935c884ae3fdd3079b9109f72da703b02a0b10dd935929`.
+The corresponding server log prefix SHA-256 is
+`d907732d62d2f4a8d771f0ba87f07442d1438891d736b14c095df7afe1509608`.
+
+Separately authorized recovery checked the complete client log and the
+original process identities again. One graceful quit through the original
+monitor closed all eight connections. No owned processes remained. Global
+settings, pose, shared capture controls and metadata for all 7,668 entries
+stayed unchanged. The Steam manifest changed twice. Both byte comparisons
+found only a change to the LastPlayed timestamp. No
+probe ran. The failed automatic stop remains the result of this attempt.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Final server log | effe2da9514304273dbc9ca322ecf0bfa2b95425957822cf61999009a9a8830b |
+| Recovery completion | c5aa5cae22e6d42b2829dfa5916e3412cfb043d575e2161092e7a9a477d4d505 |
