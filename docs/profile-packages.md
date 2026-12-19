@@ -133,3 +133,25 @@ by itself. The [controlled Lua host](../tests/LuaHandoff/Handoff.md) owns
 detachment and requires fresh manual approval after retirement.
 
 Build the offline receiver with `dotnet build tests/ProfileLuaHandoff -c Release` and run `python tests/test_profile_lua_handoff.py`. The receiver verifies the bytes and lease without loading Lua.
+
+## Portable adaptation scope
+
+The settings package carries every authored shared field listed by
+`profile resolve` with a setting type. This includes render scale, near clip
+limit, spectator mode, pose completion timing, base motion smoothing, world
+scale, game tilt, the active camera slot and all three camera offsets. These
+fields retain their saved values and revision through settings export and
+import. A fresh settings-only export of the imported layer produces the same
+canonical ZIP.
+
+Build-specific UI layouts, console display preferences, controller binding
+maps and scene attachments use separate contracts outside the shared settings
+ZIP. The export receipt lists omitted data, including private layers,
+calibration, activation and unselected files. An archive can carry explicitly
+declared native, managed and Lua bytes in v2. Import discloses those bytes
+and installs the shared settings. Component selection and script-specific
+runtime or saved state stay outside the package transaction.
+
+The package test suite exercises all typed settings together, both ZIP
+versions, exact selected component bytes and the excluded private data using
+two disposable stores. It does not run a game or load a component.

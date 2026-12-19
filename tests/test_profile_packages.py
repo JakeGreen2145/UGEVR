@@ -447,5 +447,115 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.cli("resolve")["Tracking_RetainGamePitchAndRoll"], "true")
 
 
+class AdaptationRoundTrip(unittest.TestCase):
+    def test_all_supported_shared_settings_and_declared_components(self):
+        author = profiles.Profiles()
+        author.setUp()
+        self.addCleanup(author.tearDown)
+        author.shared_fixture()
+        build = "a" * 64
+        settings = {
+            "Rendering": {
+                "RenderScale": "0.75",
+                "EyeNearClipLimitMeters": "0.05",
+                "Spectator": "right-flipped",
+                "PoseCompletionWaitMs": "8",
+            },
+            "Tracking": {
+                "BaseXHalfLifeMs": "15",
+                "BaseYHalfLifeMs": "25",
+                "BaseZHalfLifeMs": "35",
+                "BaseYawHalfLifeMs": "45",
+                "CameraPreset1": "1,2,3",
+                "CameraPreset2": "-4,5,6",
+                "CameraPreset3": "7,8,-9",
+                "CameraSlot": "2",
+                "UnitsPerMeter": "1.25",
+                "RetainGamePitchAndRoll": "true",
+            },
+        }
+        expected = {f"{section}_{key}": value for section, rows in settings.items() for key, value in rows.items()}
+        metadata = author.cli("resolve", "--build-sha256", build)
+        self.assertEqual(set(expected), {field.removesuffix("_type") for field in metadata if field.endswith("_type")})
+        text = "# UGEVR profile revision: 7\n# private-comment-marker\n"
+        for section, rows in settings.items():
+            text += f"[{section}]\n" + "".join(f"{key}={value}\n" for key, value in rows.items())
+        (author.shared / "config.txt").write_text(text, encoding="utf-8")
+        author.save("personal", 0, "Tracking.UnitsPerMeter", "17.5")
+        author.save("global", 0, "Rendering.RenderScale", "1.75")
+
+        private = {
+            "calibration.yaml": b"private-calibration-marker",
+            "activation.yaml": b"private-activation-marker",
+            "display-preferences.yaml": b"private-ui-marker",
+            "bindings.yaml": b"private-controls-marker",
+            "attachment.yaml": b"private-attachment-marker",
+            "session.txt": b"[Tracking]\nUnitsPerMeter=19.5\n",
+            "unselected.lua": b"-- private-unselected-script-marker",
+            "cache.bin": b"private-cache-marker",
+        }
+        for name, data in private.items():
+            (author.shared / name).write_bytes(data)
+
+        sources = {
+            "native": ("components/native.dll", b"opaque native fixture"),
+            "managed": ("components/managed.dll", b"opaque managed fixture"),
+            "lua": ("components/script.lua", b"\xef\xbb\xbf-- selected Lua fixture\r\n"),
+        }
+        flags = []
+        for kind, (entry, data) in sources.items():
+            source = author.root / entry.rsplit("/", 1)[1]
+            source.write_bytes(data)
+            flags.extend((f"--{kind}-component", source))
+
+        v1 = author.root / "settings.zip"
+        for version, declared in (("1", []), ("2", flags)):
+            with self.subTest(version=version):
+                archive = v1 if version == "1" else author.root / "declared.zip"
+                args = ("--archive", archive, "--build-sha256", build)
+                exported = author.cli("export", *args, *declared)
+                self.assertEqual(exported["package_schema_version"], version)
+                omitted = set(exported["omitted"].split(","))
+                self.assertTrue({"global", "personal", "session", "local calibration", "comments", "paths",
+                                 "secrets", "evidence", "activation", "caches", "all other files"} <= omitted)
+                self.assertIn("unselected code" if declared else "code", omitted)
+                original = archive.read_bytes()
+                with zipfile.ZipFile(archive) as bundle:
+                    components = [entry for entry, _ in sources.values()] if declared else []
+                    self.assertEqual(bundle.namelist(), ["manifest.yaml", "config.txt", *components])
+                    config = bundle.read("config.txt")
+                    self.assertTrue(config.startswith(b"# UGEVR profile revision: 7\n"))
+                    for marker in (*private.values(), b"private-comment-marker", b"17.5", b"1.75"):
+                        self.assertNotIn(marker, config)
+                    if declared:
+                        for entry, data in sources.values():
+                            self.assertEqual(bundle.read(entry), data)
+
+                receiver = profiles.Profiles()
+                receiver.setUp()
+                self.addCleanup(receiver.tearDown)
+                plan = receiver.cli("inspect-package", *args)
+                self.assertEqual(plan["change"], "install")
+                self.assertEqual(plan["shared_profile"], exported["shared_profile"])
+                self.assertFalse(receiver.game_dir.exists())
+                if declared:
+                    self.assertEqual(plan["publisher_trust"], "unverified")
+                    self.assertEqual(plan["execution_authorized"], "false")
+                    for kind, (_, data) in sources.items():
+                        self.assertEqual(plan[f"{kind}_sha256"], hashlib.sha256(data).hexdigest())
+                installed = receiver.cli("import", *args, "--expected-plan", plan["plan_sha256"])
+                self.assertEqual(installed["runtime_applied"], "false")
+                self.assertEqual(installed["config_sha256"], hashlib.sha256(config).hexdigest())
+                self.assertEqual(sorted(path.name for path in receiver.shared.iterdir()), ["config.txt", "profile.yaml"])
+                self.assertFalse((receiver.game_dir / "component-selections").exists())
+                resolved = receiver.cli("resolve", "--build-sha256", build)
+                for field, value in expected.items():
+                    self.assertEqual((resolved[field], resolved[field + "_source"]), (value, "shared"))
+                copy = receiver.root / "settings.zip"
+                receiver.cli("export", "--archive", copy, "--build-sha256", build)
+                self.assertEqual(copy.read_bytes(), v1.read_bytes())
+                self.assertEqual(archive.read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
