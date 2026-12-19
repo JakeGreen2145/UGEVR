@@ -28,7 +28,7 @@ void Actions::Reset(InputState reason) noexcept {
     const bool held = state == InputState::Active;
     state = reason;
     current = HandProfile::None;
-    if (held) send(nullptr, reason);
+    if (held) Notify(nullptr);
 }
 
 XrResult Actions::Close() noexcept {
@@ -50,7 +50,7 @@ XrResult Actions::Close() noexcept {
 }
 
 XrResult Actions::Attach(XrInstance instance, XrSession owner, XrSpace base) noexcept {
-    if (!instance || !owner || !base || !get || !send) return XR_ERROR_VALIDATION_FAILURE;
+    if (!instance || !owner || !base || !get || (!send && !deliver)) return XR_ERROR_VALIDATION_FAILURE;
     if (session || state != InputState::Idle) return XR_ERROR_CALL_ORDER_INVALID;
     session = owner;
     local = base;
@@ -188,7 +188,7 @@ XrResult Actions::Read(ActionPair& pair) noexcept {
     if (current != HandProfile::None && current != pair.profile) Reset(InputState::Profile);
     current = pair.profile;
     state = InputState::Active;
-    send(&pair, state);
+    Notify(&pair);
     return XR_SUCCESS;
 }
 #undef XR_INPUT

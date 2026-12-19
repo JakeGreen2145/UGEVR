@@ -9,6 +9,10 @@ public partial class Injector
     OpenXRBuiltInOwner openXR;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     static OpenXRBuiltInOwner retainedXR;
+    partial void SelectPairedActions(string loader);
+    partial void StartPairedActions();
+    partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
+    partial void ClosePairedActions(bool replacing);
 
     bool TryOpenXR()
     {
@@ -19,6 +23,7 @@ public partial class Injector
         try
         {
             string loader = OpenXRStartup.Loader(Environment.GetCommandLineArgs());
+            SelectPairedActions(loader);
             if (loader == null)
             {
                 openXRRequested = false;
@@ -34,6 +39,7 @@ public partial class Injector
             ExistingXr.RequireInactive();
             BindPoseHost();
             openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true);
+            StartPairedActions();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
@@ -90,6 +96,7 @@ public partial class Injector
                 try
                 {
                     var pass = openXR.Pump(camera);
+                    if (!stopXR) DeliverPairedActions(pass);
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                         PublishOpenXRPose();
                     return;
@@ -99,9 +106,11 @@ public partial class Injector
             if (stopXR || restartedXR || !SessionLost(status))
                 throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
             restartedXR = true;
+            ClosePairedActions(true);
             ClosePoseHost();
             Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
             openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+            StartPairedActions();
             StartOpenXRPoseHost();
         }
         catch (Exception error)
@@ -122,6 +131,7 @@ public partial class Injector
         if (v5Selected) { StopV5Mono(); return; }
 #endif
         stopXR = true;
+        ClosePairedActions(false);
         ClosePoseHost();
         if (openXR == null || pumpingXR || drainingXR || openXR.Drained) return;
         drainingXR = true;

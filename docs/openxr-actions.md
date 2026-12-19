@@ -1,9 +1,9 @@
 # Controlled OpenXR gameplay input
 
 The opt-in native owner and managed consumer exercise one paired analog mapping
-with scripted dispatch on the existing D3D11 session. The packaged injector
-does not enable this route. No new host exports, input settings or polling loop
-are required by the default renderer.
+with scripted dispatch on the existing D3D11 session. The [packaged Mono diagnostic](openxr-action-client.md)
+requires a separate build switch and command-line opt-in. The default renderer
+requires no action exports, settings or additional polling loop.
 
 ## Offline contract
 

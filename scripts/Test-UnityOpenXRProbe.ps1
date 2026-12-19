@@ -12,13 +12,19 @@ param(
     [switch]$RestartCycle,
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion,
+    [switch]$ActionClient,
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
 if ($MatchedDepth -and (!$RunPlayer -or !$InjectorArchive -or $SessionLoss -or $LocalSpace -or
     $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $EdgeOcclusion -or
-    $PoseClient)) {
+    $PoseClient -or $ActionClient)) {
     throw 'Matched depth requires the baseline packaged player and its pinned archive.'
+}
+if ($ActionClient -and (!$RunPlayer -or !$InjectorArchive -or !$ArchiveSha256 -or $PoseClient -or
+    $EdgeOcclusion -or $SessionLoss -or $ColorSpace -or $LocalSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or
+    $MatchedDepth)) {
+    throw 'Use ActionClient only with the pinned standalone scripted action package.'
 }
 if ($PoseClient -and (!$RunPlayer -or !$InjectorArchive -or $LocalSpace -ne 'change' -or
     $EdgeOcclusion -or $SessionLoss -or $ColorSpace -or $FocusCycle -or $RestartCycle -or $ResizeCycle)) {
@@ -56,8 +62,62 @@ $logs = Join-Path $repo "evidence\$run"
 $player = Join-Path $project 'Player'
 $canRemove = $true
 
+function Get-ActionStartUtc($child) {
+    $child.StartTime.ToUniversalTime().ToString('o')
+}
+
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
     $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
+    if ($ActionClient) {
+        # Keep the stage on any uncertainty, including failure to persist ownership.
+        if (!$script:canRemove) { throw 'Previous action process unresolved or failed. Keep lease.' }
+        $script:canRemove = $false
+        $path = (Resolve-Path -LiteralPath $file).ProviderPath
+        $record = [ordered]@{ run = $run; path = $path; project = $project; log = $log; seconds = $seconds }
+        $record | ConvertTo-Json | Out-File -LiteralPath "$log.intent.json" -Encoding UTF8 -NoClobber
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = $path
+        $start.WorkingDirectory = $working
+        $start.Arguments = ($options + @('-logFile', ('"' + $log + '"'))) -join ' '
+        $start.UseShellExecute = $false
+        $start.WindowStyle = 'Hidden'
+        $start.CreateNoWindow = $true
+        $child = [Diagnostics.Process]::Start($start)
+        try {
+            try {
+                $record.pid = $child.Id
+                $record.startUtc = Get-ActionStartUtc $child
+                if (!$record.startUtc) { throw 'Missing process start time' }
+                $record | ConvertTo-Json | Out-File -LiteralPath "$log.owned.json" -Encoding UTF8 -NoClobber
+            } catch {
+                # Without a durable identity, never hand off a possibly live child.
+                $record.status = 'ownership-failed'
+                $record.failure = $_.Exception.Message
+                try {
+                    [Console]::Error.WriteLine("Ownership failed for $log. Keep lease. Waiting for natural exit.")
+                    $record | ConvertTo-Json | Out-File -LiteralPath "$log.failure.json" -Encoding UTF8 -NoClobber
+                } catch {
+                    [Console]::Error.WriteLine("Cannot record ownership failure for $log : $_")
+                } finally {
+                    $child.WaitForExit()
+                }
+                throw "Action ownership failed for $log. Keep lease and reconcile. $($record.failure)"
+            }
+            if (!$child.WaitForExit($seconds * 1000)) {
+                $record.status = 'timeout'
+                $record | ConvertTo-Json | Out-File -LiteralPath "$log.outcome.json" -Encoding UTF8 -NoClobber
+                throw "Action probe timed out. Keep lease and reconcile PID $($child.Id) using $log.owned.json. Retained $project"
+            }
+            $record.exitCode = $child.ExitCode
+            if ($record.exitCode -isnot [int]) { throw "Missing numeric exit for $log" }
+            $record.status = 'exited'
+            $record | ConvertTo-Json | Out-File -LiteralPath "$log.outcome.json" -Encoding UTF8 -NoClobber
+            $script:canRemove = $record.exitCode -eq 0
+            return $record.exitCode
+        } finally {
+            $child.Dispose()
+        }
+    }
     $process = Start-Process -FilePath $file -WorkingDirectory $working -WindowStyle Hidden -PassThru -ArgumentList (
         $options + @('-logFile', ('"' + $log + '"')))
     if (!$process.WaitForExit($seconds * 1000)) {
@@ -103,12 +163,15 @@ try {
         Copy-Item -LiteralPath "$source\EdgeOcclusion.shader" -Destination "$assets\Resources"
     }
     if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
-    & $loaderBuilder -OutputDirectory "$project\loader" -MatchedDepth:$MatchedDepth
+    & $loaderBuilder -OutputDirectory "$project\loader" -MatchedDepth:$MatchedDepth -ActionClient:$ActionClient
     if ($InjectorArchive) {
         Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
         $payload = "$project\package\payload"
         if (!(Test-Path -LiteralPath "$payload\UGEVR.OpenXR.dll") -or
             (Get-ChildItem -LiteralPath $payload -Filter openxr_loader.dll -Recurse)) { throw 'Invalid OpenXR package' }
+        if ($ActionClient -and (Get-Content "$project\package\distribution.yaml") -cnotcontains 'openxr_scripted_actions: "paired-v1"') {
+            throw 'Missing action host package marker.'
+        }
         Copy-Item -LiteralPath "$project\package\distribution.yaml" -Destination $logs
     } else {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
@@ -155,7 +218,11 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth) {
+    if ($SessionLoss -or $ColorSpace -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) {
+        if ($ActionClient) {
+            $options += '-ugevrPairedActions'
+            $hashes['actionSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRActionScript.h").Hash
+        }
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
         if ($LocalSpace) { $options += @('-ugevrLocal',$LocalSpace) }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -249,9 +316,13 @@ try {
     } else {
         $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth
     }
-    if ($EdgeOcclusion) {
+    if ($ActionClient -or $EdgeOcclusion) {
         try {
-            $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
+            if ($ActionClient) {
+                $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log
+            } else {
+                $report.edgeOcclusion = & "$PSScriptRoot\Read-UnityOpenXREdgeOcclusion.ps1" -Log $log -LastDisplayTime $report.lastDisplayTime
+            }
         } catch {
             if ($report.passed) { $report.failure = $_.Exception.Message }
             $report.passed = $false
@@ -267,10 +338,20 @@ try {
             $report.passed = $false
         }
     }
-    if ($EdgeOcclusion -or $MatchedDepth) {
+    if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth) {
         $report.logs = [ordered]@{}
-        foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
+        $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
+        if ($ActionClient) {
+            foreach ($phase in 'editor','player') {
+                $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
+            }
+        }
+        foreach ($name in $names) {
             if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
+            elseif ($ActionClient -and $report.passed) {
+                $report.passed = $false
+                $report.failure = "Missing action evidence $name"
+            }
         }
     }
     if ($InjectorArchive) { $report.archiveSha256 = $ArchiveSha256 }
@@ -279,7 +360,7 @@ try {
     $report.binaries = $hashes
     $receipt = $report | ConvertTo-Json -Depth 5
     $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
-    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth) -and !$report.passed) { $canRemove = $false }
+    if (($SessionLoss -or $LocalSpace -or $EdgeOcclusion -or $MatchedDepth -or $ActionClient) -and !$report.passed) { $canRemove = $false }
     if (!$report.passed) { throw "Probe failed. $($report.failure) See $log" }
     $receipt
 } finally {
