@@ -19,6 +19,21 @@ $publicFiles = @(
 $buildOnlyFiles = @('UGEVR.Controller.exe')
 $symbolFiles = @('UnityVRInjector.pdb','UnityVRRenderBridge.pdb','UGEVR.Controller.pdb',
                  'UGEVR.Pose.pdb','PoseRegistration.pdb')
+$luaPublicFiles = @('lua-pose.exe','height.lua','Lua-5.4.8-notices.html')
+$luaSymbolFiles = @('lua-pose.pdb')
+
+function Test-LuaVariant($Record) {
+    if (!$Record.PSObject.Properties['luaOfflineExample']) { return $false }
+    $lua = $Record.luaOfflineExample
+    if (!$lua -or (Compare-Object @('version','sourceArchiveSha256','tarVersion','tarSha256') @($lua.PSObject.Properties.Name)) -or
+        $lua.version -cne '5.4.8' -or
+        $lua.sourceArchiveSha256 -ne '4F18DDAE154E793E46EEAB727C59EF1C0C0C2B744E7B94219710D76F530629AE' -or
+        $lua.tarVersion -isnot [string] -or [string]::IsNullOrWhiteSpace($lua.tarVersion) -or
+        $lua.tarSha256 -isnot [string] -or $lua.tarSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'Invalid offline Lua example provenance.'
+    }
+    return $true
+}
 
 function Get-PlainFileHash($Path) {
     $file = Get-Item -LiteralPath $Path -Force
@@ -53,12 +68,15 @@ function Read-Manifest($Directory, $ExpectedHash) {
     $record
 }
 function Test-Symbols($Directory, $ExpectedHash) {
-    $names = $symbolFiles + 'provenance.json'
-    Assert-Inventory $Directory ($names + 'manifest.json')
     $record = Read-Manifest $Directory $ExpectedHash
     if ($record.kind -ne 'private-symbols') { throw 'Expected a private symbol manifest.' }
+    $path = Join-Path $Directory 'provenance.json'
+    if ((Get-PlainFileHash $path) -ne $record.sha256.'provenance.json') { throw 'Checksum mismatch: provenance.json' }
+    $original = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    if (Test-LuaVariant $original) { $symbolFiles = $symbolFiles + $luaSymbolFiles }
+    $names = $symbolFiles + 'provenance.json'
+    Assert-Inventory $Directory ($names + 'manifest.json')
     Assert-Hashes $Directory $names $record.sha256
-    $original = Get-Content -LiteralPath (Join-Path $Directory 'provenance.json') -Raw | ConvertFrom-Json
     if ($original.revision -ne $record.revision) { throw 'Symbol provenance revision mismatch.' }
     foreach ($name in $symbolFiles) {
         if ($original.outputSha256.$name -ne $record.sha256.$name) { throw "Symbol provenance mismatch: $name" }
@@ -66,11 +84,12 @@ function Test-Symbols($Directory, $ExpectedHash) {
     $original
 }
 function Test-Public($Directory, $ExpectedHash) {
-    Assert-Inventory $Directory ($publicFiles + 'manifest.json')
     $record = Read-Manifest $Directory $ExpectedHash
     if ($record.kind -ne 'contributor-build' -or $record.symbolManifestSha256 -notmatch '^[a-fA-F0-9]{64}$') {
         throw 'Expected a contributor build manifest.'
     }
+    if (Test-LuaVariant $record) { $publicFiles = $publicFiles + $luaPublicFiles }
+    Assert-Inventory $Directory ($publicFiles + 'manifest.json')
     Assert-Hashes $Directory $publicFiles $record.sha256
     $record
 }
@@ -90,7 +109,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Verify') {
     if ($MatchingSymbolsDirectory) {
         $original = Test-Symbols $MatchingSymbolsDirectory $record.symbolManifestSha256
         if ($original.revision -ne $record.revision) { throw 'Build and symbol revisions differ.' }
-        foreach ($name in $publicFiles) {
+        if (($original.luaOfflineExample | ConvertTo-Json -Compress) -cne ($record.luaOfflineExample | ConvertTo-Json -Compress)) {
+            throw 'Build and symbol Lua provenance differ.'
+        }
+        foreach ($name in $record.sha256.PSObject.Properties.Name) {
             if ($original.outputSha256.$name -ne $record.sha256.$name) {
                 throw "Build and symbol provenance differ: $name"
             }
@@ -105,9 +127,16 @@ $provenance = Join-Path $BuildDirectory 'provenance.json'
 $provenanceHash = Get-PlainFileHash $provenance
 $original = Get-Content -LiteralPath $provenance -Raw | ConvertFrom-Json
 if ($original.revision -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid build revision.' }
-Assert-Inventory $source ($publicFiles + $symbolFiles + $buildOnlyFiles)
-Assert-Hashes $source ($publicFiles + $symbolFiles + $buildOnlyFiles) $original.outputSha256
-foreach ($name in $publicFiles) {
+$exportPublicFiles = $publicFiles
+$exportSymbolFiles = $symbolFiles
+if (Test-LuaVariant $original) {
+    $exportPublicFiles += $luaPublicFiles
+    $exportSymbolFiles += $luaSymbolFiles
+}
+$buildFiles = $exportPublicFiles + $exportSymbolFiles + $buildOnlyFiles
+Assert-Inventory $source $buildFiles
+Assert-Hashes $source $buildFiles $original.outputSha256
+foreach ($name in $exportPublicFiles) {
     $bytes = [IO.File]::ReadAllBytes((Get-Item -LiteralPath (Join-Path $source $name)).FullName)
     # Check ASCII and both UTF-16 alignments for Windows absolute paths.
     $views = @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
@@ -126,7 +155,7 @@ $symbols = Join-Path $root 'private-symbols'
 New-Item -ItemType Directory -Path $root,$public,$symbols | Out-Null
 $symbolHashes = [ordered]@{ 'provenance.json' = $provenanceHash }
 Copy-Item -LiteralPath $provenance -Destination $symbols
-foreach ($name in $symbolFiles) {
+foreach ($name in $exportSymbolFiles) {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination $symbols
     $symbolHashes[$name] = $original.outputSha256.$name
 }
@@ -137,17 +166,19 @@ $symbolHash = Write-Manifest $symbols ([ordered]@{
     sha256 = $symbolHashes
 })
 $publicHashes = [ordered]@{}
-foreach ($name in $publicFiles) {
+foreach ($name in $exportPublicFiles) {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination $public
     $publicHashes[$name] = $original.outputSha256.$name
 }
-$publicHash = Write-Manifest $public ([ordered]@{
+$publicManifest = [ordered]@{
     schema = 1
     kind = 'contributor-build'
     revision = $original.revision
     symbolManifestSha256 = $symbolHash
     sha256 = $publicHashes
-})
+}
+if ($original.luaOfflineExample) { $publicManifest.luaOfflineExample = $original.luaOfflineExample }
+$publicHash = Write-Manifest $public $publicManifest
 $null = Test-Public $public $publicHash
 $null = Test-Symbols $symbols $symbolHash
 [pscustomobject]@{ PublicManifestSha256 = $publicHash; PrivateManifestSha256 = $symbolHash }
