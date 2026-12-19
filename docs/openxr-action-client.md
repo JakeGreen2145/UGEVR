@@ -36,6 +36,26 @@ failure, altered traces and eight ordered stereo readbacks. Use
 `scripts/Test-UnityOpenXRProbe.ps1` without switches compiles the observer
 against editor references without starting Unity.
 
+### Retained failure and offline replay
+
+Attempt 1 of `openxr-actions-4310366` remains **FAILED**. The harness at
+`4310366` used the verified `627ce52` package. The editor and player each
+exited with code 0. The frame reader observed eight pixel pairs and drain
+at tick 10. The action reader rejected event 0 (frame 2, recipient 0)
+because Unity appended one ASCII space. The runner exited with code 1.
+
+For run `unity-openxr-6e5f5e8d05d8497da54e4f337a9b2b43`, the retained
+`result.json` SHA-256 is
+`aa8c51af231abcbe866c5a9f00ca0deecf6120b246b0fd52a2f0d43d1d91b41b`.
+After verifying all four log and manifest hashes and six process receipts,
+offline replay reproduced the original refusal. The reader at `6545265`
+matched all 18 ordered events in the same `player.log`, including nine
+syncs, Touch and Index writes, and two admissions, cancellations and
+removals. It requires the same suffix throughout the trace, either one
+ASCII space for Unity or none for the direct host. All 144 mutated traces
+were rejected. This comparison validates the reader only. The original
+result is unchanged and supplies no passing runtime evidence for a new build.
+
 ## Exclusive validator only
 
 Requires exact review, queue authorization and the exclusive lease. Use one
