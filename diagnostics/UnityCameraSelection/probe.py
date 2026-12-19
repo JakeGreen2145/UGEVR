@@ -92,6 +92,8 @@ def stage(project):
     (project / "Packages/manifest.json").write_text('{"dependencies":{"com.unity.modules.physics":"1.0.0"}}')
     (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2019.4.31f1\n")
     shutil.copyfile(ROOT / "src/AuthoringBrowser.cs", assets / "AuthoringBrowser.cs")
+    shutil.copyfile(ROOT / "src/AuthoringOperations.cs", assets / "AuthoringOperations.cs")
+    shutil.copyfile(HERE / "CameraOperationsProbe.cs", assets / "CameraOperationsProbe.cs")
     selector = (ROOT / "src/AuthoringSelector.cs").read_bytes()
     if selector.startswith(b"#nullable disable"):
         selector = selector.split(b"\n", 1)[1]
@@ -116,14 +118,31 @@ def controls(project):
     for name, n in [("camera-objects", 1), ("duplicate", 2)]:
         (project / (name + ".yaml")).write_text(json.dumps(header + roots + children*n))
     desktop(project, build, project / "offline-store", project)
-    print("PASS reference compilation, cancellation, confirmed component, duplicate and reload", flush=True)
+    op_lines = ["OP begin mask=5 custom=0.375"]
+    for i, (kind, effect) in enumerate(zip(["SetMask", "RestoreMask"]*2 + ["ResetProjection"],
+            ["Applied 5 17", "Restored 17 5", "Applied 5 33", "ExternalChange 65 65", "Applied 65 65"]), 7):
+        op_lines.append(f"OP queued {i} {kind} for={i+1} NotApproved Duplicate TooEarly")
+        op_lines.append(f"OP executed {i+1} {effect} original={i==11} repeat=Stale")
+    op_lines.append("OP exit 0")
+    check_operations(op_lines)
+    # Never grant credit to an altered receipt that lost the competing edit or one-shot checks.
+    for index, old, new in [(1, "TooEarly", "Applied"), (2, "Stale", "Applied"), (4, "17 5", "17 17"),
+                            (8, "65 65", "65 5"), (10, "True", "False")]:
+        altered = op_lines.copy()
+        altered[index] = altered[index].replace(old, new)
+        try:
+            check_operations(altered)
+        except ValueError:
+            continue
+        raise AssertionError("accepted altered operation " + old)
+    print("PASS LateUpdate receipt, reference compilation, cancellation, confirmed component, duplicate and reload", flush=True)
 
 
 def tools():
     return [FRONT, CONTROLLER, FRONT.with_suffix(".dll"), CONTROLLER.with_suffix(".dll")]
 
 
-def launch(project, logs):
+def launch(project, logs, operations):
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "if(Get-Process Unity,CameraSelectionProbe,Firewatch,OuterWilds,vrserver,vrmonitor "
                     "-ErrorAction SilentlyContinue){exit 1}"], check=True, timeout=15)
@@ -138,10 +157,28 @@ def launch(project, logs):
     hashes = {p.name: sha(p) for p in files}
     (logs / "identity.txt").write_text(GAME + "\n" + hashes[assembly.name] + "\n")
     code, player_ms = invoke(project, exe, ["-force-d3d11", "-screen-fullscreen", "0", "-screen-width",
-                                           "640", "-screen-height", "480"], logs / "player.log", 60)
-    run = dict(hashes=hashes, buildMs=build_ms, playerMs=player_ms, exit=code)
+                                           "640", "-screen-height", "480"] +
+                             (["-controlledCameraOperations"] if operations else []), logs / "player.log", 60)
+    run = dict(hashes=hashes, buildMs=build_ms, playerMs=player_ms, exit=code, operations=operations)
     (logs / "run.json").write_text(json.dumps(run, indent=2))
     require(code == 0 and all(sha(p) == hashes[p.name] for p in files), "player failed or build changed")
+
+
+def check_operations(lines):
+    require(len(lines) == 12 and lines[0] == "OP begin mask=5 custom=0.375" and lines[-1] == "OP exit 0",
+            "incomplete operations")
+    first = int(lines[1].split()[2])
+    require(first >= 0, "invalid start frame")
+    steps = [("SetMask", "Applied 5 17"), ("RestoreMask", "Restored 17 5"),
+             ("SetMask", "Applied 5 33"), ("RestoreMask", "ExternalChange 65 65"),
+             ("ResetProjection", "Applied 65 65")]
+    for i, (kind, expected) in enumerate(steps):
+        frame = first+i
+        require(lines[1+2*i] == f"OP queued {frame} {kind} for={frame+1} NotApproved Duplicate TooEarly",
+                f"queue {kind} at {frame}")
+        require(lines[2+2*i] == f"OP executed {frame+1} {expected} original={i==4} repeat=Stale",
+                f"execution {kind} at {frame+1}")
+    return dict(firstQueue=first, lastExecution=first+5, restoredMask=5, preservedMask=65, projectionReset=True)
 
 
 def verify(logs, output):
@@ -152,8 +189,18 @@ def verify(logs, output):
              if s.startswith("SELECTION ")]
     require(lines == ["SELECTION 2019.4.31f1 Direct3D11", "SELECTION camera-objects Complete children=1",
                       "SELECTION duplicate Complete children=2", "SELECTION exit 0"], "snapshot sequence")
+    op_lines = [s.strip() for s in (logs / "player.log").read_text(errors="replace").splitlines()
+                if s.startswith("OP ")]
+    operations = run.get("operations", False)
+    require(bool(op_lines) == operations, "wrong operations mode")
+    receipt = check_operations(op_lines) if operations else None
+    if operations:
+        for name in ("CameraOperationsProbe.cs", "AuthoringOperations.cs"):
+            require(len(run["hashes"][name]) == 64, "missing operations source hash")
     with tempfile.TemporaryDirectory() as temp:
         result = desktop(logs, build, Path(temp) / "isolated store", output)
+    if receipt:
+        result["operations"] = receipt
     result.update(evidence="controlled-unity-direct-snapshot", build=build,
                   sameTools=all(sha(p) == run["hashes"][p.name] for p in tools()))
     return result
@@ -163,6 +210,7 @@ def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run-player", action="store_true")
+    mode.add_argument("--run-operations", action="store_true")
     mode.add_argument("--replay", type=Path)
     args = parser.parse_args()
     subprocess.run(["dotnet", "build", ROOT / "frontend/UGEVR.Frontend", "-c", "Release",
@@ -175,6 +223,7 @@ def main():
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
             result = verify(logs, output)
+            require(recorded.get("operations") == result.get("operations"), "operation replay mismatch")
             for key in ("row", "component", "build", "revision", "duplicateExit"):
                 require(recorded[key] == result[key], "replay mismatch " + key)
             for name in ("loaded.yaml", "unchanged.yaml"):
@@ -189,8 +238,8 @@ def main():
     try:
         stage(project)
         controls(project)
-        if args.run_player:
-            launch(project, logs)
+        if args.run_player or args.run_operations:
+            launch(project, logs, args.run_operations)
             result = verify(logs, logs)
             require(result["sameTools"], "frontend or controller changed")
             (logs / "result.json").write_text(json.dumps(result, indent=2))
