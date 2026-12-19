@@ -71,6 +71,44 @@ original scope. Revocation blocks a fresh claim and requires safe owned cleanup
 if a run is active. The legacy examples below require an isolated offline queue
 when they use `enqueue` or `retry`.
 
+## Simulator boot proof on a merged release
+
+The protected dispatcher can admit one `isolated-boot-<first seven SHA characters>`
+request with kind `simulated` for an exact merge on the first-parent history
+of its pinned main base. This subject has only `scope` set to
+`isolated-boot-release`, `base`, `head` and `tree`. The head is the merged
+commit to test and the tree is its independently reviewed Git tree. The
+catalog's `isolated-boot` singleton remains held for ordinary routing.
+
+Use the same authenticated admission and claim flow above, with
+`test_id` set to `isolated-boot` and the assigned `dispatcher` and
+`validator` added to the authorization. Both roles must be distinct from
+each other, the author and the reviewer. The independent approval source
+must explicitly grant this isolated one-attempt exception. The dispatcher
+authenticates the assignment, review and approval as separate original
+records. It checks current revocations and provides the exact authority
+digest and fresh check time for admission. The assigned validator repeats
+the original checks before claim and supplies its assigned identity as
+`--worker`. A revoked grant or gate blocks a new claim.
+
+The reviewed plan digest hashes canonical JSON containing `subject`,
+`catalog_sha256`, `test_id`, `resource` set to `singleton`, `command`,
+`request_sha256` and `preparation_sha256`. Require the three gate prerequisites
+`steamvr-hold-release`, `runtime-authorization` and `boot-fixture` at
+the exact merged commit. The preparation names the author as owner,
+`boot-fixture` as its only staging gate, and the following command as its
+only command. Pin all inputs and check them again before claim.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-IsolatedBootCheck.ps1
+~~~
+
+See the [isolated boot runbook](../../docs/isolated-boot-check.md) for the
+simulator, no-sweep and owned graceful shutdown checks. The exception
+ends with the attempt. Probes, panels, gameplay and retries remain
+outside its scope. Preserve the initial refusal and keep the lease if
+cleanup is uncertain.
+
 ## Coordinator setup
 
 From the repository root in PowerShell:
