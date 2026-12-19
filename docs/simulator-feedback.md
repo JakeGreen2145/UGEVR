@@ -157,6 +157,27 @@ Keep separate per-eye outlines keyed by profile, eye size and desktop
 even where sizes coincide. Named Outer Wilds gameplay also requires
 version 1 capture correlation with the session receipt and timeline.
 
+The five standard simulated gameplay routes passed on this one package.
+The profile manifest fingerprint was
+`2655494e35db89a05052f01ed0c4c4da4e4b0a978bc40cd228d139ffeeb56137`.
+Each run had five correlated stereo checkpoints, two input admissions,
+verified release, ordered shutdown without exceptions and six restored
+save hashes. A separate inventory check matched each original directory
+and its retained disposable copy to the isolation record.
+
+| Simulated profile | Gameplay run | Total seconds | Stick disparity change (reference px) |
+| --- | --- | ---: | ---: |
+| Index | `smoke-6dd209aa3fde40bab8913a477343fe1d` | 291.608 | 8.5 |
+| Quest 2 | `smoke-5b5fef0bfe8c45b4855db5db0d991e10` | 293.265 | 5.5 |
+| Quest 3S | `smoke-708333f3c60b48ce8d3d3bcf2fd6f76a` | 290.902 | 5.0 |
+| Quest 3 | `smoke-973b46cfd4874e7f8e90237d265040dd` | 295.387 | 7.0 |
+| Frame | `smoke-d30adf9330df4e21b9a46d09ad7f1a4c` | 291.079 | 5.0 |
+
+The five live runs took 1,462.241 s including staging and cleanup.
+Combined postflight replay took 12.159 s on the retained evidence.
+Replay checks recorded behavior. It cannot establish current runtime
+performance, physical comfort or vendor compatibility.
+
 For a complete game matrix use
 `python -m diagnostics.replay_smoke RUN1 PACKAGE --matrix RUN2 RUN3 RUN4 RUN5`.
 Supply one passing standard run per profile. The verifier reconstructs each
