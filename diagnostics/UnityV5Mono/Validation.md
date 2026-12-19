@@ -160,8 +160,8 @@ The offline package test runs `msaa-recovery` on CPU WARP using the same
 fragment and loader. It forces delayed delivery with a replacement ticket
 armed and separately holds back the pair 63 callback, original producer
 fence and private queue. Its managed receipts for replay are synthetic.
-Neither the WARP result nor the earlier 48-pair run validates this player
-profile.
+The [controlled player result](#controlled-4x-recovery-at-67647b4) covers
+the two transitions on a healthy device. Only WARP controls fence timing.
 
 ### Opt-in scripted session reset
 
@@ -286,6 +286,38 @@ exits, build and run receipts, scripted loader receipt, BepInEx log, replay
 and zero-residual process cleanup evidence. Preserve all available files on
 refusal and report the first divergence. Do not substitute a runtime, force
 plugin registration or weaken the checks. No external compositor claim.
+
+## Controlled 4x recovery at 67647b4
+
+On 19 December 2026, attempt 1 of `v5-mono-msaa4x-recovery-67647b4`
+passed on [#433](https://github.com/JakeGreen2145/UGEVR/pull/433) at
+`67647b4` with frozen base `d4195a90`. The packaged Unity 2019.4.31f1
+Win64 Mono D3D12 player used the private scripted loader. Replay matched
+66 ordered pairs and 132 draws across three sessions.
+
+* Pairs 1–60 matched all 8,192 pixels per eye at 128×64. The loader
+  doubled the recommended dimensions for pair 61. All six remaining
+  pairs matched 32,768 pixels per eye at 256×128. The count of resolved
+  RGBA (63, 0, 189, 255) pixels rose from 256 to 1,024 per eye.
+* The scene requested session recreation while pair 63 awaited retirement.
+  The duplicate request was refused and both targets remained created
+  through retirement. Pair 64 started the third session at the same size.
+  Generation and revision advanced together from 1 to 2 to 3. The device
+  epoch stayed at 1.
+* The scene posted retired serials 60 and 63 and verified that the old
+  retirement identities and reset requests were refused. The player
+  restored the desktop, released the targets and closed in `CCLSCLSCLSI`
+  order. The observer, editor and player exited zero. No owned processes
+  remained.
+
+This run did not measure callback or fence delays, induce device loss or
+connect to an external compositor.
+
+| Artifact | SHA-256 |
+|---|---|
+| Preflight | `b103ca48f91b6cb93790cf0b15e516cb55302105f52c38d01e17fc9dc6f717a5` |
+| Run | `a10dacd65918827db0a2273f20b361b0dbb4e72763cdf07daa7bafd2f8beda2c` |
+| Validator record | `8506e76f6abe34f956a0a0360831840138ce3e6226667886a5b3649fdd65775a` |
 
 ## Controlled resolve at 66cb621
 
