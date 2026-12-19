@@ -30,6 +30,7 @@ class ManagedChecks
 #if UGEVR_V5_MONO
     enum Shape { Single, Typed4x, Unity4x, Mixed, Srgb }
     [DllImport("WarpHost")] static extern void WarpShape(Shape shape);
+    [DllImport("WarpHost")] static extern void WarpDebugLifetime();
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5Open(string path, out int width, out int height);
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -110,7 +111,8 @@ class ManagedChecks
         Check(!binding.Tick() && serial() == 1 && draws == 2);
         var stale = transport.Current;
         var oldCallback = callback();
-        bool resize = mode == "resize";
+        bool lifetime = mode == "msaa-lifetime";
+        bool resize = mode == "resize" || lifetime;
         bool loss = mode == "target-loss";
         bool session = mode == "session-reset";
         bool privateLoss = mode == "target-private" || mode == "format-private";
@@ -290,6 +292,50 @@ class ManagedChecks
                 Check(draws == 6 && allocations == 4);
             }
         }
+        if (lifetime)
+        {
+            // 60 original pairs, then 60 resized pairs. Hold the next copy
+            // over a simulated epoch change with a different rendering thread.
+            for (int n = 64; n <= 120; ++n)
+            {
+                Check(!binding.Tick() && serial() == n && transport.Current.Frame.Number == (ulong)n &&
+                      transport.Current.Epoch == stale.Epoch && binding.Revision == 2);
+                finish();
+            }
+            Check(draws == 120 && !binding.Tick() && serial() == 121 && draws == 122);
+            var old = transport.Current;
+            Check(old.Frame.Number == 121 && old.Frame.Generation == 2 && old.Revision == 2 &&
+                  old.Epoch == stale.Epoch);
+            var delayed = callback();
+            deliver();
+            WarpReset(0);
+            WarpReset(2);
+            Check(!binding.Tick() && releases == 2 && WarpLeased() == 1);
+            Check(!binding.Tick() && allocations == 4 && binding.Revision == 2);
+            WarpOriginalComplete();
+            Check(!binding.Tick() && serial() == 122 && releases == 2);
+            deliver();
+            Check(!binding.Tick() && binding.Revision == 3 && releases == 4 && allocations == 6);
+            Check(!binding.Tick() && draws == 0 && targets[0].width == 256 && targets[1].height == 128);
+            ulong replacementEpoch = 0;
+            for (int n = 122; n <= 181; ++n)
+            {
+                Check(!binding.Tick() && serial() == n + 1);
+                var current = transport.Current;
+                Check(current.Frame.Generation == 3 && current.Revision == 3 && current.Epoch != old.Epoch &&
+                      current.Frame.Number == (ulong)n && current.Frame.DisplayTime == 123456789 + (n - 1) * 11111111);
+                if (n == 122)
+                {
+                    replacementEpoch = current.Epoch;
+                    WarpIssueStale(oldCallback, 60);
+                    WarpIssueStale(delayed, 121);
+                    Check(V5Retired(ref stale) < 0 && V5Retired(ref old) < 0 && !binding.Tick());
+                }
+                Check(current.Epoch != 0 && current.Epoch == replacementEpoch);
+                finish();
+            }
+            Check(draws == 120 && releases == 4);
+        }
         Check(!binding.Stop() && serial() == 0 && releases == allocations - 2);
         deliver();
         if (timeout) { Check(!binding.Stop() && releases == 0); deliver(); }
@@ -308,13 +354,14 @@ class ManagedChecks
     {
 #if UGEVR_V5_MONO
         string mode = args[1];
+        if (mode == "msaa-lifetime") WarpDebugLifetime();
         bool request = mode.StartsWith("msaa-", StringComparison.Ordinal);
         bool resolve;
         string path = V5MonoOptions.Loader(new [] { "player", request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5",
             args[0] }, out resolve);
         Check(path == args[0] && resolve == request);
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
-            mode == "msaa-reset" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
+            mode == "msaa-reset" || mode == "msaa-lifetime" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
             Shape.Typed4x : Shape.Single);
 #endif
         IntPtr a, b;
@@ -381,7 +428,7 @@ class ManagedChecks
                 Recovery("session-reset", transport, deliver, () => queued, () => serial, a, b);
                 return;
             }
-            if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
+            if (mode == "msaa-lifetime" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
                 args[1] == "session-reset" || args[1] == "session-timeout" ||
