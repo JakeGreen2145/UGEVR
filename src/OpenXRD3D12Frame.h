@@ -41,6 +41,10 @@ struct D3D12StereoSource {
     virtual D3D12Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept = 0;
 };
 
+// Opt in only after producer completion and exclusive handoff. Both eyes
+// must be private COPY_SOURCE textures with no render-target flags.
+struct D3D12StagedSource : D3D12StereoSource {};
+
 struct D3D12StereoReport {
     Report protocol;
     std::optional<uint32_t> index;
