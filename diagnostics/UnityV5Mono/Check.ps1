@@ -10,6 +10,10 @@ Copy-Item -LiteralPath $Plugin -Destination $folder
 $before = $env:INCLUDE, $env:LIB
 Push-Location $folder
 try {
+    $shader = Get-Content "$PSScriptRoot\Resolve4x.shader" -Raw
+    $fragment = [regex]::Match($shader,'(?s)CGINCLUDE(.*?)ENDCG')
+    if (!$fragment.Success) { throw 'Missing sample shader' }
+    $fragment.Groups[1].Value | Set-Content -Encoding ascii Sample.hlsl
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api",'/LD','/DUGEVR_V5_CAMERA')
@@ -18,7 +22,7 @@ try {
     @('LIBRARY UgevrV5Transport','EXPORTS','UnityPluginLoad','UnityPluginUnload') | Set-Content -Encoding ascii host.def
     & (Join-Path (Split-Path $tools.Compiler) 'lib.exe') /nologo /machine:x64 /def:host.def /out:host.lib
     if ($LASTEXITCODE) { throw 'Plugin import failed' }
-    & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3d12.lib dxgi.lib /FeWarpHost.dll
+    & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3dcompiler.lib d3d12.lib dxgi.lib /FeWarpHost.dll
     if ($LASTEXITCODE) { throw 'WARP bridge compilation failed' }
     $sources = 'ExistingXr','V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
         ForEach-Object { "$repo\src\$_.cs" }
@@ -40,6 +44,10 @@ try {
         $start.RedirectStandardOutput = $true
         if ($mode -eq 'no-v5') { $start.EnvironmentVariables['UGEVR_TEST_NO_V5'] = '1' }
         if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
+        if ($mode -eq 'msaa-pass') {
+            $start.Arguments += ' -v5FixtureMSAA4x'
+            $start.EnvironmentVariables['UGEVR_TEST_MSAA_CHART'] = '1'
+        }
         if ($mode -eq 'resize') { $start.Arguments += ' -v5FixtureResize' }
         if ($mode -eq 'target-loss') { $start.Arguments += ' -v5FixtureTargetLoss' }
         if ($mode -in 'session-reset','msaa-reset') { $start.Arguments += ' -v5FixtureSessionReset' }
@@ -54,8 +62,9 @@ try {
         if ($mode -in 'pass','msaa-pass') {
             $lines = Get-Content $proof
             if ($lines.Count -ne 50 -or $lines[48] -ne 'cancel 656790117' -or $lines[49] -ne 'close CCLSI') { throw 'Incomplete cleanup' }
+            $suffix = if ($mode -eq 'msaa-pass') { ' resolved=256,256 rgba=63,0,189,255' } else { '' }
             for ($n=1; $n -le 48; ++$n) {
-                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192$suffix") { throw "Mismatch at $n" }
             }
         } elseif ($mode -eq 'resize') {
             $lines = Get-Content $proof
