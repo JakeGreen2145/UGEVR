@@ -144,5 +144,17 @@ int main() {
     f.Expect("bind=unavailable");
     check(Pulse(vr::k_unTrackedDeviceIndexInvalid,11,101),"result=stale");
     trace.Finish(f);
-    std::puts("Offline hand haptics passed");
+    // Emit real recorder output for the independent offline log verifier.
+    trace.Start(true);
+    f=Fake{};
+    trace.Bind(false,1,11,f,f);
+    trace.Bind(true,2,22,f,f);
+    for(int us : {1000,3000,2000}) {
+        auto pulse=us==3000 ? Pulse(vr::k_unTrackedDeviceIndexInvalid,22,102) : Pulse(1,11,101);
+        pulse.data.hapticVibration.fDurationSeconds=us/1000000.f;
+        f.events.push_back(pulse);
+    }
+    poll();
+    trace.Finish(f);
+    for(const auto& line : f.lines) std::puts(line.c_str());
 }
