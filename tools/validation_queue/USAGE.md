@@ -38,7 +38,7 @@ The isolated Markdown trial supplies no desktop proof or runtime authorization.
 
 Standing authorization covers exact-SHA independently reviewed, isolated and disposable primary-desktop Unity editor and player fixtures using `-batchmode -nographics` for both. Verify staging and conflicts before claim. This scope excludes GPU, VR, games, changes to installs or shared settings, personal data and saves. Other runs require an exact exception. The [SteamVR hold](../../docs/isolated-boot-check.md) remains in effect, with a separate boot-only exception that grants no subsequent client or gameplay permission. Preserve any narrower title, save or deployment restrictions.
 
-Use the shared CLI for state changes. Thread messages carry notifications. The coordinator handles integration, priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
+Use the shared CLI for state changes. Thread messages carry notifications. The merge steward handles routine PR integration. The coordinator handles validation priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
 
 ## Coordinator setup
 
