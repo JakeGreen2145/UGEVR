@@ -74,6 +74,41 @@ foreach (var button in new[] { Recenter, Close })
         ReadLabel(image, "CLOSE", 442, close ? 122 : 118, 4, close ? background : white);
     }
 }
+// A horizontal ray sweep across the panel at one metre, with the head at the origin.
+// Aim from the origin using world-space offsets to pixel centers, independent of AtPixel.
+using (var surface = new RecenterPanelTexture())
+{
+    var model = new RecenterPanel();
+    var commands = new PoseCommands();
+    var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
+    Check(model.Open(1, 9, 0, head), "open");
+    int frame = 0;
+    var hotFill = new Color32(14, 77, 87, 255);
+    var pressFill = new Color32(255, 203, 93, 255);
+    var neutral = Pixel(idle, 35, 40);
+    void Aim(int x, bool held, Color32 left, Color32 right)
+    {
+        var ray = new RigidPose(head.Position, Orientation.Yaw(Math.Atan((x + .5 - 300) / 1000)));
+        Check(model.Sample(1, 9, ++frame, true, ray, held, 1, commands) == None && model.Visible,
+              "unexpected action during sweep");
+        var data = surface.Render(model.Hover, model.Pressed).visible;
+        Check(Pixel(data, 35, 40) == left && Pixel(data, 435, 40) == right, "ray feedback at " + x);
+    }
+    Aim(20, true, hotFill, neutral);       // opening press is held
+    Aim(20, false, hotFill, neutral);
+    Aim(399, true, pressFill, neutral);
+    Aim(400, true, neutral, neutral);      // entering the gap cancels the press
+    Aim(419, true, neutral, neutral);
+    Aim(420, true, neutral, hotFill);      // no press transfer across the gap
+    Aim(579, false, neutral, hotFill);
+    Aim(579, true, neutral, pressFill);
+    model.Sample(1, 9, ++frame, true, default, false, 1, commands);
+    Check(!model.Visible && !commands.HasShortcut, "tracking loss");
+    Check(model.Open(2, 9, frame, head), "reopen");
+    Check(surface.Render(model.Hover, model.Pressed).visible.AsSpan().SequenceEqual(idle),
+          "stale highlight on reopen");
+}
+
 texture.fail = true;
 try { panel.Render(None, None); throw new Exception("missed upload failure"); }
 catch (InvalidOperationException) {}

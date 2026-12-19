@@ -25,7 +25,9 @@ Run `dotnet run --project tests/RecenterPanelTexture -c Release`.
 The stand-in checks the production renderer against the actual model's
 AtPixel over the entire 600 by 200 surface, decodes both labels in
 top-left order, checks that only the selected region changes, and tests
-upload reuse, failure and disposal. PoseCommands is a stub since this
+upload reuse, failure and disposal. A synthetic ray sweep drives the model
+and renderer together at both button edges. It checks opening while held,
+dragging across the gap, cancelling on tracking loss and a neutral reopen. PoseCommands is a stub since this
 fixture consumes only the model layout. Session checks separately
 exercise pointing and release. These tests exclude GPU sampling, quad
 placement, in-headset legibility and activation.
