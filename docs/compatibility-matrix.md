@@ -2,6 +2,19 @@
 
 [Issue #44](https://github.com/JakeGreen2145/UGEVR/issues/44) covers 24 combinations of two scripting backends, three rendering pipelines, two VR runtimes and two graphics APIs. The offline inventory records only observations from packaged Unity stack players. Each observation retains its own Unity version, player and adapter hashes, package identity, stack options and run ID. A successful replay establishes evidence for that controlled build only.
 
+## What the other rendering checks establish
+
+The matrix counts a combination only after the packaged stack player passes its full replay. Use these focused results to identify the next missing check for other paths.
+
+| Build or route | Verified | Still needed for the route |
+|---|---|---|
+| [Mono injector, D3D11, OpenXR](openxr-d3d11-host.md#standalone-injector-startup) | Packaged injector startup, main camera selection, eight scripted stereo pairs and shutdown | Run against external runtimes and verify recovery |
+| [IL2CPP, D3D11, OpenXR](../diagnostics/UnityIl2CppStereo/README.md#merged-ownership-and-event-handling-on-633b462) | Cooperative player with a scripted loader, eight pairs and restored camera | Establish access in an existing player and submit to an external runtime |
+| [Mono, D3D12, Unity 2019.4.31f1](../diagnostics/UnityD3D12/README.md) | Registry lookup found v5 only | Verify engine-scheduled stereo copies and frame-fence completion in Unity before runtime submission |
+| [D3D12, OpenVR and OpenXR](unity-d3d12-plugin.md) | Scripted v7 scheduling and CPU WARP readback | Establish the actual Unity device, queue, resource states and runtime release |
+
+The [v5 copy check](../diagnostics/UnityV5Copy/README.md) uses a scripted registry. The Unity 2019 registry observation and the WARP copy check are separate experiments. Combining their results cannot establish a working Unity-to-runtime path.
+
 ## Reproduce from retained evidence
 
 Run in the local repository with the [simulator dependencies](simulator-feedback.md). Provide one run directory and the matching extracted distribution for each observation. The example uses one run per observed pipeline.
