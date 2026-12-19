@@ -33,6 +33,8 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 ## Evidence and next software work
 
+The [feature evidence table](software-coverage.md) maps all 149 targets to available evidence and the next test or implementation gap at `08d86ab1`. The later updates below cover additional software changes.
+
 | Workflow | Current evidence | Remaining work |
 |---|---|---|
 | [Install, configure, launch and recover](#installation-and-recovery) | The desktop tools support reversible installation, rollback and importing selected settings. | Extend [UEVR conversion](uevr-profile-conversion.md) beyond resolution scale. Verify live provider recovery and code revocation in a running game. |
@@ -45,6 +47,8 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 The [matched depth test](controlled-matched-depth.md) ran on the D3D11 software renderer. The player reported three pairs, but the original reader rejected a trailing space in the device record. The corrected reader accepted the pinned logs offline. The original run remains failed.
 
 **Controlled OpenXR depth.** The [first packaged WARP attempt](controlled-matched-depth.md#packaged-openxr-depth-refusal-at-4d57148) failed at tick 2 and reported native cleanup errors. At `b86dd8f`, replay confirmed eight D24 pairs, but the runner exit code was missing. A separate attempt recorded exit 1 for the wrapper, runner and player. It stopped at tick 8 before the required tick 10 drain. The frozen `71b7ee1` build on base `e645fd6` passed with eight ordered matched D24 pairs on scripted WARP (`1414:008c`) and a `Skipped` drain at tick 10. The wrapper, runner and player each exited zero, and no owned processes remained. A [depth compatibility review](https://github.com/JakeGreen2145/UGEVR/pull/258) against `1f3b14c` verified the same 17 probe inputs and byte-identical native DLLs. The managed injector differed in camera mount and V5 code outside the exercised path. The validator replayed the original D24 evidence without launching a new player. The result covers that path only.
+
+The [OpenXR depth path](openxr-d3d11-depth.md) rejects a stereo pair when a private camera's clip distances change even if its projection matrix stays intact. Offline checks covered both depth directions and recovery on a later pair.
 
 The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) compares physical clip distances and depth direction before submission. CPU WARP tests covered mismatched units, stale predictions and swapped attachments. The [controller preview](openxr-d3d11-depth.md#discover-and-preview-the-check) shows which routes support the check and prints startup arguments without launching a player. The earlier D24 player pass did not exercise this check.
 
@@ -138,6 +142,8 @@ The [session view](console-frontend.md#check-unity-callback-progress) shows Unit
 
 The [Lua action example](../sdk/lua/Actions.md) checks script approval at load and before each callback. Readers expire after one invocation, even when cancellation arrives on the same frame. Offline tests covered revocation and resource limits on both managed runtimes. The example uses synthetic input and requires explicit activation. Its limits do not sandbox untrusted code.
 
+An approved Lua action script can receive a [read-only snapshot of profile settings](../sdk/lua/Actions.md#opt-into-a-read-only-settings-snapshot). The offline example changed the displayed travel from 25 mm to -40 mm after reload. Revocation cleared the display without another Lua callback.
+
 To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), the host must stop the old subscription before preparing a new binding. An unconfirmed stop blocks replacement. If the new script fails its approval check after the stop, the old script stays stopped.
 
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
@@ -159,6 +165,8 @@ Offline tests covered [switching one player between OpenXR and cached gamepad in
 The [software feedback host](openxr-local-player.md#consume-feedback-with-a-software-host) consumes the latest accepted reply once and keeps its original 100 ms deadline. The host reports unassigned hands and stops output on menu capture or ownership loss. For devices that share a component, [address each command](openxr-local-player.md#filter-commands-addressed-to-a-source) with its originating source and device ID. Offline tests switched gamepad slots from 42 to 43 and back. A mismatched command left the current offer available. Tests used simulated outputs only.
 
 ### Panel interaction
+
+For a [cylindrical capture](ugui-pointer.md#cylindrical-captures), the pointer ray must start inside the cylinder. Switching between flat and curved mapping cancels capture until input returns to neutral. The offline fixture uses the original event camera's pixel rectangle.
 
 A host can send committed text and backspace to one [owned single-line input field](ugui-pointer.md#optional-committed-text). Offline checks covered neutral input, field selection and loss of capture. The host supplies text without activating a native keyboard.
 
@@ -191,6 +199,8 @@ The [object browser](object-authoring.md#inspect-the-selected-camera) can inspec
 With explicit approval, the browser [exports up to 64 field declarations](object-authoring.md#export-the-selected-components-field-declarations) from a selected component. It returns public instance field names and types without reading values or invoking getters.
 
 A Mono host can also [trace clicks on one approved uGUI button](object-authoring.md#trace-clicks-on-one-selected-ugui-button). The trace stores up to 128 timestamps and counts dropped events. A click alone cannot tell you whether the cause was a pointer, a submit action or a direct invocation.
+
+An author can [change camera render order](authoring-operations.md) from an inspected depth. The host checks the selection and value again before writing. If the game changes the value afterward, the host refuses restoration.
 
 An author can explicitly approve a [camera view reset](authoring-operations.md). The host rechecks the selected camera at execution. Reset discards the custom view matrix without editing the transform or projection. Offline checks covered ambiguity, destroyed targets and recycled object IDs. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
