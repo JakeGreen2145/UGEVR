@@ -1,6 +1,21 @@
 # Read-only Unity object authoring
 
-This is the Mono browsing and selector portion of #50. The managed injector project includes the source automatically. No startup hook, UI, profile writer or background poller activates it.
+## Select a camera object from the desktop
+
+Add `--snapshot-camera true` to a controller launch with an explicit game profile or preset. The injector attempts one read on the Unity main thread when it first selects a camera, before borrowing it for the eye pair. Only that camera GameObject and its descendants are included. This can select a menu camera. It does not search parents, siblings or other scene roots.
+
+The private session file `camera-objects.yaml` contains object names and component types. The injector never overwrites it. If it is absent, check the plugin log for `CAMERA_SNAPSHOT`. This optional diagnostic can stall that frame and must be excluded from normal performance comparisons. The controller clears inherited snapshot requests. Launches without the flag leave this feature off.
+
+Use the matching game ID and executable hash from the launch receipt. The example assumes this is the first selection for that game and build. For replacements, use the revision from `selector load`.
+
+```powershell
+$build = (Get-FileHash 'C:\Games\Example.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+UGEVR.Frontend select-object --snapshot C:\Sessions\example\camera-objects.yaml --game-id steam:383870 --build-sha256 $build --storage-root C:\Profiles --expected-revision 0
+```
+
+Use `--filter TEXT` to narrow the list. Type N for the next page. Choose a unique displayed row number and confirm with the exact SAVE phrase. Enter cancels. Rows with identical selectors remain ambiguous even when filtered. A save records a structural selection only. Every live use still requires fresh resolution in the approved scope and separate approval for any mutation.
+
+The snapshot uses flow-style YAML with JSON arrays. The first row contains the tag `ugevr-objects-v1`, game ID and build SHA-256. Each following row contains scene name, component type (empty for a GameObject) and the literal path segments. Export refuses a partial scan or output over 2 MiB. A snapshot cannot authenticate its origin or establish live uniqueness. The console and launch environment have controlled offline tests. The camera snapshot launch itself still needs live validation.
 
 ## Host integration
 

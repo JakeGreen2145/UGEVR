@@ -70,6 +70,41 @@ public class Injector : BaseUnityPlugin
     InjectorSession session;
     KeyboardEProbe inputProbe;
     HierarchyInventoryProbe hierarchyProbe;
+    string cameraSnapshot;
+    System.Threading.Thread cameraSnapshotOwner;
+    string cameraSnapshotDirectory;
+
+    void SnapshotCamera(Camera camera)
+    {
+        string request = cameraSnapshot;
+        cameraSnapshot = null;
+        try
+        {
+            var identity = request.Split('|');
+            if (identity.Length != 2) throw new FormatException("Invalid snapshot identity.");
+            var browser = new AuthoringBrowser(cameraSnapshotOwner, true);
+            string yaml;
+            var status = browser.Snapshot(new[] { camera.gameObject }, identity[0], identity[1], out yaml);
+            if (status == AuthoringStatus.Complete)
+            {
+                string path = Path.Combine(cameraSnapshotDirectory, "camera-objects.yaml");
+                string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                try
+                {
+                    using (file)
+                    {
+                        byte[] data = System.Text.Encoding.ASCII.GetBytes(yaml);
+                        file.Write(data, 0, data.Length);
+                    }
+                    File.Move(staging, path);
+                }
+                finally { if (File.Exists(staging)) File.Delete(staging); }
+            }
+            Logger.LogInfo("CAMERA_SNAPSHOT " + status);
+        }
+        catch (Exception error) { Logger.LogWarning("CAMERA_SNAPSHOT failed " + error.GetType().Name); }
+    }
     EngineEInputExperiment engineInputExperiment;
     GamepadDiagnosticBinding gamepadBinding;
     bool allowDualResume;
@@ -545,6 +580,12 @@ public class Injector : BaseUnityPlugin
             if(captureOverlayCanvases && flushDesktopLayoutBeforeBorrow) Logger.LogInfo("EXPLICIT_UI_FALLBACK FlushDesktopLayoutBeforeBorrow=true; pending desktop layout is flushed before fresh camera selection and state snapshots.");
             if(restoreBorrowedCameraCurrent) Logger.LogWarning("EXPLICIT_CAMERA_CONTEXT_EXPERIMENT RestoreBorrowedCameraCurrent=true; conditional current-camera restoration, desktop fidelity unknown.");
             string directory=Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
+            if (session.Available)
+            {
+                cameraSnapshot = Environment.GetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA");
+                cameraSnapshotOwner = System.Threading.Thread.CurrentThread;
+                cameraSnapshotDirectory = directory;
+            }
             evidenceDir=Path.Combine(String.IsNullOrEmpty(directory)?Paths.GameRootPath:directory,"UnityVR-evidence");
             if (capturesEnabled)
             {
@@ -1297,6 +1338,7 @@ public class Injector : BaseUnityPlugin
                 "No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.");
             Report("CAMERA_UNAVAILABLE"); return;
         }
+        if (cameraSnapshot != null) SnapshotCamera(camera);
         if (session!=null && session.LastError.StartsWith("camera: ")) session.LastError="";
         if (selection!=pendingCamera)
         {
