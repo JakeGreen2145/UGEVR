@@ -138,15 +138,21 @@ Assert-Refused { & "$PSScriptRoot/Stop-RefusedTestHeadset.ps1" -Boot @{Key='UGEV
 # Replace the only external boundaries with fixtures, exercise real decision and exit parsing.
 $quit = $prefix+'Process 10: vrmonitor has initiated a quit all'+[Environment]::NewLine
 $exit = $prefix+'[vrserver] Graceful exit'+[Environment]::NewLine
+$append = ''
 function Get-BootSnapshot($Boot) {
     $script:reads++
     $connected = @{}
     $aliases = @{}
-    $id = Assert-BootClients $Boot $items $inputLog $connected $observed $aliases
-    @{Processes=$items;ServerId=$id;Connected=$connected;Aliases=$aliases;Log=@{Text=$inputLog;Hash=if ($drift) {$script:reads} else {'before'}}}
+    $logText = $inputLog
+    if ($append -and ($script:reads % 2 -eq 0)) { $logText += $append }
+    $id = Assert-BootClients $Boot $items $logText $connected $observed $aliases
+    @{Processes=$items;ServerId=$id;Connected=$connected;Aliases=$aliases;Log=@{Text=$logText;Hash=if ($drift -or $append) {$script:reads} else {'before'}}}
 }
 function Request-BootQuit($Boot,$Snapshot) { $script:requests++ }
-function Read-BootLog($Boot) { @{Text=$inputLog+$tail;Hash='after'} }
+function Read-BootLog($Boot) {
+    $text = $inputLog+$append+$tail
+    @{Text=$text;Hash='after';ByteCount=[Text.Encoding]::UTF8.GetByteCount($text)}
+}
 $script:requests=0
 $drift=$false
 $tail=$quit+$disconnects+$exit
@@ -188,6 +194,47 @@ $drift=$true
 Assert-Refused { Invoke-BootShutdown $boot }
 if ($script:requests -ne 3) { throw 'Unexpected quit count.' }
 $drift=$false
+# Established Steam 2.19.7 binding-load chatter only.
+$binding = $prefix+'Excessive binding loads from 17340: steam: crc=3404615660 lc=3 Reload=F res=1'+[Environment]::NewLine
+$limit = "$stamp [Error] - Too many binding loads. Aborting and failing request."+[Environment]::NewLine
+$script:reads=0
+$beforeQuit=$script:requests
+$append=$binding*5+$limit
+$result=Invoke-BootShutdown $boot
+if (!$result.GracefulExit -or $script:requests -ne $beforeQuit+1) { throw 'Expected one quit with binding-load chatter.' }
+$beforeQuit=$script:requests
+foreach ($append in $limit,($binding+$limit+$limit),($binding.TrimEnd()),($binding+[Environment]::NewLine),
+    ($binding.Replace('17340:','17341:')),($binding.Replace('steam:','vrcompositor:')),
+    ($binding.Replace('3404615660','3404615661')),($binding+$prefix+'Other record'+[Environment]::NewLine),
+    ($binding+$unknown),($binding+$prefix+'Loaded server driver other'+[Environment]::NewLine)) {
+    $script:reads=0
+    Assert-Refused { Invoke-BootShutdown $boot }
+}
+if ($script:requests -ne $beforeQuit) { throw 'Unverified append caused a quit request.' }
+$snap=@{Processes=$items;Connected=@{17340='steam.client'}}
+Assert-BootLogContinuity @{Text=$normal+$binding;Hash='one'} @{Text=$normal+$binding+$limit;Hash='two'} $snap
+Assert-Refused { Assert-BootLogContinuity @{Text=$normal+$binding;Hash='one'} @{Text=$normal+$binding+$limit.Replace('.001','.002');Hash='two'} $snap }
+Assert-Refused { Assert-BootLogContinuity @{Text=$normal;Hash='one'} @{Text=$normal+$binding.Replace('.001','.000');Hash='two'} $snap }
+Assert-Refused { Assert-BootLogContinuity @{Text=$normal;Hash='one'} @{Text=$mixed+$binding;Hash='two'} $snap }
+Assert-Refused { Assert-BootLogContinuity @{Text=$normal;Hash='one'} @{Text=$normal.Replace('PID=11','PID=12')+$binding;Hash='two'} $snap }
+Assert-Refused { Assert-BootLogContinuity @{Text=$normal;Hash='one'} @{Text=$normal+$binding;Hash='two'} @{Processes=$items;Connected=@{}} }
+$inputLog=$normal
+$snap.Log=@{Text=$normal;Hash='snapshot'}
+$tail=''
+$append=$binding+$limit
+Confirm-BootQuitLog $boot $snap
+if ($snap.Log.Text -cne ($normal+$append) -or $boot.PreQuitLog.logSha256 -cne 'after' -or
+    $boot.PreQuitLog.logByteCount -ne [Text.Encoding]::UTF8.GetByteCount($normal+$append)) {
+    throw 'Final quit boundary did not retain or advance the approved log.'
+}
+$snap.Log=@{Text=$normal;Hash='snapshot'}
+$append=$binding+$unknown
+Assert-Refused { Confirm-BootQuitLog $boot $snap }
+if ($snap.Log.Hash -cne 'snapshot' -or $boot.PreQuitLog.logSha256 -cne 'after' -or
+    !$boot.PreQuitLog.capturedUtc -or $boot.PreQuitLog.logByteCount -ne [Text.Encoding]::UTF8.GetByteCount($normal+$append)) {
+    throw 'Final quit boundary lost the rejected log observation.'
+}
+$append=''
 foreach ($tail in $quit,$exit,($quit.Replace('10:','20:')+$disconnects+$exit),($quit+'Failed Watchdog timeout'),
     ($quit+$disconnects+$exit+'New Connect message'),($quit+$unknown+$disconnects+$exit),
     ($quit+$disconnects.Replace('processid=10 ','processid=999 ')+$exit),
