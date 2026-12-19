@@ -65,6 +65,7 @@ private:
     XrInstance instance{};
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     RunningStereo binding{};
+    XrTime localChange = 0; // Survives STOPPING/READY on this session.
     std::optional<D3D11Frame> frame;
 };
 

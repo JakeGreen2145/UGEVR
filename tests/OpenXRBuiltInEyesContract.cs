@@ -77,7 +77,10 @@ static class Contract
             textures[1].width == 100 && textures[2].height == 80, "leased pair");
         var replacement = new GameObject("replacement").AddComponent<Camera>();
         replacement.transform.position = source.transform.position;
-        Check(route.Pump(replacement) == Pass.Submitted && textures.Count == 3, "camera switch");
+        Host.sample.Id.Generation++;
+        Camera.during = c => Near(c.transform.position.x, c.targetTexture == textures[1] ? 9.94 : 10.06);
+        Check(route.Pump(replacement) == Pass.Submitted && textures.Count == 3,
+            "new tracking generation recalibrates without reallocating eyes");
         Camera.during = c => UnityEngine.SceneManagement.SceneManager.activeSceneChanged(null, null);
         Check(route.Pump(replacement) == Pass.Skipped && route.Skipped == 3 && route.Submitted == 2 &&
             route.LastScheduled.Number == 7 && route.LastScheduled.DisplayTime == 32 &&

@@ -10,6 +10,21 @@ struct Fixture {
     D3D11Handoff host{counter};
 };
 Fixture* test;
+bool announce;
+XrResult PollChange(XrInstance i, XrEventDataBuffer* event) {
+    if (!announce) return Poll(i, event);
+    announce = false;
+    XrEventDataReferenceSpaceChangePending change{XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING,
+        nullptr, session, XR_REFERENCE_SPACE_TYPE_LOCAL, timeBase + 2};
+    std::memcpy(event, &change, sizeof(change));
+    return XR_SUCCESS;
+}
+XrResult ResolveChange(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    if (std::strcmp(name, "xrPollEvent")) return Resolve(i, name, out);
+    PFN_xrPollEvent poll = PollChange;
+    std::memcpy(out, &poll, sizeof(poll));
+    return XR_SUCCESS;
+}
 }
 
 extern "C" __declspec(dllexport) void* Start(Texture** left, Texture** right) {
@@ -25,10 +40,23 @@ extern "C" __declspec(dllexport) void* Start(Texture** left, Texture** right) {
         SUCCEEDED(adapter->GetDesc(&desc)), "WARP LUID");
     luid = desc.AdapterLuid;
     predicted = timeBase;
-    Check(host.Open(Resolve, Fallback) &&
+    Check(host.Open(ResolveChange, Fallback) &&
         host.CreateSession(test->warp.device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) &&
         host.Poll(), "ready");
+    announce = true;
+    Check(host.Poll(), "scheduled LOCAL change");
     return &host;
+}
+extern "C" __declspec(dllexport) void Transition(uint64_t number) {
+    auto& host = test->host;
+    auto prior = test->counter;
+    trace.clear();
+    auto boundary = host.Predict(prior, number).protocol;
+    Prediction empty{};
+    Check(boundary.outcome == Outcome::Skipped && boundary.frame.displayTime == timeBase + 2 &&
+        trace == "Ws" && !host.Take(empty) && test->counter == prior + 1, "empty boundary frame");
+    Check(host.Predict(prior, number + 1).protocol.outcome == Outcome::Stale && trace == "Ws",
+        "old generation reached wait");
 }
 extern "C" __declspec(dllexport) void Predict(uint64_t number) {
     trace.clear();
