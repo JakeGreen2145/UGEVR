@@ -1,8 +1,9 @@
 """Public session replay against the offline producer or authorized Unity fixture."""
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -34,8 +35,62 @@ class Calibration(unittest.TestCase):
                 (EVIDENCE / f"cli-{self.transcript:02}.txt").write_text(result.stdout, encoding="utf-8")
             if result.stderr:
                 (EVIDENCE / f"cli-{self.transcript:02}.stderr.txt").write_text(result.stderr, encoding="utf-8")
-        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(result.returncode, (code,) if isinstance(code, int) else code, result.stdout + result.stderr)
         return result.stdout
+
+    @contextmanager
+    def fixture_run(self, root, identity):
+        session = root / "session"
+        start = None
+        player_args = ("--game-arg", "--calibration-producer") if not PLAYER else (
+            "--game-arg", "-batchmode", "--game-arg", "-nographics",
+            "--game-arg", "-logFile", "--game-arg", str(root / "player.log"))
+        try:
+            start = yaml.safe_load(self.call(
+                CLI, "launch", "--exe", PLAYER or PRODUCER, "--prepared", "true", *player_args,
+                "--session-dir", session, "--timeout-seconds", "15", *identity))
+            yield start
+        finally:
+            first_failure = sys.exc_info()[1]
+            if (session / "session.yaml").is_file():
+                try:
+                    self.finish_fixture(session, start)
+                except Exception as cleanup_error:
+                    if first_failure is None:
+                        raise
+                    first_failure.add_note("Fixture cleanup also failed: " + str(cleanup_error))
+
+    def finish_fixture(self, session, start):
+        (session / "fixture-exit").touch()
+        # Give the fixture its requested quit before stop can close a live window.
+        terminal = False
+        try:
+            if start is not None:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    status = yaml.safe_load(self.call(CLI, "status", "--session-dir", session))
+                    if status.get("process_alive") == "false" and status.get("cleanup_complete") == "true":
+                        terminal = True
+                        break
+                    time.sleep(.1)
+        finally:
+            expected_run = ("--expected-run-id", start["run_id"]) if start else ()
+            stopped = yaml.safe_load(self.call(CLI, "stop", "--session-dir", session, *expected_run,
+                                               "--timeout-seconds", "10", code=(0, 3, 4)))
+
+        self.assertEqual(stopped.get("cleanup_complete"), "true", f"Terminal cleanup incomplete: {stopped}")
+        self.assertEqual(stopped.get("process_alive"), "false", f"Owned player still alive: {stopped}")
+        if start is None:
+            return
+        self.assertTrue(terminal, "Fixture did not exit with terminal cleanup before the graceful stop fallback")
+        identity = {key: start[key] for key in ("run_id", "process_id", "process_start_utc_ticks")}
+        self.assertEqual({key: stopped.get(key) for key in identity}, identity, "Terminal receipt identity differs")
+        self.assertEqual(stopped.get("state"), "stopped", f"Supervisor did not record a normal stop: {stopped}")
+        self.assertEqual(stopped.get("exit_code"), "0", "Player exit code was not zero")
+        completion = session / "fixture-completion.yaml"
+        self.assertTrue(completion.is_file(), "Clean fixture completion record is missing")
+        self.assertEqual(yaml.safe_load(completion.read_text(encoding="utf-8")),
+                         dict(identity, schema_version="1", result="clean"), "Clean fixture completion identity differs")
 
     def verify_presets(self, session):
         rows = [line.split("\t") for line in (session / "calibration-views.tsv").read_text().splitlines()]
@@ -105,13 +160,7 @@ class Calibration(unittest.TestCase):
                 ("Rendering.RenderScale", "1.25"), ("Rendering.PoseCompletionWaitMs", "12"),
             ):
                 save(key, value)
-            try:
-                player_args = ("--game-arg", "--calibration-producer") if not PLAYER else (
-                    "--game-arg", "-batchmode", "--game-arg", "-nographics",
-                    "--game-arg", "-logFile", "--game-arg", str(root / "player.log"))
-                start = yaml.safe_load(self.call(
-                    CLI, "launch", "--exe", PLAYER or PRODUCER, "--prepared", "true", *player_args,
-                    "--session-dir", session, "--timeout-seconds", "15", *identity))
+            with self.fixture_run(root, identity) as start:
                 run = start["run_id"]
                 self.assertEqual(start["calibration_state"], "calibrated")
                 self.assertEqual(start["calibration_source"], "initial")
@@ -202,10 +251,29 @@ class Calibration(unittest.TestCase):
                 self.assertEqual(disabled["calibration_revision"], "7")
                 (session / "wrong-calibration-ack").touch()
                 self.assertIn("calibration does not match", configure("height", code=2)["error"])
-            finally:
-                if session.is_dir():
-                    (session / "fixture-exit").touch()
-                    self.call(CLI, "stop", "--session-dir", session, "--timeout-seconds", "10")
+
+    def test_refuse_late_failure_and_missing_completion(self):
+        if PLAYER:
+            self.skipTest("Fault injection uses the offline producer only")
+        for marker, message in (("late-failure", "Player exit code was not zero"),
+                                ("missing-completion", "Clean fixture completion record is missing")):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory(prefix="UGEVR calibration failure ") as directory:
+                root = Path(directory)
+                identity = ("--game-id", "assigned:98230d9d-acfd-4ce9-945f-a987f4d1fb4d", "--storage-root", root / "profiles")
+                self.call(CLI, "profile", "save", *identity, "--scope", "personal", "--expected-revision", "0",
+                          "--setting", "Rendering.RenderScale", "--value", "1.25")
+                with self.assertRaisesRegex(AssertionError, message):
+                    with self.fixture_run(root, identity):
+                        (root / "session" / marker).touch()
+                terminal = yaml.safe_load((root / "session" / "session.yaml").read_text(encoding="utf-8"))
+                self.assertEqual(terminal["exit_code"], "17" if marker == "late-failure" else "0")
+                self.assertEqual(terminal["cleanup_complete"], "true")
+                if marker == "missing-completion":
+                    with self.assertRaisesRegex(AssertionError, "First verification failure") as failure:
+                        with self.fixture_run(root / "retry", identity):
+                            (root / "retry" / "session" / marker).touch()
+                            self.fail("First verification failure")
+                    self.assertIn(message, failure.exception.__notes__[0])
 
 
 if __name__ == "__main__":

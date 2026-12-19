@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -16,5 +17,8 @@ internal static class CalibrationProducer
     {
         using var fixture = new CalibrationScenario(CreateCamera, camera => UnityEngine.Object.Destroy(camera), "offline-calibration");
         while (fixture.Tick()) Thread.Sleep(50);
+        var directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
+        if (!File.Exists(Path.Combine(directory, "missing-completion"))) fixture.Complete();
+        if (File.Exists(Path.Combine(directory, "late-failure"))) Environment.ExitCode = 17;
     }
 }

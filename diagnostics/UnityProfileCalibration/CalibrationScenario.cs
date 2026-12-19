@@ -14,6 +14,7 @@ internal sealed class CalibrationScenario : IDisposable
     readonly Func<Camera> create;
     readonly Action<Camera> destroy;
     readonly string directory, receipt, unityVersion;
+    readonly string runId;
     readonly DateTime deadline = DateTime.UtcNow.AddSeconds(90);
     readonly RigidPose initial = Sample(null);
     Camera ownedCamera;
@@ -30,8 +31,9 @@ internal sealed class CalibrationScenario : IDisposable
         directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
         if (String.IsNullOrEmpty(directory)) throw new InvalidOperationException("Launch the fixture through the controller.");
         receipt = Path.Combine(directory, "calibration-views.tsv");
-        session = new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
-            directory, Process.GetCurrentProcess().Id);
+        runId = new Guid(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")).ToString("D");
+        using (var process = Process.GetCurrentProcess())
+            session = new InjectorSession(runId, directory, process.Id);
         session.EnableCalibrationReporting();
         if (!session.ApplyStartupTracking(ref units, ref tilt))
             throw new InvalidOperationException("Expected an explicit launch profile.");
@@ -148,5 +150,17 @@ internal sealed class CalibrationScenario : IDisposable
     {
         cameras.Dispose();
         ReleaseCamera();
+    }
+
+    internal void Complete()
+    {
+        Dispose();
+        using (var process = Process.GetCurrentProcess())
+        using (var stream = new FileStream(Path.Combine(directory, "fixture-completion.yaml"), FileMode.CreateNew, FileAccess.Write))
+        using (var writer = new StreamWriter(stream))
+        {
+            writer.Write(FormattableString.Invariant(
+                $"schema_version: '1'\nrun_id: '{runId}'\nprocess_id: '{process.Id}'\nprocess_start_utc_ticks: '{process.StartTime.ToUniversalTime().Ticks}'\nresult: 'clean'\n"));
+        }
     }
 }

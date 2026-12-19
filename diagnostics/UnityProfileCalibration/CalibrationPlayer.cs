@@ -5,6 +5,7 @@ using UnityEngine.Rendering;
 public sealed class CalibrationPlayer : MonoBehaviour
 {
     CalibrationScenario fixture;
+    bool cleanQuitRequested;
 
     void Awake()
     {
@@ -23,7 +24,12 @@ public sealed class CalibrationPlayer : MonoBehaviour
     {
         try
         {
-            if (fixture != null && !fixture.Tick()) Application.Quit(0);
+            if (fixture != null && !fixture.Tick())
+            {
+                cleanQuitRequested = true;
+                enabled = false;
+                Application.Quit(0);
+            }
         }
         catch (Exception error) { Fail(error); }
     }
@@ -31,12 +37,15 @@ public sealed class CalibrationPlayer : MonoBehaviour
     void Fail(Exception error)
     {
         enabled = false;
+        cleanQuitRequested = false;
         Debug.LogException(error);
         Application.Quit(2);
     }
 
     void OnDestroy()
     {
-        if (fixture != null) fixture.Dispose();
+        if (fixture == null) return;
+        if (cleanQuitRequested) fixture.Complete();
+        else fixture.Dispose();
     }
 }
