@@ -1,9 +1,54 @@
 import unittest
 
-from verify import ACCENT, BACKGROUNDS, HEIGHT, OWNED_TRACE, WHITE, WIDTH, check_owned_trace, inspect_eye
+from verify import (
+    ACCENT, BACKGROUNDS, CYAN, GREEN, HEIGHT, OWNED_TRACE, WHITE, WIDTH, YELLOW,
+    check_display_frames, check_owned_trace, inspect_eye,
+)
 
 
 class OracleChecks(unittest.TestCase):
+    def test_display_replay_requires_world_hud_and_correct_eye_pair(self):
+        def frame(*markers):
+            pixels = bytearray(WIDTH * HEIGHT * 3)
+            for color, x, y, width, height in markers:
+                for row in range(y, y + height):
+                    start = (row * WIDTH + x) * 3
+                    pixels[start:start + width * 3] = color * width
+            return bytes(pixels)
+
+        images = {"mono.rgb": frame((GREEN, 520, 330, 60, 60), (CYAN, 205, 245, 60, 60))}
+        for eye, shift in ((0, 0), (1, -173)):
+            stereo = frame((GREEN, 510, 200, 35, 35), (CYAN, 220 + eye, 190, 50, 45))
+            flat = frame((GREEN, 540 + shift, 310, 27, 20), (CYAN, 399 + shift, 281, 27, 20))
+            images.update({
+                f"stereo-{eye}.rgb": stereo,
+                f"hud-hidden-{eye}.rgb": frame((CYAN, 220 + eye, 190, 50, 45)),
+                f"flat-{eye}.rgb": flat,
+                f"stereo-moved-{eye}.rgb": frame((GREEN, 510, 200, 35, 35), (CYAN, 210 + eye, 190, 50, 45)),
+                f"flat-moved-{eye}.rgb": flat,
+                f"returned-{eye}.rgb": stereo,
+            })
+        check_display_frames(images.__getitem__)
+        hidden = images["hud-hidden-0.rgb"]
+        interior = (200 * WIDTH + 230) * 3
+        same_bounds_hole = hidden[:interior] + b"\0\0\0" + hidden[interior + 3:]
+        outside = (120 * WIDTH + 110) * 3
+        world_color_change = hidden[:outside] + bytes((255, 0, 0)) + hidden[outside + 3:]
+        for name, value, failure in (
+            ("hud-hidden-0.rgb", frame((YELLOW, 250, 200, 20, 20)), "Unrelated display HUD"),
+            ("hud-hidden-0.rgb", frame(), "World UI changed"),
+            ("hud-hidden-0.rgb", same_bounds_hole, "World UI changed"),
+            ("hud-hidden-0.rgb", world_color_change, "outside the captured HUD footprint"),
+            ("returned-0.rgb", frame(), "Returned stereo differs"),
+        ):
+            with self.subTest(name=name, failure=failure):
+                altered = dict(images, **{name: value})
+                with self.assertRaisesRegex(ValueError, failure):
+                    check_display_frames(altered.__getitem__)
+        images["flat-0.rgb"] = images["flat-moved-0.rgb"] = images["flat-1.rgb"]
+        with self.assertRaisesRegex(ValueError, "Wrong flat marker projection|escaped horizontal"):
+            check_display_frames(images.__getitem__)
+
     def test_owned_trace_requires_session_commit_and_gameplay_isolation(self):
         status = "panel_placement: 'head-follow'\n"
         check_owned_trace(OWNED_TRACE, status)

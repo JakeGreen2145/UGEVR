@@ -62,6 +62,21 @@ owned-reopen-neutral None None head-follow 0 2
 owned-reopen PreviewFollow HeadFollow head-follow 0 2
 """
 OWNED_PAIRS = {"owned-preview", "owned-loss", "owned-applied", "owned-reopen"}
+DISPLAY_TRACE = """stereo
+hud-hidden
+unsupported-refused
+ancestor-refused
+foreign-camera-refused
+flat
+stereo-moved
+flat-moved
+returned
+restored
+"""
+DISPLAY_PAIRS = ("stereo", "hud-hidden", "flat", "stereo-moved", "flat-moved", "returned")
+GREEN = bytes((0, 255, 0))
+CYAN = bytes((0, 255, 255))
+YELLOW = bytes((255, 255, 0))
 
 
 def center(eye):
@@ -118,8 +133,116 @@ def check_owned_trace(trace, status):
         raise ValueError("Final placement heartbeat mismatch")
 
 
+def color_bounds(image, color):
+    left, bottom, right, top = WIDTH, HEIGHT, -1, -1
+    offset = image.find(color)
+    while offset >= 0:
+        if offset % 3 == 0:
+            row, col = divmod(offset // 3, WIDTH)
+            left, bottom = min(left, col), min(bottom, row)
+            right, top = max(right, col), max(top, row)
+        offset = image.find(color, offset + 1)
+    return None if right < 0 else (left, bottom, right + 1, top + 1)
+
+
+def color_pixels(image, color):
+    offsets = []
+    offset = image.find(color)
+    while offset >= 0:
+        if offset % 3 == 0:
+            offsets.append(offset)
+        offset = image.find(color, offset + 1)
+    return offsets
+
+
+def check_hud_visibility(stereo, hidden):
+    hud = color_bounds(stereo, GREEN)
+    if hud is None or color_bounds(hidden, GREEN) is not None:
+        raise ValueError("Captured HUD visibility toggle failed")
+    world = color_pixels(stereo, CYAN)
+    if not world or color_pixels(hidden, CYAN) != world:
+        raise ValueError("World UI changed with captured HUD visibility")
+
+    # The exact green interior defines the HUD footprint. A two-pixel border
+    # admits raster edges without ignoring differences elsewhere in the eye.
+    left, bottom, right, top = hud
+    left, right = max(0, left - 2) * 3, min(WIDTH, right + 2) * 3
+    for y in range(HEIGHT):
+        row = y * WIDTH * 3
+        end = row + WIDTH * 3
+        if bottom - 2 <= y < top + 2:
+            equal = (stereo[row:row + left] == hidden[row:row + left] and
+                     stereo[row + right:end] == hidden[row + right:end])
+        else:
+            equal = stereo[row:end] == hidden[row:end]
+        if not equal:
+            raise ValueError("Pixels changed outside the captured HUD footprint")
+
+
+def check_flat_eye(image, mono, eye):
+    # Independent projection of a 1.8 m, 4:3 plane 2 m ahead with
+    # +/- 32 mm eye translations and the fixture's two horizontal frusta.
+    left = (306.4, 133.6)[eye]
+    bottom = 198.75
+    right, top = left + 360, bottom + 202.5
+    stride = WIDTH * 3
+    black = bytes(stride)
+    for y in range(HEIGHT):
+        row = image[y * stride:(y + 1) * stride]
+        if y < int(bottom) - 1 or y >= round(top) + 1:
+            if row != black:
+                raise ValueError("Flat display escaped vertical bounds")
+        elif any(row[:(int(left) - 1) * 3]) or any(row[(round(right) + 1) * 3:]):
+            raise ValueError("Flat display escaped horizontal bounds")
+    for color in (GREEN, CYAN):
+        source = color_bounds(mono, color)
+        actual = color_bounds(image, color)
+        if source is None or actual is None:
+            raise ValueError("Missing flat HUD or world marker")
+        x0, y0, x1, y1 = source
+        expected = (left + x0 * .45, bottom + y0 * .3375,
+                    left + x1 * .45, bottom + y1 * .3375)
+        if any(abs(a - e) > 3 for a, e in zip(actual, expected)):
+            raise ValueError("Wrong flat marker projection")
+
+
+def check_display_frames(read):
+    mono = read("mono.rgb")
+    for eye in range(2):
+        stereo, hidden, flat, moved, flat_moved, returned = (
+            read(f"{case}-{eye}.rgb") for case in DISPLAY_PAIRS
+        )
+        if any(len(image) != WIDTH * HEIGHT * 3 for image in
+               (mono, stereo, hidden, flat, moved, flat_moved, returned)):
+            raise ValueError("Wrong display RGB24 length")
+        if any(color_bounds(image, YELLOW) is not None for image in
+               (mono, stereo, hidden, flat, moved, flat_moved, returned)):
+            raise ValueError("Unrelated display HUD leaked")
+        check_hud_visibility(stereo, hidden)
+        world = color_bounds(stereo, CYAN)
+        moved_world = color_bounds(moved, CYAN)
+        if moved_world is None or moved_world == world or flat != flat_moved:
+            raise ValueError("Head motion did not separate stereo and flat presentation")
+        if returned != stereo:
+            raise ValueError("Returned stereo differs from original")
+        check_flat_eye(flat, mono, eye)
+
+
+def verify_display(directory):
+    expected = {"mono.rgb", "display-trace.txt"} | {
+        f"{case}-{eye}.rgb" for case in DISPLAY_PAIRS for eye in range(2)
+    }
+    if directory.is_symlink() or not directory.is_dir() or {
+        file.name for file in directory.iterdir()
+    } != expected or any(not file.is_file() or file.is_symlink() for file in directory.iterdir()):
+        raise ValueError("Unexpected display-transition evidence inventory")
+    if (directory / "display-trace.txt").read_text() != DISPLAY_TRACE:
+        raise ValueError("Display-transition refusal or restoration trace mismatch")
+    check_display_frames(lambda filename: (directory / filename).read_bytes())
+
+
 def verify(root):
-    expected = {"trace.txt", "released.txt", "owned-trace.txt", "owned-session"}
+    expected = {"trace.txt", "released.txt", "owned-trace.txt", "owned-session", "display-transitions"}
     if (root / "trace.txt").read_text() != TRACE or (root / "released.txt").read_text() != "released\n":
         raise ValueError("Trace or teardown mismatch")
     session = root / "owned-session"
@@ -131,6 +254,8 @@ def verify(root):
         raise ValueError("Unexpected owned session evidence inventory")
     check_owned_trace((root / "owned-trace.txt").read_text(),
                       (session / "injector-status.yaml").read_text())
+    display = root / "display-transitions"
+    verify_display(display)
     model_rows = [row.split()[:3] for row in TRACE.splitlines()]
     owned_rows = [row.split()[:3] for row in OWNED_TRACE.splitlines()]
     for name, focus, preview in model_rows + [row for row in owned_rows if row[0] in OWNED_PAIRS]:
@@ -142,7 +267,7 @@ def verify(root):
             except ValueError as error:
                 raise ValueError(f"{filename}: {error}") from error
     if {entry.name for entry in root.iterdir()} != expected or any(
-            entry != session and (not entry.is_file() or entry.is_symlink()) for entry in root.iterdir()):
+            entry not in (session, display) and (not entry.is_file() or entry.is_symlink()) for entry in root.iterdir()):
         raise ValueError("Unexpected evidence inventory")
 
 

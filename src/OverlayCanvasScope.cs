@@ -136,6 +136,14 @@ namespace Ugevr
         public int SelectedCameraRectRestorations { get; private set; }
         public int InactiveCanvasValidationPasses {get;private set;}
         public int SelectedCount { get { return canvases.Count; } }
+        internal bool CanBorrowWithoutMovingCamera()
+        {
+            foreach (var state in canvases)
+                for (Transform parent=camera.transform;parent!=null;parent=parent.parent)
+                    if (parent==state.Root) return false;
+            return true;
+        }
+
         public void GetPanelCorners(int index,Vector3[] corners)
         {
             if(!applied || disposed || canvases[index].Root==null)

@@ -564,6 +564,7 @@ public partial class Injector : BaseUnityPlugin
                 overlayIsolationLayer=-1;
                 overlaySceneScanLimit=OverlayLayerInventory.DefaultScanLimit;
             }
+            BindDisplayTransitions();
             fullViewCanvas=Config.Bind("UI","FullViewCanvasName","","Optional exact root overlay canvas name for a dedicated fullscreen fade. Requires DepthSlice without CopyPanelOnly.").Value;
             if(game!=null) fullViewCanvas=compatibility.FullViewCanvas;
             if(!String.IsNullOrEmpty(fullViewCanvas) && (!depthSlice || copyPanelOnly))
@@ -858,6 +859,7 @@ public partial class Injector : BaseUnityPlugin
             SetEnabled(!active);
         }
         if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
+        ReadDisplayTransitionInput();
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
@@ -1193,6 +1195,7 @@ public partial class Injector : BaseUnityPlugin
     void BeginDrain()
     {
         ResetPanel();
+        ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) highDefinition.Dispose();
         if(outerTaa!=null)
@@ -1387,7 +1390,8 @@ public partial class Injector : BaseUnityPlugin
         }
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        if(captureOverlayCanvases && flushDesktopLayoutBeforeBorrow)
+        bool captureHud=displayTransitions==null?captureOverlayCanvases:displayTransitions.CapturesHud(captureOverlayCanvases);
+        if(captureHud && flushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
         long selection=cameras.Select(camera);
@@ -1410,6 +1414,7 @@ public partial class Injector : BaseUnityPlugin
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
+        if (TryRenderFlatDisplay(camera,selection,head,captureHud)) return;
         if(hierarchyProbe!=null) hierarchyProbe.Tick(capturesEnabled && compareHierarchyInventory,gameObject,Time.frameCount,DateTime.UtcNow,Stopwatch.GetTimestamp());
         var taa=outerTaa==null?null:outerTaa.Select(camera,generation,frameId,eyes[0].width,eyes[0].height);
         Vector3 basePosition=camera.transform.position;
@@ -1425,11 +1430,13 @@ public partial class Injector : BaseUnityPlugin
         CameraPoseCaptureRequest poseRequest=null;
         CameraRestorationPoseRecord cameraPoseDetails=null;
         GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
-        using(var rectBuffer=captureOverlayCanvases?overlayRects.Begin():null)
+        using(var rectBuffer=captureHud?overlayRects.Begin():null)
         try
         {
         string captureError;
         bool captureReady=captureWriter.Ready(out captureError) && capturesEnabled;
+        if (!captureHud && captureOverlayCanvases && (captureNativeUiState || captureBeforeUi))
+            captureReady=false;
         if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);
         poseRequest=poseRequests==null?null:poseRequests.BeforePair(captureReady,poseDiagnostics.Attempts<CameraRestorationPoseDiagnostics.MaximumCaptures);
         ulong pairGeneration = generation, pairFrame = frameId;
@@ -1437,7 +1444,7 @@ public partial class Injector : BaseUnityPlugin
         bool pairCaptureEnabled=captureReady && (poseRequests==null || poseRequest!=null);
         if((refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
         string[] hierarchy=captureEyeHierarchy && pairCaptureEnabled?new string[2]:null;
-        CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureOverlayCanvases,admittedRequest,captureBeforeUi);
+        CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureHud,admittedRequest,captureBeforeUi);
         bool measurePair=pairTiming.Start!=0 && !captureAdmission.CaptureBeforeUi;
         if(measurePair)
         {
@@ -1456,7 +1463,7 @@ public partial class Injector : BaseUnityPlugin
             if(!String.IsNullOrEmpty(cameraPoseAdmissionError)) Logger.LogWarning("CAMERA_POSE_CAPTURE_ADMISSION "+cameraPoseAdmissionError+"; request retained, image capture deferred.");
         }
         long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
-        OverlayCanvasScope overlays=captureOverlayCanvases?new OverlayCanvasScope(camera,unitsPerMeter,overlayPlaneMeters,includeOverlayLayers,overlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:depthSlice):null;
+        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlayPlaneMeters,includeOverlayLayers,overlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:depthSlice):null;
         if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
         if(guardedFailure!=null)guardedFailure.Bind(null,overlays);
         if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
