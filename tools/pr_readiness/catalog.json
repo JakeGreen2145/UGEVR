@@ -18,7 +18,7 @@
     "links": {"resource": "repo", "argv": ["@links"], "paths": ["*.md"], "held": false},
     "mount": {"resource": "repo", "argv": ["python", "-B", "tests/CameraMount/run.py"], "paths": ["src/CameraMount.cs", "tests/CameraMount/*"], "held": false},
     "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/OpenXRProbe.cs", "scripts/Test-UnityOpenXRProbe.ps1"], "held": false},
-    "openxr-depth": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/EdgeOcclusionProbe.cs", "diagnostics/UnityOpenXR/EdgeOcclusion.shader"], "held": false},
+    "openxr-depth": {"resource": "gpu", "argv": [], "paths": [], "held": false},
     "pointer": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UguiPointer.test_verify"], "paths": ["diagnostics/UguiPointer/*", "adapters/UguiPointer/*", "tests/UguiPointer/*"], "held": false},
     "policy": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tools.pr_readiness.test_policy", "tools.pr_readiness.test_single_app", "tools.pr_readiness.test_routing"], "paths": ["tools/pr_readiness/*", ".github/workflows/*", "tools/validation_queue/publisher/*"], "held": false},
     "queue": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tools.validation_queue.test_queue", "tools.validation_queue.test_smoke_integration", "tools.validation_queue.publisher.test_shadow"], "paths": ["tools/validation_queue/*"], "held": false},

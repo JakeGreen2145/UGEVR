@@ -11,7 +11,7 @@ from unittest.mock import patch
 from . import routing as r, worker
 from .routing import digest
 
-GPU = "diagnostics/UnityOpenXR/EdgeOcclusion.shader"
+GPU = "diagnostics/UnityOpenXR/OpenXRProbe.cs"
 CODE = "src/SpectatorOutput.cs"
 
 
@@ -65,11 +65,19 @@ class Routing(unittest.TestCase):
                 self.assertFalse(r.evaluate(s, **decisions(s))["ready"])
         mixed = subject(script, CODE, GPU)
         self.assertEqual(r.plan(mixed)["route"], "triage")
-        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "openxr-depth"))
+        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "openxr-actions"))
         covered = subject("scripts/SmokeSaveIsolation.ps1")
         self.assertTrue({"syntax", "saves"} <= set(r.plan(covered)["tests"]))
         self.assertEqual(r.plan(covered)["route"], "repo")
         self.assertTrue(r.evaluate(covered, **decisions(covered))["ready"])
+
+    def test_edge_occlusion_is_not_matched_depth(self):
+        for file in ("EdgeOcclusion.shader", "EdgeOcclusionProbe.cs"):
+            s = subject("diagnostics/UnityOpenXR/" + file)
+            route = r.plan(s)
+            self.assertEqual(route["route"], "triage")
+            self.assertEqual(route["exclusive"], [])
+            self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-depth"))
 
     def test_exact_nine_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
@@ -127,7 +135,7 @@ class Routing(unittest.TestCase):
     def test_mixed_requires_both_and_current_exclusive_attempt(self):
         for s in (subject(GPU), subject(GPU,CODE)):
             good = decisions(s)
-            name = "openxr-depth"
+            name = "openxr-actions"
             self.assertFalse(r.evaluate(s, **dict(good, exclusive={}))["ready"])
             for change in (dict(scope="other"),dict(attempt=0),dict(verdict="held"),
                            dict(validator="reviewer"),dict(validator="author"),
