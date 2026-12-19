@@ -43,7 +43,8 @@ namespace UnityEngine
     enum RenderTextureFormat { ARGB32, Other }
     class RenderTexture : Texture
     {
-        public RenderTextureFormat format = RenderTextureFormat.Other;
+        // Exercise the same linear queue export as the controlled Unity player.
+        public RenderTextureFormat format = RenderTextureFormat.ARGB32;
         public bool sRGB = false;
         public int width = 13, height = 7;
         public bool IsCreated() { return true; }

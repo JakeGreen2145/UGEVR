@@ -137,3 +137,11 @@ The opt-in observer reads dual-motor rumble commands from the selected Unity gam
 The low motor requests the left hand at 80 Hz and the high motor requests the right at 160 Hz. Each command replaces the previous request for up to 100 ms, with intensity clamped to 0 through 1. Zero stops that hand. The game supplies motor levels only, so these frequencies and deadlines are a conversion policy. The output must enforce its own expiry. Check `OutputStatus`, `StopFailed` and `DetachFailed` separately.
 
 Run `dotnet run --project tests/OwnedFeedback -c Release -f net10.0` for the controlled callback and recording output. Gameplay does not subscribe yet. The legacy OpenVR pulse API cannot reproduce this frequency and duration contract directly.
+
+### Optional legacy pulse conversion
+
+An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. The driver receives a width, with no request to sustain or repeat the vibration. A stop leaves any in-flight pulse to expire.
+
+The adapter exposes the last command result separately for each hand. It drops requests during cooldown and checks the supplied ownership predicate and admitted pair again on subsequent requests. No game installs this adapter automatically.
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --gamepad` to send a synthetic Unity rumble command through the owned observer and legacy adapter to a scripted OpenVR function table. The trace checks each hand’s device index, axis and pulse width, then verifies silence after a source change and after restoring the context without reselecting. This offline check ends at the API call and provides no evidence of driver delivery or physical vibration.

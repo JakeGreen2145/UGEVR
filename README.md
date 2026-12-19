@@ -13,7 +13,7 @@ The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Ste
 | Game and Unity version | Simulated gameplay | Evidence |
 | --- | --- | --- |
 | Firewatch · 2017.4.40f1 | **5 of 5** profiles | [Package `795ad9e`](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) passed 25 stereo checkpoints across the five runs. |
-| Outer Wilds · 2019.4.39f1 | **4 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed Index, [Quest 2, Quest 3S and Quest 3](docs/software-status.md#headset-coverage) with ordered shutdown enabled. Steam Frame is pending. |
+| Outer Wilds · 2019.4.39f1 | **5 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed [25 stereo checkpoints](docs/software-status.md#headset-coverage) with ordered shutdown enabled and disposable saves on every run. |
 
 The injector combines tracked poses with the selected game camera, applies per-eye offsets and asymmetric projections, and restores the camera after rendering. A [native render bridge](docs/native-frame-contract.md) coordinates pose waits and texture submission with Unity's render thread.
 
@@ -48,7 +48,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | Area | Current evidence | Remaining work |
 | --- | --- | --- |
 | Unity rendering | [Controlled Unity 2019 players](docs/compatibility-matrix.md) exercised Built-in, URP 7 and HDRP 7 with Mono, D3D11 and OpenVR. | Verify additional games, engine versions and render pipelines. IL2CPP injection is unavailable. |
-| OpenXR | The [D3D11 host](docs/openxr-d3d11-host.md) ran against a scripted loader on CPU WARP. The [eye producer](docs/openxr-built-in-eyes.md) passed controlled camera and shutdown tests. | Verify Unity render ordering, stereo images, recovery and multiple OpenXR runtimes. |
+| OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) submitted eight stereo pairs to a scripted loader. Pixel and frame checks passed, and the host drained cleanly. | Verify recovery, color handling, game integration and at least two real OpenXR runtime families. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
 OpenXR and D3D12 are outside the default game path. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.

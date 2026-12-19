@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Probe.props" />
+  <ItemGroup>
+    <Compile Remove="Checks/**/*.cs" />
+    <None Include="../../vendor/openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -40,9 +40,9 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
     std::string last_line_;
     DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
 public:
-    bool Configure() {
+    bool Configure(bool record) {
         int slot=vr::VRSettings()->GetInt32("driver_unityvrtest","profileSlot");
-        if(slot<0 || slot>static_cast<int>(_countof(profiles))) return false;
+        if((record && slot!=0) || slot<0 || slot>static_cast<int>(_countof(profiles))) return false;
         if(slot) display=profiles[slot-1];
         else if(vr::VRSettings()->GetBool("driver_unityvrtest","cantedEyes")) display.cant=5;
         return true;
@@ -141,7 +141,8 @@ public:
 };
 class Provider final : public vr::IServerTrackedDeviceProvider {
     SimulatedHmd hmd_;
-    DiagnosticHand left_{false},right_{true};
+    HandHaptics haptics_;
+    DiagnosticHand left_{haptics_,false},right_{haptics_,true};
     std::wstring handsPath_;
     std::wstring lossRequest_;
     bool testPause_=false;
@@ -150,10 +151,14 @@ public:
     vr::EVRInitError Init(vr::IVRDriverContext* context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
         vr::VRDriverLog()->Log("Loading diagnostic simulated HMD driver, no physical hardware.");
-        if(!hmd_.Configure()) return vr::VRInitError_Driver_Unknown;
+        // Named profile fingerprints cover only the original input bindings.
+        const bool record=vr::VRSettings()->GetBool("driver_unityvrtest","recordHandHaptics");
+        const bool hands=vr::VRSettings()->GetBool("driver_unityvrtest","simulateHands");
+        if((record && !hands) || !hmd_.Configure(record))
+            return vr::VRInitError_Driver_Unknown;
         auto host=vr::VRServerDriverHost();
         if(!host->TrackedDeviceAdded(kSerial,vr::TrackedDeviceClass_HMD,&hmd_)) return vr::VRInitError_Driver_Unknown;
-        if(vr::VRSettings()->GetBool("driver_unityvrtest","simulateHands")) {
+        if(hands) {
             wchar_t config[MAX_PATH]{};
             auto length=GetEnvironmentVariableW(L"VR_CONFIG_PATH",config,MAX_PATH);
             if(!length || length>=MAX_PATH) return vr::VRInitError_Driver_Unknown;
@@ -161,6 +166,7 @@ public:
             if(vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingLoss"))
                 lossRequest_=std::wstring(config)+L"\\tracking-loss.once";
             testPause_=vr::VRSettings()->GetBool("driver_unityvrtest","testTrackingPause");
+            haptics_.Start(record);
             for(auto hand:{&left_,&right_})
                 if(!host->TrackedDeviceAdded(hand->Serial(),vr::TrackedDeviceClass_Controller,hand))
                     return vr::VRInitError_Driver_Unknown;
@@ -170,6 +176,7 @@ public:
     void Cleanup() override {
         lossRequest_.clear(); lostUntil_=0;
         handsPath_.clear(); left_.Deactivate(); right_.Deactivate();
+        if(haptics_.Enabled()) haptics_.Finish(*vr::VRDriverLog());
         hmd_.Deactivate(); VR_CLEANUP_SERVER_DRIVER_CONTEXT();
     }
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
@@ -183,6 +190,7 @@ public:
         if(!handsPath_.empty()) {
             const auto state=ReadHands(handsPath_);
             left_.Update(state); right_.Update(state);
+            if(haptics_.Enabled()) haptics_.Poll(*vr::VRServerDriverHost(),*vr::VRDriverLog(),GetTickCount64);
         }
     }
     bool ShouldBlockStandbyMode() override { return false; }

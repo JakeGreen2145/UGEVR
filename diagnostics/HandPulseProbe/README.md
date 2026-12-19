@@ -1,0 +1,42 @@
+# HandPulseProbe
+
+This standalone Windows diagnostic requests the fixed stimulus checked by
+`diagnostics/hand_trace.py`. It uses the production legacy pair reader and
+pulse output on axis 0. The sequence is left 1000 µs, right 3000 µs, left
+2000 µs, with at least 150 ms after each completed call before the next.
+The first refusal or uncertain result ends the sequence without retry.
+
+## Offline checks
+
+From the repository root with .NET 10 installed, run
+
+```powershell
+dotnet build diagnostics/HandPulseProbe -c Release -p:NuGetAudit=false
+dotnet run --project diagnostics/HandPulseProbe/Checks -c Release -p:NuGetAudit=false
+```
+
+The checks compile the same stimulus and validation code with a scripted
+IVRSystem table and temporary JSON files. They exclude the runtime entry
+point and native library.
+
+## Separately authorized simulator use only
+
+Keep the Release build in its normal output directory in this checkout.
+The executable requires the single argument `--send-isolated-pattern`.
+It expects an already running isolated server in the dedicated shell set up
+by `scripts/Use-IsolatedTestHeadset.ps1 -SimulateHands -RecordHandHaptics`
+without a named profile. Keep physical devices disconnected. The probe
+checks the server path and startup log before background initialization.
+It pins the session and pair, checks settings and all OpenVR slots before
+each request, and rejects even disconnected slots with a device class.
+Only the diagnostic HMD and two role-matched hands with the haptic input
+profile are accepted.
+
+Capture stdout for per-attempt UTC timestamps, widths and results, and
+stderr for startup or cleanup failures. Exit 0 requires three Requested
+results and successful client shutdown. Compare the separate server log
+with the trace verifier after driver cleanup. The probe does not stop the
+server. Sequential runtime reads cannot exclude changes after the last
+check, identify spoofed devices, or detect hardware outside OpenVR.
+Requested indicates a returned API call. Driver receipt, width translation
+and physical actuation each require independent evidence.

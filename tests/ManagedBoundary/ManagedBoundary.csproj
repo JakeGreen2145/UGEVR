@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
   </PropertyGroup>
@@ -22,6 +23,7 @@
     <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
     <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />
     <Compile Include="../../src/EyePositionRefinement.cs" Link="EyePositionRefinement.cs" />
+    <Compile Include="../../src/BaseCameraMotion.cs" />
     <Compile Include="../../src/TrackingMath.cs" Link="TrackingMath.cs" />
     <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../src/CameraShortcuts.cs" Link="CameraShortcuts.cs" />
@@ -46,6 +48,8 @@
     <Compile Include="../../src/GamepadDiagnosticBinding.cs" Link="GamepadDiagnosticBinding.cs" />
     <Compile Include="../../src/OpenVrPulseOutput.cs" Link="OpenVrPulseOutput.cs" />
     <Compile Include="../../src/OpenVrLegacyPairReader.cs" Link="OpenVrLegacyPairReader.cs" />
+    <Compile Include="../../src/PublicOwnedGamepadFeedback.cs;../../src/OpenVrLegacyFeedback.cs" />
+    <Compile Include="../OwnedFeedback/CommandFixture.cs" />
     <Compile Include="../../src/PublicOwnedGamepad.cs" Link="PublicOwnedGamepad.cs" />
     <Compile Include="../../src/OuterGamepadCompatibilityProfile.cs" Link="OuterGamepadCompatibilityProfile.cs" />
     <Compile Include="../../src/OpenVrLegacyRightReader.cs" Link="OpenVrLegacyRightReader.cs" />

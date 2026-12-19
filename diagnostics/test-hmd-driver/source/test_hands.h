@@ -1,4 +1,5 @@
 #pragma once
+#include "hand_haptics.h"
 
 namespace {
 struct HandCommand {
@@ -35,13 +36,15 @@ HandCommand ReadHands(const std::wstring& path) {
 }
 
 class DiagnosticHand final : public vr::ITrackedDeviceServerDriver {
+    HandHaptics& haptics_;
     bool right_;
     uint32_t index_=vr::k_unTrackedDeviceIndexInvalid;
     vr::VRInputComponentHandle_t x_{},y_{},trigger_{},a_{},b_{};
 public:
-    explicit DiagnosticHand(bool right):right_(right) {}
+    DiagnosticHand(HandHaptics& haptics,bool right):haptics_(haptics),right_(right) {}
     const char* Serial() const { return right_?"unityvr-diagnostic-right":"unityvr-diagnostic-left"; }
     vr::EVRInitError Activate(uint32_t index) override {
+        haptics_.Retire(right_);
         auto props=vr::VRProperties();
         auto container=props->TrackedDeviceToPropertyContainer(index);
         props->SetStringProperty(container,vr::Prop_TrackingSystemName_String,"unityvrtest");
@@ -54,7 +57,8 @@ public:
             : (right_?"DIAGNOSTIC SIMULATED RIGHT":"DIAGNOSTIC SIMULATED LEFT");
         props->SetStringProperty(container,vr::Prop_ModelNumber_String,model);
         props->SetStringProperty(container,vr::Prop_ControllerType_String,"unityvrtest");
-        props->SetStringProperty(container,vr::Prop_InputProfilePath_String,"{unityvrtest}/input/unityvrtest_profile.json");
+        props->SetStringProperty(container,vr::Prop_InputProfilePath_String,haptics_.Enabled()
+            ? "{unityvrtest}/input/haptic_profile.json" : "{unityvrtest}/input/unityvrtest_profile.json");
         props->SetInt32Property(container,vr::Prop_ControllerRoleHint_Int32,right_?vr::TrackedControllerRole_RightHand:vr::TrackedControllerRole_LeftHand);
         props->SetInt32Property(container,vr::Prop_Axis0Type_Int32,vr::k_eControllerAxis_Joystick);
         props->SetInt32Property(container,vr::Prop_Axis1Type_Int32,vr::k_eControllerAxis_Trigger);
@@ -72,12 +76,13 @@ public:
            input->CreateBooleanComponent(container,"/input/a/click",&a_)!=vr::VRInputError_None ||
            (right_ && input->CreateBooleanComponent(container,"/input/b/click",&b_)!=vr::VRInputError_None))
             return vr::VRInitError_Driver_Unknown;
+        if(haptics_.Enabled()) haptics_.Bind(right_,index,container,*input,*vr::VRDriverLog());
         index_=index;
         vr::VRDriverLog()->Log(Serial());
         Update({});
         return vr::VRInitError_None;
     }
-    void Deactivate() override {index_=vr::k_unTrackedDeviceIndexInvalid;}
+    void Deactivate() override {haptics_.Retire(right_); index_=vr::k_unTrackedDeviceIndexInvalid;}
     void EnterStandby() override {}
     void* GetComponent(const char*) override {return nullptr;}
     void DebugRequest(const char*,char* response,uint32_t size) override {if(response && size) response[0]=0;}
