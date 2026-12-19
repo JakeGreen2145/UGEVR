@@ -83,9 +83,13 @@ try {
 
     $out = "$root\out"
     Copy-Item -LiteralPath UnityVRRenderBridge.dll,UnityVRRenderBridge.pdb,pose-client.obj -Destination $out
-    foreach ($dir in 'src\bin\Release\net35','controller\UGEVR.Controller\bin\Release\net10.0',
-                      'sdk\managed\bin\Release\net35','tests\ContributorBuild\bin\Release\net35') {
-        Get-ChildItem -LiteralPath $dir -File | Copy-Item -Destination $out
+    foreach ($base in 'src\bin\Release\net35\UnityVRInjector',
+                       'sdk\managed\bin\Release\net35\UGEVR.Pose',
+                       'tests\ContributorBuild\bin\Release\net35\PoseRegistration') {
+        Copy-Item -LiteralPath "$base.dll","$base.pdb" -Destination $out
+    }
+    foreach ($suffix in 'dll','pdb','exe','deps.json','runtimeconfig.json') {
+        Copy-Item -LiteralPath "controller\UGEVR.Controller\bin\Release\net10.0\UGEVR.Controller.$suffix" -Destination $out
     }
     $hashes = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $out -File | Sort-Object Name) {
