@@ -273,6 +273,10 @@ async Task CheckEyeHdrControls()
         && Field(description.Output, "runtime_verified", "false")
         && description.Output.Contains("camera_stack") && !description.Output.Contains(flag),
         "describe HDR without selecting it or claiming player verification");
+    var declared = await Cli([command, ..supported]);
+    Require(declared.Code == 0 && declared.Output == description.Output
+        && !declared.Output.Contains("player_argument:") && !declared.Output.Contains("disable_eye_hdr:"),
+        "declaring Built-in OpenVR alone keeps the read-only default");
     foreach (var value in new[] { "true", "false" })
     {
         var preview = await Cli([command, ..supported, "--disable-eye-hdr", value]);
@@ -289,17 +293,23 @@ async Task CheckEyeHdrControls()
     {
         ["--route","openvr"], ["--route","openvr","--pipeline","unknown"],
         ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"],
-        ["--route","openxr-v5"], ["--route","hosted-il2cpp"]
+        // A Built-in scene in a local-action, V5 or hosted fixture is still not OpenVR.
+        ["--route","standalone-openxr-d3d11"], ["--route","standalone-openxr-d3d11","--pipeline","builtin"],
+        ["--route","openxr-v5"], ["--route","openxr-v5","--pipeline","builtin"],
+        ["--route","hosted-il2cpp"], ["--route","hosted-il2cpp","--pipeline","builtin"]
     })
     {
         var unavailable = await Cli([command, ..route]);
         Require(unavailable.Code == 0 && Field(unavailable.Output, "disable_eye_hdr_apply", "unavailable")
             && unavailable.Output.Contains("reason:") && !unavailable.Output.Contains(flag),
             "describe unavailable HDR " + string.Join(' ', route));
-        var denied = await Cli([command, ..route, "--disable-eye-hdr", "true"]);
-        Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(flag),
-            "reject unsupported HDR preview " + string.Join(' ', route));
+        foreach (var value in new[] { "true", "false" })
+        {
+            var denied = await Cli([command, ..route, "--disable-eye-hdr", value]);
+            Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(flag)
+                && !denied.Output.Contains("player_argument:"),
+                "reject unsupported HDR preview " + value + " " + string.Join(' ', route));
+        }
     }
     foreach (string[] bad in new string[][]
     {
