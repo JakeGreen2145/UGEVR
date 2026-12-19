@@ -68,6 +68,23 @@ class Routing(unittest.TestCase):
                 self.assertEqual(route["exclusive"], ["openxr-actions"] if path.startswith("src/") else [])
                 self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
 
+    def test_local_action_contracts_run_the_host_suite(self):
+        for path in ("src/OpenXRLocalDelivery.cs", "src/OpenXRLocalInput.cs",
+                     "tests/OpenXRLocalConfirmContract.cs", "tests/OpenXRGameplayContract.cs"):
+            route = r.plan(subject(path))
+            self.assertIn("actions-offline", route["tests"])
+            self.assertEqual(route["route"], "repo")
+
+    def test_dial_build_and_replay_require_player_evidence(self):
+        live = ("BuildDial.cs", "DialPlayer.cs", "DialRetention.cs", "Stage.ps1", "verify.py")
+        for name in live + ("Controls.cs", "Controls.csproj", "Prelink.cs", "Test.ps1", "test_verify.py"):
+            with self.subTest(name=name):
+                change = subject("diagnostics/UnityIl2CppDial/" + name)
+                route = r.plan(change)
+                self.assertIn("il2cpp-dial-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["il2cpp-dial"] if name in live else [])
+                self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+
     def test_scaled_depth_probe_requires_player_and_offline_controls(self):
         change = subject("diagnostics/UnityOpenXR/OpenXRScaleProbe.cs")
         plan = r.plan(change)
@@ -534,6 +551,22 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
 
 
 class Worker(unittest.TestCase):
+    def test_dial_requires_reference_prelink_model_and_replay(self):
+        lines = [b"REFERENCE ONLY player and editor sources compiled.",
+                 b"PRELINK reference types, dial signatures and linker declarations passed",
+                 b"SIMULATED metadata and matching unload, destruction, same-ID replacement passed",
+                 b"Ran 3 tests in 0.01s", b"OK"]
+        with patch.object(openxr_offline.shutil, "which", return_value=sys.executable), \
+                patch.object(subprocess, "check_output") as run:
+            run.return_value = b"\n".join(lines)
+            openxr_offline.run("il2cpp-dial-offline")
+            self.assertEqual(run.call_args.args[0][-2:], ["-File", "diagnostics/UnityIl2CppDial/Test.ps1"])
+            for bad in [lines[:i] + lines[i+1:] for i in range(len(lines))] + [
+                    lines[:-2] + [b"Ran 2 tests in 0.01s", b"OK"], lines[:-1] + [b"OK (skipped=1)"]]:
+                run.return_value = b"\n".join(bad)
+                with self.assertRaises(ValueError):
+                    openxr_offline.run("il2cpp-dial-offline")
+
     def test_scaled_depth_loader_requires_all_four_cases_only_with_fixture(self):
         legacy = [b"valid: submitted=8"] + [b"depth-" + case + b": valid=8" for case in
                  (b"valid", b"float", b"refused", b"swapped", b"forward", b"expired")]

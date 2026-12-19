@@ -1,5 +1,6 @@
 """Protected worker helper for independently reviewed, unprivileged checkouts."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,16 @@ def v5_copy_warp():
 
 
 def run(name):
+    if name == "il2cpp-dial-offline":
+        output = run_check("diagnostics/UnityIl2CppDial/Test.ps1", (), (
+            b"REFERENCE ONLY player and editor sources compiled.",
+            b"PRELINK reference types, dial signatures and linker declarations passed",
+            b"SIMULATED metadata and matching unload, destruction, same-ID replacement passed",
+        ), shell_flags=("-ExecutionPolicy", "Bypass"))
+        counts = re.findall(rb"(?m)^Ran ([0-9]+) tests in ", output)
+        if len(counts) != 1 or int(counts[0]) < 3 or output.strip().splitlines()[-1] != b"OK":
+            raise ValueError("incomplete dial replay controls")
+        return output
     if name == "v5-copy-warp":
         return v5_copy_warp()
     if name == "actions-offline":
