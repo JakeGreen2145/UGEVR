@@ -29,10 +29,12 @@ class ProfileMatrix(TestCase):
         with patch("diagnostics.replay_smoke.load_report", side_effect=lambda root, run: self.reports[run]), \
              patch("diagnostics.replay_smoke.session_records", return_value=(self.receipt, {})), \
              patch("diagnostics.replay_smoke.replay", side_effect=lambda run, package: dict(
-                 replayPassed=True, originalPassed=True, saveIsolationVerified=run != "index", elapsedMs=20)) as replay:
+                 replayPassed=True, originalPassed=True, driverIsolation=None,
+                 saveIsolationVerified=run != "index", elapsedMs=20)) as replay:
             result = replay_matrix(IDS, "distribution")
             self.assertEqual(replay.call_count, 5)
             self.assertEqual(result["elapsedMs"], 100)
+            self.assertEqual(result["driverIsolation"], dict.fromkeys(IDS))
             self.assertEqual(result["saveIsolationVerified"], {key: key != "index" for key in IDS})
 
     def test_complete_and_duplicate(self):

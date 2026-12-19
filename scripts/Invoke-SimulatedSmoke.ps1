@@ -23,6 +23,8 @@ $clock=[Diagnostics.Stopwatch]::StartNew()
 $lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $owned=$false
 $started=$false
+$workerAttempted=$false
+$inventory="$PSScriptRoot/SmokeDriverInventory.ps1"
 $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false}
 $base=Join-Path "$repo/evidence" ("smoke-"+[guid]::NewGuid().ToString('N'))
 $root=Join-Path $base $Game
@@ -70,8 +72,10 @@ try {
         if($LASTEXITCODE){throw 'Desktop timing probe build failed'}
     }
     $headset=if($HmdProfile){@{HmdProfile=$HmdProfile}}else{@{CantedEyes=$true}}
-    . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown *> "$base/start.log"
+    $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown
     $started=$true
+    $startup | Set-Content -LiteralPath "$base/start.log" -Encoding utf8
+    $target=if($HmdProfile){$HmdProfile.ToLowerInvariant()}else{'canted'}
     $options=@()
     if($HmdProfile){
         $result.hmdProfile=$HmdProfile.ToLowerInvariant()
@@ -85,8 +89,11 @@ try {
     if($TestTrackingF8){$options+='--test-tracking-f8'}
     if($TestTrackingDisable){$options+='--test-tracking-disable'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
+    $admission=& $inventory -Phase Admit -RunDirectory $base -Headset $target
+    $options+=@('--driver-admission',$admission)
     $saveAttempted=$true
     $result.saveIsolation=Invoke-SmokeSaveIsolation -Action prepare -Game $Game -Run $saveRun
+    $workerAttempted=$true
     & python "$repo/diagnostics/smoke_watchdog.py" $WorkerTimeoutSeconds $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE
     $receipt=if($exitCode -eq 124){'timeout.json'}else{'result.json'}
@@ -113,8 +120,16 @@ try {
             if(Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue){throw 'Game still running'}
             $stop=& "$PSScriptRoot/Stop-IsolatedTestHeadset.ps1" -ServerTimeoutSeconds 110
             $result.runtimeStopped=$stop.GracefulExit
+            $stop | ConvertTo-Json | Set-Content -LiteralPath "$base/shutdown.json" -Encoding utf8
             if(!$result.runtimeStopped){throw 'Runtime shutdown incomplete'}
         } catch { $result.shutdownFailure=$_.Exception.Message; $result.passed=$false }
+        if($result.runtimeStopped -and $admission){
+            try {
+                $proof=& $inventory -Phase Complete -RunDirectory $base -Headset $target -ExpectedHash $admission
+                $result.driverIsolation=$proof.driverIsolation
+                $result.inventorySha256=$proof.inventorySha256
+            } catch { $result.inventoryFailure=$_.Exception.Message; $result.passed=$false }
+        }
     }
     if($result.evidence){
         try {
@@ -128,7 +143,7 @@ try {
                    ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                    (Get-ChildItem -LiteralPath $root -Force -Recurse -Attributes ReparsePoint) -or
                    (Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue) -or
-                   ($started -and !$result.worker.restored)){throw 'Preserving staged copy for inspection'}
+                   ($workerAttempted -and !$result.worker.restored)){throw 'Preserving staged copy for inspection'}
                 Remove-Item -LiteralPath $dir.FullName -Recurse -Force
                 $result.copyRemoved=$true
             }
