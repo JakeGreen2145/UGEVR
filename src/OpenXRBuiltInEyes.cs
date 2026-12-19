@@ -14,6 +14,7 @@ namespace Ugevr
     {
         readonly Thread thread = Thread.CurrentThread;
         readonly Func<bool> exclusive;
+        readonly string loader;
         readonly EngineCallbacks.OpenXRReservation reservation;
         readonly Scheduler scheduler;
         readonly CameraLifetime selection;
@@ -23,7 +24,7 @@ namespace Ugevr
         OpenXRBuiltInEyes eyes;
         RenderTexture bootstrap, left, right;
         IntPtr leftPtr, rightPtr;
-        bool active;
+        bool active, requireFullCleanup;
         ulong calibratedGeneration;
 
         internal bool Stopping { get; private set; }
@@ -37,6 +38,10 @@ namespace Ugevr
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, null) {}
+
+        OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
+            double unitsPerMeter, bool retainGameTilt, EngineCallbacks.OpenXRReservation inherited)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
@@ -46,7 +51,8 @@ namespace Ugevr
             RequireRoute();
             scale = unitsPerMeter;
             retainTilt = retainGameTilt;
-            reservation = new EngineCallbacks.OpenXRReservation();
+            loader = trustedLoader;
+            reservation = inherited ?? new EngineCallbacks.OpenXRReservation();
             try
             {
                 selection = new CameraLifetime(new RenderActivity());
@@ -59,7 +65,7 @@ namespace Ugevr
             {
                 if (selection != null) selection.Dispose();
                 Retire(ref bootstrap);
-                reservation.Release();
+                if (inherited == null) reservation.Release();
                 throw;
             }
         }
@@ -127,7 +133,7 @@ namespace Ugevr
                 RequireRoute();
                 Host.Status status;
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
-                    throw new InvalidOperationException("OpenXR host failed. " + status);
+                    throw new Scheduler.HostFailed(status);
                 long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
                 var scheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,
@@ -173,6 +179,7 @@ namespace Ugevr
                     throw new InvalidOperationException("OpenXR completion refused.");
                 return pass;
             }
+            catch (Scheduler.HostFailed) { throw; } // Injector may replace before recording began.
             catch (Exception ex)
             {
                 Stopping = true;
@@ -183,6 +190,40 @@ namespace Ugevr
         }
 
         internal bool TryDrain()
+        {
+            return Drain(false);
+        }
+
+        // Only the successor may release the reservation after a successful handoff.
+        internal OpenXRBuiltInOwner Replace(Action flush, Action<Host.Status> verify)
+        {
+            CheckThread();
+            if (Stopping) throw new InvalidOperationException("OpenXR is stopping.");
+            RequireRoute();
+            // A terminal cleanup retry must not relax the replacement checks.
+            requireFullCleanup = true;
+            if (!Drain(true))
+            {
+                active = true;
+                try { flush(); }
+                finally { active = false; }
+                if (!Drain(true)) throw new InvalidOperationException("Render drain not acknowledged.");
+            }
+            try
+            {
+                Host.Status final;
+                if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
+                verify(final);
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation);
+            }
+            catch
+            {
+                reservation.Release();
+                throw;
+            }
+        }
+
+        bool Drain(bool replacing)
         {
             CheckThread();
             if (Drained) return true;
@@ -198,9 +239,16 @@ namespace Ugevr
                 Host.Status final;
                 // INT_MIN means the native owner never acquired an instance.
                 // A failed destroy retains the loader and poisons this domain.
-                if (!scheduler.Read(out final) || (final.DestroyInstance != 0 && final.DestroyInstance != int.MinValue))
+                if (!scheduler.Read(out final))
+                    throw new InvalidOperationException("Missing final host status. Restart the player.");
+                if (requireFullCleanup && (final.State != Host.Phase.Drained || final.DestroyColor != 0 ||
+                    final.DestroySpace != 0 || final.DestroySession != 0 || final.DestroyInstance != 0))
+                    throw new InvalidOperationException("OpenXR replacement cleanup unconfirmed. Restart the player. " +
+                        final + " color=" + final.DestroyColor + " space=" + final.DestroySpace +
+                        " session=" + final.DestroySession + " instance=" + final.DestroyInstance);
+                if (final.DestroyInstance != 0 && final.DestroyInstance != int.MinValue)
                     throw new InvalidOperationException("OpenXR instance destruction unconfirmed. Restart the player. Result=" + final.DestroyInstance);
-                reservation.Release();
+                if (!replacing) reservation.Release();
                 Drained = true;
                 return true;
             }
