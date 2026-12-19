@@ -56,12 +56,17 @@ namespace Ugevr
             if (approvedCandidate == null || !ReferenceEquals(offered, approvedCandidate))
                 return AuthoringStatus.Stale;
 
+            var retainedOffset = SameTarget(attached, approvedCandidate) ? sessionOffset : null;
             busy = true;
             ClearApproval();
             try
             {
                 var status = CheckCurrentApproval(approvedRoots, approvedCandidate);
-                if (status == AuthoringStatus.Unique) attached = approvedCandidate;
+                if (status == AuthoringStatus.Unique)
+                {
+                    attached = approvedCandidate;
+                    sessionOffset = retainedOffset;
+                }
                 return status;
             }
             finally { busy = false; }

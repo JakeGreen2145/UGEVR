@@ -84,6 +84,7 @@ static class VisualAttachmentResetChecks
               stale.SavedOffset.Position.Y == .25, "preview shows both offsets and selected target");
         Check(owner.SetSessionOffset(roots, target, edited) == AuthoringStatus.Complete &&
               owner.ConfirmReset(roots, stale) == AuthoringStatus.Stale, "later offset survives old approval");
+        target = Bind(owner);
         Draw(owner, selected, 2, new(14, 25, 36));
 
         Check(owner.PreviewReset(roots, out var first) == AuthoringStatus.Unique, "first reset preview");

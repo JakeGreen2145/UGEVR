@@ -143,7 +143,8 @@ Call `PreviewReset` and show the target, current session offset and saved offset
 from its result. `Missing` means the target has no temporary adjustment.
 On explicit confirmation, pass the exact preview to `ConfirmReset`.
 `Complete` means the temporary offset was cleared. A later adjustment,
-new preview, detach or replacement approval invalidates an older preview.
+new preview, detach or target confirmation invalidates an older preview.
+Confirming the same live target preserves its adjustment.
 Confirmation rechecks both the exact live target and the pinned saved snapshot.
 A changed or removed snapshot ends the current live approval. It remains
 available for separate review through the controller if it was only changed.
