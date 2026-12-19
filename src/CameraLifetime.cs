@@ -63,6 +63,7 @@ namespace Ugevr
         }
 
         public Camera Current { get { Validate(); return camera; } }
+        public long CurrentSelection { get { return Current!=null ? selection : 0; } }
 
         public long Select(Camera candidate)
         {

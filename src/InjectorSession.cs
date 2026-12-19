@@ -57,7 +57,6 @@ namespace Ugevr
         string calibrationStatus;
         long calibrationRevision;
         string calibrationOperation = "none";
-        internal long CalibrationCameraSelection { get; set; }
         internal void EnableCalibrationReporting() { calibrationStatus="calibration_state: uncalibrated\n"; }
         internal void RecordCalibration(string source, string horizontal, string height, string yaw, string horizon,
             SessionCommand command)
@@ -261,7 +260,8 @@ namespace Ugevr
             else if(message!=null && message.StartsWith("MissingReferenceException",StringComparison.Ordinal)) category="MissingReferenceException";
             timeline.Record("exception",category,generation,frame,pairs,AcknowledgedRevision);
         }
-        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive, ulong submittedPairs, bool force, ulong generation=0, ulong frame=0)
+        public void Publish(DateTime now, string unityVersion, bool engineReady, bool runtimeReady, bool renderingActive,
+            ulong submittedPairs, bool force, ulong generation=0, ulong frame=0, long calibrationCameraSelection=0)
         {
             if (!Available) return;
             if (Callbacks!=null)
@@ -298,7 +298,7 @@ namespace Ugevr
             body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
             if (calibrationStatus!=null)
                 body+=calibrationStatus+"calibration_camera_selection: "+
-                    CalibrationCameraSelection.ToString(CultureInfo.InvariantCulture)+"\n";
+                    calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)+"\n";
             if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
             if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
             if (EyeTarget!=null)

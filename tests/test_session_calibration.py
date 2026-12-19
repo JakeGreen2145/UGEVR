@@ -63,21 +63,27 @@ class Calibration(unittest.TestCase):
                 self.assertAlmostEqual(float(prior[2]), 60)
                 self.assertNotEqual(prior[3], "0,0,0,1")
 
-                (session / "replace-camera").touch()
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline:
-                    after = yaml.safe_load(self.call(CLI, "status", "--session-dir", session))
-                    if after.get("calibration_camera_selection") == "2":
-                        break
-                    time.sleep(.1)
-                else:
-                    self.fail("Replacement camera was not reported")
-                self.assertEqual(tuple(after[key] for key in AXES), prior)
-                self.assertEqual(after["calibration_revision"], "4")
+                for action, token in (("replace-camera", "2"), ("destroy-camera", "0"),
+                                      ("replace-camera", "3"), ("clear-camera", "0"), ("replace-camera", "4")):
+                    (session / action).touch()
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        after = yaml.safe_load(self.call(CLI, "status", "--session-dir", session))
+                        if after.get("calibration_camera_selection") == token:
+                            break
+                        time.sleep(.1)
+                    else:
+                        self.fail(f"{action} did not report camera selection {token}")
+                    self.assertEqual(tuple(after[key] for key in AXES), prior)
+                    self.assertEqual(after["calibration_revision"], "4")
                 shown = self.call(UI, "session", session)
                 self.assertIn("Origin X/Z (m)", shown)
                 self.assertIn("horizon (revision 4)", shown)
 
+                disabled = yaml.safe_load(self.call(CLI, "disable", "--session-dir", session, "--expected-run-id", run))
+                self.assertEqual(disabled["calibration_camera_selection"], "0")
+                self.assertEqual(tuple(disabled[key] for key in AXES), prior)
+                self.assertEqual(disabled["calibration_revision"], "4")
                 (session / "wrong-calibration-ack").touch()
                 self.assertIn("calibration does not match", configure("height", code=2)["error"])
             finally:

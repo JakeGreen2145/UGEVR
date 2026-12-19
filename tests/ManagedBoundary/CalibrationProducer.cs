@@ -42,8 +42,10 @@ internal static class CalibrationProducer
         bool tilt=false, enabled=true;
         session.ApplyStartupTracking(ref units,ref tilt);
         pose.InitializeCalibration(session,initial);
-        session.CalibrationCameraSelection=cameras.Select(CameraInScene(1));
+        cameras.Select(CameraInScene(1));
         var replacement=Path.Combine(directory,"replace-camera");
+        var destroy=Path.Combine(directory,"destroy-camera");
+        var clear=Path.Combine(directory,"clear-camera");
         var wrongAck=Path.Combine(directory,"wrong-calibration-ack");
         var limit=DateTime.UtcNow.AddSeconds(45);
         while(DateTime.UtcNow<limit && !File.Exists(Path.Combine(directory,"fixture-exit")))
@@ -62,7 +64,7 @@ internal static class CalibrationProducer
                 var eye=new RigidPose(new Position(.03,0,0),Orientation.Identity);
                 var before=TrackingMath.ComposeEye(initial,initial,eye,pose.Origin,units,tilt);
                 cameras.Clear();
-                session.CalibrationCameraSelection=cameras.Select(CameraInScene(2));
+                cameras.Select(CameraInScene(2));
                 var movedAnchor=new RigidPose(new Position(11,-2,5),Orientation.Identity);
                 pose.InitializeCalibration(session,movedAnchor);
                 var after=TrackingMath.ComposeEye(movedAnchor,initial,eye,pose.Origin,units,tilt);
@@ -71,7 +73,18 @@ internal static class CalibrationProducer
                     !before.Rotation.Equals(after.Rotation))
                     throw new InvalidOperationException("Replacement anchor displaced the tracking calibration.");
             }
-            session.Publish(now,"offline-calibration",true,true,enabled,8,true);
+            if(File.Exists(destroy))
+            {
+                File.Delete(destroy);
+                UnityEngine.Object.Destroy(cameras.Current);
+            }
+            if(File.Exists(clear))
+            {
+                File.Delete(clear);
+                cameras.Clear();
+            }
+            session.Publish(now,"offline-calibration",true,true,enabled,8,true,
+                calibrationCameraSelection:enabled?cameras.CurrentSelection:0);
             Thread.Sleep(50);
         }
     }

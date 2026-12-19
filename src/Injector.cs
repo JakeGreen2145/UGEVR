@@ -820,7 +820,6 @@ public partial class Injector : BaseUnityPlugin
         if(panelReader!=null && (cameraLost || !ShortcutEligible() || !PanelFresh(InputClock()))) ResetPanel();
         if(cameraLost)
         {
-            if (session!=null) session.CalibrationCameraSelection=0;
             poseCommands.CancelShortcut();
             if(active && !draining && pending==null && Application.isFocused && gameplayGamepad &&
                session.AppliedGamePreset.Length!=0 && gamepadBinding.PauseForScene(generation,InputClock()))
@@ -830,7 +829,7 @@ public partial class Injector : BaseUnityPlugin
         TickRewiredDiagnostic(cameraLost);
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
-        Publish(false);
+        Publish(cameraLost);
     }
 
     bool ShortcutEligible() { return pending==null && InputEnabled(true) && Application.isFocused; }
@@ -1337,7 +1336,6 @@ public partial class Injector : BaseUnityPlugin
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
         long selection=cameras.Select(camera);
-        session.CalibrationCameraSelection=selection;
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
@@ -1654,6 +1652,7 @@ public partial class Injector : BaseUnityPlugin
             skippedSkewedPairs=0;
             phase=0;
             Report("CAMERA_CHANGED_DURING_PAIR");
+            Publish(true);
             return;
         }
         // Camera transitions can briefly skew the projected panel. Discard both
@@ -2028,8 +2027,9 @@ public partial class Injector : BaseUnityPlugin
             session.GameplayInputState=gamepadBinding.DualFeedState;
         if(!active && session.GameplayInputState!=null && session.GameplayInputState!="cleanup_unconfirmed" &&
             session.GameplayInputState!="releasing") session.GameplayInputState="disabled";
+        long cameraSelection=active && cameras!=null ? cameras.CurrentSelection : 0;
         session.Publish(DateTime.UtcNow,Application.unityVersion,callbacks.Ready,runtimeReady,
-            active && renderActivity.Active && Time.realtimeSinceStartup-lastSubmittedAt<3,submittedPairs,force,generation,frameId);
+            active && renderActivity.Active && Time.realtimeSinceStartup-lastSubmittedAt<3,submittedPairs,force,generation,frameId,cameraSelection);
         if(force && session.Files!=null) Logger.LogInfo(session.Files.Timing());
     }
     void OnUnityLog(string condition,string stackTrace,UnityEngine.LogType type)
