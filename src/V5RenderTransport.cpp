@@ -2,6 +2,9 @@
 #include "../diagnostics/UnityV5Player/Hooks.h"
 #include <atomic>
 #include <new>
+#ifdef UGEVR_V5_MONO
+#include "OpenXRInstance.h"
+#endif
 
 namespace {
 using namespace ugevr::v5;
@@ -113,11 +116,18 @@ int V5Initialized() {
     return Valid() ? 1 : Fail();
 }
 
+#ifdef UGEVR_V5_MONO
+#include "V5MonoHost.inl"
+#endif
+
 int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* dispatch,
            ID3D12Resource* a, ID3D12Resource* b, UINT64 revision, DXGI_FORMAT format) {
     Call call;
     if (!call.entered || state != State::Empty || !Valid() || !dispatch || !a || !b || a == b ||
         !instance || !system || !revision || !probe::Accepts(epoch, {a, b}, format)) return 0;
+#ifdef UGEVR_V5_MONO
+    if (dispatch != &runtime.api || instance != runtime.instance || system != runtime.system) return 0;
+#endif
     const auto desc = a->GetDesc();
     ComPtr<ID3D12Device> device;
     if (desc.Width > UINT_MAX || FAILED(a->GetDevice(IID_PPV_ARGS(&device)))) return 0;
@@ -224,6 +234,10 @@ int V5Close(UnityRenderingEvent* event) {
     }
     if (!marker) return 0;
     if (!drained || unloaded) return -1;
+#ifdef UGEVR_V5_MONO
+    runtime.Stop();
+    if (runtime.status.destroyInstance.value_or(XR_SUCCESS) != XR_SUCCESS) return -1;
+#endif
     left.Reset();
     right.Reset();
     return 1;

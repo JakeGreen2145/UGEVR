@@ -1,0 +1,59 @@
+# Link and exercise the exact packaged DLL using a separate scripted loader.
+param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Plugin,
+      [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe')
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$tools = & "$repo\scripts\Resolve-BuildTools.ps1"
+$api = Join-Path (Split-Path $Editor -Parent) 'Data\PluginAPI'
+$folder = (New-Item -ItemType Directory -Path $Root).FullName
+Copy-Item -LiteralPath $Plugin -Destination $folder
+$before = $env:INCLUDE, $env:LIB
+Push-Location $folder
+try {
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
+    $env:LIB = $tools.Lib
+    $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api",'/LD','/DUGEVR_V5_CAMERA')
+    & $tools.Compiler @flags /DUGEVR_V5_TEST_LOADER /DXR_NO_PROTOTYPES "$repo\diagnostics\UnityV5Scripted\Script.cpp" /Feopenxr_loader.dll
+    if ($LASTEXITCODE) { throw 'Loader compilation failed' }
+    @('LIBRARY UgevrV5Transport','EXPORTS','UnityPluginLoad','UnityPluginUnload') | Set-Content -Encoding ascii host.def
+    & (Join-Path (Split-Path $tools.Compiler) 'lib.exe') /nologo /machine:x64 /def:host.def /out:host.lib
+    if ($LASTEXITCODE) { throw 'Plugin import failed' }
+    & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3d12.lib dxgi.lib /FeWarpHost.dll
+    if ($LASTEXITCODE) { throw 'WARP bridge compilation failed' }
+    $sources = 'V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
+        ForEach-Object { "$repo\src\$_.cs" }
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /nowarn:0649 /define:UGEVR_V5_MONO /out:ManagedChecks.exe /main:ManagedChecks `
+        "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
+    if ($LASTEXITCODE) { throw 'Managed checks compilation failed' }
+    foreach ($mode in 'no-v5','missing','bad-luid','pass') {
+        $dir = (New-Item -ItemType Directory -Path $mode).FullName
+        if ($mode -ne 'missing') { Copy-Item -LiteralPath openxr_loader.dll -Destination $dir }
+        $start = [Diagnostics.ProcessStartInfo]::new("$folder\ManagedChecks.exe", ('"{0}\openxr_loader.dll" {1}' -f $dir,$mode))
+        $start.WorkingDirectory = $folder
+        $start.CreateNoWindow = $true
+        $start.UseShellExecute = $false
+        $start.RedirectStandardError = $true
+        $start.RedirectStandardOutput = $true
+        if ($mode -eq 'no-v5') { $start.EnvironmentVariables['UGEVR_TEST_NO_V5'] = '1' }
+        if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            if (!$process.WaitForExit(20000)) { $process.Kill(); throw "$mode timed out" }
+            if ($process.ExitCode) { throw "$mode exit $($process.ExitCode) $($process.StandardError.ReadToEnd())" }
+        } finally { $process.Dispose() }
+        $proof = "$dir\loader.receipt"
+        if ($mode -eq 'pass') {
+            $lines = Get-Content $proof
+            if ($lines.Count -ne 49 -or $lines[48] -ne 'close CCLSI') { throw 'Incomplete cleanup' }
+            for ($n=1; $n -le 48; ++$n) {
+                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+            }
+        } elseif ($mode -eq 'bad-luid') {
+            if ((Get-Content $proof) -ne 'close CI') { throw 'Instance cleanup not confirmed' }
+        } elseif (Test-Path $proof) { throw 'Unexpected loader use' }
+        "PASS V5 Mono $mode"
+    }
+} finally {
+    Pop-Location
+    $env:INCLUDE, $env:LIB = $before
+}

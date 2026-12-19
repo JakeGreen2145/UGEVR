@@ -45,12 +45,34 @@ XrStructureType terminalEvent = XR_TYPE_UNKNOWN;
 uint64_t counter;
 
 XrResult XRAPI_CALL Requirements(XrInstance, XrSystemId, XrGraphicsRequirementsD3D12KHR* out) {
+#ifdef UGEVR_V5_TEST_LOADER
+    using Adapter = int (*)(LUID*);
+    Adapter read{};
+    auto plugin = GetModuleHandleW(L"UgevrV5Transport.dll");
+    if (!plugin) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    auto raw = GetProcAddress(plugin, "V5BoundAdapter");
+    std::memcpy(&read, &raw, sizeof(read));
+    if (!read || !read(&out->adapterLuid)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (GetEnvironmentVariableW(L"UGEVR_TEST_BAD_LUID", nullptr, 0)) out->adapterLuid.LowPart ^= 1;
+#else
     out->adapterLuid = device->GetAdapterLuid();
+#endif
     out->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL Create(XrInstance, const XrSessionCreateInfo* info, XrSession* out) {
     auto* binding = static_cast<const XrGraphicsBindingD3D12KHR*>(info->next);
+#ifdef UGEVR_V5_TEST_LOADER
+    if (!binding || !binding->device || !binding->queue) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (FAILED(binding->queue->GetDevice(IID_PPV_ARGS(&device)))) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (auto warp = GetModuleHandleW(L"WarpHost.dll")) {
+        int (*separate)(ID3D12CommandQueue*){};
+        auto raw = GetProcAddress(warp, "WarpPrivate");
+        std::memcpy(&separate, &raw, sizeof(separate));
+        if (!separate || !separate(binding->queue)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    }
+    validated = ready = true;
+#endif
     if (!binding || binding->device != device.Get() || !binding->queue ||
         binding->queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     queue = binding->queue;
@@ -87,6 +109,10 @@ XrResult XRAPI_CALL Color(XrSession, const XrSwapchainCreateInfo* info, XrSwapch
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL Poll(XrInstance, XrEventDataBuffer* out) {
+#ifdef UGEVR_V5_TEST_LOADER
+    static unsigned attempts;
+    if (++attempts != 2) return XR_EVENT_UNAVAILABLE;
+#endif
 #ifdef UGEVR_V5_FIXTURE
     static unsigned polls;
     if (++polls == 1) return XR_EVENT_UNAVAILABLE;
@@ -205,7 +231,11 @@ D3D12SessionDispatch dispatch{Requirements, Create, Local, Color, Poll,
     [](XrSpace) { return XR_SUCCESS; },
     [](XrSession) { return XR_SUCCESS; },
     {Enumerate, Wait, Begin, Locate, Acquire, WaitImage, Release, End}, Formats};
-#ifdef UGEVR_V5_FIXTURE
+#ifdef UGEVR_V5_TEST_LOADER
+}
+}
+#include "../UnityV5Mono/Loader.inl"
+#elif defined(UGEVR_V5_FIXTURE)
 #include "../UnityV5Transport/Fixture.inl"
 #else
 // One disposable pinned process. Only the issuing thread destroys a retired session.

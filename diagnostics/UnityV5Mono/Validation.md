@@ -1,0 +1,69 @@
+# Packaged Unity v5 Mono observation
+
+Use the reviewed SHA on the primary desktop. This fixture tests the standalone
+overlay from `scripts/Package-V5Mono.ps1` with the real BepInEx injector and a
+separate scripted OpenXR loader. Neither the scene nor the package references
+the other's managed assembly. The scene only reads issuer state by reflection
+and disables the injector after the 48th retired pair.
+
+## Offline preflight
+
+Require a clean checkout and pinned BepInEx 5.4.23.5 x64 archive and vendor
+references. Run from the repository root. Save the console output separately.
+Stop at the first failure.
+
+```powershell
+$probe = 'diagnostics\UnityV5Mono'
+$editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe'
+$root = Join-Path $env:TEMP ('v5-mono-' + [guid]::NewGuid().ToString('N'))
+python -B "$probe\test_observe.py"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$probe\Prepare.ps1" -Root $root -Editor $editor
+$sha = (Get-FileHash "$root\preflight.json").Hash
+python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
+```
+
+Require five receipt tests, four WARP passes, the exact plugin and managed
+builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
+the fixture. Use a fresh directory for each approved SHA. The offline checks
+load only the temporary scripted DLL. They compare private and engine queue
+identities, check missing v5 and missing loader refusal, reject an incorrect
+adapter, verify ordered WARP pixels for 48 pairs, and confirm the loader is
+still held during cancellation until the final render marker.
+
+## Exclusive validator after separate authorization and lease claim
+
+Authorize the BepInEx overlay with its pinned Doorstop winhttp.dll only for
+the disposable generated V5Mono player. No external game, compositor, OpenVR
+or real runtime connection. The harness selects only the preflighted
+`Scripted/openxr_loader.dll`. It copies the pristine project to Work, builds
+the empty player with the chart, verifies overlay paths and hashes and runs
+the player once. The plugin is placed after build, exactly as in the package.
+The editor limit is 240 seconds, the player limit 60 seconds and the in-scene
+deadline 20 seconds. No retries.
+
+```powershell
+python -B "$probe\observe.py" observe $root --editor $editor --preflight-sha256 $sha
+```
+
+Replay is offline at the same root.
+
+```powershell
+python -B "$probe\observe.py" replay $root --preflight-sha256 $sha
+```
+
+Require Win64 Unity 2019.4.31f1 Mono Built-in linear D3D12, both process
+exits zero, exactly 48 increasing managed identities with one revision and
+device epoch, 96 observed eye draws, and matching scripted projections and
+8192 correct pixels per eye per pair. Native times start at 123456789 and
+advance by 11111111. The white square moves through horizontal center pairs
+(70,58), (62,50) and (78,66). The scene verifies the tagged desktop camera
+over a higher-depth fallback, independent eye transforms and projection,
+desktop restoration and closed managed ownership after disable.
+The loader receipt must end with `close CCLSI` for instance creation followed
+by swapchain, LOCAL space, session and instance destruction in order.
+
+Keep the entire directory, pinned digest, preflight output, both logs and
+exits, build and run receipts, scripted loader receipt, BepInEx log, replay
+and zero-residual process cleanup evidence. Preserve all available files on
+refusal and report the first divergence. Do not substitute a runtime, force
+plugin registration or weaken the checks. No external compositor claim.

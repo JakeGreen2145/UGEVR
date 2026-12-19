@@ -1,0 +1,73 @@
+# Standalone Mono v5 D3D12 overlay
+
+This experimental package targets a trusted Windows x64 Unity 2019.4.31f1
+Mono player using the Built-in pipeline, linear color and Direct3D 12. It
+provides automatic desktop camera selection and stereo head tracking at one
+world unit per metre. No controller, input actions, depth composition,
+external pose service or runtime loader ships with this package.
+
+The normal build does not enable the V5 injector hooks. In this standalone
+build the injector stays idle without the explicit option. BepInEx still
+starts when the overlay is present.
+
+## Build and placement
+
+From a checkout with the pinned BepInEx 5.4.23.5 x64 archive and its prepared
+vendor files, the pinned Unity editor references, .NET SDK and MSVC tools,
+run the following in PowerShell. Substitute the exact player data folder name
+and a fresh output location.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Package-V5Mono.ps1 -DataFolder Example_Data -Destination C:\Builds\ExampleV5
+```
+
+The output directory and sibling zip contain an overlay. Use a private copy of
+a compatible player you control. Check for path collisions before copying any
+files beside the player executable. Keep its original data folder intact.
+The native plugin belongs at `Example_Data/Plugins/x86_64/UgevrV5Transport.dll`
+and the managed plugin at `BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll`.
+Do not combine with other injector installations, preloaders or runtime owners.
+To reverse installation, close the player and discard the private copy. The
+package script never edits a player, driver or runtime selection.
+
+## Explicit startup
+
+For a separately authorized host, the standalone option is
+`-ugevrOpenXRV5 "C:\Trusted\openxr_loader.dll"`. Supply an absolute path to
+a trusted x64 OpenXR loader. The path selects executable code. Verify it
+before use. The player must already be running D3D12. There is no automatic
+loader search, runtime switching or scripted fallback.
+
+Any other UGEVR option, a controller session, another Unity domain owner,
+active Unity XR, an already loaded OpenVR or OpenXR loader, or an unsupported
+graphics configuration refuses startup. Unity must register the native
+plugin and offer v5 on its GL render callback. A player which only exposes
+a raw native DLL without UnityPluginLoad cannot use this route.
+
+The owner waits for a live desktop camera and follows the injector's normal
+main-camera and fallback selection. It requires a perspective camera clearing
+color or skybox. The session requests LOCAL space, opaque primary stereo and
+two RGBA8 UNORM array slices. The binding uses a private direct queue from
+the camera texture device. The runtime's adapter LUID, feature level, format
+and image requirements must agree. The transport never requests a Unity
+queue pointer.
+
+A disabled hidden camera renders the two predicted views. Only one pair can
+be outstanding. A completed Unity frame fence gates consumption, then a
+separate private fence gates retirement. The desktop target and current
+camera are restored. Scene or camera replacement, reset and runtime errors
+stop this binding. A 30-second startup or pair deadline is checked between
+updates. Blocking runtime calls cannot be interrupted by that deadline.
+
+Inspect the BepInEx log for `UGEVR_V5_MONO` startup, refusal, submitted-pair
+and drain messages. Disable or quit cancels outstanding work, orders the GL
+cleanup marker and releases the instance and loader only after retirement.
+If cleanup cannot be confirmed, the lease stays rooted until process exit.
+Restart the player for another binding.
+
+## Evidence boundary
+
+Offline testing uses the packaged native DLL with a separate scripted loader
+and CPU WARP. The controlled player runbook is in
+`diagnostics/UnityV5Mono/Validation.md`. Scripted evidence cannot establish
+acceptance, tracking or presentation by any external compositor.

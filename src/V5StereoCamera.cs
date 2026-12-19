@@ -23,6 +23,7 @@ namespace Ugevr
     {
         readonly Thread issuer = Thread.CurrentThread;
         readonly Camera source;
+        readonly Func<bool> stillOwned;
         readonly IV5StereoTransport transport;
         readonly RenderTexture[] targets;
         readonly IntPtr[] pointers;
@@ -34,12 +35,13 @@ namespace Ugevr
         bool busy, pending, stopping, stopped;
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
-                                TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch)
+                                TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null)
         {
             if (!desktop || !left || !right || left == right || textureRevision == 0 || tracking == null ||
                 dispatch == null || !(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentException("Invalid stereo binding");
             source = desktop;
+            stillOwned = ownership;
             transport = dispatch;
             targets = new[] { left, right };
             pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
@@ -51,7 +53,7 @@ namespace Ugevr
 
         void CheckLease()
         {
-            if (!source || !source.enabled || source.targetTexture || source.orthographic ||
+            if ((stillOwned != null && !stillOwned()) || !source || !source.enabled || source.targetTexture || source.orthographic ||
                 (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
                 GraphicsSettings.renderPipelineAsset != null || pointers[0] == pointers[1])
                 throw new InvalidOperationException("Desktop camera or eye binding changed");
@@ -81,6 +83,7 @@ namespace Ugevr
                 if (stopping) throw new InvalidOperationException("Stereo owner is stopping");
                 if (pending)
                 {
+                    CheckLease();
                     if (!transport.Retired(revision, frame)) return false;
                     CheckLease();
                     pending = false;
