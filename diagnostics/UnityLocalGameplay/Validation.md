@@ -46,3 +46,18 @@ Write-Output $run
 ```
 
 Pass requires successful editor and player exits, 20 independent recipient observations, invariant remote recipient, and matching authoritative request, accepted body movement, muzzle origin and hit on the known targets. Rejected inputs must cause zero gameplay calls. Retain the source and binary identities, tool versions, logs, raw receipt, replay verdict and owned process cleanup. This run covers the authored synthetic consumer. It does not establish any shipped game's receiver or an automatic profile route.
+
+## First headless attempt
+
+The queue recorded one failed attempt at `7afd220b2fa99106b2e2d6a8e3b62a2729b9caf9`. The Unity editor exceeded its 95-second deadline at 95.406 seconds. The player never launched, so the 20-phase replay remains unverified.
+
+The timed-out editor (PID 30056) subsequently exited. Its log reports return code 0. Postflight found no remaining editor or player process, confirmed the exact clean checkout, retained the disposable project, and released the queue lease with the original failure.
+
+Evidence retained at `X:\local-gameplay-7afd220`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build-exit.json | `608502c557c5177f670bb02dcf14d0f607430cdb870d6d224aa3f4b2d20a2844` |
+| build.log | `70b2fd484746fe08682946018aef40b42a9d191ec6f3851ada85a761c15022ef` |
+| cleanup.json | `efae6e7720b27e1e4d616c61e8019e4e396d442f4cef78682e33fccab924003e` |
+| queue-receipt.json | `638824d4765b5042150a58a37516c546f8850e50c9a6bee49e63824471a42811` |
