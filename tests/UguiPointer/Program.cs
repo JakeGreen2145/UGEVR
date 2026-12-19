@@ -41,6 +41,7 @@ static class Program
         var trace=new List<string>();
         using var pointer=new SyntheticUguiPointer(events,caster);
         Action onUp=null;
+        Action<PointerEventData> onEnter=null;
         var neighbor=new GraphicRaycaster();
         string reparentAt=null;
         ExecuteEvents.Record=(target,data,kind) => {
@@ -49,6 +50,7 @@ static class Program
             if (kind=="drag") Require(data.pressPosition==new Vector2(240,180) && data.position==new Vector2(560,180));
             if (kind=="scroll") Require(data.scrollDelta==new Vector2(1,-2));
             trace.Add(target.Name+kind);
+            if (kind=="enter") onEnter?.Invoke(data);
             if (kind==reparentAt) a.transform.parent=neighbor.Root.transform;
             if (kind=="up") onUp?.Invoke();
         };
@@ -102,6 +104,36 @@ static class Program
             Sample(true); Sample(false);
             Check("Aenter");
             Sample(true); Sample(false); pointer.Cancel();
+            Check("Adown Ainit Aup Aclick Aexit");
+        }
+        foreach (bool dragging in new[]{false,true})
+        foreach (bool revoked in new[]{false,true})
+        {
+            var firstOwner=new object();
+            var nextOwner=new object();
+            void CapturedSample(object owner,bool pressed,bool moved=false,bool scroll=false,PanelHitMap replacementMap=null)
+            {
+                caster.Leaf=moved ? b : leaf;
+                pointer.Sample(caster,owner,replacementMap ?? map,new Vector2(moved?550:50,90),
+                    true,true,pressed,scroll?new Vector2(1,-2):default);
+            }
+            CapturedSample(firstOwner,false);
+            CapturedSample(firstOwner,true);
+            if (dragging) CapturedSample(firstOwner,true,true,replacementMap:Map(-200,-60,800,540,600,420));
+            Check(dragging ? "Aenter Adown Ainit Aexit Benter Abegin Adrag" : "Aenter Adown Ainit");
+
+            CapturedSample(revoked ? null : nextOwner,!revoked,dragging,true);
+            Check(dragging ? "Aup Aend Bexit" : "Aup Aexit");
+            onEnter=data => Require(data.delta.sqrMagnitude==0 && !data.eligibleForClick && !data.dragging);
+            CapturedSample(nextOwner,true,true,true);
+            onEnter=null;
+            CapturedSample(nextOwner,true,false,true);
+            Check("Benter Bexit Aenter");
+            CapturedSample(nextOwner,false);
+            Check("");
+            CapturedSample(nextOwner,true);
+            CapturedSample(nextOwner,false);
+            pointer.Cancel();
             Check("Adown Ainit Aup Aclick Aexit");
         }
         foreach (Action interrupt in new Action[]{ ()=>caster.Leaf=b, pointer.Cancel })

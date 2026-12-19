@@ -19,6 +19,7 @@ namespace Ugevr
         readonly List<RaycastResult> hits = new List<RaycastResult>();
         readonly List<GameObject> path = new List<GameObject>();
         GameObject capturedLeaf, capturedPress, capturedDrag;
+        object captureOwner;
         bool armed, held, positioned, disposed, dispatching, cancelled;
         const int PointerId = -49001;
 
@@ -158,6 +159,7 @@ namespace Ugevr
         void Reset()
         {
             armed = held = positioned = false;
+            captureOwner = null;
             data.delta = data.scrollDelta = Vector2.zero;
             Release(false);
             Hover(null);
@@ -169,6 +171,14 @@ namespace Ugevr
         public void Sample(GraphicRaycaster selected, PanelHitMap map, Vector2 eyePixel,
             bool tracked, bool focused, bool pressed, Vector2 scroll)
         {
+            Sample(selected, caster, map, eyePixel, tracked, focused, pressed, scroll);
+        }
+
+        // Reuse the same token for successive maps of one owned capture.
+        // Replace it when the source or capture session changes.
+        public void Sample(GraphicRaycaster selected, object owner, PanelHitMap map, Vector2 eyePixel,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiPointer");
             if (dispatching) throw new InvalidOperationException("Recursive pointer sample.");
             dispatching = true;
@@ -176,10 +186,12 @@ namespace Ugevr
             try
             {
                 float x, y;
-                if (!tracked || !focused || selected != caster || !Current() || map == null ||
+                if (!tracked || !focused || selected != caster || !Current() || map == null || owner == null ||
+                    (captureOwner != null && !ReferenceEquals(captureOwner, owner)) ||
                     !(Math.Abs(scroll.x) <= float.MaxValue && Math.Abs(scroll.y) <= float.MaxValue) ||
                     !map.TryMap(eyePixel.x, eyePixel.y, viewport.x, viewport.y, viewport.width, viewport.height, out x, out y))
                 { cancelled = true; return; }
+                captureOwner = owner;
                 var point = new Vector2(x, y);
                 data.delta = positioned ? point - data.position : Vector2.zero;
                 positioned = true;
@@ -198,7 +210,7 @@ namespace Ugevr
                 else if (!pressed && held && armed) Release(true);
                 held = pressed;
                 if (!pressed) armed = true;
-                if (Current() && scroll.sqrMagnitude > 0)
+                if (armed && Current() && scroll.sqrMagnitude > 0)
                 {
                     var target = Handler<IScrollHandler>(leaf);
                     if (target) ExecuteEvents.Execute(target, data, ExecuteEvents.scrollHandler);
