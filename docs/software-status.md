@@ -54,6 +54,8 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 ## Current work
 
+In the [synthetic stereo delay test](retained-timeline.md#check-a-known-stereo-delay-offline), using the latest pose missed the marker by 5 pixels with one frame of delay and 14 pixels with two. Matching the two eye stamps to the recorded pose removed both errors. Real captures still need an independent measurement of source pose age.
+
 The [offline timeline](retained-timeline.md) can be included in a locally approved support ZIP. Export omits raw logs and media from the timeline and uploads nothing. [Manual Lua registration](../sdk/lua/Injector.md) passed on the compiled bridge with a controlled host. The same controlled host verified profile-local settings bound to the script digest. A [headless Mono player](../diagnostics/UnityLuaPose/Validation.md) at `aa8c732` passed synthetic pose delivery, profile isolation, revocation checks and cleanup. Settings panels and game-driven Lua callbacks remain open.
 
 Current work includes [SteamVR OpenXR isolation](openxr-steamvr-preflight.md), sustained D3D12 game rendering, [isolated panel controls](../diagnostics/RecenterPanelValidation/README.md) and [cooperative launcher handoff](session-controller.md#launch-through-a-cooperative-provider). Separating Mono calibration restored both hosted DLL hashes. The [offline identity check](../diagnostics/Il2CppHostedStereo/check_identities.py) rejects swapped variants. The [session console](session-command-console.md) has offline coverage for tilt controls, phased startup commands and calibration continuity across camera replacement. Keep [controlled evidence](compatibility-matrix.md), named gameplay receipts and physical observations separate. See [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
@@ -112,6 +114,8 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
+The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The separate Unity result below covers a fixed size on a healthy device.
+
 The [v5 player](../diagnostics/UnityV5Camera/Validation.md) rendered three scripted OpenXR pairs in six draws. Pose and fence identities matched, all 8,192 pixels per eye matched on every pair, and the session drained. The [48-pair test](../diagnostics/UnityV5Transport/Validation.md#controlled-transport-refusal-at-ff4e978) at `ff4e978` exited before the first pair and supplied no native drain receipt.
 
 The [corrected player at 746c820](../diagnostics/UnityV5Transport/Validation.md#controlled-issuer-result-at-746c820) passed 48 scripted pairs in 96 draws. Both eyes matched and fence 853 completed. The player restored the camera and drained the session. The [packaged Mono run for #292](../diagnostics/UnityV5Mono/Validation.md#controlled-result-at-9395c68) verified 48 scripted pairs in 96 draws, all 8,192 pixels per eye, desktop restoration and ordered shutdown.
@@ -152,6 +156,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+A cooperative player can [shift either stick to four directions](openxr-local-player.md#shift-a-stick-to-a-four-way-d-pad). Holding the modifier suppresses its ordinary action and the selected stick. South cannot also serve as Confirm. The [local aim toggle](../diagnostics/UnityLocalGameplay/Validation.md#opt-in-aim-toggle) starts in Game mode and returns there if tracking is lost. Switching back requires neutral input and a fresh press. Both changes have offline coverage.
+
 The [desktop action SDK](../sdk/examples/actions/README.md) passed independent C and C++ client checks and C# checks on .NET Framework 3.5 and .NET 10. The private host delivered synthetic Index input and refused the mismatched Touch profile. Clients read a snapshot during the callback on the frame owner thread. The host rejects mismatched bindings and stale samples and delivers cancellation with neutral controls. Existing pose clients passed their regression suites. The action example does not sample devices or run inside a game.
 
 With the [local bridge](../sdk/local/README.md), a cooperating player can mirror its accepted OpenXR events to an SDK client. The combined example passed offline on both managed runtimes. The selected player can also opt into a [software feedback recorder](openxr-local-player.md#record-cooperative-feedback-in-software). It commits a reply only after acceptance and cancels feedback on ownership loss. Live delivery and actuator behavior remain unverified.
@@ -189,6 +195,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+The [profile attachment host](visual-attachment.md#use-a-saved-hmd-rule-with-the-software-pose-feed) starts disabled and invalidates approval when the pose feed changes generation. A disposable store reproduced confirmed headset calibration after simulated relaunch and recenter. The [cooperative rig](../sdk/examples/UnityTrackedRig/README.md) pairs a head callback with two grips supplied by the frame owner. Offline tests on both managed runtimes exercised reset, destruction of one target and replacement. Unity scene ordering remains unverified.
 
 [Desktop selection and camera edits](../diagnostics/UnityCameraSelection/README.md), [visual offsets](../diagnostics/UnityAttachment/README.md) and [pose callbacks](../diagnostics/UnityPoseHost/README.md) passed controlled players. [Object and bone mounts](camera-mount.md) passed offline composition tests.
 
