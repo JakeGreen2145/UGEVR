@@ -13,9 +13,10 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
-def fixture(trial=True, runtime=False):
+def fixture(trial=True, runtime=False, *, overrides=None, artifact=None, nested=None):
     subject = (policy.Subject(288, app.TRIAL_HEAD, app.TRIAL_BASE, {}) if trial else
                policy.Subject(300, "a"*40, "b"*40, {"gate": "c"*40}))
+    subject = replace(subject, **(overrides or {}))
     observed = dict(owner="JakeGreen2145", owner_id=35708120, repo=policy.REPO,
                     repository_id=1417766717, head_repository_id=1417766717,
                     app_id=6294629, client_id="Iv23liAYPoChhSonbv8J", installation_id=194743160,
@@ -26,17 +27,19 @@ def fixture(trial=True, runtime=False):
     if trial:
         observed.update(base_ref="coordinate/review-trial-base", head_ref="trial/app-review-canary",
                         added=[app.TRIAL_PATH], auto_merge=False)
+    else:
+        observed.update(head_ref="worker/product")
     grants = {op: dict(issuance_id=i, repository_ids=[1417766717],
                        permissions={"metadata": "read", perm if trial else "checks": "write"})
               for i, (op, (_, _, perm)) in enumerate(app.OPERATIONS.items(), 1)}
     paths = [app.TRIAL_PATH] if trial else ["src/A.cs" if runtime else "docs/other.md"]
     roles = dict(app.TRIAL_ROLES) if trial else dict(author="alice", reviewer="bob", validator="eve")
-    evidence = [app.TRIAL_FILE if trial else "e"*64]
+    evidence = [artifact or (app.TRIAL_FILE if trial else "e"*64)]
     scope = "controlled" if runtime else "portable"
     desktop, trusted = None, {}
     if runtime:
         receipt = dict(**asdict(subject), version=1, kind="desktop", scope=scope,
-                       request_sha256="d"*64, attempt=1, evidence_sha256=["f"*64],
+                       request_sha256="d"*64, attempt=1, evidence_sha256=[nested or "f"*64],
                        cleanup=True, profiles=[], verdict="passed", app_id=6294629,
                        installation_id=194743160, repository_id=1417766717)
         desktop = policy.Proof(subject.base, "d"*64, 1, scope, receipt)
@@ -49,6 +52,7 @@ def fixture(trial=True, runtime=False):
                       assignment=roles, binding=current, issued_at=100, expires_at=1000)
         decisions[op], pins[op] = encode(record), digest(record)
     return dict(subject=subject, paths=paths, enabled=True, trial=trial, observed=observed,
+                head_ref=observed["head_ref"],
                 grants=grants, assignment=roles, decisions=decisions, pins=pins, scope=scope,
                 results={"exact_file": True} if trial else dict.fromkeys(policy.plan(paths)[1], True),
                 portable_sha256=evidence[0], desktop=desktop, trusted=trusted, revoked=set(),
@@ -58,6 +62,50 @@ def fixture(trial=True, runtime=False):
 class SingleApp(unittest.TestCase):
     def blocked(self, kwargs):
         self.assertFalse(app.evaluate(**kwargs)["ready"])
+
+    def test_trial_identifiers_block_individually_after_full_reprojection(self):
+        # Every fixture rebuilds both decisions, issuer observations and pins.
+        # Only one field at a time comes from a trial. All paths and refs are ordinary.
+        self.assertTrue(app.evaluate(**fixture(False))["ready"])
+        for pr in (288, 299, 306):
+            with self.subTest(pr=pr):
+                self.blocked(fixture(False, overrides=dict(pr=pr)))
+        for head in ("c5942118a8d1641d68d4958a0de84795f9ea84f8",
+                     "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
+                     "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f",
+                     "4330f95469209c092518945518ba5c06d79a99db"):
+            with self.subTest(head=head):
+                self.blocked(fixture(False, overrides=dict(head=head)))
+                self.blocked(fixture(False, overrides=dict(base=head)))
+                self.blocked(fixture(False, overrides=dict(dependencies={"gate": head})))
+        for value in ("7e621a40c91c89c4c3542414967e979dcb00b34307c2e8f1bb84929072d41508",
+                      "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
+                      "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
+                      "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409",
+                      "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f"):
+            with self.subTest(value=value):
+                self.blocked(fixture(False, artifact=value))
+                self.blocked(fixture(False, True, nested=value))
+
+    def test_production_requires_exact_ordinary_branch_and_no_trial_files(self):
+        args = fixture(False)
+        self.blocked(dict(args, head_ref=None))
+        self.blocked(dict(args, head_ref="worker/other"))
+        del args["observed"]["head_ref"]
+        self.blocked(args)
+        for branch in ("trial/app-review-canary", "trial/app-gate-v2", "trial/two-check-proof-v1",
+                       "TRIAL/future", "coordinate/review-trial-base", "refs/heads/trial/test",
+                       "main", "", "worker//other", "worker/../test", "worker/test.lock"):
+            args = fixture(False)
+            args["observed"]["head_ref"] = args["head_ref"] = branch
+            self.blocked(args)
+        args = fixture(False)
+        for path in ("docs/agents/review-trial.md", "docs/agents/review-trial-two-check.md",
+                     "docs/agents/Review-Trial-next.md"):
+            self.blocked(dict(args, paths=[path]))
+        self.blocked(dict(args, results={"exact_file": True}))
+        self.blocked(dict(args, results=dict(args["results"], exact_file=True)))
+        self.blocked(dict(args, observed=dict(args["observed"], base_ref="coordinate/review-trial-base")))
 
     def test_trial_and_production_isolation(self):
         trial = fixture()

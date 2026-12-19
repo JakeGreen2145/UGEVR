@@ -68,15 +68,37 @@ at most 65536 bytes. Fields are exact. See the synthetic fixture in
   Recheck at every use, including after publication and immediately before
   any merge. A changed base requires fresh decisions and desktop rebind.
 
-## Trial and production
+## Historical trial and production shadow
 
-Trial mode admits only PR 288 on its exact pinned branches, SHAs, assignments
+Trial mode replays only PR 288 on its exact pinned branches, SHAs, assignments
 and one added Markdown file. The portable scope here means only the independent
 validator's exact file check. Supply `results={"exact_file": True}` and the raw
 Git file SHA-256 as `portable_sha256`. There is no build or runtime claim.
-The coordinator runs the check first with checks write, then the review with
-pull requests write, each with metadata read. Verify both live results separately.
-No merge, auto-merge or production reuse of this trial is allowed.
+The model uses checks write and pull requests write separately, each with
+metadata read. No live use, merge, auto-merge or production reuse is allowed.
+The later trials on PRs 299 and 306 are outside this historical replay.
+
+For production shadow evaluation, supply the independently pinned branch
+name as `head_ref` and the current source branch as `observed["head_ref"]`.
+Both must match. Use short branch names such as `worker/product`. The
+target must be main. The source cannot be main, a trial branch, a fully
+qualified ref or coordinate/review-trial-base. The historical main commit
+used to create the isolated base does not itself establish trial identity.
+
+PRs 288, 299 and 306, their known heads (including both revisions of 299),
+raw file hashes and trial paths are excluded independently. Portable results
+must contain exactly the planned suites. File-only results are inadmissible.
+These embedded exclusions cannot discover new trial artifacts. Before every
+evaluation the steward and broker must independently check the current trial
+registry, including superseded branches, revisions, messages, artifacts and
+receipt digests. Withhold the snapshot on any match, uncertainty or unavailable
+registry. Include withdrawn evidence digests in the current revocation set.
+
+This repository model cannot authorize publication. External adapters and
+brokers have separate pinned revisions and require their own safety review.
+The production broker must independently enforce all exclusions and bind
+the request, attempt, approved source projections and evidence record. The
+shadow evaluator does not consume that extended broker envelope.
 
 Production targets main. The proposed required checks are **UGEVR / independent
 review** and **UGEVR / validation**, both pinned to App 6294629. Each projection

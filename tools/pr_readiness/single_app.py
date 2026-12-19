@@ -22,6 +22,14 @@ TRIAL_BASE = "e01a2709953c24d14c7ec106dd47273700bea55e"
 TRIAL_HEAD = "c5942118a8d1641d68d4958a0de84795f9ea84f8"
 TRIAL_FILE = "7e621a40c91c89c4c3542414967e979dcb00b34307c2e8f1bb84929072d41508"
 TRIAL_PATH = "docs/agents/review-trial.md"
+TRIAL_PRS = {288, 299, 306}
+TRIAL_HEADS = {TRIAL_HEAD, "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
+               "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f",
+               "4330f95469209c092518945518ba5c06d79a99db"}
+TRIAL_FILES = {TRIAL_FILE, "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
+               "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
+               "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f",
+               "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409"}
 TRIAL_ROLES = {
     "author": "mcp:launch:730a609408cda66ce42dfd22a55a1283cc1ecc7a12f4e2f8b28293eb468452ac",
     "reviewer": "mcp:launch:6dbcc5a8c9380c4e2045cdc8e65c292568873f4278190b66ac3c3c8cdbcc3074",
@@ -45,6 +53,13 @@ def _binding(data):
         and data["evidence_sha256"] == sorted(set(data["evidence_sha256"])))
 
 
+def _trial_material(binding):
+    return (binding["pr"] in TRIAL_PRS or binding["head"] in TRIAL_HEADS
+            or binding["base"] in TRIAL_HEADS
+            or not TRIAL_HEADS.isdisjoint(binding["dependencies"].values())
+            or not TRIAL_FILES.isdisjoint(binding["evidence_sha256"]))
+
+
 def verify_decision(raw, *, operation, current, assignment, pin, revoked, checked_at, now):
     """A pin must come from the independent authority, never the supplied bytes."""
     try:
@@ -60,8 +75,8 @@ def verify_decision(raw, *, operation, current, assignment, pin, revoked, checke
                 and revoked.isdisjoint({pin, digest(assignment), *current["evidence_sha256"]})
                 and positive(now) and positive(checked_at) and 0 <= now - checked_at <= 60):
             return False
-        if current["pr"] == 288 and (
-                assignment != TRIAL_ROLES or current["head"] != TRIAL_HEAD
+        if _trial_material(current) and (
+                current["pr"] != 288 or assignment != TRIAL_ROLES or current["head"] != TRIAL_HEAD
                 or current["base"] != TRIAL_BASE or current["dependencies"]
                 or current["scope"] != "portable" or current["evidence_sha256"] != [TRIAL_FILE]):
             return False
@@ -77,7 +92,15 @@ def verify_decision(raw, *, operation, current, assignment, pin, revoked, checke
         return False
 
 
-def _origin(observed, subject, trial):
+def _ordinary_branch(branch):
+    return (type(branch) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}", branch)
+            and branch.lower() not in {"main", "coordinate/review-trial-base"}
+            and not branch.lower().startswith(("trial/", "refs/"))
+            and all(part and not part.startswith(".") and not part.lower().endswith((".", ".lock"))
+                    and ".." not in part for part in branch.split("/")))
+
+
+def _origin(observed, subject, trial, head_ref):
     """Compare authenticated issuer and PR observations. No credentials enter policy."""
     expected = dict(owner="JakeGreen2145", owner_id=35708120, repo=policy.REPO,
                     repository_id=REPOSITORY, head_repository_id=REPOSITORY,
@@ -89,6 +112,10 @@ def _origin(observed, subject, trial):
                     state="open", draft=False)
     if trial:
         expected.update(head_ref="trial/app-review-canary", added=[TRIAL_PATH], auto_merge=False)
+    else:
+        if not _ordinary_branch(head_ref):
+            return False
+        expected.update(head_ref=head_ref)
     return type(observed) is dict and observed == expected and digest(observed) == digest(expected)
 
 
@@ -108,19 +135,21 @@ def _operations(grants, trial):
 
 
 def evaluate(subject, paths, results, *, enabled, trial, observed, grants, assignment,
-             decisions, pins, portable_sha256, scope, desktop, trusted, revoked, checked_at, now):
+             decisions, pins, portable_sha256, scope, desktop, trusted, revoked, checked_at, now,
+             head_ref=None):
     """Offline combined decision. The caller supplies one authenticated, current snapshot."""
     reasons = []
     try:
         if enabled is not True:
             reasons.append("DISABLED")
-        if type(trial) is not bool or not _origin(observed, subject, trial) or not _operations(grants, trial):
+        if (type(trial) is not bool or not _origin(observed, subject, trial, head_ref)
+                or not _operations(grants, trial)):
             reasons.append("INVALID_ISSUER_OR_GRANT")
         if trial and (subject.pr != 288 or subject.head != TRIAL_HEAD or subject.base != TRIAL_BASE
                       or portable_sha256 != TRIAL_FILE or subject.dependencies or paths != [TRIAL_PATH]
                       or assignment != TRIAL_ROLES or scope != "portable"):
             reasons.append("OUTSIDE_TRIAL")
-        if not trial and (subject.pr == 288 or subject.head == TRIAL_HEAD or portable_sha256 == TRIAL_FILE):
+        if not trial and any(path.lower().startswith("docs/agents/review-trial") for path in paths):
             reasons.append("TRIAL_ONLY")
         groups, checks = policy.plan(paths)
         if not subject.valid() or not paths or "unknown" in groups:
@@ -128,7 +157,8 @@ def evaluate(subject, paths, results, *, enabled, trial, observed, grants, assig
         if trial:
             if results.keys() != {"exact_file"} or results["exact_file"] is not True:
                 reasons.append("FILE_VALIDATION_REQUIRED")
-        elif not valid_hash(portable_sha256) or any(results.get(c) is not True for c in checks):
+        elif (not valid_hash(portable_sha256) or results.keys() != checks
+              or any(results[c] is not True for c in checks)):
             reasons.append("PORTABLE_FAILED")
         evidence = [portable_sha256]
         if "runtime" in groups:
@@ -140,12 +170,16 @@ def evaluate(subject, paths, results, *, enabled, trial, observed, grants, assig
                 key = digest(desktop.receipt)
                 if (scope != desktop.scope or trusted.get(key) != IDENTITY or key == portable_sha256
                         or not policy.verified(subject, "desktop", desktop, trusted, revoked)
+                        or desktop.request_sha256 in TRIAL_FILES
+                        or not TRIAL_FILES.isdisjoint(desktop.receipt["evidence_sha256"])
                         or not revoked.isdisjoint(desktop.receipt["evidence_sha256"])):
                     reasons.append("INVALID_EVIDENCE")
                 evidence.append(key)
         elif scope != "portable" or desktop is not None:
             reasons.append("INVALID_EVIDENCE")
         current = dict(**asdict(subject), scope=scope, evidence_sha256=sorted(evidence))
+        if not trial and _trial_material(current):
+            reasons.append("TRIAL_ONLY")
         if decisions.keys() != OPERATIONS.keys() or pins.keys() != OPERATIONS.keys():
             reasons.append("INVALID_INPUT")
         for op in OPERATIONS:
