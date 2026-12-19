@@ -91,7 +91,7 @@ public sealed class PanelValidationHost : BaseUnityPlugin
                     motionRequested = true;
                 }
                 var delta = latest.Position - hoverPosition;
-                if (delta.X*delta.X + delta.Y*delta.Y + delta.Z*delta.Z < .04*.04) return;
+                if (Math.Abs(delta.X - .08) > .02 || Math.Abs(delta.Y) > .01 || Math.Abs(delta.Z) > .01) return;
             }
             // The callback captures the first pressed sample on the next frame.
             stage = 3;

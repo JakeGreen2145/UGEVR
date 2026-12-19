@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\SimulatorPreflight.ps1"
+. "$PSScriptRoot\PanelMotion.ps1"
 function Assert-PanelRefusal($Message, [scriptblock]$Test) {
     try { & $Test }
     catch {
@@ -34,3 +35,12 @@ Assert-PanelProbe $probe
 $probe.focusProcess=42
 Assert-PanelRefusal 'tracked and idle' { Assert-PanelProbe $probe }
 Write-Output 'PASS simulator admission controls'
+$original = [Text.Encoding]::ASCII.GetBytes('0 1.7 0 0 0 0')
+if ((Get-PanelMovedPose $original) -ne '0.08 1.7 0 0 0 0') { throw 'Wrong lateral simulator command' }
+Assert-PanelRefusal 'static six-axis' {
+    Get-PanelMovedPose ([Text.Encoding]::ASCII.GetBytes('motion 0 1.7 0 0 0 0'))
+}
+Assert-PanelRefusal 'Invalid simulator pose' {
+    Get-PanelMovedPose ([Text.Encoding]::ASCII.GetBytes('NaN 1.7 0 0 0 0'))
+}
+Write-Output 'PASS bounded static simulator pose command'

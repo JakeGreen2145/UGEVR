@@ -9,6 +9,7 @@ $Project = (Resolve-Path -LiteralPath $Project).ProviderPath
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
 . "$PSScriptRoot\SimulatorPreflight.ps1"
+. "$PSScriptRoot\PanelMotion.ps1"
 foreach ($name in @('UGEVR_SESSION_ID','UGEVR_SESSION_DIRECTORY')) {
     if ([Environment]::GetEnvironmentVariable($name)) { throw "Run from a shell without $name" }
 }
@@ -19,15 +20,40 @@ $attempt = Join-Path $Project ("attempt-$Scenario-"+[Guid]::NewGuid().ToString('
 Write-Output $attempt
 & python -B "$PSScriptRoot\stage.py" $Project $Archive $ArchiveSha256 $attempt $Scenario
 if ($LASTEXITCODE -ne 0) { throw 'Fixture or trusted distribution staging failed.' }
-Confirm-PanelSimulator $repo $isolated $attempt
 $previous = $env:UGEVR_PANEL_VALIDATION
-$elapsed = [Diagnostics.Stopwatch]::StartNew()
+$lock = New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
+$owned = $false
+$process = $null
+$motionWritten = $false
 try {
+    try { $owned = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+    if (!$owned) { throw 'Another simulator replay holds the runtime lock.' }
+    Confirm-PanelSimulator $repo $isolated $attempt
+    if ($Scenario -eq 'recenter') {
+        $posePath = Assert-PanelMotionTarget $repo $isolated $attempt
+        $originalPose = [IO.File]::ReadAllBytes($posePath)
+        $movedPose = Get-PanelMovedPose $originalPose
+    }
     $env:UGEVR_PANEL_VALIDATION = $Scenario
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath "$attempt\PanelValidation.exe" -WorkingDirectory $attempt -PassThru -ArgumentList @(
         '-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480',
         '-logFile',('"' + "$attempt\player.log" + '"'))
-    $timedOut = !$process.WaitForExit(65000)
+    while (!$process.WaitForExit(100) -and $elapsed.ElapsedMilliseconds -lt 65000) {
+        $playerLog = Join-Path $attempt 'player.log'
+        if ($Scenario -eq 'recenter' -and !$motionWritten -and
+            (Test-Path -LiteralPath $playerLog) -and
+            (Select-String -LiteralPath $playerLog -Pattern '^PANEL_MOVE translate head' -Quiet)) {
+            $target = Assert-PanelMotionTarget $repo $isolated $attempt
+            if ($target -ne $posePath -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) -ne
+                [Convert]::ToBase64String($originalPose)) { throw 'Simulator pose file changed before motion.' }
+            $motionWritten = $true
+            Write-PanelPose $target ([Text.Encoding]::ASCII.GetBytes($movedPose))
+            @{command=$movedPose;requestedDeltaMeters=.08;elapsedMs=$elapsed.ElapsedMilliseconds} |
+                ConvertTo-Json | Set-Content -Encoding ASCII (Join-Path $attempt 'simulator-motion.json')
+        }
+    }
+    $timedOut = !$process.HasExited
     if ($timedOut) {
         $process.Kill()
         if (!$process.WaitForExit(5000)) { throw "Owned player PID $($process.Id) did not exit" }
@@ -35,7 +61,25 @@ try {
     @{scenario=$Scenario;exit=$process.ExitCode;timedOut=$timedOut;elapsedMs=$elapsed.ElapsedMilliseconds;pid=$process.Id} |
         ConvertTo-Json | Set-Content -Encoding ASCII "$attempt\exit.json"
 } finally {
-    $env:UGEVR_PANEL_VALIDATION = $previous
+    try {
+        if ($process -and !$process.HasExited) {
+            $process.Kill()
+            if (!$process.WaitForExit(5000)) { throw "Owned player PID $($process.Id) did not exit" }
+        }
+    } finally {
+        try {
+            if ($motionWritten) {
+                Write-PanelPose $posePath $originalPose
+                if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($posePath)) -ne
+                    [Convert]::ToBase64String($originalPose)) { throw 'Simulator pose restoration did not match original bytes.' }
+                [IO.File]::WriteAllText((Join-Path $attempt 'simulator-motion-restored.txt'),'original bytes restored')
+            }
+        } finally {
+            $env:UGEVR_PANEL_VALIDATION = $previous
+            if ($owned) { $lock.ReleaseMutex() }
+            $lock.Dispose()
+        }
+    }
 }
 & python -B "$PSScriptRoot\verify.py" $attempt $Scenario
 if ($LASTEXITCODE -ne 0) { throw "Validation failed. Preserve $attempt" }

@@ -99,6 +99,7 @@ def verify(root, scenario):
     require(not re.search(r"PANEL_FAIL|CAPTURE_WRITE_FAILED|CAPTURE_WRITE_PENDING|Final drain pending",log),
             "fixture, capture or final drain reported failure")
     require(log.count("PANEL_EXIT") == 1, "missing clean quit request")
+    require(re.findall(r"PANEL_COUNTER_CONTROL edges=(\d+)", log) == ["1"], "counter positive control")
     game = re.findall(r"PANEL_GAME frames=(\d+) mouse=(\d+) submit=(\d+)", log)
     require(len(game)==1 and int(game[0][0])>0 and game[0][1:]==("0","0"), f"game input {game}")
     require("textures=0 materials=0" in log, "missing panel resource cleanup")
@@ -145,8 +146,15 @@ def verify(root, scenario):
     actions=re.findall(r"CONTROLLED_PANEL action=(Recenter|Close) frame=(\d+)",injector_log)
     if scenario == "recenter":
         _,f,pose=samples["terminal"]
-        require(math.dist(samples["hover"][2][2],samples["pressed"][2][2]) >= .035,
-                "head did not move between hover and press captures")
+        motion = json.loads((root/"simulator-motion.json").read_text(encoding="utf-8-sig"))
+        require(motion["requestedDeltaMeters"] == .08 and
+                (root/"simulator-motion-restored.txt").read_text() == "original bytes restored",
+                "missing motion command or restoration")
+        for phase in ("pressed", "terminal"):
+            dx, dy, dz = sub(samples[phase][2][2], samples["hover"][2][2])
+            require(abs(dx-.08) <= .02 and abs(dy) <= .01 and abs(dz) <= .01,
+                    f"{phase} head did not match commanded lateral translation")
+            print(phase, "observed translation in metres", (dx, dy, dz))
         require(applied==[str(f)] and actions==[("Recenter",str(f))], "recenter did not apply exactly once")
         require(math.dist(captures[-1]["originPosition"],pose[2])<1e-4, "origin not set to release head")
         x,_,z=rotate(pose[3],(0,0,1))
