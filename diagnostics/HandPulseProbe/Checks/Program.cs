@@ -95,7 +95,7 @@ try
                                      "profile", "driver", "unavailable", "pose", "headPose", "property", "late", "changed", "config", "throw" };
     foreach (bool actions in new[] { false, true })
     foreach (string fault in actions ? inventoryFaults.Concat(new[] {
-        "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"
+        "legacyInput", "legacyAtOutput", "legacyLater", "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"
     }).Concat(ActionChecks.BindingFaults.Keys) : inventoryFaults)
     {
         File.WriteAllText(settings, valid);

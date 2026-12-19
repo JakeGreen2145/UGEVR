@@ -53,7 +53,7 @@ internal static class ActionChecks
         var manifests = new List<string>();
         var calls = new List<(ulong action, float start, float duration, float hz, float amplitude, ulong source)>();
         var times = new List<long>();
-        int updates = 0;
+        int updates = 0, originsRead = 0;
         var table = new IVRInput();
         table.SetActionManifestPath = path => {
             manifests.Add(Marshal.PtrToStringUTF8(path));
@@ -83,7 +83,10 @@ internal static class ActionChecks
             return count == 1 && sets[0].ulActionSet == 10 && size == Marshal.SizeOf<VRActiveActionSet_t>() &&
                    fault != "update" ? Error.None : Error.InvalidParam;
         };
+        table.IsUsingLegacyInput = () => fault == "legacyInput" ||
+            (fault == "legacyAtOutput" && originsRead == 2) || (fault == "legacyLater" && updates == 2);
         table.GetActionOrigins = (set, action, origins, count) => {
+            originsRead++;
             if (set != 10 || updates != calls.Count + 1) return Error.InvalidParam;
             origins[0] = fault == "lost" && calls.Count > 0 ? 0 : action + 20;
             if (fault == "originsError") return Error.InvalidParam;
@@ -113,11 +116,18 @@ internal static class ActionChecks
             string trace = log.ToString();
             Check(success == (fault == "ok") && trace.Length > 0, fault + trace);
             bool setup = BindingFaults.ContainsKey(fault) || fault is "ok" or "manifest" or "set" or "lookup" or "alias" or "update" or "ambiguous"
-                or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate";
+                or "legacyInput" or "legacyAtOutput" or "legacyLater" or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate";
             Check(manifests.Count == (setup ? 1 : 0), fault + " manifest count");
             if (setup) VerifyManifest(manifests.Single(), session);
-            int expected = success ? 3 : fault is "reject" or "throw" or "config" or "changed" or "lost" ? 1 : 0;
+            int expected = success ? 3 : fault is "reject" or "throw" or "config" or "changed" or "lost" or "legacyLater" ? 1 : 0;
             Check(calls.Count == expected, fault + trace);
+            if (fault is "legacyInput" or "legacyAtOutput")
+            {
+                Check(updates == 1 && originsRead == (fault == "legacyInput" ? 0 : 2) &&
+                      trace.Contains("result=Inactive") && trace.Contains("reason=legacy_input_active"), trace);
+            }
+            if (fault == "legacyLater")
+                Check(originsRead == 2 && trace.Contains("seq=2") && trace.Contains("reason=legacy_input_active"), trace);
             if (success)
             {
                 Check(calls.SequenceEqual(new (ulong,float,float,float,float,ulong)[] {
