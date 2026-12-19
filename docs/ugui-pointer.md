@@ -7,9 +7,9 @@ mouse, keyboard, controller, cursor or VR API is used to produce samples.
 
 ## Contract
 
-Compile the files in `adapters/UguiPointer` with the existing geometry
-sources listed in `diagnostics/UguiPointer/Prepare.ps1` or reference their
-public types. Construct one `SyntheticUguiPointer` on the Unity main thread
+Compile the pointer adapter and geometry sources listed in
+`diagnostics/UguiPointer/Prepare.ps1` or reference their public types.
+Construct one `SyntheticUguiPointer` on the Unity main thread
 with the current EventSystem and the chosen root canvas GraphicRaycaster.
 Use an active Screen Space Camera canvas on display zero with its original
 camera restored and no target texture. The selected canvas must own this
@@ -25,7 +25,7 @@ the visible whole pixels. Normalization uses the **unclipped** rectangle.
 The original camera pixelRect supplies the desktop origin and scale. A
 capture clipped on the left therefore still hits the corresponding interior
 column. The map assumes the entire original viewport was placed on an
-axis-aligned panel. Canted, curved, masked multi-canvas and multi-display
+axis-aligned panel. Canted, masked multi-canvas and multi-display
 routing and cross-canvas drops are outside the pointer slice.
 
 Call `Sample(selected, map, eyePixel, tracked, focused, pressed, scroll)`
@@ -52,6 +52,25 @@ leaf and click handler through the up callback. This conservative rule can
 suppress clicks across two children of the same button. Handlers themselves
 can change game state or selection. The adapter never selects a replacement
 module, disables an existing module or writes EventSystem selection.
+
+### Cylindrical captures
+
+For a host-rendered vertical cylindrical surface, supply a
+`CylindricalPanelHitMap` and call `SampleCurved` with the same stable capture
+token. Use tracking meters and a rigid pose at the front midpoint. Local
++X is right, +Y is up and +Z is forward from the viewer; the cylinder axis
+is one radius behind the midpoint along −Z. The ray's pose supplies the
+origin and its local +Z direction in the same tracking space.
+
+The map accepts only rays starting inside the cylinder. It projects the
+forward exit's angle and height onto the original camera's pixelRect.
+The left and bottom edges are inclusive; the right and top edges are
+exclusive. A miss or switching between flat and curved samples cancels
+capture and requires neutral input before another press. The host must
+match the actual displayed arc, height and pose. Only unwarped, uncropped
+content covering the full arc and height is supported, with an arc of at
+most 180 degrees. External rays, occlusion, custom UVs and mixed surfaces
+are outside the supported route.
 
 Hosts that need uGUI drop targets can construct the pointer with
 `allowDrop: true`. A completed drag sends pointer up to the captured press

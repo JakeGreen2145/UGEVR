@@ -6,6 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/CameraOffset.cs;../../src/TrackingMath.cs;../../src/EyeProjection.cs;../../src/OverlayPanelGeometry.cs" />
-    <Compile Include="../../adapters/UguiPointer/*.cs" />
+    <Compile Include="../../adapters/UguiPointer/PanelHitMap.cs;../../adapters/UguiPointer/CylindricalPanelHitMap.cs;../../adapters/UguiPointer/SyntheticUguiPointer.cs;../../adapters/UguiPointer/SyntheticUguiNavigation.cs;../../adapters/UguiPointer/SyntheticUguiText.cs" />
   </ItemGroup>
 </Project>
