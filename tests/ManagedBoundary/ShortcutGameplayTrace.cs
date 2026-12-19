@@ -36,13 +36,7 @@ static partial class DualGamepadChecks
             check(Pad.current == owned,"shortcut fixture keeps its selected pad through " + step);
             // The gameplay observer samples public controls after the input
             // update. It does not inspect queues or shortcut callback state.
-            var move = owned.leftStick.Value;
-            var look = owned.rightStick.Value;
-            string active =
-                (move.x != 0 || move.y != 0 ? "M" : "") + (look.x != 0 || look.y != 0 ? "L" : "") +
-                (owned.buttonWest.isPressed ? "W" : "") + (owned.buttonSouth.isPressed ? "S" : "") +
-                (owned.buttonEast.isPressed ? "E" : "") + (owned.startButton.isPressed ? "P" : "") +
-                (owned.rightTrigger.Value != 0 ? "T" : "");
+            string active = ObservedPadControls(owned);
             if (active.Length != 0) gameplay.Add(step + "=" + active);
         }
 
@@ -103,5 +97,15 @@ static partial class DualGamepadChecks
         route.Tick(false, true, 1, Pair(), now + .0625);
         check(route.Complete && Hub.Removes == 1,"shortcut trace releases owned pad");
         Hub.Reset();
+    }
+
+    static string ObservedPadControls(Pad owned)
+    {
+        var move = owned.leftStick.Value;
+        var look = owned.rightStick.Value;
+        return (move.x != 0 || move.y != 0 ? "M" : "") + (look.x != 0 || look.y != 0 ? "L" : "") +
+            (owned.buttonWest.isPressed ? "W" : "") + (owned.buttonSouth.isPressed ? "S" : "") +
+            (owned.buttonEast.isPressed ? "E" : "") + (owned.startButton.isPressed ? "P" : "") +
+            (owned.rightTrigger.Value != 0 ? "T" : "");
     }
 }

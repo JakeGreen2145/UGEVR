@@ -21,7 +21,18 @@ namespace Ugevr
         readonly Func<IOwnedDualGamepad> factory;
         readonly double duration,deadzone;
         readonly bool sessionInput;
-        internal CameraShortcuts Shortcuts;
+        CameraShortcuts shortcuts;
+        internal bool SupportsRightTriggerShortcuts {get {return sessionInput && analog && !rightConfirm;}}
+        internal CameraShortcuts Shortcuts
+        {
+            get {return shortcuts;}
+            set
+            {
+                if(value!=null && value.UsesRightTrigger && !SupportsRightTriggerShortcuts)
+                    throw new ArgumentException("RT shortcuts require paired analog gameplay without menu-trigger Confirm.");
+                shortcuts=value;
+            }
+        }
         internal MovementConversion Movement;
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
@@ -233,7 +244,7 @@ namespace Ugevr
                     moveX=moveY=lookX=lookY=0;
                 }
                 else if(sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
-                    input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && trigger==0,now))
+                    input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && (Shortcuts.UsesRightTrigger || trigger==0),now,trigger))
                 {
                     button=south=east=false;trigger=0;
                     moveX=moveY=lookX=lookY=0;
