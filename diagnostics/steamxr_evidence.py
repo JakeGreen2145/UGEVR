@@ -1,0 +1,291 @@
+"""Replay a retained SteamVR scene witness. No OpenXR, OpenVR or live process calls."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+import subprocess
+import sys
+
+
+VALVE = {
+    "loader": "6e3d17b5ae139b964612acfdc1a188fc8823539f8ba0de2bc6693206dfa8ae3c",
+    "manifest": "10469bd078bff1b81e106de79d7fad3b4803a7a540997c59e576daec70a1f984",
+    "client": "d38e5417712412336e63205569811fd36af87a57b07e8a2882019c4beb738b67",
+}
+SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
+ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
+LOG = r"logs\vrserver.txt"
+FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
+         "visibility.json", LOG}
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def fields(record, names):
+    require(type(record) is dict and set(record) == set(names.split()), "unexpected receipt fields")
+
+
+def exact(actual, expected, reason):
+    # JSON booleans, integral floats and integers are different evidence.
+    require(json.dumps(actual, sort_keys=True, allow_nan=False) ==
+            json.dumps(expected, sort_keys=True, allow_nan=False), reason)
+
+
+def integer(n, low=1, high=2**63 - 1):
+    require(type(n) is int and low <= n <= high, "invalid integer")
+    return n
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def document(data):
+    return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
+
+
+def read(path, pin, limit=1024 * 1024):
+    require(re.fullmatch(r"[A-Za-z]:", path.drive) and path.is_absolute() and
+            ".." not in path.parts, "expected local absolute evidence path")
+    for part in [*reversed(path.parents), path]:
+        require(not part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                "redirected evidence")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    require(0 < len(data) <= limit and digest(data) == pin, f"invalid evidence {path.name}")
+    return data
+
+
+def check_key(key):
+    require(set(key) == set("run pid startTicks generation revision epoch frame "
+                            "predictedDisplayTime luid".split()), "frame identity")
+    require(re.fullmatch(r"openvr-[0-9a-f]{32}", key["run"]) and
+            re.fullmatch(r"[0-9a-f]{16}", key["luid"]) and int(key["luid"], 16), "run or adapter")
+    for field in ("startTicks", "predictedDisplayTime"):
+        integer(key[field])
+    for field in ("generation", "frame"):
+        integer(key[field], 1, 2**64 - 1)
+    for field in ("revision", "epoch"):
+        integer(key[field], 0, 2**64 - 1)
+    integer(key["pid"], 1, 2**31 - 1)
+
+
+def check_visibility(key, eyes):
+    """Check compositor-side RGB8 samples, in top-left row-major order."""
+    check_key(key)
+    require(type(eyes) is dict and set(eyes) == {"L", "R"}, "missing eye")
+    patterns = set()
+    for eye, samples in eyes.items():
+        label = f"{key['generation']}:{key['frame']}:{key['predictedDisplayTime']}:{eye}"
+        word = int(digest(label.encode("ascii"))[:4], 16)
+        require(word not in (0, 65535) and word not in patterns, "ambiguous stimulus")
+        patterns.add(word)
+        require(type(samples) is list and len(samples) == 16, "incomplete grid")
+        for index, rgb in enumerate(samples):
+            require(type(rgb) is list and len(rgb) == 3, "expected RGB8")
+            expected = 255 if word & (0x8000 >> index) else 0
+            for value in rgb:
+                require(abs(integer(value, 0, 255) - expected) <= 32, f"{eye} cell {index}")
+
+
+def process(identity, name):
+    require(set(identity) == {"path", "sha256", "pid", "startTicks"}, "process fields")
+    path = PureWindowsPath(identity["path"])
+    require(re.fullmatch("[A-Za-z]:", path.drive) and path.is_absolute() and
+            ".." not in path.parts and str(path) == identity["path"] and path.name == name and
+            re.fullmatch("[a-f0-9]{64}", identity["sha256"]), "process image")
+    integer(identity["startTicks"])
+    return integer(identity["pid"], 1, 2**31 - 1)
+
+
+def check_log(raw, offsets, client, args):
+    """Fail closed on extra scene connects, interleaved ownership or foreign clears."""
+    pid, exe = client["pid"], client["path"]
+    name = PureWindowsPath(exe).stem
+    app = f"system.generated.{name.lower()}.exe"
+    connect = [
+        f"New Connect message from {exe} (VRApplication_Scene) (Args: {args}) {pid} ",
+        f"AppInfoManager.ProcessConnected BEGIN {pid} {exe} 1 {app}",
+        f"SetApplicationPid appkey={app} pid={pid}, external transition",
+        f"SetApplicationPid: Setting app {app} PID to {pid}",
+        "AppInfoManager.ProcessConnected END",
+    ]
+    disconnect = [
+        rf"Process {pid}: {name} disconnected \(Thread\(0x[0-9A-Fa-f]+/0x[0-9A-Fa-f]+\)",
+        f"AppInfoManager.ProcessDisconnected processid={pid} eLaunchingApp=LaunchingApp_None",
+        f"AppInfoManager.ProcessDisconnected: Clearing application {app} PID was {pid}",
+        f"AppInfoManager.ProcessDisconnected: Clearing application {app} PID because {pid} has exited",
+    ]
+    before, attached, submitted, after = offsets
+    require(before < attached <= submitted < after < len(raw), "log chronology")
+    require(any(line.endswith(b" [Info] - " + ACTIVE.encode()) for line in raw[:before].splitlines()),
+            "client before activation")
+    events = [[], [], [], [], []]
+    marker = re.compile(r"New\s+Connect|AppInfoManager\.Process(?:Connected|Disconnected)|"
+                        r"SetApplicationPid|Clearing\s+application|Process\s+\d+:.*disconnected", re.I)
+    prefix = re.compile(r"^[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3} \[Info\] - ")
+    for i, (lo, hi) in enumerate(zip([0] + offsets, offsets + [len(raw)])):
+        for line in raw[lo:hi].decode("utf-8").split("\n"):
+            if not marker.search(line):
+                continue
+            match = prefix.match(line)
+            require(match, "malformed client event")
+            body = line[match.end():].removesuffix("\r")
+            # Runtime helpers can start before the baseline or exit after the scene.
+            if i in (0, 4) and not re.search(
+                    rf"\b{pid}\b|{re.escape(name)}|VRApplication_Scene", body, re.I):
+                continue
+            events[i].append(body)
+    require(events[:3] == [[], connect, []] and not events[4], "ambiguous scene connection")
+    require(len(events[3]) == 4 and re.fullmatch(disconnect[0], events[3][0]) and
+            events[3][1:] == disconnect[1:], "ambiguous scene disconnect")
+
+
+def inventory(base, server, runtime, driver, sha):
+    audit = Path(__file__).resolve().parents[1] / "scripts/Assert-SteamVRDriverInventory.ps1"
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File", str(audit),
+                    "-Log", str(base / LOG), "-ServerPid", str(server["pid"]),
+                    "-Config", str(base / "config"), "-Runtime", str(runtime), "-Driver", driver,
+                    "-ExpectedSha256", sha, "-RequireExit"], stdout=subprocess.DEVNULL,
+                   check=True, timeout=30)
+
+
+def replay(base, pins_sha256):
+    pins = document(read(base / "pins.json", pins_sha256))
+    require(set(pins) == FILES, "evidence set")
+    raw = read(base / LOG, pins[LOG], 64 << 20)
+    files = {name: document(read(base / name, pins[name])) for name in FILES - {LOG}}
+    pre = files["inputs.json"]
+    paths, hashes = pre["files"], pre["sha256"]
+    required = set("archive manifest loader client server monitor compositor driver "
+                   "driverManifest driverSettings".split())
+    require(set(paths) == set(hashes) == required and all(
+        re.fullmatch("[a-fA-F0-9]{64}", pin) for pin in hashes.values()), "incomplete preflight")
+    require(pre["stage"] == "static-inputs" and pre["runtimeIsolationVerified"] is False and
+            pre["loaderSigner"] == SIGNER, "wrong preflight")
+    runtime = PureWindowsPath(paths["manifest"]).parent
+    driver = PureWindowsPath(paths["driver"]).parents[2]
+    require(runtime.is_absolute() and driver.is_absolute() and driver.name == "driver" and
+            all(re.fullmatch("[A-Za-z]:", p.drive) and ".." not in p.parts for p in (runtime, driver)),
+            "runtime roots")
+    for name, path in {
+        "manifest": runtime / "steamxr_win64.json", "loader": runtime / r"bin\win64\openxr_loader.dll",
+        "client": runtime / r"bin\vrclient_x64.dll", "server": runtime / r"bin\win64\vrserver.exe",
+        "compositor": runtime / r"bin\win64\vrcompositor.exe",
+        "driver": driver / r"bin\win64\driver_unityvrtest.dll",
+    }.items():
+        require(paths[name] == str(path), "preflight image")
+    for name, pin in VALVE.items():
+        require(hashes[name].lower() == pin, "unreviewed Valve input")
+    exact(files["openvrpaths.vrpath"], {
+        "jsonid": "vrpathreg", "version": 1, "runtime": [str(runtime)],
+        "external_drivers": [str(driver)], "config": [str(base / "config")],
+        "log": [str(base / "logs")]}, "private paths")
+
+    trace, submit, visible = (files[n] for n in ("lineage.json", "submission.json", "visibility.json"))
+    fields(trace, "client server compositor servers connections checkpoints selection argv layers "
+                  "lostEvents selectionChanges open close exited exitCode")
+    fields(submit, "key api client runtime adapter created submitted destroyed calls projection")
+    fields(visible, "key compositor source ticks eyes")
+    key = submit["key"]
+    check_key(key)
+    require(key["run"] == base.name, "wrong private session")
+    route = submit["api"]
+    require(route in ("d3d11", "d3d12"), "unsupported graphics API")
+    client, server, compositor = trace["client"], trace["server"], trace["compositor"]
+    names = {"d3d11": "SteamXRSession.exe", "d3d12": "V5Mono.exe"}
+    ids = {process(client, names[route]), process(server, "vrserver.exe"),
+           process(compositor, "vrcompositor.exe")}
+    require(len(ids) == 3 and key["pid"] == client["pid"] and
+            key["startTicks"] == client["startTicks"], "client lineage")
+    for name, identity in (("server", server), ("compositor", compositor)):
+        require(identity["path"] == paths[name] and identity["sha256"] == hashes[name].lower(),
+                "unapproved server image")
+    argv = [client["path"]]
+    if route == "d3d12":
+        require(key["revision"] == 1 and key["epoch"] > 0, "v5 frame identity")
+        argv += ["-force-d3d12", "-screen-fullscreen", "0", "-screen-width", "640",
+                 "-screen-height", "480", "-v5ExternalRun", base.name,
+                 "-ugevrOpenXRV5", paths["loader"], "-logFile", str(base / "player.log")]
+    else:
+        argv += ["-ugevrOpenXR", paths["loader"]]
+    exact(trace["argv"], argv, "unexpected arguments")
+    exact(trace["selection"], {
+        "XR_RUNTIME_JSON": paths["manifest"], "VR_OVERRIDE": str(runtime),
+        "VR_CONFIG_PATH": str(base / "config"), "VR_LOG_PATH": str(base / "logs"),
+        "VR_PATHREG_OVERRIDE": str(base / "openvrpaths.vrpath")}, "runtime selection")
+    exact(trace["layers"], [], "unexpected API layer")
+    exact(trace["lostEvents"], 0, "observer gap")
+    exact(trace["selectionChanges"], [], "runtime changed during session")
+    exact(trace["exitCode"], 0, "client exit")
+    exact(trace["servers"], [server], "conflicting server")
+    exact(trace["connections"], [{"client": client, "server": server,
+                                   "open": trace["open"], "close": trace["close"]}], "peer lifetime")
+    images = {n: {"path": paths[n], "sha256": hashes[n].lower()}
+              for n in ("loader", "manifest", "client", "driver")}
+    phases = trace["checkpoints"]
+    require(type(phases) is list and len(phases) == 4, "checkpoint count")
+    offsets, ticks = [], []
+    for phase, item in zip(("before", "attached", "submitted", "after"), phases):
+        fields(item, "phase ticks server compositor client images pathsSha256 bytes sha256")
+        length = integer(item["bytes"], 1, len(raw))
+        offsets.append(length)
+        ticks.append(integer(item["ticks"]))
+        require(raw[length-1] == 10 and item["sha256"] == digest(raw[:length]), "changed prefix")
+        exact(item["server"], server, "server replaced")
+        exact(item["compositor"], compositor, "compositor replaced")
+        exact(item["client"], client if phase in ("attached", "submitted") else None, "client replaced")
+        exact(item["images"], images, "runtime selection changed")
+        require(item["phase"] == phase and item["pathsSha256"] == pins["openvrpaths.vrpath"],
+                "path or phase changed")
+    check_log(raw, offsets, client, subprocess.list2cmdline(argv[1:]))
+
+    # One session and its selected projection. No inference about warm-up frames.
+    exact(submit["client"], client, "submission owner")
+    exact(submit["runtime"], images["client"], "wrong OpenXR runtime")
+    exact(submit["adapter"], key["luid"], "adapter mismatch")
+    exact(submit["calls"], [[op, 0] for op in (
+        "xrCreateInstance", "xrGetSystem", "xrCreateSession", "xrBeginSession",
+        "xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrEndSession",
+        "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
+    exact(submit["projection"], {"layers": 1, "views": ["L", "R"], "shouldRender": True,
+                                 "state": submit["projection"]["state"]}, "projection")
+    require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
+    exact(visible["key"], key, "stale compositor frame")
+    exact(visible["compositor"], compositor, "wrong visibility owner")
+    require(visible["source"] == "compositor-stereo", "non-compositor pixels")
+    check_visibility(key, visible["eyes"])
+    require(max(server["startTicks"], compositor["startTicks"]) < ticks[0] < client["startTicks"]
+            < integer(trace["open"]) < integer(submit["created"]) < ticks[1]
+            < integer(submit["submitted"]) < integer(visible["ticks"]) < ticks[2]
+            < integer(submit["destroyed"]) < integer(trace["close"]) < integer(trace["exited"])
+            < ticks[3], "session outside observed connection")
+    inventory(base, server, runtime, paths["driver"], pins[LOG])
+    return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
+            "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=Path)
+    parser.add_argument("pins_sha256")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(replay(args.session, args.pins_sha256)))
+    except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"SteamXR evidence refused: {error}")
