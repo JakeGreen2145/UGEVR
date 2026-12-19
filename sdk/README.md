@@ -41,8 +41,10 @@ throw. Clients must catch their own exceptions and return a nonzero code.
   its handle, on the same thread. Read into a caller-owned value initialized with
   size and version. Copies survive return. Old handles expire even if generation
   and frame later match. Nested publication is refused.
-- Keep the callback and user data alive until successful stop or failed delivery
-  has returned. Stop is idempotent and returns busy during delivery. Schedule a
+- Keep the callback and user data alive through successful stop. On failure,
+  the client may release its user token as its last callback operation before
+  returning an error. The host never dereferences or reuses that token after
+  callback failure. Keep the callback code resident. Stop is idempotent and returns busy during delivery. Schedule a
   retry on the owner after callback return. Success means no callback is in
   flight or queued. Each dispatch returns one fixed report for the registered
   client with generation, frame, elapsed nanoseconds, client code and exception
@@ -57,9 +59,9 @@ Production wiring is pending. The OpenVR candidate is the validated
 `OpenXRStereo.Head` in `src/OpenXRBuiltInEyes.cs` after prediction and selection
 validation. Each route still needs explicit activation, owner-thread binding,
 generation mapping across scene replacement, dispatch outside runtime locks,
-report attribution and teardown before releasing client state. A C# bridge and
-client adapter still need matching layouts, calling convention, delegate rooting,
-exception translation and independent lifetime tests.
+report attribution and teardown before releasing client state. The [managed client](managed/README.md) uses explicit host bindings. Its
+net35 and net10.0 checks exercise callback rooting, exception translation and
+handle expiry against the controlled publisher.
 
 The controlled test covers version, size, capability, phase, thread, pose values,
 invalid samples, expiry, replacement, stop and failure. It establishes no live
