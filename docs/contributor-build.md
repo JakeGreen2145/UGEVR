@@ -74,6 +74,11 @@ reviewer. Keep private build directories, symbols and input paths local.
 See [PR readiness and validation](agents/pr-validation.md) for evidence
 bindings, the shadow rollout and the desktop queue handoff.
 
+Production validation decisions need digests of actual verified build or test
+artifacts. The [single-file App trial](agents/pr-validation.md#coordinator-controlled-trial)
+uses an exact Markdown file digest with independent attestation for its limited
+scope. Keep build and runtime claims tied to their own verified evidence.
+
 ## Include the offline Lua SDK example
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
