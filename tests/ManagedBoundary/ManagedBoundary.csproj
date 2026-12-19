@@ -43,6 +43,7 @@
     <Compile Include="../../src/PublicEngineEKeyboard.cs" Link="PublicEngineEKeyboard.cs" />
     <Compile Include="../../src/ControllerIdentityDiagnostics.cs" Link="ControllerIdentityDiagnostics.cs" />
     <Compile Include="../../src/OpenVrGamepadDiagnostic.cs" Link="OpenVrGamepadDiagnostic.cs" />
+    <Compile Include="../../src/MovementConversion.cs" Link="MovementConversion.cs" />
     <Compile Include="../../src/OpenVrDualGamepadDiagnostic.cs" Link="OpenVrDualGamepadDiagnostic.cs" />
     <Compile Include="../../src/OpenVrDualCancelGamepadDiagnostic.cs" Link="OpenVrDualCancelGamepadDiagnostic.cs" />
     <Compile Include="../../src/OpenVrDualCancelSource.cs" Link="OpenVrDualCancelSource.cs" />

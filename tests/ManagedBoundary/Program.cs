@@ -48,6 +48,14 @@ class Program
             Console.WriteLine("Eye target recovery checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--movement")
+        {
+            GamepadBindingChecks.CheckMovement(Assert);
+            RewiredFiveChecks.CheckMovement(Assert);
+            RewiredFiveChecks.Run(Assert);
+            Console.WriteLine("Movement and paired Rewired checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--gamepad")
         {
             OwnedGamepadChecks.Run(Assert);
@@ -164,6 +172,8 @@ class Program
         GamepadBindingChecks.Run(Assert);
         LegacyControllerChecks.Run(Assert);
         RewiredInputChecks.Run(Assert);
+        GamepadBindingChecks.CheckMovement(Assert);
+        RewiredFiveChecks.CheckMovement(Assert);
         RewiredFiveChecks.Run(Assert);
         RewiredFailureChecks.Run(Assert);
         RewiredMapFactoryChecks.Run(Assert);
