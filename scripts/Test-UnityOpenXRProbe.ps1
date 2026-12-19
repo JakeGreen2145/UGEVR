@@ -1,7 +1,8 @@
 # Only the exclusive runtime worker may select -RunPlayer.
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
-    [switch]$RunPlayer
+    [switch]$RunPlayer,
+    [switch]$FocusCycle
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -69,8 +70,10 @@ try {
         $hashes[$name] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     }
     $log = "$logs\player.log"
-    $playerExit = Invoke-ProbeProcess "$player\Probe.exe" @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480') $log 90
-    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit
+    $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
+    if ($FocusCycle) { $options += '-ugevrFocusCycle' }
+    $playerExit = Invoke-ProbeProcess "$player\Probe.exe" $options $log 90
+    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle
     $report.run = $run
     $report.evidence = 'controlled-unity-scripted-openxr'
     $report.binaries = $hashes

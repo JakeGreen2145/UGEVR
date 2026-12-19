@@ -48,7 +48,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | Area | Current evidence | Remaining work |
 | --- | --- | --- |
 | Unity rendering | [Controlled Unity 2019 players](docs/compatibility-matrix.md) exercised Built-in, URP 7 and HDRP 7 with Mono, D3D11 and OpenVR. | Verify additional games, engine versions and render pipelines. IL2CPP injection is unavailable. |
-| OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) submitted eight stereo pairs to a scripted loader. Pixel and frame checks passed, and the host drained cleanly. | Verify recovery, color handling, game integration and at least two real OpenXR runtime families. |
+| OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) submitted eight stereo pairs to a scripted loader. A second run skipped rendering during scripted focus loss, resumed and drained cleanly. | Verify session restart, color handling, game integration and at least two real OpenXR runtime families. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
 OpenXR and D3D12 are outside the default game path. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.

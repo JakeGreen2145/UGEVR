@@ -42,6 +42,12 @@ int wmain(int argc, wchar_t** argv) {
     Check(dll != nullptr, "load local probe");
     auto bind = Load<int (__cdecl *)(Texture*)>(dll, "ProbeBind");
     auto read = Load<int (__cdecl *)(uint64_t*, uint64_t*, uint64_t*, int*)>(dll, "ProbeRead");
+    const bool stopEarly = !wcscmp(argv[2], L"focus-stop");
+    const bool staleEye = !wcscmp(argv[2], L"focus-stale");
+    const bool focus = stopEarly || staleEye || !wcscmp(argv[2], L"focus");
+    auto enable = Load<int (__cdecl *)()>(dll, "ProbeEnableFocusCycle");
+    auto counts = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadFocus");
+    if (focus) Check(enable() && !enable(), "enable cycle once");
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
@@ -70,6 +76,46 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (focus) {
+        Frame prior{};
+        for (int i = 0; i < 8; ++i) {
+            if (i == 5) {
+                tick();
+                Check(!UgevrXr11Take(host, &p), "no prediction during non-rendering interval");
+                if (stopEarly) break;
+            }
+            predict();
+            const auto period = i + 1 + (i >= 5 ? 1 : 0);
+            Check(p.frame.number == static_cast<uint64_t>(period + 1) &&
+                p.frame.displayTime == period * 11111111LL && p.frame.generation == 1, "focus identity");
+            if (i == 5)
+                Check(!UgevrXr11Queue(host, &prior, left.Get(), right.Get()), "expired pre-gap identity");
+            if (!(staleEye && i == 5)) {
+                left = Square(warp, 124 + 4*i);
+                right = Square(warp, 103 + 4*i);
+            }
+            prior = p.frame;
+            int ticket = UgevrXr11Queue(host, &p.frame, left.Get(), right.Get());
+            Check(ticket > 0, "queue focus projection");
+            render(ticket, host);
+        }
+        unsigned visible{}, empty{}, resumed{};
+        Check(!counts(&visible, &empty, &resumed) && UgevrXr11Stop(host) && !UgevrXr11Tick(host),
+            "stop prevents recovery");
+        render(0, host);
+        Check(UgevrXr11Release(host) && counts(&visible, &empty, &resumed), "drain cycle");
+        uint64_t total{}, valid{}, time{};
+        int error{};
+        Check(read(&total, &valid, &time, &error) && total == (stopEarly ? 5u : 8u) &&
+            valid == total - (staleEye ? 1u : 0u) && time == static_cast<uint64_t>(previous) &&
+            error == (staleEye ? 5 : 0), "focus pixel evidence");
+        Check(visible == (stopEarly ? 1u : 2u) && empty == 1 && resumed == (stopEarly ? 0u : 2u),
+            "focus transitions");
+        std::printf("%ls: visible=%u empty=%u resumed=%u valid=%llu error=%d\n",
+            argv[2], visible, empty, resumed, valid, error);
+        FreeLibrary(dll);
+        return 0;
+    }
     predict(); // abandoned at the next tick
     submit();
     int expected = 0;
