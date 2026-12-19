@@ -21,17 +21,32 @@ class ManagedChecks
         WarpStart(out a, out b);
         IntPtr queued = IntPtr.Zero;
         int serial = 0;
-        var transport = new V5RenderTransport(delegate(IntPtr callback, int id) {
-            Check(queued == IntPtr.Zero);
-            queued = callback;
-            serial = id;
+        // Unity can construct a MonoBehaviour on a loader thread before Start.
+        V5RenderTransport transport = null;
+        var loader = new Thread(delegate() {
+            transport = new V5RenderTransport(delegate(IntPtr callback, int id) {
+                Check(queued == IntPtr.Zero);
+                queued = callback;
+                serial = id;
+            });
         });
+        loader.Start();
+        loader.Join();
         Action deliver = delegate {
             Check(queued != IntPtr.Zero);
             WarpIssue(queued, serial);
             queued = IntPtr.Zero;
         };
         transport.Start();
+        int denied = 0;
+        var other = new Thread(delegate() {
+            try { transport.Start(); } catch (InvalidOperationException) { ++denied; }
+            try { transport.Initialized(); } catch (InvalidOperationException) { ++denied; }
+            try { transport.Stop(); } catch (InvalidOperationException) { ++denied; }
+        });
+        other.Start();
+        other.Join();
+        Check(denied == 3);
         Check(!transport.Initialized());
         deliver();
         Check(transport.Initialized() && FixtureBind(a, b, 42) == 1);
