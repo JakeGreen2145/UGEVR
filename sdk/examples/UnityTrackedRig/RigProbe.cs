@@ -38,6 +38,15 @@ namespace UGEVR.Examples
             var host = gameObject.AddComponent<CooperativeRigHost>();
             RigChecks current = null;
             Scene owned = default(Scene);
+            Scene expected = default(Scene);
+            int unloads = 0;
+            bool unexpected = false;
+            UnityEngine.Events.UnityAction<Scene> unloaded = scene => {
+                if (scene != expected) unexpected = true;
+                expected = default(Scene);
+                ++unloads;
+            };
+            SceneManager.sceneUnloaded += unloaded;
             try {
                 string id = Guid.NewGuid().ToString("N");
                 owned = SceneManager.CreateScene("First-" + id);
@@ -45,28 +54,43 @@ namespace UGEVR.Examples
                 Transform right;
                 current = Create(host, owned, log, out rig, out right);
                 current.Begin();
+                int requested = Time.frameCount;
                 Destroy(right.gameObject);
+                RigChecks.Require(right != null, "right destruction was immediate");
                 yield return null;
+                RigChecks.Require(Time.frameCount > requested, "right destruction did not cross a frame");
                 current.LostRight();
+                log("deferred=right nextFrame=destroyed");
                 var retired = current;
                 current = null;
+                expected = owned;
                 var unloading = SceneManager.UnloadSceneAsync(owned);
                 RigChecks.Require(unloading != null, "first unload request");
                 owned = default(Scene);
                 yield return unloading;
+                RigChecks.Require(!unexpected && unloads == 1 && expected == default(Scene) && rig == null,
+                                  "first unload callback");
+                retired.Retired();
+                log("unloaded=first targets=destroyed");
 
                 owned = SceneManager.CreateScene("Second-" + id);
                 current = Create(host, owned, log, out rig, out right);
                 current.Replace(retired);
                 rig.enabled = false;
                 current.Disabled();
+                var replacement = current;
                 current = null;
+                expected = owned;
                 unloading = SceneManager.UnloadSceneAsync(owned);
                 RigChecks.Require(unloading != null, "second unload request");
                 owned = default(Scene);
                 yield return unloading;
-                RigChecks.Require(right == null && rig == null, "replacement unload");
+                RigChecks.Require(!unexpected && unloads == 2 && expected == default(Scene) && rig == null,
+                                  "replacement unload callback");
+                replacement.Retired();
+                log("unloaded=second targets=destroyed");
             } finally {
+                SceneManager.sceneUnloaded -= unloaded;
                 if (current != null) current.Stop();
                 if (owned.IsValid() && owned.isLoaded) SceneManager.UnloadSceneAsync(owned);
                 if (host != null) Destroy(host);

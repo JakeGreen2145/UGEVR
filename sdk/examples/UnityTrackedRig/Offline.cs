@@ -89,12 +89,22 @@ namespace UGEVR.Examples
             a.checks.Begin();
             a.right.destroyed = true;
             a.checks.LostRight();
+            try {
+                a.checks.Retired();
+                throw new Exception("accepted live survivors");
+            } catch (InvalidOperationException error) {
+                if (error.Message != "scene not retired") throw;
+            }
             a.Unload();
             var b = new Targets(host);
             b.checks.Replace(a.checks);
+            RigChecks.Require(a.head.writes == 3 && a.left.writes == 3 && a.right.writes == 3 &&
+                              b.head.writes == 2 && b.left.writes == 2 && b.right.writes == 2,
+                              "unauthorized transform writes");
             b.Disable();
             b.checks.Disabled();
             b.Unload();
+            b.checks.Retired();
             Faults(host);
             Invoke(host, "OnDestroy");
             Console.WriteLine("Cooperative host passed on " + Environment.Version);

@@ -95,18 +95,27 @@ namespace UGEVR.Examples
 
         internal void LostRight()
         {
+            head.hasChanged = left.hasChanged = false;
             Require(right == null && Send(host, ticket, 7, 4, 99) == PoseStatus.Expired &&
-                    calls == 3 && saved.Apply() == PoseStatus.Expired, "destroyed target");
+                    calls == 3 && saved.Apply() == PoseStatus.Expired &&
+                    !head.hasChanged && !left.hasChanged, "destroyed target");
             Check(head, 10, 0, 7, 0);
             Check(left, 10, -2, 5, -Math.PI / 2);
             Require(host.Disconnect(ticket) == PoseStatus.Ok, "disconnect before unload");
             log("destroyed=right remaining=unchanged disconnect=Ok");
         }
 
+        internal void Retired()
+        {
+            Require(head == null && left == null && right == null &&
+                    saved.Apply() == PoseStatus.Expired, "scene not retired");
+        }
+
         internal void Replace(RigChecks old)
         {
-            Require(old.head == null && old.left == null && old.right == null, "scene not retired");
+            old.Retired();
             Ticket unused;
+            head.hasChanged = left.hasChanged = right.hasChanged = false;
             Require(host.Connect(rig, head, left, right, 7, Consume, out unused) == PoseStatus.Expired,
                     "recycled generation");
             Require(host.Connect(rig, head, left, right, 8, Consume, out ticket) == PoseStatus.Ok, "replacement");
@@ -114,16 +123,26 @@ namespace UGEVR.Examples
                     Send(host, ticket, 7, 1, 99) == PoseStatus.Expired &&
                     host.ResetOrigin(old.ticket, out unused) == PoseStatus.Expired &&
                     host.Disconnect(old.ticket) == PoseStatus.Expired &&
-                    old.saved.Apply() == PoseStatus.Expired && old.calls == 3 && calls == 0, "late scene work");
+                    old.saved.Apply() == PoseStatus.Expired && old.calls == 3 && calls == 0 &&
+                    !head.hasChanged && !left.hasChanged && !right.hasChanged, "late scene work");
+            Check(head, 0, 0, 0, 0);
+            Check(left, 0, 0, 0, 0);
+            Check(right, 0, 0, 0, 0);
             Frame(8, 1, -1, false);
             Check(head, 8, 4, 5, Math.PI / 2);
             Check(left, 6, 2, 5, 0);
             Check(right, 12, 6, 5, Math.PI);
             Require(Send(host, ticket, 8, 1, 99) == PoseStatus.Expired && calls == 1, "duplicate");
             Frame(8, 2, 0, false);
+            head.hasChanged = left.hasChanged = right.hasChanged = false;
+            Require(Send(host, old.ticket, 8, 3, 99) == PoseStatus.Expired &&
+                    old.saved.Apply() == PoseStatus.Expired && old.calls == 3 && calls == 2 &&
+                    !head.hasChanged && !left.hasChanged && !right.hasChanged,
+                    "retired callback after replacement motion");
             Check(head, 10, 4, 5, Math.PI / 2);
             Check(left, 8, 2, 5, 0);
             Check(right, 14, 6, 5, Math.PI);
+            log("retired=expired replacement=unchanged");
             log("generation=8 callbacks=2 stalePublish=Expired staleReset=Expired staleStop=Expired");
         }
 
