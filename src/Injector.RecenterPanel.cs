@@ -26,10 +26,11 @@ public partial class Injector
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
     ControlledPanelPlacement panelPlacement;
+    ControlledPanelPlacement defaultPanelPlacement;
     ulong panelGeneration, panelRecoveryFrame;
     long panelOrigin, panelSource;
     double panelTime;
-    bool readingPanel, panelSuspended, panelRecoverySubmitted;
+    bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement;
 
     void OnApplicationFocus(bool focused)
     {
@@ -51,7 +52,14 @@ public partial class Injector
 
     public bool OpenControlledPanel(ReadControlledPanelPointer reader)
     {
-        return OpenControlledPanel(reader, ControlledPanelPlacement.Fixed);
+        return OpenControlledPanel(reader, defaultPanelPlacement);
+    }
+
+    public bool OpenControlledPanelSettings(ReadControlledPanelPointer reader)
+    {
+        if (!OpenControlledPanel(reader, defaultPanelPlacement)) return false;
+        panelEditingPlacement = true;
+        return true;
     }
 
     // One explicitly selected placement for the lifetime of this registration.
@@ -82,6 +90,7 @@ public partial class Injector
     void ResetPanel()
     {
         panelReader = null;
+        panelEditingPlacement = false;
         panelSuspended = false;
         panelRecoveryFrame = 0;
         panelRecoverySubmitted = false;
@@ -101,7 +110,7 @@ public partial class Injector
     void SuspendPanelTracking()
     {
         if (panelReader == null) return;
-        if (panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
+        if (panelEditingPlacement || panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
             !PanelFresh(InputClock()) || !PanelRegistrationEligible() || poseCommands.HasShortcut)
         {
             ResetPanel();
@@ -205,13 +214,26 @@ public partial class Injector
         panelTime = InputClock();
         if (!panel.Visible)
         {
-            if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor, panelSuspended)) ResetPanel();
+            if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor, panelSuspended, panelEditingPlacement)) ResetPanel();
             else panelSuspended = false;
             return;
         }
         panel.Move(anchor);
         var action = panel.Sample((long)generation, pointer.Source, (long)frameId,
             true, pointer.Aim, pointer.Down, panelTime, poseCommands);
+        if (panelEditingPlacement)
+        {
+            if (action == PanelAction.Apply) defaultPanelPlacement = panelPlacement;
+            if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
+            {
+                var placement = action == PanelAction.PreviewFixed ? ControlledPanelPlacement.Fixed : ControlledPanelPlacement.HeadFollow;
+                if (placement != panelPlacement && RecenterPanel.TryPlace(head, 1, out anchor))
+                {
+                    panelPlacement = placement;
+                    panel.Move(anchor);
+                }
+            }
+        }
         if (!panel.Visible)
         {
             ResetPanel();
@@ -244,6 +266,6 @@ public partial class Injector
         if (!panel.Visible) return;
         if (!PanelFresh(InputClock()) || !PanelEligible()) { ResetPanel(); return; }
         if (panelStereo == null) panelStereo = new RecenterPanelStereo();
-        panelStereo.Draw(panel, head, optics, eyes);
+        panelStereo.Draw(panel, head, optics, eyes, panelPlacement);
     }
 }

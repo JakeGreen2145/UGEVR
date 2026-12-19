@@ -29,6 +29,10 @@ static void ReadLabel(Color32[] image, string expected, int left, int top, int s
             "62,65,65,65,65" => 'C', "127,48,8,6,127" => 'N',
             "64,64,127,64,64" => 'T', "127,1,1,1,1" => 'L',
             "62,65,65,65,62" => 'O', "49,73,73,73,70" => 'S',
+            "127,72,72,72,64" => 'F', "65,65,127,65,65" => 'I',
+            "99,20,8,20,99" => 'X', "127,65,65,65,62" => 'D',
+            "126,1,14,1,126" => 'W', "31,40,72,40,31" => 'A',
+            "127,72,72,72,48" => 'P', "96,16,15,16,96" => 'Y',
             _ => throw new Exception("unknown glyph " + string.Join(",", columns))
         };
     }
@@ -109,6 +113,25 @@ using (var surface = new RecenterPanelTexture())
           "stale highlight on reopen");
 }
 
+using (var settings = new RecenterPanelTexture())
+{
+    var white = new Color32(248, 252, 255, 255);
+    var fixedPreview = (Color32[])settings.Render(None,None,true).visible.Clone();
+    ReadLabel(fixedPreview,"FIXED",83,37,5,white);
+    ReadLabel(fixedPreview,"FOLLOW",358,37,5,white);
+    ReadLabel(fixedPreview,"APPLY",83,127,5,white);
+    ReadLabel(fixedPreview,"CANCEL",358,127,5,white);
+    for (int y=0; y<200; ++y)
+        for (int x=0; x<600; ++x)
+            Check((Pixel(fixedPreview,x,y)==background) == (RecenterPanel.PlacementAtPixel(x,y)==None),
+                "settings hit layout differs from pixels");
+    var followPreview = settings.Render(None,None,true,ControlledPanelPlacement.HeadFollow).visible;
+    Check(Pixel(fixedPreview,20,20)==Pixel(followPreview,310,20) &&
+        Pixel(fixedPreview,310,20)==Pixel(followPreview,20,20) &&
+        Pixel(fixedPreview,20,20)!=Pixel(followPreview,20,20),"selected preview indication");
+    Check(settings.Render(None,None).visible.AsSpan().SequenceEqual(idle), "settings texture bleeds into normal panel");
+}
+
 texture.fail = true;
 try { panel.Render(None, None); throw new Exception("missed upload failure"); }
 catch (InvalidOperationException) {}
@@ -121,4 +144,4 @@ panel.Dispose();
 Check(texture.destroyed, "texture leak");
 try { panel.Render(None, None); throw new Exception("resurrected"); }
 catch (ObjectDisposedException) {}
-Console.WriteLine("PASS hit regions, upright labels, hover/press isolation, reuse, upload failure and disposal");
+Console.WriteLine("PASS hit regions, upright labels, placement settings, hover/press isolation, reuse, upload failure and disposal");

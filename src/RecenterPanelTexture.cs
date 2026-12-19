@@ -15,14 +15,25 @@ namespace Ugevr
         Color32[] pixels;
         Texture2D texture;
         PanelAction lastHover, lastPressed;
-        bool uploaded, disposed;
+        ControlledPanelPlacement lastPreview;
+        bool uploaded, disposed, lastEditingPlacement;
 
-        public Texture2D Render(PanelAction hover, PanelAction pressed)
+        public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
         {
             if (disposed) throw new ObjectDisposedException("RecenterPanelTexture");
-            if (hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
+            if (editingPlacement)
+            {
+                if (hover < PanelAction.PreviewFixed || hover > PanelAction.Cancel) hover = PanelAction.None;
+            }
+            else
+            {
+                if (hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
+                preview = ControlledPanelPlacement.Fixed;
+            }
             if (pressed != hover) pressed = PanelAction.None;
-            if (texture && uploaded && hover == lastHover && pressed == lastPressed) return texture;
+            if (texture && uploaded && hover == lastHover && pressed == lastPressed &&
+                editingPlacement == lastEditingPlacement && preview == lastPreview) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -34,14 +45,39 @@ namespace Ugevr
                 texture.filterMode = FilterMode.Bilinear;
             }
             Rect(0, 0, Width, Height, Background);
-            Button(PanelAction.Recenter, Margin, Split - Margin, "RECENTER", 6, hover, pressed);
-            Button(PanelAction.Close, Split, Width - Margin, "CLOSE", 4, hover, pressed);
+            if (editingPlacement)
+            {
+                PlacementButton(PanelAction.PreviewFixed, "FIXED", preview == ControlledPanelPlacement.Fixed, hover, pressed);
+                PlacementButton(PanelAction.PreviewFollow, "FOLLOW", preview == ControlledPanelPlacement.HeadFollow, hover, pressed);
+                PlacementButton(PanelAction.Apply, "APPLY", false, hover, pressed);
+                PlacementButton(PanelAction.Cancel, "CANCEL", false, hover, pressed);
+            }
+            else
+            {
+                Button(PanelAction.Recenter, Margin, Split - Margin, "RECENTER", 6, hover, pressed);
+                Button(PanelAction.Close, Split, Width - Margin, "CLOSE", 4, hover, pressed);
+            }
             texture.SetPixels32(pixels);
             texture.Apply(false, false);
             lastHover = hover;
             lastPressed = pressed;
+            lastEditingPlacement = editingPlacement;
+            lastPreview = preview;
             uploaded = true;
             return texture;
+        }
+
+        void PlacementButton(PanelAction action, string text, bool selected, PanelAction hover, PanelAction pressed)
+        {
+            int left, top;
+            RecenterPanel.PlacementButtonBounds(action, out left, out top);
+            const int width = RecenterPanel.PlacementButtonWidth, height = RecenterPanel.PlacementButtonHeight;
+            bool down = pressed == action, hot = hover == action;
+            int edge = selected || hot ? 5 : 2;
+            Rect(left, top, width, height, selected || hot ? Accent : new Color32(84, 110, 134, 255));
+            Rect(left + edge, top + edge, width - 2 * edge, height - 2 * edge,
+                down ? Down : selected || hot ? new Color32(14, 77, 87, 255) : new Color32(24, 43, 63, 255));
+            Label(text, left + width / 2, top + (height - 35) / 2, 5, down ? Background : Ink);
         }
 
         // AtPixel uses top-left coordinates. Unity SetPixels32 starts at the bottom left.
@@ -89,21 +125,25 @@ namespace Ugevr
                     Rect(cx - 4 - y, cy + y, 9, 1, icon);
                 }
 
-            int start = cx - (text.Length * 6 - 1) * scale / 2;
-            int top = Height / 2 + 32 - 7 * scale / 2 + shift;
+            Label(text, cx, Height / 2 + 32 - 7 * scale / 2 + shift, scale, down ? Background : Ink);
+        }
+
+        void Label(string text, int centerX, int top, int scale, Color32 color)
+        {
+            int start = centerX - (text.Length * 6 - 1) * scale / 2;
             foreach (char letter in text)
             {
                 int first = Letters.IndexOf(letter) * 7;
                 for (int row = 0; row < 7; ++row)
                     for (int col = 0; col < 5; ++col)
                         if ((Glyphs[first + row] & (16 >> col)) != 0)
-                            Rect(start + col * scale, top + row * scale, scale, scale, down ? Background : Ink);
+                            Rect(start + col * scale, top + row * scale, scale, scale, color);
                 start += 6 * scale;
             }
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOS";
+        const string Letters = "RECNTLOSFIXDWAPY";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -112,7 +152,15 @@ namespace Ugevr
             31,  4,  4,  4,  4,  4,  4, // T
             16, 16, 16, 16, 16, 16, 31, // L
             14, 17, 17, 17, 17, 17, 14, // O
-            15, 16, 16, 14,  1,  1, 30  // S
+            15, 16, 16, 14,  1,  1, 30, // S
+            31, 16, 16, 30, 16, 16, 16, // F
+            31,  4,  4,  4,  4,  4, 31, // I
+            17, 17, 10,  4, 10, 17, 17, // X
+            30, 17, 17, 17, 17, 17, 30, // D
+            17, 17, 17, 21, 21, 21, 10, // W
+             4, 10, 17, 31, 17, 17, 17, // A
+            30, 17, 17, 30, 16, 16, 16, // P
+            17, 17, 10,  4,  4,  4,  4  // Y
         };
 
         public void Dispose()

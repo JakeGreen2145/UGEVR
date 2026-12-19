@@ -260,6 +260,77 @@ public partial class Injector
             Step();
             Closed();
         }
-        Console.WriteLine("PASS controlled panel stereo, fixed/follow/wrist placement, tracking recovery, pointer, camera loss, expiry and cleanup");
+        head = new RigidPose(new Position(0,1,0), Orientation.Identity);
+        sample.Wrist = null;
+        void Edit()
+        {
+            sample.Aim = head;
+            sample.Down = true;
+            Check(OpenControlledPanelSettings(read) && !OpenControlledPanel(read), "settings exclusive registration");
+            Step();
+            Check(panel.Visible && panel.EditingPlacement && panelPlacement == defaultPanelPlacement, "settings opens at default");
+            sample.Down = false;
+            Step();
+        }
+        void PointAt(int x, int y)
+        {
+            var offset = new Position((x-300)/1000.0,(100-y)/1000.0,-1);
+            sample.Aim = new RigidPose(panel.Anchor.Position + panel.Anchor.Rotation.Rotate(offset),panel.Anchor.Rotation);
+        }
+        void Click(int x, int y)
+        {
+            PointAt(x,y);
+            sample.Down = true;
+            Step();
+            sample.Down = false;
+            Step();
+        }
+        Edit();
+        Click(400,50);
+        Check(panel.Visible && panelPlacement == ControlledPanelPlacement.HeadFollow &&
+            defaultPanelPlacement == ControlledPanelPlacement.Fixed, "stage follow independently of committed default");
+        head.Position.X += .2;
+        Step();
+        Check(Math.Abs(panel.Anchor.Position.X-head.Position.X)<1e-7,"staged follow actually previews motion");
+        Click(400,140);
+        Closed();
+        Check(defaultPanelPlacement == ControlledPanelPlacement.Fixed, "cancel rolls back staging");
+        Edit();
+        Click(400,50);
+        Click(100,140);
+        Closed();
+        Check(defaultPanelPlacement == ControlledPanelPlacement.HeadFollow, "explicit apply changes default");
+        Check(OpenControlledPanel(read),"open using applied setting");
+        Step();
+        Check(panelPlacement == ControlledPanelPlacement.HeadFollow && !panel.EditingPlacement,"normal panel uses applied default");
+        CloseControlledPanel(read);
+        Closed();
+        foreach (var loss in new[] { "tracking", "focus", "camera", "origin", "teardown", "expiry" })
+        {
+            Edit();
+            Click(100,50);
+            Check(panelPlacement == ControlledPanelPlacement.Fixed, "stage fixed in follow session");
+            PointAt(100,140);
+            sample.Down = true;
+            Step();
+            Check(panel.Pressed == PanelAction.Apply,"apply pressed");
+            sample.Down = false;
+            if (loss == "tracking") Step(ETrackingResult.Running_OutOfRange);
+            else if (loss == "focus") OnApplicationFocus(false);
+            else if (loss == "camera")
+            {
+                Step(beforeSelection: () => desktop.orthographic = true);
+                desktop.orthographic = false;
+                pendingCamera = cameras.Select(desktop);
+            }
+            else if (loss == "origin") { ++sample.OriginEpoch; Step(); }
+            else if (loss == "expiry") { now += .26; Step(); }
+            else CloseControlledPanel(read);
+            Closed();
+            Check(defaultPanelPlacement == ControlledPanelPlacement.HeadFollow &&
+                Logger.applied == 1 && session.CameraShortcutCount == expectedCount,
+                "loss cancels staged apply without changing recenter or game state");
+        }
+        Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
     }
 }

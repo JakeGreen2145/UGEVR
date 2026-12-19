@@ -4,7 +4,7 @@ namespace Ugevr
 {
     public enum ControlledPanelPlacement { Fixed, HeadFollow, Wrist }
 
-    internal enum PanelAction { None, Recenter, Close }
+    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel }
 
     // The host draws the same layout it points at. Origin is the panel center,
     // +Z points away from the viewer. All poses share one tracking space in meters.
@@ -14,6 +14,7 @@ namespace Ugevr
         public const int Margin = 20, Split = 420;
         public RigidPose Anchor { get; private set; }
         public bool Visible { get; private set; }
+        public bool EditingPlacement { get; private set; }
         public PanelAction Hover { get; private set; }
         public PanelAction Pressed { get; private set; }
         long generation, source, frame;
@@ -30,6 +31,7 @@ namespace Ugevr
         public void Close()
         {
             Visible=false;
+            EditingPlacement=false;
             Hover=Pressed=PanelAction.None;
         }
 
@@ -49,7 +51,7 @@ namespace Ugevr
         }
 
         internal bool OpenAt(long trackingGeneration, long pointerId, long openingFrame, RigidPose anchor,
-            bool neutralAlreadyObserved = false)
+            bool neutralAlreadyObserved = false, bool editingPlacement = false)
         {
             Close();
             if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(anchor)) return false;
@@ -58,6 +60,7 @@ namespace Ugevr
             source=pointerId;
             frame=openingFrame;
             held=!neutralAlreadyObserved;
+            EditingPlacement=editingPlacement;
             Visible=true;
             return true;
         }
@@ -71,6 +74,30 @@ namespace Ugevr
             return x>=Split ? PanelAction.Close : PanelAction.None;
         }
 
+        internal static void PlacementButtonBounds(PanelAction action, out int left, out int top)
+        {
+            left = action == PanelAction.PreviewFixed || action == PanelAction.Apply ? Margin : Width / 2 + Margin / 2;
+            top = action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow ? Margin : Height / 2 + Margin / 2;
+        }
+
+        internal const int PlacementButtonWidth = Width / 2 - Margin - Margin / 2;
+        internal const int PlacementButtonHeight = Height / 2 - Margin - Margin / 2;
+        static readonly PanelAction[] PlacementButtons = {
+            PanelAction.PreviewFixed, PanelAction.PreviewFollow, PanelAction.Apply, PanelAction.Cancel
+        };
+
+        internal static PanelAction PlacementAtPixel(int x, int y)
+        {
+            foreach (var action in PlacementButtons)
+            {
+                int left, top;
+                PlacementButtonBounds(action, out left, out top);
+                if (x >= left && x < left + PlacementButtonWidth && y >= top && y < top + PlacementButtonHeight)
+                    return action;
+            }
+            return PanelAction.None;
+        }
+
         PanelAction Hit(RigidPose aim)
         {
             Orientation inverse=Anchor.Rotation.Inverse();
@@ -80,7 +107,7 @@ namespace Ugevr
             Position hit=start+ray*(-start.Z/ray.Z);
             double x=Width*.5+hit.X*PixelsPerMeter, y=Height*.5-hit.Y*PixelsPerMeter;
             if (!(x>=0 && x<Width && y>=0 && y<Height)) return PanelAction.None;
-            return AtPixel((int)x,(int)y);
+            return EditingPlacement ? PlacementAtPixel((int)x,(int)y) : AtPixel((int)x,(int)y);
         }
 
         // Supply one sample per rendered frame. Lost authority invalidates the
@@ -103,6 +130,11 @@ namespace Ugevr
             held=down;
             if (down || Pressed==PanelAction.None) return PanelAction.None;
             PanelAction action=Pressed;
+            if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
+            {
+                Hover=Pressed=PanelAction.None;
+                return action;
+            }
             Close();
             if (action==PanelAction.Recenter)
             {
