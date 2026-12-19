@@ -119,11 +119,25 @@ int main(int argc, char** argv) {
         CHECK(FixtureBind(a, b, 42));
         CHECK(!predict()); // session not READY yet
     }
+    const bool terminal = mode == "local" || mode == "loss" || mode == "stopping" || mode == "batchLoss";
+    if (terminal || mode == "batch") {
+        const bool batch = mode == "batch" || mode == "batchLoss";
+        FixtureQueue(batch ? 15 : 1, mode == "local" ? XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING :
+            mode == "stopping" ? XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED :
+            terminal ? XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING : XR_TYPE_UNKNOWN);
+        if (batch) CHECK(!predict() && FixtureEventsBeforeWait() == 16 && !work);
+        if (terminal) {
+            CHECK(predict() == (mode == "stopping" ? 0 : -1));
+            CHECK(FixtureEventsBeforeWait() == (batch ? 17u : 3u));
+            int eventId;
+            CHECK(!V5Schedule(a, b, &id, &eventId) && !work && !id.frame.number);
+        }
+    }
     if (mode == "skip") {
         CHECK(FixtureSkip() && !predict() && FixtureSkip());
         CHECK(predict() == 1 && id.frame.number == 2 && id.frame.displayTime == 134567900);
     }
-    unsigned count = mode == "unbound" || mode == "skip" ? 0 : mode == "pass" ? 128 : 5;
+    unsigned count = terminal || mode == "unbound" || mode == "skip" ? 0 : mode == "pass" ? 128 : 5;
     for (unsigned n = 1; n <= count; ++n) {
         submission = n + 7;
         CHECK(predict() == 1 && id.frame.number == n && id.frame.displayTime == 123456789 + (n-1)*11111111 &&

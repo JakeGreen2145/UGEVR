@@ -39,6 +39,8 @@ bool validated, submitted, closed, rejected, ready;
 unsigned phase;
 #ifdef UGEVR_V5_FIXTURE
 bool skip;
+unsigned visibleEvents, events, waits;
+XrStructureType terminalEvent = XR_TYPE_UNKNOWN;
 #endif
 uint64_t counter;
 
@@ -87,7 +89,30 @@ XrResult XRAPI_CALL Color(XrSession, const XrSwapchainCreateInfo* info, XrSwapch
 XrResult XRAPI_CALL Poll(XrInstance, XrEventDataBuffer* out) {
 #ifdef UGEVR_V5_FIXTURE
     static unsigned polls;
-    if (++polls != 2) return XR_EVENT_UNAVAILABLE;
+    if (++polls == 1) return XR_EVENT_UNAVAILABLE;
+    if (polls > 2) {
+        if (visibleEvents) {
+            --visibleEvents;
+            XrEventDataSessionStateChanged visible{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
+                session, XR_SESSION_STATE_VISIBLE};
+            std::memcpy(out, &visible, sizeof(visible));
+        } else if (terminalEvent == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            XrEventDataSessionStateChanged stop{terminalEvent, nullptr, session, XR_SESSION_STATE_STOPPING};
+            std::memcpy(out, &stop, sizeof(stop));
+            terminalEvent = XR_TYPE_UNKNOWN;
+        } else if (terminalEvent == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            XrEventDataReferenceSpaceChangePending local{terminalEvent, nullptr, session, XR_REFERENCE_SPACE_TYPE_LOCAL};
+            std::memcpy(out, &local, sizeof(local));
+            terminalEvent = XR_TYPE_UNKNOWN;
+        } else if (terminalEvent == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+            XrEventDataInstanceLossPending loss{terminalEvent};
+            std::memcpy(out, &loss, sizeof(loss));
+            terminalEvent = XR_TYPE_UNKNOWN;
+        } else return XR_EVENT_UNAVAILABLE;
+        ++events;
+        return XR_SUCCESS;
+    }
+    ++events;
 #endif
     XrEventDataSessionStateChanged change{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr, session, XR_SESSION_STATE_READY};
     std::memcpy(out, &change, sizeof(change));
@@ -105,6 +130,7 @@ XrResult XRAPI_CALL Wait(XrSession, const XrFrameWaitInfo*, XrFrameState* state)
     state->predictedDisplayTime = display;
     state->shouldRender = XR_TRUE;
 #ifdef UGEVR_V5_FIXTURE
+    ++waits;
     if (skip) state->shouldRender = XR_FALSE;
 #endif
     return XR_SUCCESS;

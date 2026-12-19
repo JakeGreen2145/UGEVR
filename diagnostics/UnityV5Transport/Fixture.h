@@ -7,6 +7,8 @@ UNITY_INTERFACE_EXPORT int FixtureRead(const ugevr::v5::Identity*);
 UNITY_INTERFACE_EXPORT const char* FixtureReport();
 UNITY_INTERFACE_EXPORT int FixtureDrain();
 UNITY_INTERFACE_EXPORT int FixtureSkip();
+UNITY_INTERFACE_EXPORT void FixtureQueue(unsigned visible, XrStructureType terminal);
+UNITY_INTERFACE_EXPORT unsigned FixtureEventsBeforeWait();
 UNITY_INTERFACE_EXPORT int FixtureDelay(ID3D12Fence*);
 }
 

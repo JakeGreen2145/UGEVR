@@ -140,9 +140,16 @@ int V5Predict(ID3D12Resource* a, ID3D12Resource* b, UINT64 revision, Identity* i
     if (!call.entered || !id || !out || state != State::Idle) return -1;
     if (!Valid() || left.Get() != a || right.Get() != b || revision != current.revision ||
         serial == INT_MAX || sequence == UINT64_MAX) return Fail();
-    (void)route->Poll(); // XR_EVENT_UNAVAILABLE is ordinary while running.
+    // READY or visibility may precede an already-effective space change or
+    // loss. Only an empty queue permits prediction. Yield after a full batch.
     const auto& status = route->Status();
-    if (status.stopped || status.draining || !Valid()) return Fail();
+    constexpr unsigned eventBudget = 16;
+    for (unsigned count = 1; ; ++count) {
+        const bool consumed = route->Poll();
+        if (status.stopped || status.draining || !Valid()) return Fail();
+        if (!consumed) break;
+        if (count == eventBudget) return 0;
+    }
     if (!status.generation) return 0;
     std::array<XrView, 2> views{};
     const auto report = route->Predict(status.generation, ++sequence, revision, views);

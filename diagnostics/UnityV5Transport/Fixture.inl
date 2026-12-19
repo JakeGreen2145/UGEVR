@@ -26,6 +26,15 @@ int FixtureBind(ID3D12Resource* a, ID3D12Resource* b, UINT64 revision) {
     return result;
 }
 
+void FixtureQueue(unsigned visible, XrStructureType terminal) {
+    scripted::visibleEvents = visible;
+    scripted::terminalEvent = terminal;
+}
+
+unsigned FixtureEventsBeforeWait() {
+    return scripted::waits ? UINT_MAX : scripted::events;
+}
+
 int FixtureSkip() {
     using namespace scripted;
     if (!skip) { skip = true; return 1; }

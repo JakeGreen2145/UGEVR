@@ -93,7 +93,7 @@ try {
         $modes = 'pass','pixels','reset','max','thread','late','boot','pending','marker',
                  'issuer','wrongId','sealed','duplicate'
         if ($Camera) { $modes = 'pass','swapped','stale','revision','pending','late','boot','issuer' }
-        if ($Transport) { $modes = 'pass','late','boot','skip','marker','pending','stop','reset','private','wrong','max','revision','swapped','unbound' }
+        if ($Transport) { $modes = 'pass','late','boot','skip','local','loss','stopping','batchLoss','batch','marker','pending','stop','reset','private','wrong','max','revision','swapped','unbound' }
         if ($Transport) {
             & $tools.Compiler @flags /LD /DWARP_HOST "$PSScriptRoot\Checks.cpp" "$name.lib" d3d12.lib dxgi.lib /FeWarpHost.dll
             if ($LASTEXITCODE) { throw 'Managed WARP host compilation failed' }

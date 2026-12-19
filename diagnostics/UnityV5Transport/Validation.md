@@ -29,6 +29,8 @@ except GL delivery belong on one non-reentrant Unity issuer thread.
 3. Construct V5StereoCamera with that transport, desktop camera, targets, revision,
    tracking origin and units per meter. Call Tick once per update. A false result
    can mean waiting for READY, a balanced skipped frame, or a pending pair.
+   The owner drains up to 16 queued session events per tick. A full batch
+   defers prediction until a later tick confirms the queue is empty.
    A true result means the matching projection and private transfer retired.
    Keep the targets exclusively leased. The owner only renders again after
    retirement. The dispatch supplies the actual predicted time, poses and FOVs.
@@ -65,10 +67,11 @@ $sha
 ```
 
 Stop at the first refusal. Require the owner pass, 18 receipt tests, the host
-import/export check, 15 WARP passes and a matching v5-transport preflight hash.
+import/export check, 20 WARP passes and a matching v5-transport preflight hash.
 The native stress case renders 128 pairs. The CLR host crosses the DLL boundary
 for 48 pairs and cancels pair 49 before GL delivery. Both use CPU WARP.
-Faults include interrupted bootstrap, stale delivery, reset, skipped frame,
+Event cases cover visibility followed by LOCAL change, STOPPING or loss, and a full
+batch followed by either loss or normal resumption. Faults include interrupted bootstrap, stale delivery, reset, skipped frame,
 wrong-thread callbacks, held producer and private fences, invalid completion,
 changed revision, swapped eyes and missing host binding.
 
