@@ -1,0 +1,49 @@
+# Controlled OpenVR panel validation
+
+This fixture runs the production panel in one purpose-built Unity 2019.4.31f1 Windows x64 Built-in Mono D3D11 player. It uses a standalone injector launch and a synthetic pointer registered by a separate BepInEx plugin. The scene has one perspective camera with a black clear color and independently counts Unity legacy mouse presses and Submit edges. Keep both channels neutral throughout the trial. These counters cover the fixture's input routes.
+
+## Offline preparation
+
+Use the pinned BepInEx 5.4.23.5 references, locally installed Unity 2019.4.31f1 reference modules, .NET SDK and Python with Pillow and PyYAML. Populate BepInEx with the existing Fetch-Dependencies script if needed. The default Prepare invocation compiles the injector, editor builder, scene component and host against local references, and stages a fresh Unity project under build. Keep the printed path.
+
+~~~powershell
+.\diagnostics\RecenterPanelValidation\Prepare.ps1
+python -B diagnostics/RecenterPanelValidation/verify.py --self-test
+python -B diagnostics/RecenterPanelValidation/test_stage.py
+.\diagnostics\RecenterPanelValidation\Test-Preflight.ps1
+~~~
+
+The offline checks cover known pixel bounds, asymmetric canted projection, vertical inversion, incorrect color state, missing isolation, a non-simulator identity, an occupied simulator, archive inventory mismatches, an extra plugin and attempts to replace the fixture executable or assembly.
+
+## Exclusive runtime replay
+
+For the authorized validation worker, use a licensed Unity 2019.4.31f1 editor with Windows Mono support, a clean development distribution ZIP with disk logging enabled, its SHA-256 from a trusted build receipt, and the repository VRProbe Release build. Use a dedicated PowerShell with all SteamVR processes stopped before starting the isolated test headset. The runner checks the registry and settings, fresh runtime process identity and exact simulator serial before each launch. Use a clean shell without controller session or profile settings, keep the player foreground and avoid gameplay inputs. The editor build may take up to four minutes and each attempt has a 65-second cap. Budget roughly 6 to 10 minutes including SteamVR startup, movement and evidence handling.
+
+~~~powershell
+.\diagnostics\RecenterPanelValidation\Prepare.ps1 -BuildPlayer
+$project = '<printed project directory>'
+$archive = '<clean development distribution ZIP>'
+$sha256 = '<archive SHA-256 from trusted build receipt>'
+. .\scripts\Use-IsolatedTestHeadset.ps1 -CantedEyes -SimulateHands -ObservedLayout -StartMonitorWithSlowShutdown
+foreach ($case in 'off','recenter','close','loss','epoch') {
+    .\diagnostics\RecenterPanelValidation\Run.ps1 -Project $project -Archive $archive -ArchiveSha256 $sha256 -Scenario $case
+}
+.\scripts\Stop-IsolatedTestHeadset.ps1
+~~~
+
+Wait for the isolated monitor, server and compositor before beginning the attempts. For recenter, start with the simulator centered and watch the player log from a separate console. At PANEL_MOVE, translate the simulator through its pose file by 4 to 15 cm sideways while maintaining player focus, and keep it stable through release. Reset the simulator pose after the test. On refusal or timeout, preserve the first failing attempt directory. Each attempt verifies the trusted archive hash and manifest inventory, rejects fixture path collisions and hashes the staged files. A timeout stops only the owned player and records a failure. The exclusive worker owns SteamVR teardown and reports it separately.
+
+Archive the staged hashes, simulator probe and isolation receipts, player exit receipt, player.log, BepInEx/LogOutput.log, injector configuration and UnityVR-evidence. Keep the matching editor log and distribution manifest. Replay any attempt with the pure evidence reader.
+
+~~~powershell
+python -B diagnostics/RecenterPanelValidation/verify.py '<attempt directory>' recenter
+~~~
+
+## Acceptance
+
+- The default-off run refuses registration and produces baseline and refusal captures. The other runs accept one registration and refuse the duplicate. Readable failure logs and exit receipts identify the first failed stage.
+- Baseline and terminal pairs contain only black. Hover and pressed receipts match the host's exact generation and frame. Both eyes have the expected projected bounds and distinct disparity, upright glyph color and the selected button's hover or pressed color. The reader projects test pixels from raw OpenVR optics and the captured opening and current heads. It checks bounding boxes within four pixels and interior RGB within eight levels.
+- Recenter records exactly one applied action, matches the terminal head pose and shows motion between the hover and press pairs. Close only dismisses. Exclusive-pointer loss and origin epoch change cancel the held press. No canceled or refused attempt changes origin.
+- The scene reports nonzero input polling frames with zero mouse and Submit edges. The exact material and texture observed during press are destroyed before application quit. No callback resumes after retirement, the game quit callback runs, and the player exits zero within the deadline.
+
+The retained eye PNGs are injector eye targets. Compositor output, headset readability, physical pointer ownership and production GPU-idle guarantees require separate evidence. This replay exercises synthetic pointer authority loss and origin epoch change, with player teardown after panel retirement.
