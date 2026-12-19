@@ -25,6 +25,25 @@ namespace Ugevr
     // and a final pair context check; these sequential queries are not an atomic snapshot.
     public static class OpenVrLegacyPairReader
     {
+        internal static LegacyPairSample ReadTriggerInteractSafely(CVRSystem system)
+        {
+            var pair=ReadSafely(system,true);
+            if(!pair.Available) return pair;
+            try
+            {
+                var error=ETrackedPropertyError.TrackedProp_Success;
+                ulong supported=system.GetUint64TrackedDeviceProperty(pair.Right.Index,ETrackedDeviceProperty.Prop_SupportedButtons_Uint64,ref error);
+                const ulong triggerClick=1UL<<(int)EVRButtonId.k_EButton_Axis1;
+                if(error!=ETrackedPropertyError.TrackedProp_Success || (supported & triggerClick)==0)
+                    return new LegacyPairSample {UnavailableReason="right_trigger_click_unavailable"};
+                int kind=system.GetInt32TrackedDeviceProperty(pair.Right.Index,ETrackedDeviceProperty.Prop_Axis1Type_Int32,ref error);
+                if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=(int)EVRControllerAxisType.k_eControllerAxis_Trigger ||
+                    !Context(system,pair.Right) || !Context(system,pair.Left))
+                    return new LegacyPairSample {UnavailableReason="right_trigger_click_context_changed"};
+                return pair;
+            }
+            catch(Exception error) {return new LegacyPairSample {UnavailableReason="reader_exception:"+error.GetType().FullName};}
+        }
         public static LegacyPairSample ReadSafely(CVRSystem system,bool requireTrigger=false,bool requireLeftTrigger=false)
         {
             try {

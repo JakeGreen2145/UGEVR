@@ -16,6 +16,9 @@ static partial class DualGamepadChecks
         public uint StateCalls,LeftSerialCalls,RightSerialCalls;
         public bool[] Polled=new bool[3];
         public bool PropertyBeforeJoint;
+        public bool NeutralSticks;
+        public ulong RightPressed,RightTouched,Supported=1UL<<33;
+        public float Pressure=.43f;
         public IVRSystem Table()
         {
             var t=new IVRSystem();
@@ -25,7 +28,9 @@ static partial class DualGamepadChecks
             t.GetControllerStateWithPose=delegate(ETrackingUniverseOrigin origin,uint index,ref VRControllerState_t state,uint size,ref TrackedDevicePose_t pose)
             {
                 if(origin!=ETrackingUniverseOrigin.TrackingUniverseStanding || size!=(uint)Marshal.SizeOf(typeof(VRControllerState_t))) throw new Exception("Wrong ABI.");
-                ++StateCalls;Polled[index]=true;state=new VRControllerState_t {unPacketNum=17,rAxis1=new VRControllerAxis_t {x=.43f},rAxis0=new VRControllerAxis_t {x=index==1?.3f:-.4f,y=index==1?.5f:.6f}};
+                ++StateCalls;Polled[index]=true;state=new VRControllerState_t {unPacketNum=17,rAxis1=new VRControllerAxis_t {x=Pressure},rAxis0=new VRControllerAxis_t {x=index==1?.3f:-.4f,y=index==1?.5f:.6f}};
+                if(NeutralSticks) state.rAxis0=default(VRControllerAxis_t);
+                if(index==2) {state.ulButtonPressed=RightPressed;state.ulButtonTouched=RightTouched;}
                 if(Fault=="bad_axis" && index==2) state.rAxis0.x=float.NaN;
                 pose=new TrackedDevicePose_t {bDeviceIsConnected=!(Fault=="disconnected" && index==2),bPoseIsValid=!(Fault=="pose_invalid" && index==1),mDeviceToAbsoluteTracking=new HmdMatrix34_t {m0=1,m5=1,m10=1}};
                 if(Fault=="nonfinite_pose" && index==2) pose.mDeviceToAbsoluteTracking.m11=float.PositiveInfinity;
@@ -45,14 +50,22 @@ static partial class DualGamepadChecks
                 value.Append(Fault=="duplicate_serial"?"same":Fault=="left_serial_during_right" && index==1 && StateCalls==2?"replacement":index==1?"left-fixture":"right-fixture");
                 return Fault=="oversized_serial" && index==2?258u:14u;
             };
+            t.GetUint64TrackedDeviceProperty=delegate(uint index,ETrackedDeviceProperty property,ref ETrackedPropertyError error)
+            {
+                if(index!=2 || property!=ETrackedDeviceProperty.Prop_SupportedButtons_Uint64 || !Polled[index])
+                    throw new Exception("Wrong trigger capability context.");
+                error=Fault=="trigger_mask_missing"?ETrackedPropertyError.TrackedProp_UnknownProperty:ETrackedPropertyError.TrackedProp_Success;
+                if(Fault=="trigger_context_changed") Fault="left_class_during_right";
+                return Supported;
+            };
             if(Fault=="missing_state") t.GetControllerStateWithPose=null;
             return t;
         }
     }
-    static LegacyPairSample Read(Runtime runtime,bool confirm=false,bool cancel=false)
+    static LegacyPairSample Read(Runtime runtime,bool confirm=false,bool cancel=false,string profile=null)
     {
         var table=runtime.Table();var pointer=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(IVRSystem)));
-        try {Marshal.StructureToPtr(table,pointer,false);var result=OpenVrLegacyPairReader.ReadSafely(new CVRSystem(pointer),confirm,cancel);GC.KeepAlive(table);return result;}
+        try {Marshal.StructureToPtr(table,pointer,false);var system=new CVRSystem(pointer);var result=profile==null?OpenVrLegacyPairReader.ReadSafely(system,confirm,cancel):OuterGamepadCompatibilityProfile.ReadDualSafely(system,profile);GC.KeepAlive(table);return result;}
         finally {Marshal.FreeHGlobal(pointer);}
     }
     static PublicOwnedGamepad Backend(bool dual=true) {return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.West,dual);}
@@ -60,6 +73,63 @@ static partial class DualGamepadChecks
     {return new LegacyPairSample {Available=true,Left=new LegacyHandSample {Available=true,Index=1,Role=ETrackedControllerRole.LeftHand,Identity="left",Axis0Type=2,Packet=17},Right=new LegacyHandSample {Available=true,Index=2,Role=ETrackedControllerRole.RightHand,Identity="right",Axis0Type=2,Packet=17}};}
     static OpenVrDualGamepadDiagnostic Policy(double deadzone=.2) {return new OpenVrDualGamepadDiagnostic(()=>Backend(),5,deadzone,"refuse");}
     static void Admit(OpenVrDualGamepadDiagnostic d,LegacyPairSample p) {d.Tick(true,true,1,p,0);d.Tick(true,true,1,p,.1);d.Tick(true,true,1,p,.2);}
+    static void TriggerInteractChecks(Action<bool,string> check)
+    {
+        const string original=OuterGamepadCompatibilityProfile.DualName;
+        const string fallback=OuterGamepadCompatibilityProfile.TriggerInteractName;
+        const ulong click=1UL<<(int)EVRButtonId.k_EButton_Axis1;
+        const ulong a=1UL<<(int)EVRButtonId.k_EButton_A;
+        check(GameplayInput.Select(fallback,true,false,false,false)==GameplayRoute.Refused &&
+            !OuterGamepadCompatibilityProfile.Supports(fallback) && OuterGamepadCompatibilityProfile.SupportsDual(fallback),
+            "Explicit trigger fallback selects the bounded pair route only");
+        foreach(var missing in new[]{new Runtime {Fault="wrong_trigger"},new Runtime {Supported=a},
+            new Runtime {Fault="trigger_mask_missing"},new Runtime {Fault="trigger_context_changed"},new Runtime {Fault="pose_invalid"}})
+            check(!Read(missing,profile:fallback).Available,"Fallback refuses missing click, declaration or pair pose/context");
+        foreach(string profile in new[]{original,fallback})
+        {
+            Hub.Reset();
+            var runtime=new Runtime {NeutralSticks=true,Pressure=0};
+            Func<GamepadDiagnosticBinding> create=()=>new GamepadDiagnosticBinding(true,true,false,false,profile,5,.2,"refuse",3,
+                null,()=>Backend(),null,()=>Read(runtime,profile:profile));
+            var binding=create();
+            binding.Tick(true,true,1,0);
+            binding.Tick(true,true,1,.1);
+            runtime.RightPressed=profile==fallback?click:a;
+            binding.Tick(true,true,1,.2);
+            check(Hub.Adds==0 && binding.Dual.NeutralReads==0,"Held interact source resets admission for "+profile);
+            runtime.RightPressed=0;
+            binding.Tick(true,true,1,.3);
+            binding.Tick(true,true,1,.4);
+            binding.Tick(true,true,1,.5);
+            var owned=Pad.current;
+            runtime.Pressure=.4f;
+            runtime.RightTouched=click;
+            binding.Tick(true,true,1,.6);
+            runtime.Pressure=1;
+            runtime.RightPressed=profile==fallback?a:click;
+            binding.Tick(true,true,1,.7);
+            check(binding.Dual.Queues==0,"Pressure, touch and the other profile's press deliver nothing for "+profile);
+            runtime.NeutralSticks=false;
+            runtime.RightPressed=profile==fallback?click:a;
+            binding.Tick(true,true,1,.8);
+            Hub.NormalUpdate();
+            check(owned!=null && owned.buttonWest.isPressed && !owned.buttonSouth.isPressed &&
+                !owned.buttonEast.isPressed && owned.rightTrigger.Value==0 && owned.leftStick.Value.x>0 &&
+                owned.rightStick.Value.y>0 && binding.Dual.Queues==1,
+                "Declared interact press and both sticks reach one coherent owned state for "+profile);
+            runtime.Fault="disconnected";
+            binding.Tick(true,true,1,.9);
+            Hub.NormalUpdate();
+            binding.Tick(true,true,1,1);
+            runtime.Fault="";
+            binding.Tick(true,true,2,1.1);
+            check(binding.Complete && binding.Dual.ReleaseObserved && !owned.added && Hub.Removes==1 &&
+                binding.Dual.Queues==1,"Loss drains once and a reconnect cannot replay for "+profile);
+            var fresh=create();
+            fresh.Tick(true,true,2,1.2);
+            check(Hub.Adds==1 && fresh.Dual.NeutralReads==0,"Fresh fallback requires neutral after reconnect for "+profile);
+        }
+    }
     static void PulseChecks(Action<bool,string> check)
     {
         var runtime = new Runtime();
@@ -150,6 +220,7 @@ static partial class DualGamepadChecks
 
     public static void Run(Action<bool,string> check)
     {
+        TriggerInteractChecks(check);
         PulseChecks(check);
         ShortcutGameplayTrace(check);
         RightTriggerShortcutTrace(check);

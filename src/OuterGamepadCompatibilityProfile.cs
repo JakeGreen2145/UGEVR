@@ -12,6 +12,7 @@ namespace Ugevr
         public const string ButtonOnlyWakeName="outer-1.4.1-deckardmp-right-a-west-button-only-v1";
         public const string ObservedAxis0Name="outer-1.4.1-deckardmp-right-a-west-observed-axis0-leftstick-v1";
         public const string DualName="outer-1.4.1-dual-hand-a-west-sticks-v1";
+        public const string TriggerInteractName="outer-1.4.1-dual-hand-right-trigger-west-sticks-v1";
         public const string RightConfirmName="outer-1.4.1-dual-hand-right-menu-trigger-south-analog-v1";
         public const string AnalogName="outer-1.4.1-dual-hand-left-a-south-right-trigger-analog-v1";
         public const string DualTriggersName="outer-1.4.1-dual-hand-a-west-triggers-south-east-sticks-v1";
@@ -48,9 +49,14 @@ namespace Ugevr
         internal static bool UsesAnalog(string profile) {return profile==AnalogName || profile==RightConfirmName;}
         internal static bool UsesCancel(string profile) {return profile==DualTriggersName || UsesAnalog(profile);}
         internal static bool UsesConfirm(string profile) {return profile==DualConfirmName || UsesCancel(profile);}
-        public static bool SupportsDual(string profile) {return profile==DualName || UsesConfirm(profile);}
+        internal static bool UsesTriggerInteract(string profile) {return profile==TriggerInteractName;}
+        internal static bool SupportsGameplayDual(string profile) {return profile==DualName || UsesConfirm(profile);}
+        public static bool SupportsDual(string profile) {return SupportsGameplayDual(profile) || UsesTriggerInteract(profile);}
         public static LegacyPairSample ReadDualSafely(CVRSystem system,string profile)
-        {return SupportsDual(profile)?OpenVrLegacyPairReader.ReadSafely(system,UsesConfirm(profile),UsesCancel(profile)):new LegacyPairSample {UnavailableReason="game_profile_unavailable"};}
+        {
+            if(UsesTriggerInteract(profile)) return OpenVrLegacyPairReader.ReadTriggerInteractSafely(system);
+            return SupportsDual(profile)?OpenVrLegacyPairReader.ReadSafely(system,UsesConfirm(profile),UsesCancel(profile)):new LegacyPairSample {UnavailableReason="game_profile_unavailable"};
+        }
         public static IOwnedDualGamepad CreateDual(string profile)
         {
             if(!SupportsDual(profile)) return (IOwnedDualGamepad)PublicOwnedGamepad.Unavailable("game_profile_unavailable");

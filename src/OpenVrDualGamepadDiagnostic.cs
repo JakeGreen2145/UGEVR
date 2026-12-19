@@ -76,14 +76,20 @@ namespace Ugevr
             (GameplayRefusal==null?"":";gameplayRefusal="+GameplayRefusal)+
             (firstAddFailure==null?"":";firstAddCleanup="+firstAddFailure);}}
         public OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,string conflictPolicy,bool triggerConfirm=false,bool sessionInput=false,bool triggerCancel=false,bool analog=false,bool rightConfirm=false)
-            : this(factory,seconds,deadzone,deadzone,conflictPolicy,triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
+            : this(factory,seconds,deadzone,conflictPolicy,triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm,false) {}
+
+        internal OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,string conflictPolicy,bool triggerConfirm,bool sessionInput,bool triggerCancel,bool analog,bool rightConfirm,bool triggerInteract)
+            : this(factory,seconds,deadzone,deadzone,conflictPolicy,triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm,triggerInteract)
         {
             // Preserve the double-precision limit for existing single-radius callers.
             if(deadzone>.8) throw new ArgumentOutOfRangeException("deadzone");
         }
 
-        internal OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,double lookDeadzone,string conflictPolicy,bool triggerConfirm,bool sessionInput,bool triggerCancel,bool analog,bool rightConfirm)
+        readonly bool triggerInteract;
+        internal OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,double lookDeadzone,string conflictPolicy,bool triggerConfirm,bool sessionInput,bool triggerCancel,bool analog,bool rightConfirm,bool triggerInteract=false)
         {
+            if(triggerInteract && (triggerConfirm || sessionInput)) throw new ArgumentException("Trigger interact requires the standalone diagnostic.");
+            this.triggerInteract=triggerInteract;
             if(analog && !triggerCancel) throw new ArgumentException("Analog input requires paired triggers.");
             if(rightConfirm && !analog) throw new ArgumentException("Right-hand confirm requires analog input.");
             this.rightConfirm=rightConfirm;
@@ -246,7 +252,8 @@ namespace Ugevr
                 double moveX,moveY,lookX,lookY;
                 Map(input.Left.X,input.Left.Y,deadzone,out moveX,out moveY);
                 Map(input.Right.X,input.Right.Y,lookDeadzone,out lookX,out lookY);
-                bool button=(input.Right.Pressed&(1UL<<(int)EVRButtonId.k_EButton_A))!=0;
+                var interact=triggerInteract?EVRButtonId.k_EButton_Axis1:EVRButtonId.k_EButton_A;
+                bool button=(input.Right.Pressed&(1UL<<(int)interact))!=0;
                 bool east=triggerCancel && (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_Axis1))!=0;
                 double trigger=analog && input.Right.Trigger>TriggerNeutral ? input.Right.Trigger : 0;
                 bool south=analog ? (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0 :
