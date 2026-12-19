@@ -215,5 +215,11 @@ class SmokeInventory(unittest.TestCase):
         for kind, profile in (("unity-stack", "canted"), ("openvr", "index"), ("smoke", "canted")):
             with self.subTest(kind=kind):
                 f = InventoryFixture(self.repo/kind, kind, profile)
+                if kind == "openvr":
+                    write(f.folder/"probe-client.json", dict(pid=101))
                 self.assertEqual(f.complete()["profile"], profile)
                 self.assertEqual(json.loads(f.phase("Replay", f.report["inventorySha256"])), f.report["driverIsolation"])
+                if kind == "openvr":
+                    write(f.folder/"probe-client.json", dict(pid=102))
+                    with self.assertRaisesRegex(ValueError, "Inventory proof mismatch"):
+                        f.phase("Replay", f.report["inventorySha256"])

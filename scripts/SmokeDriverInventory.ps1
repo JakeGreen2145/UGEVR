@@ -186,6 +186,9 @@ $isolation=[ordered]@{run_id=$run;profile=$Headset;session=$session;server_pid=$
 $receipt=if ($gameplay -or $stack) { 'session\receipt.yaml' } else { 'probe.json' }
 $record=[ordered]@{driverIsolation=$isolation;admission=(Get-SmokeHash $first);check=(Get-SmokeHash $last)
     shutdown=(Get-SmokeHash $shutdown);receipt=(Get-SmokeHash (Join-Path $folder $receipt))}
+if (!$gameplay -and !$stack -and (Test-Path -LiteralPath (Join-Path $folder 'probe-client.json'))) {
+    $record.probeClient=Get-SmokeHash (Join-Path $folder 'probe-client.json')
+}
 if ($gameplay) {
     $record.stop=Get-SmokeHash "$folder/session/stop.txt"
     $record.status=Get-SmokeHash "$folder/session/injector-status.yaml"
