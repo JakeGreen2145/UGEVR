@@ -234,6 +234,23 @@ roots and call on the Unity thread outside a draw.
 | Detach | Stop applying the live rule and discard its temporary adjustment and approvals. |
 | `attachment remove` | Remove the selected saved rule revision. Keep independent personal calibrations. |
 
+For a host with several live owners, call
+`RebindingVisualAttachment.PreviewDetach` with the explicitly selected
+owners and display the returned target selectors. The preview accepts at
+most 32 distinct, attached targets on the calling Unity thread. Confirm
+the displayed preview once with `Confirm()`. If any included owner is
+busy or its exact approval has changed, none are detached. Discard the
+preview to cancel. Successful confirmation clears the included live
+approvals and session adjustments without writing transforms or saved
+records. Unrelated owners keep rendering.
+
+To remove saved state as well, separately review and run
+`attachment remove` for each intended selector role and current rule
+revision. These are individual writes with independent results. Stop and
+review the current record if a removal refuses. The selector and personal
+calibrations remain available after removal, and rules in other selector
+roles retain their own revisions.
+
 Call `PreviewReset` and show the target, current session offset and saved offset
 from its result. `Missing` means the target has no temporary adjustment.
 On explicit confirmation, pass the exact preview to `ConfirmReset`.
