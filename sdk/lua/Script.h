@@ -1,0 +1,35 @@
+#pragma once
+#include <ugevr/pose.hpp>
+#include <cstddef>
+#include <string_view>
+
+struct lua_State;
+namespace example {
+// Only the public SDK is needed here. The owner must detach before destruction.
+class Script final {
+public:
+    static constexpr size_t max_source = 16384;
+    Script() = default;
+    Script(const Script&) = delete;
+    Script& operator=(const Script&) = delete;
+    ~Script();
+    bool load(std::string_view source, const char* name);
+    ugevr_pose_client client() { return ugevr::pose_client(callback, this); }
+    const char* error() const { return error_; }
+    double result() const { return result_; }
+
+private:
+    static void* allocate(void*, void*, size_t, size_t);
+    static int invoke(lua_State*);
+    static int read(lua_State*);
+    static int32_t UGEVR_CALL callback(void*, const ugevr_pose_api*, ugevr_pose_handle) noexcept;
+    bool finish(int status);
+
+    lua_State* state_ = nullptr;
+    size_t used_ = 0;
+    char error_[256]{};
+    double result_ = 0;
+    const ugevr_pose_api* api_ = nullptr;
+    ugevr_pose_handle handle_{};
+};
+}
