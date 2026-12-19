@@ -9,6 +9,8 @@ namespace Ugevr
         readonly AuthoringRendererBorrow borrow;
         readonly int slot;
         readonly Material replacement;
+        readonly Material expectedOriginal;
+        readonly int? expectedSlotCount;
 
         public AuthoringMaterialScope(AuthoringHandle selected, int slot, Material replacement,
             bool explicitlyEnabled = false)
@@ -17,6 +19,16 @@ namespace Ugevr
             this.slot = slot;
             this.replacement = replacement;
             borrow = new AuthoringRendererBorrow(selected, explicitlyEnabled);
+        }
+
+        // Bind the approval to the slot layout and material observed by the host.
+        public AuthoringMaterialScope(AuthoringHandle selected, int slot, Material replacement,
+            int expectedSlotCount, Material expectedOriginal, bool explicitlyEnabled = false)
+            : this(selected, slot, replacement, explicitlyEnabled)
+        {
+            if (expectedSlotCount <= slot) throw new ArgumentOutOfRangeException("expectedSlotCount");
+            this.expectedSlotCount = expectedSlotCount;
+            this.expectedOriginal = expectedOriginal;
         }
 
         // Results other than Rendered mean no draw was invoked.
@@ -31,6 +43,10 @@ namespace Ugevr
         {
             if (replacement == null) return AuthoringRendererResult.UnavailableMaterial;
             var slots = renderer.sharedMaterials;
+            if (expectedSlotCount.HasValue &&
+                (slots == null || slots.Length != expectedSlotCount.Value ||
+                 IsDestroyed(expectedOriginal) || IsDestroyed(slots[slot]) || slots[slot] != expectedOriginal))
+                return AuthoringRendererResult.StaleMaterialApproval;
             if (slots == null || slot >= slots.Length) return AuthoringRendererResult.InvalidSlot;
             int count = slots.Length;
             var original = slots[slot];

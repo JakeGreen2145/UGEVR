@@ -10,7 +10,7 @@ namespace Ugevr
     public enum AuthoringRendererResult
     {
         Rendered, Disabled, InvalidSelection, UnsupportedRenderer, Overlap, WouldRevealRenderer,
-        InvalidSlot, UnavailableMaterial
+        InvalidSlot, UnavailableMaterial, StaleMaterialApproval
     }
 
     public sealed class AuthoringRendererRestorationException : Exception

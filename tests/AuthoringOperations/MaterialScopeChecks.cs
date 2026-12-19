@@ -138,6 +138,38 @@ static class MaterialScopeChecks
             Check(error.Operation == null && ReferenceEquals(renderer.Shared[0], alternate) &&
                   renderer.MaterialWrites == 9, "destroyed original is not rebound");
         }
+        CheckPinnedApproval(browser, roots, handle, renderer, alternate, external, forbidden);
         Console.WriteLine("Selected material scope checks passed");
+    }
+
+    static void CheckPinnedApproval(AuthoringBrowser browser, GameObject[] roots, AuthoringHandle handle,
+        MeshRenderer renderer, Material replacement, Material external, Action forbidden)
+    {
+        renderer.Shared = new Material[] { null, external };
+        int writes = renderer.MaterialWrites;
+        var scope = new AuthoringMaterialScope(handle, 0, replacement, 2, null, explicitlyEnabled: true);
+        var disabled = new AuthoringMaterialScope(handle, 0, replacement, 2, null);
+        int reads = renderer.MaterialReads;
+        Check(disabled.Render(browser, roots, handle, forbidden) == Result.Disabled &&
+              renderer.MaterialReads == reads, "pinned approval is opt-in");
+
+        renderer.Shared[0] = replacement;
+        Check(scope.Render(browser, roots, handle, forbidden) == Result.StaleMaterialApproval,
+              "an external assignment of the replacement is still stale");
+        renderer.Shared = new Material[] { null };
+        Check(scope.Render(browser, roots, handle, forbidden) == Result.StaleMaterialApproval,
+              "a layout change at the same valid index is stale");
+        renderer.Shared = new[] { new Material { Dead = true }, external };
+        Check(scope.Render(browser, roots, handle, forbidden) == Result.StaleMaterialApproval &&
+              renderer.MaterialWrites == writes, "stale approvals never draw or write");
+
+        renderer.Shared[0] = null;
+        Check(scope.Render(browser, roots, handle, () =>
+        {
+            Check(ReferenceEquals(renderer.Shared[0], replacement), "approved empty slot was borrowed");
+            renderer.Shared[1] = replacement;
+        }) == Result.Rendered && ReferenceEquals(renderer.Shared[0], null) &&
+              ReferenceEquals(renderer.Shared[1], replacement) && renderer.MaterialWrites == writes + 2,
+              "restore the approved empty slot and preserve an unrelated edit");
     }
 }

@@ -24,6 +24,16 @@ destroyed replacement, a stale or ambiguous renderer, and an overlapping
 renderer borrow are refused. When the slot already references the replacement,
 the draw runs with no writes.
 
+If approval occurs before rendering, use the constructor overload with
+`expectedSlotCount` and `expectedOriginal` from the approved renderer's
+slot list. Pass `null` for a genuinely empty slot. On each render,
+`StaleMaterialApproval` means the list length or selected material no
+longer matches, or the approved material was destroyed. That call skips the
+draw and leaves the renderer alone, even if the selected slot now holds
+the replacement. Review the current slot before creating a new approval.
+Unrelated slot changes do not invalidate the approval. The original
+constructor takes its restoration baseline at draw time.
+
 The [renderer and shadow scope](renderer-scope.md) shares the same ownership
 guard. Scopes on the same renderer cannot overlap, even when they target
 different properties or slots. Different renderers can nest. Coordinate with
