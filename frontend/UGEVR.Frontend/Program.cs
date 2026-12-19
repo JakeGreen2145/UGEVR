@@ -475,7 +475,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend select-object --snapshot PATH --storage-root PATH --game-id ID --build-sha256 HASH --expected-revision N [--filter TEXT]");
-            Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip");
+            Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--keep-shared KEY[,KEY]]");
             Console.WriteLine("UGEVR.Frontend convert-uevr-profile --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip");
             Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");

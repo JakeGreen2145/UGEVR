@@ -6,6 +6,8 @@ This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the publ
 
 Run `UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip` with absolute paths. Review the destination, profile, build and shared setting changes. Enter the displayed confirmation to publish. Any other input cancels. Keep the rollback ID when replacing a file. See [package review](profile-packages.md#review-before-import).
 
+To keep selected installed values in a replacement, pass `--keep-shared KEY[,KEY]` and review the current, package and result values before confirming. See [shared overrides](profile-packages.md#keep-selected-shared-overrides).
+
 Use `convert-uevr-profile` to review a full UEVR config and create a ZIP containing the selected setting. Then use `import-profile` to review that ZIP against the destination store. See [UEVR conversion](uevr-profile-conversion.md).
 
 ## Select an object
