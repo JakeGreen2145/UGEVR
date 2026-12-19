@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
     <Compile Include="../../src/CameraMotionSettings.cs" Link="CameraMotionSettings.cs" />

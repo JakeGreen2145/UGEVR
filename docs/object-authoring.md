@@ -25,20 +25,36 @@ Supply a stable array of approved GameObjects for each call, including every rel
 
 ## Saving and rediscovering a selection
 
-Persist only the three selector fields in the host's declared configuration. A YAML example for an object follows.
+The offline controller stores one explicitly selected row per game and build under `games/<game-id digest>/personal/selectors/<build-sha256>.yaml` in the specified profile store. It does not change profile settings, launch a player or grant permission to edit objects. The author supplies the approved row and build identity. The controller cannot verify the live scope, uniqueness or installed build.
+
+Create a separate UTF-8 input file such as `selection.yaml`. Replace the example identity in both the file and commands. Version 1 uses a flat YAML mapping with double-quoted JSON strings for every value. Include every field, with consecutive zero-based path keys. Use an empty component string for a GameObject.
 
 ```yaml
-SceneName: Map
-Path: [World, "A/B"]
-ComponentType: null
+schema_version: "1"
+game_id: "steam:383870"
+build_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+revision: "0"
+scene_name: "Map"
+path_count: "2"
+path_0: "World"
+path_1: "A/B"
+component_type: ""
 ```
 
-Reconstruct with `new AuthoringSelector(sceneName, path, componentType)`. Path segments are literal names starting at the approved root. For components retain the exact assembly-qualified type string from Browse. Matching is case-sensitive and covers the entire tuple. Renames or assembly version changes can require reselection. The selector constructor rejects malformed or oversized input. No instance ID, runtime scene handle, address or sibling order is saved.
+```powershell
+$identity = @('--storage-root', 'C:\Profiles', '--game-id', 'steam:383870', '--build-sha256', ('a' * 64))
+UGEVR selector save @identity --input selection.yaml
+UGEVR selector load @identity
+```
+
+Both commands print the validated mapping. Start with revision zero for an absent file. For replacement, edit a copy of the loaded mapping and keep its revision. Save checks the current revision under a writer lock, increments it and publishes atomically. Missing selections on load, stale saves, mismatched identities, malformed files and unsupported fields return exit code 2. Save refuses to overwrite invalid stored data. Input and encoded output must each fit 64 KiB, including Unicode escapes.
+
+For a trusted host, map `scene_name`, the ordered path strings and `component_type` (empty becomes null) to `new AuthoringSelector(sceneName, path, componentType)`. Path segments are literal names starting at the approved root. For components retain the exact assembly-qualified type string from Browse. Matching is case-sensitive and covers the entire tuple. Renames or assembly version changes can require reselection. The selector constructor rejects malformed or oversized input. No instance ID, runtime scene handle, address or sibling order is saved.
 
 Resolve scans the entire supplied scope before issuing a handle. Missing and Ambiguous both return no handle. Validate checks the issuing browser, Unity destruction, current uniqueness, managed wrapper identity for root and target, and runtime scene identity. Stale covers moved, replaced and out-of-scope selections. Destroyed indicates an observed destroyed wrapper or null root. Supply newly approved roots after scene recreation or respawn and explicitly Resolve again. A handle cannot follow a replacement. If a pool repurposes the same live wrappers with identical metadata between observations, the host must retire the browser at that lifetime boundary. A structural selector alone cannot detect that change.
 
 ## Limits and evidence
 
-Each call accepts 1?32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.
+Each call accepts 1 to 32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.
 
-Run `dotnet run --project tests/Authoring -c Release` for controlled checks against the small Unity stand-in. The regular Release managed build against each game's Managed directory checks API availability. Neither check exercises a live player, verifies native allocations or qualifies hardware.
+Run `dotnet run --project tests/Authoring -c Release` for controlled checks against the small Unity stand-in. Build the controller with `dotnet build controller/UGEVR.Controller -c Release` and run `python tests/Authoring/test_selectors.py` for offline persistence checks. The regular Release managed build against each game's Managed directory checks API availability. None of these checks exercises a live player, verifies native allocations or qualifies hardware.
