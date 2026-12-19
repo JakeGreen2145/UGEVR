@@ -41,8 +41,74 @@ static class TrackingMatrixOracleChecks
         }
         check(mismatch == null, mismatch ?? label);
     }
+    static void RecenterTrajectory(Action<bool,string> check)
+    {
+        var origin = new TrackingOrigin();
+        const double scale = 1.75;
+        // Physical points and expected calibration are in the standing frame.
+        // The seated reference is at (1.25, 1.20, -.50), facing +X. It is an
+        // input convention here, not a request to switch OpenVR tracking space.
+        var seatedFromStanding = Product(Rotation(1, -90), Pose(-1.25, -1.20, .50, 0, 0, 0));
+        RigidPose Input(double[,] m) => TrackingMath.FromOpenVr(Raw(Basis(m)));
+
+        void Sample(int tick, bool seated, string operation,
+                    (double x, double y, double z, double yaw) head,
+                    (double x, double y, double z, double yaw) calibrated)
+        {
+            string label = $"tick {tick} {(seated ? "seated" : "standing")} {operation ?? "move"}";
+            double[,] reference = seated ? seatedFromStanding : Identity();
+            var physical = Pose(head.x, head.y, head.z, 12, head.yaw, -7);
+            var measured = Input(Product(reference, physical));
+            if (operation != null) origin.Recenter(operation, measured);
+
+            // The table names the last accepted components explicitly, without
+            // simulating the recenter rules or reading them back as expectations.
+            var basis = Pose(calibrated.x, calibrated.y, calibrated.z, 0, calibrated.yaw, 0);
+            check(origin.Initialized, label + " initialized");
+            CheckPose(check, new RigidPose(origin.Center, origin.Yaw),
+                      Product(reference, basis), label + " center and heading");
+            CheckPose(check, new RigidPose(default, origin.Horizon), Identity(), label + " level");
+
+            // Invert the expected standing calibration directly. Neither the
+            // seat offset nor its quarter-turn belongs in the world result.
+            var relative = Product(Rotation(1, -calibrated.yaw),
+                Pose(head.x - calibrated.x, head.y - calibrated.y, head.z - calibrated.z,
+                     12, head.yaw, -7));
+            var game = Pose(8 + .13*tick, 2 - .01*tick, -3 + .07*tick, -4, 5*tick, 3);
+            foreach (int side in new[] { -1, 1 })
+            {
+                var eye = Pose(.032*side, .003, .012, 0, 6*side, 0);
+                var local = Product(relative, eye);
+                for (int axis = 0; axis < 3; ++axis) local[axis, 3] *= scale;
+                var actual = TrackingMath.ComposeEye(Input(game), measured, Input(eye), origin, scale, true);
+                CheckPose(check, actual, Product(game, local), label + " eye " + side);
+            }
+        }
+
+        // Both sides of each reference change sample the same instant. Explicit
+        // full recenter in each basis must leave the same pitched, rolled eyes.
+        var start = (1.30, 1.68, -.40, 20d);
+        Sample(0, false, "true", start, start);
+        Sample(1, false, null, (1.38, 1.62, -.32, 32), start);
+        Sample(2, false, "position", (1.42, 1.55, -.25, 43), (1.42, 1.55, -.25, 20));
+        Sample(3, false, "height", (1.45, 1.23, -.20, 61), (1.42, 1.23, -.25, 20));
+        Sample(4, false, "yaw", (1.40, 1.21, -.28, 75), (1.42, 1.23, -.25, 75));
+        var sit = (1.37, 1.19, -.36, 83d);
+        Sample(5, false, "true", sit, sit);
+        Sample(5, true, "true", sit, sit);
+        Sample(6, true, null, (1.32, 1.25, -.42, 95), sit);
+        Sample(7, true, "height", (1.28, 1.29, -.45, 103), (1.37, 1.29, -.36, 83));
+        Sample(8, true, "yaw", (1.23, 1.34, -.51, 116), (1.37, 1.29, -.36, 116));
+        Sample(9, true, "position", (1.19, 1.52, -.57, 124), (1.19, 1.52, -.57, 116));
+        var stand = (1.15, 1.71, -.62, 135d);
+        Sample(10, true, "true", stand, stand);
+        Sample(10, false, "true", stand, stand);
+        Sample(11, false, null, (1.11, 1.73, -.66, 142), stand);
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        RecenterTrajectory(check);
         // All quaternion extraction branches, noncommuting rotations and both
         // canted eyes are covered by raw right-handed OpenVR matrices.
         foreach(var angles in new[]{new[]{17d,31d,-23d},new[]{170d,12d,8d},new[]{4d,174d,11d},new[]{9d,15d,178d}})
