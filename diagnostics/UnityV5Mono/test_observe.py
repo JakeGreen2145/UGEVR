@@ -327,7 +327,8 @@ class Package(unittest.TestCase):
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "format-loss", "pass",
                      "reset", "texture", "timeout", "resize", "private", "limit", "invalid",
                      "target-loss", "target-producer", "format-producer", "target-private", "format-private",
-                     "session-reset", "session-timeout")
+                     "session-reset", "session-timeout", "default-4x", "msaa-single", "msaa-mixed",
+                     "msaa-srgb", "msaa-unbound", "msaa-deferred", "msaa-pass", "msaa-reset")
             self.assertEqual([s for s in result.stdout.splitlines() if s.startswith("PASS V5 Mono")],
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
@@ -371,9 +372,10 @@ class Package(unittest.TestCase):
                 proof = folder / "loader.receipt"
                 if mode in ("no-v5", "missing"):
                     self.assertFalse(proof.exists())
-                elif mode == "bad-luid":
+                elif mode in ("bad-luid", "default-4x", "msaa-single", "msaa-mixed", "msaa-srgb"):
                     self.assertEqual(proof.read_text().splitlines(), ["close CI"])
-                elif mode in ("xr-loss", "graphics-loss", "format-loss", "timeout", "invalid", "session-timeout"):
+                elif mode in ("xr-loss", "graphics-loss", "format-loss", "timeout", "invalid", "session-timeout",
+                              "msaa-unbound", "msaa-deferred"):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
                 elif mode in ("reset", "texture", "target-producer", "format-producer"):
                     self.assertEqual(proof.read_text().splitlines(), [
@@ -381,8 +383,8 @@ class Package(unittest.TestCase):
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
                     self.assertEqual(proof.read_text().splitlines(), evidence(True)[1].splitlines())
-                elif mode in ("target-loss", "session-reset"):
-                    session = mode == "session-reset"
+                elif mode in ("target-loss", "session-reset", "msaa-reset"):
+                    session = mode != "target-loss"
                     managed, expected = loss_evidence(session)
                     self.assertEqual(proof.read_text().splitlines(), expected.splitlines())
                     self.assertTrue(o.verify(managed, proof.read_text(), loss=not session, session=session)["staleRejected"])

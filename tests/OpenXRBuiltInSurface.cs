@@ -145,8 +145,15 @@ namespace UnityEngine
         public Vector3 position;
         public Quaternion rotation = new Quaternion(0,0,0,1);
     }
+#if UGEVR_V5_MONO
+    public enum RenderingPath { Forward, DeferredShading }
+#endif
     public class Camera : Object
     {
+#if UGEVR_V5_MONO
+        public bool allowMSAA;
+        public RenderingPath actualRenderingPath;
+#endif
         public delegate void CameraCallback(Camera c);
         public static CameraCallback onPreRender, during;
         public GameObject gameObject;

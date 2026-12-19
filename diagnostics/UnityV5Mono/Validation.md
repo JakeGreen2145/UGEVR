@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require fifteen receipt tests, twenty-one WARP passes, the exact plugin and managed
+Require fifteen receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -39,6 +39,21 @@ repository root for a temporary build with package and receipt assertions.
 The offline checks require the same pinned dependencies as preparation.
 They use the shipping transport DLL, a scripted loader and CPU WARP.
 Never disable a graphics adapter or trigger removal on a running device.
+
+### Offline 4× controls
+
+The managed WARP harness drives the packaged DLL with a scripted registry
+and simulated camera callbacks. The default player and all player profiles
+below remain single-sample. Do not add an MSAA flag to a player observation.
+
+| Control | Required observation |
+|---|---|
+| `msaa-pass` | Resolve typed RGBA8 eyes for 48 pairs, verify 8,192 pixels per eye, cancel the late callback and drain. |
+| `msaa-reset` | Use explicit linear RGBA8 views of typeless resources. Delay both fences on pair 3, replace the session with the same 4× requirement, reject stale work and verify three more pairs. |
+| `default-4x`, `msaa-single`, `msaa-mixed`, `msaa-srgb` | Refuse a default owner with four samples, an opt-in owner with one sample, mixed sample counts or sRGB backing before session creation. Only the instance opens and closes. |
+| `msaa-unbound`, `msaa-deferred` | Lose direct multisample binding or forward rendering after draw one. Cancel before staging, restore and drain. |
+
+### Recovery and format controls
 
 | Control | Required observation |
 |---|---|
@@ -61,7 +76,7 @@ Never disable a graphics adapter or trigger removal on a running device.
 The format controls change managed metadata while keeping the original
 WARP texture and pointer. They test the linear RGBA8 lease, including the
 typed Unity view of a typeless resource. They exercise neither conversion
-nor MSAA resolve. Only single-sample eyes are supported.
+nor MSAA resolve. They use single-sample eyes.
 
 Check the per-mode loader receipts in `Tests` when retaining a prepared
 root. Replacements must reject stale identities and callbacks and leave

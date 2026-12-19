@@ -40,7 +40,11 @@ spatial pattern checks the texture bounds and slice order. The checks also
 cover single-sample and mixed pairs, aliasing, extent mismatch, typeless,
 sRGB and BGRA refusals, delayed fences and teardown.
 
-The player builds exclude this export. The existing `V5Stage` and packaged
-Mono camera continue to require single-sample eyes. This is software rendering
+The player builds exclude this export. The existing `V5Stage` and default
+Mono camera continue to require single-sample eyes. The separate
+[Mono opt-in](../../docs/v5-mono.md) uses an instance-bound internal stage.
+It additionally accepts matching RGBA8 typeless textures only with an
+explicit linear RGBA8 view and direct multisample binding from the managed
+owner. This is software rendering
 with a scripted registry and dispatch. Unity MSAA delivery and external
 compositor behavior remain unverified.

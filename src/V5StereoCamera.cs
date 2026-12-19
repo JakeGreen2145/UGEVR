@@ -31,18 +31,21 @@ namespace Ugevr
         readonly double scale;
         readonly ulong revision;
         readonly int width, height;
+        readonly bool resolve4x;
         Camera eye;
         Prediction frame;
         bool busy, pending, stopping, stopped;
         internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
-                                TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null)
+                                TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null,
+                                bool resolve4x = false)
         {
             if (!desktop || !left || !right || left == right || textureRevision == 0 || tracking == null ||
                 dispatch == null || !(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentException("Invalid stereo binding");
             source = desktop;
+            this.resolve4x = resolve4x;
             stillOwned = ownership;
             transport = dispatch;
             targets = new[] { left, right };
@@ -62,17 +65,24 @@ namespace Ugevr
                 GraphicsSettings.renderPipelineAsset != null || pointers[0] == pointers[1])
                 throw new InvalidOperationException("Desktop camera or eye binding changed");
             if (!TargetsCurrent()) throw new InvalidOperationException("Eye resource changed");
+#if UGEVR_V5_MONO
+            if (resolve4x && source.actualRenderingPath != RenderingPath.Forward)
+                throw new InvalidOperationException("V5 4x MSAA requires a forward camera");
+#endif
         }
 
         // Unity can expose a typeless native resource. Neither its address
         // nor the linear flag identifies the color view used for rendering.
-        internal static bool LinearRgba8(RenderTexture target)
+        internal static bool MatchesEye(RenderTexture target, bool resolve4x)
         {
-            if (target.sRGB || target.format != RenderTextureFormat.ARGB32) return false;
+            if (!target || !target.IsCreated() || target.depth <= 0 || target.sRGB ||
+                target.format != RenderTextureFormat.ARGB32 || target.dimension != TextureDimension.Tex2D ||
+                target.useMipMap || target.antiAliasing != (resolve4x ? 4 : 1)) return false;
 #if UGEVR_V5_MONO
-            return target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
+            return target.bindTextureMS == resolve4x &&
+                target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
 #else
-            return true;
+            return !resolve4x;
 #endif
         }
 
@@ -81,9 +91,7 @@ namespace Ugevr
             for (int i = 0; i < 2; ++i)
             {
                 var t = targets[i];
-                if (!t || !t.IsCreated() || t.width != width || t.height != height ||
-                    t.depth <= 0 || !LinearRgba8(t) || t.dimension != TextureDimension.Tex2D ||
-                    t.antiAliasing != 1 || t.useMipMap || pointers[i] == IntPtr.Zero ||
+                if (!MatchesEye(t, resolve4x) || t.width != width || t.height != height || pointers[i] == IntPtr.Zero ||
                     t.GetNativeTexturePtr() != pointers[i]) return false;
             }
             return true;
@@ -155,6 +163,9 @@ namespace Ugevr
             {
                 eye.CopyFrom(source);
                 eye.enabled = false;
+#if UGEVR_V5_MONO
+                if (resolve4x) eye.allowMSAA = true;
+#endif
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
                 var current = new CameraCurrentScope(source, true);
@@ -185,6 +196,10 @@ namespace Ugevr
                         var view = eye.worldToCameraMatrix;
                         int count = 0;
                         Camera.CameraCallback observe = delegate(Camera camera) {
+#if UGEVR_V5_MONO
+                            if (resolve4x && camera == eye && (!camera.allowMSAA ||
+                                camera.actualRenderingPath != RenderingPath.Forward)) return;
+#endif
                             if (camera == eye && camera.targetTexture == targets[i] &&
                                 camera.projectionMatrix.Equals(projection) && camera.worldToCameraMatrix.Equals(view))
                                 ++count;
@@ -194,6 +209,10 @@ namespace Ugevr
                         try { eye.Render(); }
                         finally { Camera.onPreRender -= observe; }
                         CheckLease();
+#if UGEVR_V5_MONO
+                        if (resolve4x && (!eye || !eye.allowMSAA || eye.actualRenderingPath != RenderingPath.Forward))
+                            throw new InvalidOperationException("V5 camera MSAA disabled");
+#endif
                         if (count != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
                             !eye.projectionMatrix.Equals(projection) || !eye.worldToCameraMatrix.Equals(view) ||
                             !source.transform.position.Equals(position) || !source.transform.rotation.Equals(rotation) ||

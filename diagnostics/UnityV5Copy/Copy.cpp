@@ -101,7 +101,9 @@ bool CanResolve4x(DXGI_FORMAT target) {
         levels.NumQualityLevels != 0;
 }
 
-bool Valid(Eyes inputs, DXGI_FORMAT target, bool resolve = false) {
+enum class Operation { Copy, Typed4x, Unity4x };
+bool Valid(Eyes inputs, DXGI_FORMAT target, Operation op = Operation::Copy) {
+    const bool resolve = op != Operation::Copy;
     if (inputs.left == inputs.right || !Owned(inputs.left) || !Owned(inputs.right)) return false;
     const auto a = inputs.left->GetDesc(), b = inputs.right->GetDesc();
     return a.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && b.Dimension == a.Dimension &&
@@ -112,7 +114,7 @@ bool Valid(Eyes inputs, DXGI_FORMAT target, bool resolve = false) {
         !a.SampleDesc.Quality && !b.SampleDesc.Quality &&
         a.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && b.Layout == a.Layout &&
         a.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && b.Flags == a.Flags &&
-        (!resolve || (a.Format == target && CanResolve4x(target)));
+        (!resolve || ((op == Operation::Unity4x || a.Format == target) && CanResolve4x(target)));
 }
 
 bool Record() {
@@ -210,9 +212,9 @@ UINT64 V5Generation() {
     return generation;
 }
 
-static Ticket Schedule(UINT64 gen, Eyes inputs, DXGI_FORMAT format, bool resolve) {
+static Ticket Schedule(UINT64 gen, Eyes inputs, DXGI_FORMAT format, Operation op) {
     std::lock_guard lock(guard);
-    if (!gen || gen != generation || job.token || serial == UINT64_MAX || !Valid(inputs, format, resolve))
+    if (!gen || gen != generation || job.token || serial == UINT64_MAX || !Valid(inputs, format, op))
         return {};
     job.token = reinterpret_cast<void*>(++serial);
     job.outstanding = true;
@@ -224,12 +226,23 @@ static Ticket Schedule(UINT64 gen, Eyes inputs, DXGI_FORMAT format, bool resolve
 }
 
 Ticket V5Stage(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
-    return Schedule(gen, inputs, format, false);
+    return Schedule(gen, inputs, format, Operation::Copy);
 }
 
 #ifndef UGEVR_V5_PLAYER
 Ticket V5Resolve4x(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
-    return Schedule(gen, inputs, format, true);
+    return Schedule(gen, inputs, format, Operation::Typed4x);
+}
+#endif
+
+#ifdef UGEVR_V5_MONO
+bool v5copy::AcceptsUnity4x(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    std::lock_guard lock(guard);
+    return gen && gen == generation && !job.token && Valid(inputs, format, Operation::Unity4x);
+}
+
+Ticket v5copy::StageUnity4x(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    return Schedule(gen, inputs, format, Operation::Unity4x);
 }
 #endif
 

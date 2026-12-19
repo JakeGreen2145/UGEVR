@@ -13,6 +13,12 @@ struct Eyes {
     ID3D12Resource* right;
 };
 enum class Result { Unknown, Scheduled, Pending, Ready, Canceled, Failed, Uncertain };
+#ifdef UGEVR_V5_MONO
+// Internal to the Mono DLL. Only the opted-in instance may supply Unity's
+// exact linear RGBA8 view contract for typeless backing textures.
+bool AcceptsUnity4x(UINT64 generation, Eyes inputs, DXGI_FORMAT format);
+Ticket StageUnity4x(UINT64 generation, Eyes inputs, DXGI_FORMAT format);
+#endif
 }
 
 // Native MSVC x64 ABI. Ready transfers one reference per eye to the caller.
