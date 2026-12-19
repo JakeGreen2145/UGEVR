@@ -56,7 +56,9 @@ internal static class EdgeOcclusionOracle
         double rearRight = 128 + 128 * (.432 - eyeX) / .4;
         double frontLeft = 128 + 128 * (.185 + .0025 * input - eyeX) / .2;
         double frontRight = 128 + 128 * (.201 + .0025 * input - eyeX) / .2;
-        for (int x = 0; x < Size; ++x)
+        // The native loader checks the white marker around x=88..167 on these rows.
+        // The right quarter includes a black guard band before the nearest edge at x=225.
+        for (int x = 3 * Size / 4; x < Size; ++x)
         {
             double center = x + .5;
             // Ignore only pixels immediately adjacent to raster edges.

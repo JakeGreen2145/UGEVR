@@ -12,7 +12,10 @@ the depth test to preserve it.
 
 Independent pre-render and post-render callbacks verify that the two eye
 draws observe the same game tick, input poll and foreground position. The
-observer reads three center scanlines from both distinct eye targets after the pair. The scanline oracle
+observer reads three center scanlines from both distinct eye targets after the pair.
+The edge check covers columns 192–255, including a black guard band before
+the nearest quad at x=225. The native loader checks the moving white marker
+in the middle of these rows on each submitted slice. The scanline oracle
 projects authored world coordinates through the scripted eye origins and FOV,
 then checks foreground, rear and background pixels away from raster edges.
 It does not derive visibility from the rendered camera's matrices. The
