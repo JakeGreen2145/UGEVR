@@ -13,10 +13,12 @@ function Test-ActionProcess {
     $tokens = $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile(
         "$PSScriptRoot\Test-UnityOpenXRProbe.ps1", [ref]$tokens, [ref]$errors)
-    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $n.Name -eq 'Invoke-ProbeProcess' }, $false)
-    if ($errors -or !$fn) { throw 'Missing probe process function' }
-    . ([scriptblock]::Create($fn.Extent.Text))
+    foreach ($name in 'Get-ActionStartUtc','Invoke-ProbeProcess') {
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $n.Name -eq $name }, $false)
+        if ($errors -or !$fn) { throw "Missing probe function $name" }
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
     $ActionClient = $true
     $run = $root.Name
     $project = $root.FullName
@@ -30,7 +32,10 @@ class SyntheticChild {
     static int Main(string[] args) {
         string log = args[3];
         if (args[2] != "-logFile" || !File.Exists(log + ".intent.json")) return 101;
-        if (args[0] != "exit") {
+        if (args[0] == "fault") {
+            Thread.Sleep(600);
+            if (!File.Exists(log + ".failure.json")) return 103;
+        } else if (args[0] != "exit") {
             using (var gate = EventWaitHandle.OpenExisting(args[0]))
                 if (!gate.WaitOne(15000)) return 102;
         }
@@ -104,6 +109,32 @@ class SyntheticChild {
             $gate.Dispose()
         }
     }
+    foreach ($fault in 'write','identity') {
+        $script:canRemove = $true
+        $log = "$logs\$fault.log"
+        if ($fault -eq 'write') {
+            'preexisting' | Set-Content "$log.owned.json"
+        } else {
+            function Get-ActionStartUtc($child) {
+                if ($child.HasExited) { throw 'Child already exited' }
+                throw 'Synthetic start time failure'
+            }
+        }
+        try {
+            Invoke-ProbeProcess $exe @('fault','29') $log 0
+            throw 'Accepted failed ownership'
+        } catch {
+            if ($_.Exception.Message -notlike 'Action ownership failed*') { throw }
+        }
+        $failure = Get-Content "$log.failure.json" -Raw | ConvertFrom-Json
+        if ($script:canRemove -or $failure.status -ne 'ownership-failed' -or !$failure.pid -or
+            ($fault -eq 'identity' -and $failure.failure -ne 'Synthetic start time failure') -or
+            ($fault -eq 'write' -and (!$failure.startUtc -or (Get-Content "$log.owned.json") -ne 'preexisting')) -or
+            (Test-Path "$log.outcome.json") -or (Get-Content $log -Raw) -ne 'natural exit') {
+            throw "Lost process custody on $fault failure"
+        }
+    }
+    Write-Output 'PASS live identity and ownership-write failures retained through natural exit'
     Write-Output 'PASS passive editor/player timeouts, owned natural exits and numeric results'
 }
 

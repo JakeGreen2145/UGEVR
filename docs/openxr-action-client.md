@@ -73,6 +73,12 @@ Check descendants and independent cleanup before release. Missing receipts,
 PID reuse or uncertain ownership require escalation with the lease held.
 A later natural exit does not turn a timeout into a pass.
 
+If recording ownership fails after launch, the runner attempts to write
+`.failure.json` and waits on the original handle until natural exit. Keep
+the lease and the runner alive throughout that wait. Escalate immediately
+if blocked. This failure requires independent reconciliation even after
+the runner returns. Never infer cleanup from a partial ownership record.
+
 For offline replay set $dir to the retained evidence directory, $pin and
 $resultPin to the respective independent hashes.
 

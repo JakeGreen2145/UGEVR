@@ -62,6 +62,10 @@ $logs = Join-Path $repo "evidence\$run"
 $player = Join-Path $project 'Player'
 $canRemove = $true
 
+function Get-ActionStartUtc($child) {
+    $child.StartTime.ToUniversalTime().ToString('o')
+}
+
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
     $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
     if ($ActionClient) {
@@ -80,9 +84,25 @@ function Invoke-ProbeProcess($file, $options, $log, $seconds) {
         $start.CreateNoWindow = $true
         $child = [Diagnostics.Process]::Start($start)
         try {
-            $record.pid = $child.Id
-            $record.startUtc = $child.StartTime.ToUniversalTime().ToString('o')
-            $record | ConvertTo-Json | Out-File -LiteralPath "$log.owned.json" -Encoding UTF8 -NoClobber
+            try {
+                $record.pid = $child.Id
+                $record.startUtc = Get-ActionStartUtc $child
+                if (!$record.startUtc) { throw 'Missing process start time' }
+                $record | ConvertTo-Json | Out-File -LiteralPath "$log.owned.json" -Encoding UTF8 -NoClobber
+            } catch {
+                # Without a durable identity, never hand off a possibly live child.
+                $record.status = 'ownership-failed'
+                $record.failure = $_.Exception.Message
+                try {
+                    [Console]::Error.WriteLine("Ownership failed for $log. Keep lease. Waiting for natural exit.")
+                    $record | ConvertTo-Json | Out-File -LiteralPath "$log.failure.json" -Encoding UTF8 -NoClobber
+                } catch {
+                    [Console]::Error.WriteLine("Cannot record ownership failure for $log : $_")
+                } finally {
+                    $child.WaitForExit()
+                }
+                throw "Action ownership failed for $log. Keep lease and reconcile. $($record.failure)"
+            }
             if (!$child.WaitForExit($seconds * 1000)) {
                 $record.status = 'timeout'
                 $record | ConvertTo-Json | Out-File -LiteralPath "$log.outcome.json" -Encoding UTF8 -NoClobber
