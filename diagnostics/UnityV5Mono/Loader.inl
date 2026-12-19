@@ -17,9 +17,19 @@ const UINT& height = imageHeight;
 UINT64 privateDone;
 UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
+UINT gridWidth;
 UINT sessionWidth, sessionHeight;
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
+    if (gridWidth) {
+        // Inverse map each output pixel into the reference 128 x 64 view.
+        // The camera harness instead projects world-space strips at z=1.
+        const UINT column = x * 128 / width, row = y * 64 / height;
+        const UINT offset = centers[tag.number % 3][eye] + 2;
+        const BYTE value = ((column + 128 - offset) % 16 < 4 ||
+                            row % 16 < 4 || row >= 60) ? 255 : 0;
+        return pixel[0] == value && pixel[1] == value && pixel[2] == value && pixel[3] == 255;
+    }
     const auto scale = width / 128;
     const auto center = centers[tag.number % 3][eye] * scale;
     const BYTE color = x >= center - 8 * scale && x < center + 8 * scale &&
@@ -77,6 +87,27 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
+    if (GetModuleHandleW(L"WarpHost.dll")) {
+        if (Requested(L"-warpGridRound") || Requested(L"-warpGridZero") || Requested(L"-warpGridHuge")) {
+            const UINT w = Requested(L"-warpGridRound") ? 131 : Requested(L"-warpGridZero") ? 1 : UINT_MAX;
+            for (int k = 0; k < 2; ++k)
+                out[k] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, w, UINT_MAX, 65, UINT_MAX, 1, 1};
+            return XR_SUCCESS;
+        }
+        gridWidth = Requested(L"-warpGrid75") ? 96 : Requested(L"-warpGrid125") ? 160 : 0;
+        if (gridWidth) {
+            const UINT factor = tag.number >= 60 ? 2 : 1;
+            imageWidth = gridWidth * factor;
+            imageHeight = imageWidth / 2;
+            // Opposite eyes constrain the common width and height.
+            out[0] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 128 * factor, 256 * factor,
+                      72 * factor, 128 * factor, 1, 1};
+            out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 144 * factor, 256 * factor,
+                      64 * factor, 128 * factor, 1, 1};
+            if (Requested(L"-warpTightLimit")) out[1].maxImageRectWidth = 144 * factor;
+            return XR_SUCCESS;
+        }
+    }
     if (tag.number == 60 && (recovery || Requested(L"-v5FixtureResize"))) {
         imageWidth = 256;
         imageHeight = 128;
@@ -99,6 +130,7 @@ XrResult RecordPair() {
         return XR_ERROR_VALIDATION_FAILURE;
     fprintf(proof, "pair %llu %lld %u %u", ++tag.number, display, pixels[0], pixels[1]);
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
+    if (gridWidth) fprintf(proof, " grid=%ux%u", width, height);
     fputc('\n', proof);
     fflush(proof);
     phase = 0;

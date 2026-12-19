@@ -45,9 +45,38 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpIssueStale(IntPtr callback, int id);
     [DllImport("UgevrV5Transport")] static extern int V5Retired(ref V5RenderTransport.Identity frame);
 
+    [DllImport("WarpHost")] static extern void WarpGrid(uint frame, uint index, int[] rectangles, int count);
+    [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int V5OpenScaled(string path, int scaleMilli, int msaa, out int w, out int h);
+
+    static void Grid(Camera eye, uint index, uint draw, int w, int h)
+    {
+        var m = eye.projectionMatrix;
+        double shift = index == 0 ? -.0625 : .0625;
+        Check(w == 2 * h && m.n > 0 && Math.Abs(m.l / m.n + 1 - shift) < .00001 &&
+              Math.Abs(m.r / m.n - 1 - shift) < .00001 && Math.Abs(m.t / m.n - .5) < .00001 &&
+              Math.Abs(m.b / m.n + .5) < .00001);
+        // Project world-space strips through the actual eye frustum. The
+        // loader independently computes the expected pattern per pixel.
+        Func<double, int> x = world => Math.Max(0, Math.Min(w, (int)Math.Round(
+            ((world - eye.transform.position.x) * m.n - m.l) * w / (m.r - m.l))));
+        Func<double, int> y = world => (int)Math.Round((m.t - world * m.n) * h / (m.t - m.b));
+        var rects = new System.Collections.Generic.List<int>();
+        for (int i = -5; i <= 5; ++i)
+        {
+            double left = i * .25 + .03125;
+            int a = x(left), b = x(left + .0625);
+            if (a < b) rects.AddRange(new int[] { a, 0, b, h });
+        }
+        foreach (double top in new double[] { .5, .25, 0, -.25, -.4375 })
+            rects.AddRange(new int[] { 0, y(top), w, y(top - .0625) });
+        WarpGrid(draw, index, rects.ToArray(), rects.Count / 4);
+    }
+
     static void Recovery(string mode, V5RenderTransport transport, Action deliver, Func<IntPtr> callback,
                          Func<int> serial, IntPtr a, IntPtr b)
     {
+        int gridWidth = mode == "scale75" ? 96 : mode == "msaa-scale125" ? 160 : 0;
         var desktop = new Camera();
         var active = RenderTexture.active = new RenderTexture();
         var targets = new RenderTexture[2];
@@ -67,13 +96,18 @@ class ManagedChecks
                 Check(WarpLeased() == 0 && target == targets[releases++ % 2]);
                 if (target.IsCreated()) target.Release();
             });
-        binding.Bind(128, 64);
+        int initial = gridWidth == 0 ? 128 : gridWidth;
+        binding.Bind(initial, initial / 2);
+        Check(transport.RecommendedWidth == 128 && transport.RecommendedHeight == 64 &&
+              transport.AllocatedWidth == initial && transport.AllocatedHeight == initial / 2);
         Camera.during = delegate(Camera eye) {
             uint index = (uint)(draws % 2);
             Check(eye.targetTexture == targets[index]);
             if (transport.Resolve4x) Check(eye.allowMSAA && !desktop.allowMSAA);
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
-            WarpDraw((uint)draws / 2 + 1, index, center);
+            if (gridWidth != 0)
+                Grid(eye, index, (uint)draws / 2 + 1, targets[index].width, targets[index].height);
+            else WarpDraw((uint)draws / 2 + 1, index, center);
             ++draws;
         };
         Action restored = delegate {
@@ -113,7 +147,7 @@ class ManagedChecks
         var oldCallback = callback();
         bool lifetime = mode == "msaa-lifetime";
         bool recovery = mode == "msaa-recovery";
-        bool resize = mode == "resize" || lifetime || recovery;
+        bool resize = mode == "resize" || lifetime || recovery || gridWidth != 0;
         bool loss = mode == "target-loss";
         bool session = mode == "session-reset";
         bool privateLoss = mode == "target-private" || mode == "format-private";
@@ -256,7 +290,11 @@ class ManagedChecks
                 deliver();
             }
             Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
-            Check(targets[0].width == (resize ? 256 : 128) && targets[1].height == (resize ? 128 : 64));
+            int next = resize ? 2 * initial : initial;
+            Check(targets[0].width == next && targets[1].height == next / 2 &&
+                  transport.AllocatedWidth == next && transport.AllocatedHeight == next / 2 &&
+                  transport.RecommendedWidth == (resize ? 256 : 128) &&
+                  transport.RecommendedHeight == (resize ? 128 : 64));
         }
         if (!timeout && mode != "private" && !privateLoss)
         {
@@ -396,8 +434,13 @@ class ManagedChecks
         if (mode == "msaa-lifetime") WarpDebugLifetime();
         bool request = mode.StartsWith("msaa-", StringComparison.Ordinal);
         bool resolve;
-        string path = V5MonoOptions.Loader(new [] { "player", request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5",
-            args[0] }, out resolve);
+        int scaleMilli;
+        string option = request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5";
+        string[] command = new [] { "player", option, args[0] };
+        if (mode == "scale75" || mode == "msaa-scale125" || mode == "scale-limit")
+            command = new [] { "player", "-ugevrV5EyeScale=" + (mode == "scale75" ? "0.75" : "1.25"), option, args[0] };
+        string path = V5MonoOptions.Loader(command, out resolve, out scaleMilli);
+        Check(scaleMilli == (mode == "scale75" ? 750 : command.Length == 4 ? 1250 : 1000));
         Check(path == args[0] && resolve == request);
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
             mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
@@ -416,7 +459,7 @@ class ManagedChecks
                 serial = id;
             };
 #if UGEVR_V5_MONO
-            transport = new V5RenderTransport(issue, resolve);
+            transport = new V5RenderTransport(issue, resolve, scaleMilli);
 #else
             transport = new V5RenderTransport(issue);
 #endif
@@ -442,24 +485,59 @@ class ManagedChecks
         deliver();
 #if UGEVR_V5_MONO
         bool parsed;
-        Check(V5MonoOptions.Loader(new [] { "player" }, out parsed) == null && !parsed);
+        int parsedScale;
+        Check(V5MonoOptions.Loader(new [] { "player" }, out parsed, out parsedScale) == null && !parsed && parsedScale == 1000);
+        const string scaleOption = "-ugevrV5EyeScale=";
+        foreach (string value in new [] { "0.25", "1", "1.125", "2" })
+            Check(V5MonoOptions.Loader(new [] { "player", option, path, scaleOption + value }, out parsed, out parsedScale) == path);
+        foreach (string value in new [] { "", "0", "0.249", "2.001", "1.0001", "1,5", "-1", "NaN", "auto", "1e0" })
+        {
+            try { V5MonoOptions.Loader(new [] { "player", option, path, scaleOption + value }, out parsed, out parsedScale); Check(false); }
+            catch (ArgumentException) {}
+        }
+        foreach (var invalid in new [] { new [] { "player", scaleOption + "1" },
+            new [] { "player", scaleOption + "1", option, path, scaleOption + "1" } })
+        {
+            try { V5MonoOptions.Loader(invalid, out parsed, out parsedScale); Check(false); }
+            catch (ArgumentException) {}
+        }
         foreach (string flag in new [] { "-ugevrPairedActions", "-ugevrDepth", "-ugevrOpenXR", "-ugevrOpenXRV5",
                                          "-ugevrOpenXRV5MSAA4x", "-ugevrOpenXRV5MSAA2x" })
         {
             try { V5MonoOptions.Loader(new [] { "player", request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5",
-                path, flag, path }, out parsed); Check(false); }
+                path, flag, path }, out parsed, out parsedScale); Check(false); }
             catch (ArgumentException) {}
         }
         bool unavailable = args[1] == "no-v5";
         try { Check(transport.Initialized() && !unavailable); }
         catch (InvalidOperationException) { Check(unavailable); }
         int w, h;
+        Check(V5OpenScaled(path, 249, 0, out w, out h) == 0 && V5OpenScaled(path, 2001, 0, out w, out h) == 0);
+        if (mode == "scale-round" || mode == "scale-zero" || mode == "scale-huge")
+        {
+            int opened = V5OpenScaled(path, mode == "scale-round" ? 500 : 250, 0, out w, out h);
+            if (mode == "scale-round") Check(opened == 1 && w == 66 && h == 33);
+            else Check(opened == 0);
+            Check(!transport.Stop());
+            deliver();
+            Check(transport.Stop() && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+            WarpEnd();
+            return;
+        }
         bool resultOpen = transport.Open(path, out w, out h);
         bool refuse = mode == "bad-luid" || mode == "msaa-single" || mode == "msaa-mixed" ||
             mode == "msaa-srgb" || mode == "default-4x";
-        if (unavailable || args[1] == "missing") Check(!resultOpen);
+        if (unavailable || args[1] == "missing" || mode == "scale-limit") Check(!resultOpen);
         else
         {
+            if (mode == "scale75" || mode == "msaa-scale125")
+            {
+                Check(resultOpen && w == (mode == "scale75" ? 96 : 160) && h == w / 2);
+                Check(V5Connect(a, b, 1) == 0); // original, unscaled pair
+                WarpReplace(w, h, out a, out b);
+                Recovery(mode, transport, deliver, () => queued, () => serial, a, b);
+                return;
+            }
             Check(resultOpen && w == 128 && h == 64);
             Check(V5Open(path, out w, out h) == 0 && V5Open4x(path, out w, out h) == 0);
             if (mode == "msaa-reset")
@@ -478,7 +556,7 @@ class ManagedChecks
             }
             Check(V5Connect(a, b, 42) == (refuse ? 0 : 1));
         }
-        if (unavailable || args[1] == "missing" || refuse)
+        if (unavailable || args[1] == "missing" || refuse || mode == "scale-limit")
         {
             Check(!transport.Stop());
             deliver();

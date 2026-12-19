@@ -478,6 +478,7 @@ class Package(unittest.TestCase):
             self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
+            self.check_scaled_grid(tests)
             self.check_debug_lifetime(tests)
             self.check_sample_recovery(tests)
             for mode in modes:
@@ -513,6 +514,31 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_scaled_grid(self, tests):
+        for mode, flag, initial in (("scale75", "-warpGrid75", 96),
+                                    ("msaa-scale125", "-warpGrid125", 160),
+                                    ("scale-limit", "-warpGrid125", 0),
+                                    ("scale-round", "-warpGridRound", 0),
+                                    ("scale-zero", "-warpGridZero", 0),
+                                    ("scale-huge", "-warpGridHuge", 0)):
+            folder = tests / mode
+            folder.mkdir()
+            loader = folder / "openxr_loader.dll"
+            loader.write_bytes((tests / "openxr_loader.dll").read_bytes())
+            command = [str(tests / "ManagedChecks.exe"), str(loader), mode, flag]
+            if mode == "scale-limit":
+                command.append("-warpTightLimit")
+            check = subprocess.run(command, cwd=tests, capture_output=True, text=True, timeout=60)
+            self.assertEqual(check.returncode, 0, mode + check.stdout + check.stderr)
+            rows = []
+            if initial:
+                for n in range(1, 64):
+                    w = initial if n <= 60 else 2 * initial
+                    pixels = w * (w // 2)
+                    rows.append(f"pair {n} {123456789+(n-1)*11111111} {pixels} {pixels} grid={w}x{w//2}")
+            rows.append("close CCLSCLSI" if initial else "close CI")
+            self.assertEqual((folder / "loader.receipt").read_text().splitlines(), rows)
 
     def check_sample_recovery(self, tests):
         folder = tests / "msaa-recovery"

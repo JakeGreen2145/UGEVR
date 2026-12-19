@@ -61,6 +61,40 @@ Tools. It does not change the 29 preparation modes or add a player profile.
 This simulates registry changes on a healthy software device. It provides
 no evidence of physical removal recovery or sustained game performance.
 
+### Eye scale grid
+
+The offline package test runs two independent CPU WARP processes with
+asymmetric view recommendations. The first view limits the common width
+and the second limits the height. The loader doubles its recommendation
+after pair 60. Require three more pairs with a new binding and the same
+device epoch.
+
+| Scale | Samples | 128×64 recommendation | 256×128 recommendation |
+|---|---|---|---|
+| 0.75 | 1 | 96×48 | 192×96 |
+| 1.25 | 4 | 160×80 | 320×160 |
+
+The camera harness projects strips at one metre through the predicted
+asymmetric frustum. The loader independently maps each readback pixel into
+a 128×64 reference grid using known eye centers and head motion. Check all
+edge bands, stereo offsets, 2:1 dimensions and horizontal and vertical
+frustum tangents. Require old eye release before replacement, rejection
+of the old serial and identity, desktop restoration and `close CCLSCLSI`.
+Separate controls check half-pixel rounding, zero and oversized results,
+a tight maximum on one view and invalid launch arguments.
+
+**Future two-scale player proof.** Prepare two fresh, separately authorized
+disposable players with the same single-sample route and fixed world-space
+grid. Pin one factor per launch, 0.75 and 1.25. Use the same scripted
+recommendations, poses and resize boundary as the table. Compare the
+injector extent logs, both actual Unity target descriptors and the private
+loader's swapchain dimensions against each row. Independently check edge
+pixels and normalized projection bounds before and after resize. Require
+the old pair released, a new revision and unchanged epoch, 63 pairs,
+126 draws, restoration, ordered closure, replay and zero owned residuals
+per launch. This design needs a separate player fixture. Do not append
+scale arguments to an existing pinned observation.
+
 ### Offline 4× controls
 
 The managed WARP harness drives the packaged DLL with a scripted registry

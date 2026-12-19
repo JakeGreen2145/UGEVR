@@ -48,6 +48,29 @@ camera and global quality settings are left alone. Unsupported descriptors,
 sample downgrades and missing resolve support refuse the binding. There
 is no single-sample fallback.
 
+### Optional eye resolution
+
+Add `-ugevrV5EyeScale=0.75` or `-ugevrV5EyeScale=1.25` to either loader
+option to change the linear pixel dimensions of both eyes. Use one decimal
+factor from 0.25 through 2 with a leading digit, a period for any fractional
+part and at most three fractional digits. Omitting the option or using
+`1` keeps the original common recommended size, capped by D3D12.
+
+For other factors the host takes the smaller recommended width and the
+smaller recommended height across the two views. It scales each dimension
+once and rounds to the nearest pixel, with ties upward. It refuses a zero
+dimension or a size above either view's maximum or the device limit. A new
+recommendation uses the same factor after the old targets retire. The
+runtime's per-eye field of view and the tracking scale stay unchanged.
+Rounding can change the target aspect ratio slightly on odd dimensions.
+
+Look for `UGEVR_V5_MONO extent` at each binding. For example, at a common
+128×64 recommendation and a factor of 0.75 the log includes
+`recommended=128x64 allocated=96x48 scaleMilli=750`. Remove the scale
+argument on the next launch to restore default sizing.
+
+### Startup checks
+
 Any other UGEVR option, a controller session, another Unity domain owner,
 active Unity XR, an already loaded OpenVR or OpenXR loader, or an unsupported
 graphics configuration refuses startup. Unity must register the native
@@ -107,3 +130,5 @@ on a moving chart. The private scripted loader verified every pixel.
 The [standalone resolve](../diagnostics/UnityV5OpenXR/Resolve.md) has
 separate CPU WARP coverage. Neither test establishes external compositor
 acceptance, tracking or headset presentation.
+The optional eye scale has [offline grid coverage](../diagnostics/UnityV5Mono/Validation.md#eye-scale-grid).
+The controlled player observations below that section used default sizing.
