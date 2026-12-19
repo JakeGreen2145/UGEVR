@@ -1,0 +1,95 @@
+using System;
+
+namespace Ugevr
+{
+    internal enum PanelAction { None, Recenter, Close }
+
+    // The host draws the same layout it points at. Origin is the panel center,
+    // +Z points away from the viewer. All poses share one tracking space in meters.
+    internal sealed class RecenterPanel
+    {
+        public const int Width = 600, Height = 200, PixelsPerMeter = 1000;
+        public const int Margin = 20, Split = 420;
+        public RigidPose Anchor { get; private set; }
+        public bool Visible { get; private set; }
+        public PanelAction Hover { get; private set; }
+        public PanelAction Pressed { get; private set; }
+        long generation, source, frame;
+        bool held;
+
+        static bool Valid(RigidPose pose)
+        {
+            Position p=pose.Position;
+            Orientation q=pose.Rotation;
+            return Math.Abs(p.X)<Double.MaxValue && Math.Abs(p.Y)<Double.MaxValue &&
+                Math.Abs(p.Z)<Double.MaxValue && Math.Abs(q.X*q.X+q.Y*q.Y+q.Z*q.Z+q.W*q.W-1)<1e-5;
+        }
+
+        public void Close()
+        {
+            Visible=false;
+            Hover=Pressed=PanelAction.None;
+        }
+
+        public bool Open(long trackingGeneration, long pointerId, long openingFrame, RigidPose head)
+        {
+            Close();
+            if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(head)) return false;
+            Anchor=new RigidPose(head.Position+head.Rotation.Rotate(new Position(0,0,1)),head.Rotation);
+            generation=trackingGeneration;
+            source=pointerId;
+            frame=openingFrame;
+            held=true; // Require a neutral sample even if the opening trigger is still down.
+            Visible=true;
+            return true;
+        }
+
+        public static PanelAction AtPixel(int x,int y)
+        {
+            if (y<Margin || y>=Height-Margin || x<Margin || x>=Width-Margin) return PanelAction.None;
+            if (x<Split-Margin) return PanelAction.Recenter;
+            return x>=Split ? PanelAction.Close : PanelAction.None;
+        }
+
+        PanelAction Hit(RigidPose aim)
+        {
+            Orientation inverse=Anchor.Rotation.Inverse();
+            Position start=inverse.Rotate(aim.Position-Anchor.Position);
+            Position ray=inverse.Rotate(aim.Rotation.Rotate(new Position(0,0,1)));
+            if (!(start.Z<0 && ray.Z>1e-6)) return PanelAction.None;
+            Position hit=start+ray*(-start.Z/ray.Z);
+            double x=Width*.5+hit.X*PixelsPerMeter, y=Height*.5-hit.Y*PixelsPerMeter;
+            if (!(x>=0 && x<Width && y>=0 && y<Height)) return PanelAction.None;
+            return AtPixel((int)x,(int)y);
+        }
+
+        // Supply one sample per rendered frame. Lost authority invalidates the
+        // fixed anchor and all press state, including across a tracking reset.
+        public PanelAction Sample(long trackingGeneration,long pointerId,long currentFrame,
+            bool eligible,RigidPose aim,bool down,double now,PoseCommands commands)
+        {
+            if (!Visible) return PanelAction.None;
+            if (!eligible || trackingGeneration!=generation || pointerId!=source ||
+                currentFrame<=frame || currentFrame-frame!=1 || !Valid(aim) ||
+                !(now>=0 && now<Double.MaxValue) || commands==null)
+            {
+                Close();
+                return PanelAction.None;
+            }
+            frame=currentFrame;
+            Hover=Hit(aim);
+            if (Hover!=Pressed) Pressed=PanelAction.None;
+            if (down && !held) Pressed=Hover;
+            held=down;
+            if (down || Pressed==PanelAction.None) return PanelAction.None;
+            PanelAction action=Pressed;
+            Close();
+            if (action==PanelAction.Recenter)
+            {
+                if (commands.HasShortcut) return PanelAction.None;
+                commands.RequestShortcut(now,false,true);
+            }
+            return action;
+        }
+    }
+}

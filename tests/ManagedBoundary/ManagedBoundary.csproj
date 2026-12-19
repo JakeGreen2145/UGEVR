@@ -37,6 +37,7 @@
     <Compile Include="../../src/InjectorSession.cs" Link="InjectorSession.cs" />
     <Compile Include="../../src/EngineCallbacks.cs" Link="EngineCallbacks.cs" />
     <Compile Include="../../src/ExistingXr.cs" Link="ExistingXr.cs" />
+    <Compile Include="../../src/RecenterPanel.cs" Link="RecenterPanel.cs" />
     <Compile Include="../../src/PoseCommands.cs" Link="PoseCommands.cs" />
     <Compile Include="../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />
     <Compile Include="../../src/KeyboardEProbe.cs" Link="KeyboardEProbe.cs" />
