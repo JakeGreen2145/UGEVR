@@ -103,3 +103,26 @@ with replay at `X:\u43edge-66740a4-replay.json`.
 That harness recorded only the pixel classification. The cause remains
 unresolved. The dedicated shader, three-row readback and RGB diagnostics
 described above were introduced after this attempt.
+
+## Controlled pass at b358eba
+
+One separately authorized run used harness b358eba and the same verified
+9ea4534 package. It exited zero in 48.63 s. The scripted loader validated
+eight submitted pairs. The independent scanline and cadence checks
+validated all eight pairs, two eye callbacks per pair and four input
+states. Both eyes observed the same input poll and update for each pair.
+The final display time was 88888888 ns.
+
+All four recorded log hashes matched and both offline readers reproduced
+the result. The owner drained at tick 10 with a skipped frame and four
+zero destroy results. No process remained and the queue recorded a pass.
+The previous 66740a4 refusal remains recorded above.
+
+Evidence is in evidence/unity-openxr-6a6fafac5d1641af91fc8beb9aa1cc54
+with replay at X:\u43edge-b358eba-replay.json.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| result.json | e05df5bd6914796620cb0b6116e00d3425d4b08a8ab491ac29b618832e6ec987 |
+| player.log | 764eb4f5bfaabb3a3145017e7ef208378a96e1374118352c26c67797e3801732 |
+| Replay JSON | 187fa1525b8f552a3b8da92961be3cffaf140a75f86b9f247da91b453c23e09f |
