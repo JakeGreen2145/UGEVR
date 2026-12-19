@@ -29,6 +29,7 @@ When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_
 | `il2cpp_metadata_unavailable` | Check access to the matching `<game>_Data/il2cpp_data/Metadata/global-metadata.dat` and inspect again. |
 | `il2cpp_exports_unavailable` or `il2cpp_unconfirmed` | Verify the original GameAssembly and metadata together. Filenames alone cannot identify the backend. |
 | `backend_conflict` | Select a clean build. Partial IL2CPP files or a hosted IL2CPP loader also prevent automatic Mono selection. |
+| `loader_conflict` | Review the loader installation. An interop CoreModule or Il2CppInterop dependency without its IL2CPP host blocks Mono deployment. Shared proxy, Harmony, CoreCLR and generic BepInEx files alone do not identify IL2CPP. |
 | `il2cpp_host_unavailable` | Use a separately validated x64 Mono build for launch. Leave existing loaders intact. |
 
 The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 scheduler](openxr-d3d11-scheduler.md) declarations separately. It requires one game-owned CoreModule for attribution. The inspector looks for public instance `void UnityEngine.Rendering.CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr)` and public static `void UnityEngine.Graphics.ExecuteCommandBuffer(CommandBuffer)` using that same local buffer type. Missing or ambiguous evidence leaves the OpenVR route decision unchanged. Both declarations still require runtime verification.

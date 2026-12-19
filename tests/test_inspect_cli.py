@@ -264,6 +264,25 @@ class Inspect(unittest.TestCase):
         write(self.exe, native(0x14c))
         self.assert_launch_refused('architecture_unsupported', 'x64 Windows player')
 
+    def test_partial_interop_refuses_mono_before_session(self):
+        self.mono()
+        self.core('wrappers')
+        core = self.root/'BepInEx/core'
+        write(core/'BepInEx.dll', self.managed['bep'].read_bytes())
+        self.adapter('mono_candidate', mono=True)
+        for path in (self.root/'winhttp.dll', self.root/'dotnet/coreclr.dll'):
+            write(path, native(dll=True))
+        for name in ('0Harmony.dll', 'BepInEx.Core.dll'):
+            write(core/name, self.managed['reference'].read_bytes())
+        self.adapter('mono_candidate', mono=True)
+        write(self.root/'BepInEx/interop/UnityEngine.CoreModule.dll', self.managed['wrappers'].read_bytes())
+        for name in ('Runtime', 'Common', 'Generator'):
+            write(core/f'Il2CppInterop.{name}.dll', self.managed['reference'].read_bytes())
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'loader_conflict')
+        self.assertTrue(adapter['il2_cpp']['partial_interop'])
+        self.assert_launch_refused('loader_conflict', 'Partial IL2CPP interop installation')
+
     def test_engine_adapter_interop_cannot_supply_a_native_host(self):
         self.il2cpp()
         self.adapter('il2cpp_host_unavailable')

@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace UGEVR.Controller;
 
 internal sealed record WrapperFacts(string[] Observed, string[] Missing, string[] Sources);
-internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion,
+internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
     string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles)
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
@@ -32,8 +32,12 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
     {
         var native = files.SingleOrDefault(a => a.Role == "il2cpp_native_candidate");
         var metadata = files.SingleOrDefault(a => a.Role == "il2cpp_metadata_candidate");
+        bool host = files.Any(a => a.Path == Host && a.State != "absent");
+        bool partial = !host && files.Any(a => a.State != "absent" &&
+            (a.Role == "interop_wrapper_candidate" ||
+             a.Path.StartsWith("BepInEx/core/Il2CppInterop.", StringComparison.Ordinal)));
         if (native is null or { State: "absent" } && metadata is null or { State: "absent" } &&
-            !files.Any(a => a.Path == Host && a.State != "absent")) return null;
+            !host && !partial) return null;
 
         var exports = native?.Pe?.RetainedExportNames ?? [];
         List<string> missing = [], unverified = [];
@@ -44,7 +48,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
         return new(exports.Contains("il2cpp_domain_get") && exports.Contains("il2cpp_runtime_invoke"),
-            metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion,
+            metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial,
             missing.ToArray(), unverified.ToArray());
     }
 }
@@ -149,6 +153,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             ({ Machine: not "x64" } or { ImageKind: not "executable_image" }, _, _) =>
                 ("architecture_unsupported", "Select an x64 Windows player executable."),
             _ when architectureConflict => ("architecture_conflict", "Select a matching Windows x64 player and runtime from the same build."),
+            (_, true, { PartialInterop: true }) => ("loader_conflict", "Partial IL2CPP interop installation detected. Select a clean x64 Mono build with its validated BepInEx 5 loader."),
             (_, true, not null) => ("backend_conflict", "Select a clean x64 Mono build without conflicting IL2CPP files or host."),
             (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
                 ("il2cpp_metadata_unavailable", $"Metadata {il2cpp.MetadataState}. Verify the matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat from this build and inspect again. IL2CPP launch remains unsupported."),
