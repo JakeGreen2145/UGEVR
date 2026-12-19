@@ -6,9 +6,10 @@ gameplay work is part of this check.
 
 The earlier c388151 and 3b5b645 attempts remain refusals. Both loaded
 unityvrtest and SlimeVR. The second bootstrap disabled `driver_slimevr`.
-The installed `slimevr` directory declares `SlimeVR` and `alwaysActivate=true`.
-The shared generator now uses `driver_SlimeVR` and rejects ambiguous names.
-Only a complete single-provider log can establish that this works.
+At the time of both attempts the `slimevr` directory contained a manifest
+declaring `SlimeVR` and `alwaysActivate=true`. The shared generator now
+preserves manifest spelling and rejects ambiguous names. The earlier
+logs do not establish why the provider loaded.
 
 ## Offline checks
 
@@ -29,8 +30,21 @@ Require the exact reviewed checkout, clean tree, independently pinned diagnostic
 DLL and pose, installed SteamVR 2.19.7 and hashes of its runtime images and
 manifests. Confirm the existing Steam session belongs to the validator, the
 desktop is reserved and no game, Unity, VR client or SteamVR is running.
-Keep the prior refusal evidence. Inspect the driver list offline and require
-exact SlimeVR spelling. Do not change installed drivers or global settings.
+Keep the prior refusal evidence. Record a fresh offline inventory of driver
+directories, manifest identities and hashes before the boot. If the installed
+set has changed since staging, stop and repeat preflight against the new
+inventory before requesting authorization. Do not change installed drivers
+or global settings as part of this check.
+
+- If SlimeVR is present, require the exact `driver_SlimeVR` section for
+  that manifest. Retain the effective policy and the complete server log.
+- If SlimeVR has been removed, verify its absence from the installed and
+  registered driver paths. Stop on partial removal or inconsistent evidence.
+  A successful boot in this state establishes isolation only for the recorded
+  inventory. It cannot show whether the corrected setting suppresses an
+  installed SlimeVR provider. Keep the mixed-case fixture as offline evidence.
+
+Both cases require the same single-provider admission and shutdown checks.
 
 In one fresh dedicated shell on the leased desktop, capture stdout, stderr,
 exit status and elapsed time for this single command.

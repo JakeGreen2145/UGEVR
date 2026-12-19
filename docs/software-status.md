@@ -6,7 +6,7 @@
 
 ## Headset coverage
 
-**SteamVR hold.** All ten gameplay runs loaded both unityvrtest and SlimeVR. Pass means the historical scenario checks succeeded. Zero runs establish driver isolation. On the subsequent panel attempt at `3b5b645`, the [driver audit](steamvr-driver-inventory.md) detected both providers before the VR probe or panel ran. A fresh startup must demonstrate simulator-only loading before further client tests. See [18 retained server logs](driver-isolation-audit.md) for the audit and revalidation requirements.
+**SteamVR hold.** All ten gameplay runs loaded both unityvrtest and SlimeVR. Pass means the historical scenario checks succeeded. Zero runs establish driver isolation. On the subsequent panel attempt at `3b5b645`, the [driver audit](steamvr-driver-inventory.md) detected both providers before the VR probe or panel ran. A [startup-only check](isolated-boot-check.md) must demonstrate simulator-only loading and graceful shutdown before further client tests. See [18 retained server logs](driver-isolation-audit.md) for the audit and revalidation requirements.
 
 | Game and distribution | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
 |---|---|---|---|---|---|
