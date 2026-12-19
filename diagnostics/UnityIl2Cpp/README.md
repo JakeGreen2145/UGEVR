@@ -81,6 +81,30 @@ Both valid destruction timings must match the complete preceding or next state.
 Use the [pinned editor preflight](../../docs/windows-aot-toolchain.md) before
 building with the private editor via `--editor`.
 
+### Optional callback and teardown evidence
+
+For the original, stationary fixture project, run
+`python -B diagnostics/UnityIl2Cpp/replay.py <absolute-run-directory> --adapter`.
+This includes the normal replay. It additionally checks the recorded
+stripping settings, UnityLinker invocation and preservation of StartupCamera
+and Snapshot in the hash-bound link.xml. Keep the original project path,
+settings, assets and player backup. The reader expects the Unity 2019
+single-file Assembly-CSharp.cpp layout.
+
+The `adapter` section separates generated call markers from observed
+events. The reader follows the fixture's emitted symbols for startup,
+capture, publication, readback and drain. It checks that OnDisable clears
+the running flag and both references before requesting drain, and that the
+scenario calls Disable twice and compares the native read result with
+Drained. Replay requires all eight samples between the first callback
+marker and the single successful cleanup, followed by final verification.
+
+Missing, changed or ambiguous evidence fails this optional check. It cannot
+establish why a definition is absent. Source markers alone cannot prove
+execution or control flow. The managed backup is identified by hash and
+never loaded. Use trusted retained fixture inputs only. This comparison
+does not inspect a game, generate wrappers or authorize launch.
+
 ## Reading the result
 
 The persistent BeforeSceneLoad owner samples Camera.main in LateUpdate on
@@ -118,6 +142,14 @@ inventory and these SHA-256 fingerprints.
 
 - build.json `9c59e39e58c2dde1f494eb473d5e146c1cb93eaf0035885106b67c1b92d374a1`
 - GameAssembly.dll `f5963000600d561713737d8ff45f6e841c2d514fc7e17ba44b3b21614da9a598`
+
+The optional callback replay also passed on that same retained run.
+The managed backup Assembly-CSharp.dll had SHA-256
+`ba252bb9fe015fb8a238c9a73bdca3cc780ea370c61112ef2451559a17bfb78f`
+and the generated Assembly-CSharp.cpp had SHA-256
+`f31c4f4ecec78c552559faee8054dcafd19d381a6cfab09d744a897a712716df`.
+The fixture deliberately preserved the adapter types while stripping was
+enabled. The retained log reports one successful cleanup.
 
 This was a graphics-free cooperative player. No third-party title, stereo
 submission, late attachment or headset profile was exercised.
