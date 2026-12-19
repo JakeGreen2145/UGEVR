@@ -59,7 +59,8 @@ StereoReport D3D11Frame::Finish(const Frame& frame, StereoSource* producer) noex
     transfer.reset();
     auto report = loop.Finish(frame, producer != nullptr);
     source = nullptr;
-    if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost) {
+    if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost ||
+        (transfer == TransferResult::ConversionFailed && !conversion.Ready())) {
         report.teardownRequired = true;
         loop.Stop();
     }

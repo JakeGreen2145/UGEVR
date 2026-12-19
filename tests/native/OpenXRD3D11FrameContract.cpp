@@ -154,6 +154,61 @@ struct Source : StereoSource {
         return eyes;
     }
 };
+
+// Fail after both draws were recorded, leaving them pending in the old
+// context. Keep it alive to make a reused context unambiguously observable.
+ComPtr<ID3D11DeviceContext> discarded;
+HRESULT FailFirstFinish(ID3D11DeviceContext* context, ID3D11CommandList** commands) {
+    script.calls += 'F';
+    if (!discarded) {
+        discarded = context;
+        return E_FAIL;
+    }
+    Check(context != discarded.Get(), "fresh deferred context");
+    discarded.Reset();
+    return context->FinishCommandList(FALSE, commands);
+}
+
+void ConversionRetry(Warp& warp, Dispatch api, RunningStereo binding) {
+    binding.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    binding.convert = true;
+    auto first = warp.Make(Color(2, binding.format), 10);
+    auto second = warp.Make(Color(2, binding.format), 20);
+    script.images[0] = first.Get();
+    script.images[1] = second.Get();
+    auto desc = Color(1);
+    desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+    auto left = warp.Make(desc, 42), right = warp.Make(desc, 94);
+    Source source;
+    source.eyes = {left.Get(), right.Get(), EyeEncoding::LinearRGBA8};
+    D3D11Frame frame(api, binding, 7, FailFirstFinish);
+    Check(frame.Initialize() == XR_SUCCESS, "conversion setup");
+    script.index = 0;
+    auto failed = frame.Run(7, ++source.number, source);
+    script.Expect("CIWBLATDFRE");
+    Check(failed.transfer == TransferResult::ConversionFailed && failed.protocol.outcome == Outcome::WriteFailed &&
+        !failed.protocol.teardownRequired && !failed.protocol.imageOutstanding, "recoverable finish failure");
+    warp.Verify(first.Get(), 0, 10, "failed left untouched");
+    warp.Verify(first.Get(), 1, 11, "failed right untouched");
+
+    // Change the acquired image so even a replay hidden by the next draw
+    // would corrupt the previous image. Use exact sRGB endpoints for readback.
+    script.index = 1;
+    for (auto* eye : {left.Get(), right.Get()}) {
+        ComPtr<ID3D11RenderTargetView> view;
+        Check(SUCCEEDED(warp.device->CreateRenderTargetView(eye, nullptr, &view)), "clear view");
+        const float value = eye == left.Get() ? 1.f : 0.f;
+        const float rgba[] = {value, value, value, value};
+        warp.context->ClearRenderTargetView(view.Get(), rgba);
+    }
+    auto retried = frame.Run(7, ++source.number, source);
+    script.Expect("WBLATDFRP");
+    Check(retried.protocol.outcome == Outcome::Submitted && !discarded, "next pair projected");
+    warp.Verify(second.Get(), 0, 255, "retry left", true);
+    warp.Verify(second.Get(), 1, 0, "retry right", true);
+    warp.Verify(first.Get(), 0, 10, "no replay left");
+    warp.Verify(first.Get(), 1, 11, "no replay right");
+}
 }
 
 int main() {
@@ -241,5 +296,6 @@ int main() {
     Check(loss.protocol.imageOutstanding && loss.protocol.teardownRequired &&
         !loss.protocol.release && !loss.protocol.end && !loss.transfer, "lost during wait");
     script.Expect("CIWBLAT");
+    ConversionRetry(warp, api, binding);
     std::puts("PASS OpenXR scripted dispatch + D3D11 WARP: projection, readback, refusal and recovery");
 }

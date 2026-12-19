@@ -44,6 +44,13 @@ The negotiated sRGB render target views encode RGB and pack RGBA or BGRA,
 preserving linear alpha. Executing the command list restores immediate
 context state. Failed setup never falls back to reinterpreting linear bytes.
 
+If command-list completion fails, the owner discards the recording and
+attempts to create a clean deferred context. The failed frame releases its
+image and ends empty. A successful replacement lets the next pair proceed.
+If no context remains, the generation retires after frame cleanup. Ordinary
+input refusals leave the context intact. The scripted D3D11 frame contract
+injects a failed finish and checks both images after retry on another index.
+
 Input refusals precede both writes. The two D3D11 copy calls return void. Success means both commands were issued with no device removal observed. It cannot guarantee completion. Device loss detected after submission can leave partial work and requires owner recovery.
 
 ## Evidence

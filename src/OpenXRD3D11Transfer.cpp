@@ -66,8 +66,13 @@ bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
         deferred->Draw(3, 0);
     }
     ComPtr<ID3D11CommandList> commands;
-    if (FAILED(deferred->FinishCommandList(FALSE, &commands))) {
-        deferred.Reset(); // Never replay a partially recorded pair.
+    const auto result = finish ? finish(deferred.Get(), &commands) : deferred->FinishCommandList(FALSE, &commands);
+    if (FAILED(result)) {
+        // Discard the entire recording. Only a fresh context can record the
+        // next pair. If replacement fails the frame owner retires after end.
+        deferred.Reset();
+        if (SUCCEEDED(device->GetDeviceRemovedReason()) && FAILED(device->CreateDeferredContext(0, &deferred)))
+            deferred.Reset();
         return false;
     }
     context->ExecuteCommandList(commands.Get(), TRUE); // Restore Unity's immediate state.

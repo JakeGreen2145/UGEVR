@@ -15,13 +15,18 @@ enum class TransferResult {
 
 // One per running generation. Never cache a Unity eye or runtime image.
 class SrgbTransfer {
-    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
 public:
+    using Finish = HRESULT (*)(ID3D11DeviceContext*, ID3D11CommandList**);
+    explicit SrgbTransfer(Finish finishCommands = nullptr) noexcept : finish(finishCommands) {}
+    bool Ready() const noexcept { return deferred != nullptr; }
     bool Initialize(ID3D11Device*) noexcept;
     bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
               ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
+private:
+    const Finish finish;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
 };
 
 bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
