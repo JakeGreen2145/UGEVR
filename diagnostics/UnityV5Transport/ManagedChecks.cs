@@ -21,6 +21,7 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpOriginalComplete();
     [DllImport("WarpHost")] static extern void WarpReplace(int w, int h, out IntPtr a, out IntPtr b);
     [DllImport("WarpHost")] static extern int WarpLeased();
+    [DllImport("WarpHost")] static extern void WarpIssueStale(IntPtr callback, int id);
     [DllImport("UgevrV5Transport")] static extern int V5Retired(ref V5RenderTransport.Identity frame);
 
     static void Recovery(string mode, V5RenderTransport transport, Action deliver, Func<IntPtr> callback,
@@ -88,24 +89,41 @@ class ManagedChecks
         var stale = transport.Current;
         var oldCallback = callback();
         bool resize = mode == "resize";
+        bool loss = mode == "target-loss";
+        bool privateLoss = mode == "target-private";
+        int boundary = resize ? 60 : loss ? 3 : 1;
         bool timeout = mode == "timeout";
         bool reset = mode == "reset";
-        if (resize)
+        if (resize || loss)
         {
             finish();
-            for (int n = 2; n <= 60; ++n) { Check(!binding.Tick() && serial() == n); finish(); }
+            for (int n = 2; n <= boundary; ++n) { Check(!binding.Tick() && serial() == n); finish(); }
             stale = transport.Current;
             oldCallback = transport.LastCopy;
-            Check(transport.LastSerial == 60 && oldCallback != IntPtr.Zero);
+            Check(transport.LastSerial == boundary && oldCallback != IntPtr.Zero);
+            if (loss)
+            {
+                Check(draws == 6 && binding.Revision == 1 && releases == 0);
+                targets[1].Release();
+                Check(targets[0].IsCreated() && !targets[1].IsCreated());
+            }
         }
-        else if (mode == "private")
+        else if (mode == "target-producer")
+        {
+            deliver();
+            targets[1].Release();
+            Check(!binding.Tick() && !binding.Tick() && WarpLeased() == 1 &&
+                  allocations == 2 && releases == 0 && binding.Revision == 1);
+            WarpComplete();
+        }
+        else if (mode == "private" || privateLoss)
         {
             deliver();
             WarpBlock(1);
             WarpComplete();
             Check(!binding.Tick()); // submitted but blocked on the private queue
-            WarpReset(0);
-            WarpReset(1);
+            if (privateLoss) targets[1].Release();
+            else { WarpReset(0); WarpReset(1); }
             Check(!binding.Tick() && !binding.Tick() && releases == 0 && WarpLeased() == 1);
             WarpBlock(0);
         }
@@ -155,7 +173,7 @@ class ManagedChecks
             Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
             Check(targets[0].width == (resize ? 256 : 128) && targets[1].height == (resize ? 128 : 64));
         }
-        if (!timeout && mode != "private")
+        if (!timeout && mode != "private" && !privateLoss)
         {
             if (reset)
             {
@@ -169,18 +187,18 @@ class ManagedChecks
                 Check(!binding.Tick() && binding.Revision == 3 && releases == 4);
             }
             Check(!binding.Tick() && draws == 0);
-            Check(!binding.Tick() && draws == 2 && serial() == (resize ? 61 : reset ? 4 : 2));
+            Check(!binding.Tick() && draws == 2 && serial() == (reset ? 4 : boundary + 1));
             var fresh = transport.Current;
             Check(fresh.Revision == binding.Revision && fresh.Frame.Generation > stale.Frame.Generation &&
                   fresh.Frame.Number > stale.Frame.Number && fresh.Frame.DisplayTime > stale.Frame.DisplayTime &&
                   (fresh.Epoch != stale.Epoch) == reset);
-            WarpIssue(oldCallback, resize ? 60 : 1);
+            WarpIssueStale(oldCallback, boundary);
             Check(V5Retired(ref stale) < 0 && !binding.Tick());
             finish();
-            if (resize)
+            if (resize || loss)
             {
-                Check(fresh.Frame.Generation == 2 && fresh.Revision == 2 && fresh.Frame.Number == 61);
-                for (int n = 62; n <= 63; ++n)
+                Check(fresh.Frame.Generation == 2 && fresh.Revision == 2 && fresh.Frame.Number == (ulong)boundary + 1);
+                for (int n = boundary + 2; n <= boundary + 3; ++n)
                 {
                     Check(!binding.Tick() && serial() == n && transport.LastSerial == n);
                     Check(transport.Current.Frame.Generation == 2 && transport.Current.Epoch == stale.Epoch);
@@ -256,7 +274,8 @@ class ManagedChecks
             Check(resultOpen == 1 && w == 128 && h == 64);
             Check(V5Open(path, out w, out h) == 0);
             if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
-                args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid")
+                args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
+                args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer")
             {
                 Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
                 return;

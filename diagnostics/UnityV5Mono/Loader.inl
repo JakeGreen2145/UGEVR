@@ -40,13 +40,13 @@ bool Proof() {
     if (!proof) _close(desc);
     return proof != nullptr;
 }
-bool ResizeRequested() {
+bool Requested(const wchar_t* flag) {
     int count{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return false;
     int matches{};
     for (int n = 1; n < count; ++n)
-        if (!wcscmp(args[n], L"-v5FixtureResize")) ++matches;
+        if (!wcscmp(args[n], flag)) ++matches;
     LocalFree(args);
     return matches == 1;
 }
@@ -55,7 +55,7 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
-    if (tag.number == 60 && ResizeRequested()) {
+    if (tag.number == 60 && Requested(L"-v5FixtureResize")) {
         imageWidth = 256;
         imageHeight = 128;
     }
@@ -106,6 +106,10 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
     device.Reset();
     sessionPolls = phase = 0;
     negotiation::trace += 'S';
+    if (proof && Requested(L"-v5FixtureTargetLoss")) {
+        fprintf(proof, "session retired=%llu %ux%u %s\n", tag.number, width, height, negotiation::trace.c_str());
+        fflush(proof);
+    }
     return XR_SUCCESS;
 }
 }

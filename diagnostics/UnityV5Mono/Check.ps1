@@ -27,7 +27,8 @@ try {
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /nowarn:0649 /define:UGEVR_V5_MONO /out:ManagedChecks.exe /main:ManagedChecks `
         /r:UnityEngine.XRModule.dll "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
     if ($LASTEXITCODE) { throw 'Managed checks compilation failed' }
-    foreach ($mode in 'no-v5','missing','bad-luid','xr-loss','graphics-loss','pass','reset','texture','timeout','resize','private','limit','invalid') {
+    foreach ($mode in 'no-v5','missing','bad-luid','xr-loss','graphics-loss','pass','reset','texture','timeout','resize','private','limit','invalid',
+                      'target-loss','target-producer','target-private') {
         $dir = (New-Item -ItemType Directory -Path $mode).FullName
         if ($mode -ne 'missing') { Copy-Item -LiteralPath openxr_loader.dll -Destination $dir }
         $start = [Diagnostics.ProcessStartInfo]::new("$folder\ManagedChecks.exe", ('"{0}\openxr_loader.dll" {1}' -f $dir,$mode))
@@ -39,7 +40,8 @@ try {
         if ($mode -eq 'no-v5') { $start.EnvironmentVariables['UGEVR_TEST_NO_V5'] = '1' }
         if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
         if ($mode -eq 'resize') { $start.Arguments += ' -v5FixtureResize' }
-        if ($mode -eq 'private') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
+        if ($mode -eq 'target-loss') { $start.Arguments += ' -v5FixtureTargetLoss' }
+        if ($mode -in 'private','target-private') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
         if ($mode -eq 'invalid') { $start.EnvironmentVariables['UGEVR_TEST_INVALID_EXTENT'] = '1' }
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -60,13 +62,23 @@ try {
                 $pixels = if ($n -le 60) { 8192 } else { 32768 }
                 if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) $pixels $pixels") { throw "Mismatch at $n" }
             }
-        } elseif ($mode -eq 'private') {
+        } elseif ($mode -eq 'target-loss') {
+            $lines = Get-Content $proof
+            if ($lines.Count -ne 9 -or $lines[3] -ne 'session retired=3 128x64 CCLS' -or
+                $lines[7] -ne 'session retired=6 128x64 CCLSCLS' -or $lines[8] -ne 'close CCLSCLSI') {
+                throw 'Target loss boundary or shutdown failed'
+            }
+            for ($n=1; $n -le 6; ++$n) {
+                $index = if ($n -le 3) { $n-1 } else { $n }
+                if ($lines[$index] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+            }
+        } elseif ($mode -in 'private','target-private') {
             $lines = Get-Content $proof
             if ($lines.Count -ne 2 -or $lines[0] -ne 'pair 1 123456789 8192 8192' -or
                 $lines[1] -ne 'close CCLSCLSI') { throw 'Private drain failed' }
         } elseif ($mode -eq 'limit') {
             if ((Get-Content $proof -Raw).Trim() -ne ('close C' + ('CLS' * 4) + 'I')) { throw 'Unbounded replacement' }
-        } elseif ($mode -in 'reset','texture') {
+        } elseif ($mode -in 'reset','texture','target-producer') {
             $lines = Get-Content $proof
             $close = if ($mode -eq 'reset') { 'close CCLSCLSCLSI' } else { 'close CCLSCLSI' }
             if ($lines.Count -ne 3 -or $lines[0] -ne 'cancel 123456789' -or

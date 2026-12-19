@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require eleven receipt tests, thirteen WARP passes, the exact plugin and managed
+Require thirteen receipt tests, sixteen WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -45,6 +45,9 @@ Never disable a graphics adapter or trigger removal on a running device.
 | `resize` | After 60 pairs at 128×64, pairs 61–63 at 256×128 each match all 32,768 pixels per eye. Deliver stale serial 60 while 61 is armed. |
 | `reset` | A replacement fence at 1,000 cannot release the old pair. After original completion, confirm the same GL thread, then reset onto a different thread. Only the new owner can copy and unregister. A stale marker must leave cleanup armed. |
 | `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
+| `target-loss` | Release the right eye after three retirements. Replace both eyes at unchanged size. Serial 3 must submit no command list while 4 is armed. Verify three more pairs. |
+| `target-producer` | Lose the right target after copy delivery. Both native references must remain leased until the original producer fence completes. Cancel the old prediction and resume. |
+| `target-private` | Lose the right target after submission behind a blocked private queue. Verify no early release, then unblock and require both slices to pass before teardown. |
 | `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
 | `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |
 | `limit` | Repeated target loss permits three replacements. The fourth request stops without a fifth allocation pair. |
@@ -55,6 +58,29 @@ root. Replacements must reject stale identities and callbacks and leave
 the desktop camera and active target restored. These injected controls
 do not establish physical adapter recovery. The separately authorized
 48-pair baseline below does not exercise resize or device loss.
+
+### Opt-in loss of one target
+
+Use `-TargetLoss` alone on the offline `Prepare.ps1` command. Pin the
+`v5-mono-target-loss` preflight and require a separate single-attempt grant
+for that profile. The observer adds `-v5FixtureTargetLoss` only to this
+player. Use a fresh root and the same limits, commands and cleanup below.
+
+Require six 128×64 pairs, twelve draws and 8,192 matching pixels per eye
+per pair. After pair 3 retires through both fences, the scene checks the
+owner is idle and both targets match its lease. It releases only the
+inactive right eye. Require `loss retired=3 right=lost left=created` before
+pair 4. The injector must replace both eyes without help from the scene.
+Generation and revision advance together from 1 to 2 at pair 4, with
+unchanged device epoch and continuous serials, frame numbers and times.
+
+The scene posts serial 3 again before staging 4 and checks refusal of the
+old retirement identity. WARP separately forces stale delivery with the
+new copy armed and tests both pending fences. The player never releases
+in-flight resources or simulates device removal. Require the private
+loader's `session retired=3 128x64 CCLS` and `session retired=6 128x64 CCLSCLS`
+immediately after those pairs, followed by `close CCLSCLSI`. Require both
+final targets released, desktop restored, and ownership closed.
 
 ### Opt-in scripted resize
 
