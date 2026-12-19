@@ -353,7 +353,127 @@ public partial class Injector
         CheckMenuEntry();
         CheckGeometry();
         CheckPlacementNavigation();
+        CheckContextRay();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
+
+        void CheckContextRay()
+        {
+            head = new RigidPose(new Position(0, 1, 0), Orientation.Identity);
+            sample.Aim = head;
+            sample.Down = sample.ContextDown = false;
+            var center = origin.Center;
+            var yaw = origin.Yaw;
+            var shortcutCount = session.CameraShortcutCount;
+            var recenterCount = Logger.applied;
+            var defaultPlacement = session.AppliedPanelPlacement;
+            var gameplay = new System.Collections.Generic.List<string>();
+            ulong sequence = 0;
+            using var handoff = BindControlledPanelAimHandoff();
+            Check(handoff != null && BindControlledPanelAimHandoff() == null, "one cooperative ray owner");
+            Check(Task.Run(() =>
+            {
+                try { handoff.TryRoute(1, head, true, true, true, false, false, out _); return false; }
+                catch (InvalidOperationException) { return true; }
+            }).Result, "foreign thread cannot route gameplay aim");
+
+            void Feed(string tag, int x, bool ownsInput = true, bool tracked = true)
+            {
+                var current = new RigidPose(new Position(x, 2, 3), Orientation.Identity);
+                if (handoff.TryRoute(++sequence, current, ownsInput, true, tracked,
+                    sample.Down, sample.ContextDown, out var output))
+                {
+                    Check(output.Position.X == x && output.Position.Y == 2 && output.Position.Z == 3 &&
+                        output.Rotation.W == 1, "gameplay receives the current authored game ray");
+                    gameplay.Add(tag);
+                }
+            }
+
+            Step();
+            Feed("before-open", 11);
+            Edit();
+            var staged = defaultPlacement == ControlledPanelPlacement.Fixed
+                ? ControlledPanelPlacement.HeadFollow : ControlledPanelPlacement.Fixed;
+            Click(staged == ControlledPanelPlacement.Fixed ? 100 : 400, 50);
+            Check(panelPlacement == staged &&
+                session.AppliedPanelPlacement == defaultPlacement, "primary preview leaves the saved choice alone");
+            PointAt(100, 140);
+            sample.ContextDown = true;
+            Step();
+            Check(panel.Pressed == PanelAction.Apply, "context press captures a real target");
+            Feed("reserved-context", 12);
+            sample.Down = true;
+            Step();
+            sample.ContextDown = false;
+            Step();
+            sample.Down = false;
+            Step();
+            Check(panel.Visible && panel.Pressed == PanelAction.None &&
+                session.AppliedPanelPlacement == defaultPlacement, "overlapping buttons do not apply or cancel");
+
+            sample.ContextDown = true;
+            Step();
+            PointAt(299, 99);
+            sample.ContextDown = false;
+            Step();
+            Check(panel.Visible && panel.Pressed == PanelAction.None, "context release off the original target is inert");
+            PointAt(100, 140);
+            sample.ContextDown = true;
+            Step();
+            sample.ContextDown = false;
+            Step();
+            Closed();
+            Feed("release-frame", 13);
+            sample.ContextDown = true;
+            Step();
+            Feed("held-tail", 14);
+            sample.ContextDown = false;
+            Step();
+            Feed("after-context", 15);
+
+            sample.Aim = head;
+            Check(OpenControlledPanel(read, ControlledPanelPlacement.Fixed), "open fixed ray panel for context loss");
+            Step();
+            PointAt(200, 100);
+            Step();
+            sample.ContextDown = true;
+            Step();
+            Check(panel.Pressed == PanelAction.Recenter, "context over recenter is captured");
+            Step(ETrackingResult.Running_OutOfRange);
+            Closed();
+            Feed("bad-tracking", 16, tracked: false);
+            Step();
+            Feed("held-after-loss", 17);
+            sample.ContextDown = false;
+            Step();
+            Feed("after-loss", 18);
+
+            sample.Aim = head;
+            Check(OpenControlledPanel(read, ControlledPanelPlacement.Fixed), "reopen explicitly");
+            Step();
+            PointAt(200, 100);
+            Step();
+            sample.ContextDown = true;
+            Step();
+            sample.ContextDown = false;
+            Step();
+            Closed();
+            Feed("close-frame", 19);
+            Step();
+            Feed("after-close", 20);
+            Check(string.Join(" ", gameplay) == "before-open after-context after-loss after-close",
+                "independent gameplay aim trace resumes only on a later valid neutral sample");
+            Check(session.AppliedPanelPlacement == defaultPlacement && Logger.applied == recenterCount &&
+                session.CameraShortcutCount == shortcutCount && !poseCommands.HasShortcut &&
+                origin.Center.X == center.X && origin.Center.Y == center.Y && origin.Center.Z == center.Z &&
+                origin.Yaw.Equals(yaw), "context dismisses without committing placement or recentering");
+            Check(!handoff.TryRoute(sequence, head, true, true, true, false, false, out _),
+                "stale gameplay ray cannot replay");
+            Check(!handoff.TryRoute(++sequence, head, true, true, true, false, true, out _),
+                "stale gameplay ray requires a fresh neutral sample");
+            ++generation;
+            Check(!handoff.TryRoute(++sequence, head, true, true, true, false, false, out _),
+                "a different render generation needs a new aim binding");
+        }
 
         void CheckPlacementNavigation()
         {
@@ -410,7 +530,7 @@ public partial class Injector
             Closed();
             Check(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,"Back discards navigation preview");
 
-            foreach (var loss in new[]{"focus","desktop-revision","mixed-pointer","bad-action","stale-frame"})
+            foreach (var loss in new[]{"focus","desktop-revision","mixed-pointer","mixed-context","bad-action","stale-frame"})
             {
                 Check(OpenControlledPanelSettings(read,navigation:true),"navigation loss fixture");
                 Nav(neutral);
@@ -422,10 +542,11 @@ public partial class Injector
                 if (loss=="focus") OnApplicationFocus(false);
                 if (loss=="desktop-revision") ChangePlacementFromDesktop("head-follow");
                 if (loss=="mixed-pointer") sample.Down=true;
+                if (loss=="mixed-context") sample.ContextDown=true;
                 if (loss=="stale-frame") ++frameId;
                 Nav(loss=="bad-action" ? (ControlledPanelNavigation)99 : submit);
                 Closed();
-                sample.Down=false;
+                sample.Down=sample.ContextDown=false;
                 Check(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow,
                     "invalid navigation cannot apply the staged Fixed choice");
             }

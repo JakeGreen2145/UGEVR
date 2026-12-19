@@ -19,7 +19,7 @@ namespace Ugevr
         public PanelAction Pressed { get; private set; }
         internal double ScaledPixelsPerMeter { get; private set; } = PixelsPerMeter;
         long generation, source, frame;
-        bool held, navigationArmed;
+        bool held, contextPress, navigationArmed;
 
         internal static bool Valid(RigidPose pose)
         {
@@ -36,6 +36,7 @@ namespace Ugevr
             Visible=false;
             EditingPlacement=false;
             NavigatingPlacement=false;
+            contextPress=false;
             navigationArmed=false;
             Hover=Pressed=PanelAction.None;
         }
@@ -134,14 +135,27 @@ namespace Ugevr
         public PanelAction Sample(long trackingGeneration,long pointerId,long currentFrame,
             bool eligible,RigidPose aim,bool down,double now,PoseCommands commands)
         {
+            return Sample(trackingGeneration,pointerId,currentFrame,eligible,aim,down,false,now,commands);
+        }
+
+        internal PanelAction Sample(long trackingGeneration,long pointerId,long currentFrame,
+            bool eligible,RigidPose aim,bool down,bool contextDown,double now,PoseCommands commands)
+        {
             if (!Advance(trackingGeneration,pointerId,currentFrame,eligible && Valid(aim) && commands!=null,now))
                 return PanelAction.None;
             Hover=Hit(aim);
-            if (Hover!=Pressed) Pressed=PanelAction.None;
-            if (down && !held) Pressed=Hover;
-            held=down;
-            if (down || Pressed==PanelAction.None) return PanelAction.None;
-            PanelAction action=Pressed;
+            bool eitherDown=down || contextDown;
+            bool chord=down && contextDown;
+            if (Hover!=Pressed || chord || (held && eitherDown && contextPress!=contextDown))
+                Pressed=PanelAction.None;
+            if (eitherDown && !held && !chord)
+            {
+                Pressed=Hover;
+                contextPress=contextDown;
+            }
+            held=eitherDown;
+            if (eitherDown || Pressed==PanelAction.None) return PanelAction.None;
+            PanelAction action=contextPress ? (EditingPlacement ? PanelAction.Cancel : PanelAction.Close) : Pressed;
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 Hover=Pressed=PanelAction.None;

@@ -12,11 +12,69 @@ namespace Ugevr
         public long Source, OriginEpoch;
         public RigidPose Aim;
         public RigidPose? Wrist;
-        public bool Exclusive, Down;
+        public bool Exclusive, Down, ContextDown;
         public ControlledPanelNavigation Navigation;
     }
 
     public delegate ControlledPanelPointer ReadControlledPanelPointer(ulong generation, ulong frame, RigidPose head);
+
+    // A separate caller-owned game ray. The panel never forwards its own ray
+    // or either button level. The caller must use only the returned aim.
+    public sealed class ControlledPanelAimHandoff : IDisposable
+    {
+        readonly Thread owner = Thread.CurrentThread;
+        readonly Func<bool> canRoute;
+        readonly Action detach;
+        ulong lastSequence;
+        bool armed, disposed;
+
+        internal ControlledPanelAimHandoff(Func<bool> canRoute, Action detach)
+        {
+            this.canRoute = canRoute;
+            this.detach = detach;
+        }
+
+        public bool TryRoute(ulong sequence, RigidPose gameplayAim, bool ownsInput, bool focused,
+            bool tracked, bool primaryDown, bool contextDown, out RigidPose delivered)
+        {
+            RequireOwner();
+            if (disposed) throw new ObjectDisposedException(nameof(ControlledPanelAimHandoff));
+            delivered = default(RigidPose);
+            bool fresh = sequence > lastSequence;
+            if (fresh) lastSequence = sequence;
+            if (!fresh || !ownsInput || !focused || !tracked || !RecenterPanel.Valid(gameplayAim) || !canRoute())
+            {
+                Cancel();
+                return false;
+            }
+            if (!armed && (primaryDown || contextDown)) return false;
+            armed = true;
+            delivered = gameplayAim;
+            return true;
+        }
+
+        void RequireOwner()
+        {
+            if (Thread.CurrentThread != owner) throw new InvalidOperationException("Use the owning Unity thread.");
+        }
+
+        public void Cancel()
+        {
+            RequireOwner();
+            Disarm();
+        }
+
+        internal void Disarm() { armed = false; }
+
+        public void Dispose()
+        {
+            RequireOwner();
+            if (disposed) return;
+            disposed = true;
+            Disarm();
+            detach();
+        }
+    }
 
     [Flags]
     public enum ControlledPanelMenuButtons { None = 0, Keyboard = 1, StickClick = 2 }
@@ -90,11 +148,12 @@ public partial class Injector
     Thread panelThread;
     ReadControlledPanelPointer panelReader;
     ControlledPanelMenu panelMenu;
+    ControlledPanelAimHandoff panelAimHandoff;
     ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
     ControlledPanelPlacement panelPlacement;
-    ulong panelGeneration, panelRecoveryFrame;
+    ulong panelGeneration, panelRecoveryFrame, panelAimBlockedFrame;
     long panelOrigin, panelSource, panelEditRevision;
     double panelTime, panelDistanceMeters, panelScale;
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
@@ -104,6 +163,7 @@ public partial class Injector
     {
         if (focused) return;
         panelMenu?.Disarm();
+        panelAimHandoff?.Disarm();
         if (panelReader != null) ResetPanel();
     }
 
@@ -125,6 +185,18 @@ public partial class Injector
     public bool OpenControlledPanel(ReadControlledPanelPointer reader)
     {
         return OpenControlledPanel(reader, session == null ? ControlledPanelPlacement.Fixed : session.AppliedPanelPlacement);
+    }
+
+    public ControlledPanelAimHandoff BindControlledPanelAimHandoff()
+    {
+        if (Thread.CurrentThread != panelThread || panelAimHandoff != null || readingPanel || !PanelEligible())
+            return null;
+        ulong bindingGeneration = generation;
+        panelAimHandoff = new ControlledPanelAimHandoff(
+            () => generation == bindingGeneration && !readingPanel && panelReader == null &&
+                frameId != panelAimBlockedFrame && PanelEligible(),
+            () => panelAimHandoff = null);
+        return panelAimHandoff;
     }
 
     public ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
@@ -195,6 +267,7 @@ public partial class Injector
         panelDistanceMeters = distanceMeters;
         panelScale = scale;
         panelReader = reader;
+        panelAimHandoff?.Disarm();
         return true;
     }
 
@@ -207,6 +280,8 @@ public partial class Injector
     void ResetPanel()
     {
         panelMenu?.Disarm();
+        panelAimHandoff?.Disarm();
+        panelAimBlockedFrame = frameId;
         menuPanelOpen = false;
         panelReader = null;
         panelEditingPlacement = false;
@@ -293,7 +368,7 @@ public partial class Injector
         if (panelReader == null) return;
         double now = InputClock();
         bool validInput = panelNavigation
-            ? !pointer.Down && pointer.Navigation >= ControlledPanelNavigation.None &&
+            ? !pointer.Down && !pointer.ContextDown && pointer.Navigation >= ControlledPanelNavigation.None &&
                 pointer.Navigation <= ControlledPanelNavigation.Back
             : RecenterPanel.Valid(pointer.Aim);
         if (!pointer.Exclusive || panelGeneration != generation || pointer.Generation != generation || pointer.Frame != frameId ||
@@ -334,7 +409,7 @@ public partial class Injector
                 return;
             }
         }
-        if (panelSuspended && pointer.Down) return;
+        if (panelSuspended && (pointer.Down || pointer.ContextDown)) return;
         panelTime = InputClock();
         if (!panel.Visible)
         {
@@ -351,7 +426,7 @@ public partial class Injector
         var action = panelNavigation
             ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
             : panel.Sample((long)generation, pointer.Source, (long)frameId,
-                true, pointer.Aim, pointer.Down, panelTime, poseCommands);
+                true, pointer.Aim, pointer.Down, pointer.ContextDown, panelTime, poseCommands);
         if (panelEditingPlacement)
         {
             if (action == PanelAction.Apply)
