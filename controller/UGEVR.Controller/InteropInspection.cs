@@ -9,6 +9,7 @@ namespace UGEVR.Controller;
 // Wrapper IL is evidence about a generated assembly, never executable input.
 // These signatures are also the keys in Unity's retained C++ comments.
 internal sealed record InteropMethod(string Signature, string Body);
+internal sealed record InteropSurface(InteropMethod[] Methods, InteropMethod[] RenderTargets, InteropMethod[] Objects);
 
 internal static class InteropInspection
 {
@@ -26,7 +27,7 @@ internal static class InteropInspection
         ["System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)"] = true,
         ["UnityEngine.Camera/CameraCallback UnityEngine.Camera::get_onPreRender()"] = true,
         ["System.Void UnityEngine.Camera::set_onPreRender(UnityEngine.Camera/CameraCallback)"] = true,
-        ["System.IntPtr UnityEngine.Texture::GetNativeTexturePtr()"] = false,
+        [NativePointer] = false,
         ["System.Void UnityEngine.Rendering.CommandBuffer::.ctor()"] = false,
         ["System.Void UnityEngine.Rendering.CommandBuffer::Dispose()"] = false,
         ["System.Void UnityEngine.Rendering.CommandBuffer::Dispose(System.Boolean)"] = false,
@@ -40,8 +41,48 @@ internal static class InteropInspection
         [$"System.Void {Scene}Manager::remove_sceneUnloaded({Unload})"] = true
     };
 
-    static readonly HashSet<string> Owners = Signatures.Keys.Select(k => k.Split("::")[0].Split(' ')[1]).ToHashSet();
-    internal static InteropMethod[] Unavailable() => Signatures.Keys.Select(s => new InteropMethod(s, "unknown")).ToArray();
+    const string NativePointer = "System.IntPtr UnityEngine.Texture::GetNativeTexturePtr()";
+    // The hosted plugin and OpenXRBuiltInEyes use this exact five-argument
+    // constructor. A default constructor or another format overload won't do.
+    static readonly Dictionary<string, bool> Targets = new()
+    {
+        ["System.Int32 UnityEngine.SystemInfo::get_maxTextureSize()"] = true,
+        ["System.Void UnityEngine.RenderTexture::.ctor(System.Int32,System.Int32,System.Int32,UnityEngine.RenderTextureFormat,UnityEngine.RenderTextureReadWrite)"] = false,
+        ["System.Boolean UnityEngine.RenderTexture::Create()"] = false,
+        ["System.Boolean UnityEngine.RenderTexture::IsCreated()"] = false,
+        ["System.Boolean UnityEngine.RenderTexture::get_sRGB()"] = false,
+        ["System.Int32 UnityEngine.RenderTexture::get_depth()"] = false,
+        ["UnityEngine.RenderTextureFormat UnityEngine.RenderTexture::get_format()"] = false,
+        ["System.Int32 UnityEngine.RenderTexture::get_width()"] = false,
+        ["System.Int32 UnityEngine.RenderTexture::get_height()"] = false,
+        ["UnityEngine.Rendering.TextureDimension UnityEngine.RenderTexture::get_dimension()"] = false,
+        ["System.Int32 UnityEngine.RenderTexture::get_antiAliasing()"] = false,
+        ["System.Void UnityEngine.RenderTexture::set_antiAliasing(System.Int32)"] = false,
+        ["System.Boolean UnityEngine.RenderTexture::get_useMipMap()"] = false,
+        ["System.Void UnityEngine.RenderTexture::set_useMipMap(System.Boolean)"] = false,
+        [NativePointer] = false,
+        ["UnityEngine.RenderTexture UnityEngine.Camera::get_targetTexture()"] = false,
+        ["System.Void UnityEngine.Camera::set_targetTexture(UnityEngine.RenderTexture)"] = false,
+        ["UnityEngine.RenderTexture UnityEngine.RenderTexture::get_active()"] = true,
+        ["System.Void UnityEngine.RenderTexture::set_active(UnityEngine.RenderTexture)"] = true,
+        ["System.Void UnityEngine.RenderTexture::Release()"] = false
+    };
+    static readonly Dictionary<string, bool> Objects = new()
+    {
+        ["System.Void UnityEngine.Object::set_hideFlags(UnityEngine.HideFlags)"] = false,
+        ["System.Void UnityEngine.Object::Destroy(UnityEngine.Object)"] = true
+    };
+
+    static readonly HashSet<string> Owners = Signatures.Keys.Concat(Targets.Keys).Concat(Objects.Keys)
+        .Select(k => k.Split("::")[0].Split(' ')[1]).ToHashSet();
+
+    static InteropSurface Surface(Dictionary<string,string> found, string fallback)
+    {
+        InteropMethod Row(string key) => new(key, found.GetValueOrDefault(key, fallback));
+        return new(Signatures.Keys.Select(Row).ToArray(), Targets.Keys.Select(Row).ToArray(), Objects.Keys.Select(Row).ToArray());
+    }
+
+    internal static InteropSurface Unavailable() => Surface(new(), "unknown");
 
     static string Text(MetadataReader reader, StringHandle handle)
     {
@@ -77,11 +118,14 @@ internal static class InteropInspection
             return Text(reader, parent.Namespace) + "." + Text(reader, parent.Name) + "/" + local;
         }
         string full = Text(reader, type.Namespace) + "." + local;
-        bool value = full is Scene or "UnityEngine.Vector3" or "UnityEngine.Quaternion";
+        if (!full.StartsWith("UnityEngine.", StringComparison.Ordinal)) return null;
+        bool value = full is Scene or "UnityEngine.Vector3" or "UnityEngine.Quaternion"
+            or "UnityEngine.RenderTextureFormat" or "UnityEngine.RenderTextureReadWrite"
+            or "UnityEngine.Rendering.TextureDimension" or "UnityEngine.HideFlags";
         return value == (tag == 0x11) ? full : null;
     }
 
-    internal static InteropMethod[] Read(PEReader pe, MetadataReader reader, InspectionBudget budget)
+    internal static InteropSurface Read(PEReader pe, MetadataReader reader, InspectionBudget budget)
     {
         var found = new Dictionary<string, string>();
         int count = 0;
@@ -102,7 +146,8 @@ internal static class InteropInspection
                 bool isStatic = method.Attributes.HasFlag(MethodAttributes.Static);
                 if (blob.ReadByte() != (isStatic ? 0 : 0x20)) continue;
                 int arity = blob.ReadCompressedInteger();
-                if (arity > 3) continue;
+                if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" &&
+                                   reader.StringComparer.Equals(method.Name, ".ctor"))) continue;
                 var result = TypeName(reader, ref blob);
                 if (result == null) continue;
                 var args = new string?[arity];
@@ -113,11 +158,13 @@ internal static class InteropInspection
                 }
                 if (blob.RemainingBytes != 0 || args.Contains(null)) continue;
                 string signature = $"{result} {owner}::{Text(reader, method.Name)}({string.Join(",", args)})";
-                if (!Signatures.TryGetValue(signature, out bool expected) || expected != isStatic) continue;
+                if (!Signatures.TryGetValue(signature, out bool expected) &&
+                    !Targets.TryGetValue(signature, out expected) && !Objects.TryGetValue(signature, out expected)) continue;
+                if (expected != isStatic) continue;
                 if (!found.TryAdd(signature, Body(pe, reader, method, budget))) found[signature] = "ambiguous";
             }
         }
-        return Signatures.Keys.Select(s => new InteropMethod(s, found.GetValueOrDefault(s, "not_observed"))).ToArray();
+        return Surface(found, "not_observed");
     }
 
     static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -179,6 +226,9 @@ internal static class InteropInspection
             if (size < 0 || size > il.RemainingBytes) return "unknown_il";
             il.Offset += size;
         }
+        // A constructor may call its base before an unconditional throw.
+        if (reader.StringComparer.Equals(method.Name, ".ctor") && codes is [0x02, 0x28, ..])
+            codes.RemoveRange(0, 2);
         // A throw inside a null-argument guard is not an unconditional stub.
         if (codes is [0x72, 0x73, 0x7a, ..] or [0x73, 0x7a, ..] or [0x14, 0x7a, ..]) return "throwing_stub";
         if (!codes.Contains((ushort)0x2a)) return "unknown_il";
