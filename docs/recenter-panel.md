@@ -1,9 +1,59 @@
 # Fixed recenter panel
 
-The #49 panel is a tracking-space input model. The [Unity texture renderer](../tests/RecenterPanelTexture/README.md) supplies the two buttons and their hover and press states. The model has no automatic activation, stereo presentation or game event adapter. It uses the injector's existing PoseCommands shortcut so a request expires in 250 ms, loses eligibility on focus loss and uses the latest valid head when applied. It refuses to overwrite a pending shortcut.
+[Issue #49](https://github.com/JakeGreen2145/UGEVR/issues/49) covers injector menus and game UI under [#24](https://github.com/JakeGreen2145/UGEVR/issues/24). This slice connects a controlled host to the two-button panel on the Built-in Mono OpenVR D3D11 route. It has no automatic activation, physical controller binding or game event adapter.
 
-Open with a trusted head pose in meters, a positive tracking generation and a positive identifier for one owned controller. The panel stays one meter along the opening head's forward direction with its original orientation. Draw the 600 by 200 texture on a 0.6 by 0.2 meter quad. Pixel coordinates start at top left. AtPixel defines both button regions and their inactive margins.
+## Controlled host contract
 
-Supply current aim poses in the same space with +Z forward, a monotonic clock in seconds, and consecutive frame numbers starting immediately after opening. Pass eligible only when the session permits shortcuts and owns the pointer with valid tracking and focus. Close explicitly on disable, missing input or origin change. Never forward the same press to gameplay. Reopening requires a neutral sample before pressing. Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. A returned Recenter denotes a queued request. Only successful ApplyShortcut establishes a tracking change.
+Set `[Extensions]` key `EnableControlledRecenterPanel = true` in the injector configuration before launch. This enables registration only. An already loaded, trusted in-process host must explicitly call `injector.OpenControlledPanel(reader)` on the Unity thread while focused and submitting frames. No client is discovered or loaded. False means unavailable or already owned. A missing or unsupported `Unlit/Texture` shader refuses admission. The separate pose publisher is unnecessary.
 
-Run `dotnet run --project tests/ManagedBoundary -- --session-checks` for controlled ray, capture, rejection and tracking behavior. This leaves visual presentation, input ownership, game interaction, shared settings, follow and wrist modes, the five-profile matrix and physical readability open.
+Keep one `Ugevr.ReadControlledPanelPointer` delegate until dismissal. The host must own an independent pointer with no gameplay path, including the opening and closing edges and any held input after cancellation. The injector cannot suppress events another adapter or the game reads independently. Never copy physical triggers, keyboard, mouse, gamepad or game actions into this channel. Exclusive is a trusted host assertion, with no operating-system capture. Only controlled synthetic input is qualified offline.
+
+The callback runs synchronously before shortcut application for each valid pose. Return one fresh `Ugevr.ControlledPanelPointer` with the supplied Generation and Frame, a stable positive Source and OriginEpoch, current Aim in standing tracking meters (+Z forward), Down and Exclusive. Change OriginEpoch on any tracking-space reset, including a reset within standing space. Return default on loss. Keep the callback short and free of game side effects. Use `injector.CloseControlledPanel(reader)` for explicit cancellation or host teardown.
+
+The first accepted sample anchors the panel one meter ahead of that head. The next sample must be neutral before a press can start. The host must renew ownership within 250 ms. A frame gap, origin or source change, invalid aim, missing focus or tracking, camera loss, session edit, competing shortcut, reader fault, target drain or disable retires the request. Opening again requires an explicit call. Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful PoseCommands.ApplyShortcut establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.
+
+## Stereo presentation
+
+The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Both eyes use the same opening anchor, current raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
+
+## Verification
+
+Run these CPU checks from the repository root.
+
+```
+dotnet run --project tests/RecenterPanelStereo -c Release
+dotnet run --project tests/RecenterPanelTexture -c Release
+dotnet run --project tests/ManagedBoundary -c Release -- --session-checks
+```
+
+The stereo fixture runs the injector partial, model, PoseCommands, InjectorSession, CameraLifetime, CameraViewport, texture renderer, StereoOptics and draw path with stand-ins for Unity and OpenVR. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
+
+To verify the controller accepts the resulting status, run the following commands. The fixture publishes a heartbeat for its own process in each mode. The controller must report fresh status with the shortcut count omitted for a plain launch and increased from 7 to 8 for an enabled gameplay profile.
+
+```
+dotnet build controller/UGEVR.Controller -c Release
+dotnet run --project tests/RecenterPanelStereo -c Release -- controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll
+```
+
+The injector stages the pointer until fresh desktop camera selection completes. If a held press ends as the camera becomes orthographic, gains a target texture or matches an ambiguous viewport, the fixture requires dismissal with unchanged tracking and shortcut count. The selected camera must still match the last submitted pair. A sample older than 250 ms at draw time retires the panel before any panel drawing, even if the session remains active.
+
+For an authorized validation worker, use a controlled Built-in Mono D3D11 player with OpenVR, an independent game input counter and paired eye captures. Record build, settings, first refusal and cleanup separately. Leave other input adapters off. Check default refusal, then enable the key and explicitly open once per trial. A synthetic reader can use this sequence for the recenter trial.
+
+```csharp
+int step = 0;
+RigidPose opening = default(RigidPose);
+ReadControlledPanelPointer reader = (generation, frame, head) =>
+{
+    if (step == 0) opening = head;
+    int phase = step++ / 8;
+    return new ControlledPanelPointer {
+        Generation = generation, Frame = frame, Source = 1, OriginEpoch = 1,
+        Exclusive = true, Aim = opening, Down = phase == 2
+    };
+};
+bool accepted = injector.OpenControlledPanel(reader);
+```
+
+1. Check upright text and correct left/right disparity against independent projections of all four corners. Translate and turn the head after opening. The panel must stay fixed while the scene moves. Verify mint hover, amber press and disappearance on release in both eyes. Check exactly one successful recenter against the release pose and zero game clicks.
+2. Repeat with Aim.Position offset by `opening.Rotation.Rotate(new Position(.2,0,0))` for Close. Expect dismissal without recenter. Repeat while held with Exclusive false, focus loss, disable and an origin change separately. Verify no deferred action, no automatic reopening, clean next frame and no retained material or texture after Unity destruction runs.
+3. Preserve paired images, host samples, game counter and injector logs. A CONTROLLED_PANEL action of Recenter records queueing. Verify `CONTROLLED_PANEL applied=position_and_yaw` and resulting tracking separately. Only sessions with the gameplay shortcut counter enabled report CAMERA_SHORTCUT. Physical pointing, readability, shared settings, follow and wrist modes, game UI events and the five-profile matrix remain open.

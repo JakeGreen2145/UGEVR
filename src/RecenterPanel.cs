@@ -17,7 +17,7 @@ namespace Ugevr
         long generation, source, frame;
         bool held;
 
-        static bool Valid(RigidPose pose)
+        internal static bool Valid(RigidPose pose)
         {
             Position p=pose.Position;
             Orientation q=pose.Rotation;
