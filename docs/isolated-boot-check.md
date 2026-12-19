@@ -1,0 +1,79 @@
+# Private simulator boot and refusal recovery
+
+The SteamVR hold remains in force. Only the exclusive validator may perform a
+separately authorized, leased boot. No panel, probe, application, input or
+gameplay work is part of this check.
+
+The earlier c388151 and 3b5b645 attempts remain refusals. Both loaded
+unityvrtest and SlimeVR. The second bootstrap disabled `driver_slimevr`.
+The installed `slimevr` directory declares `SlimeVR` and `alwaysActivate=true`.
+The shared generator now uses `driver_SlimeVR` and rejects ambiguous names.
+Only a complete single-provider log can establish that this works.
+
+## Offline checks
+
+Run in Windows PowerShell from the pinned checkout.
+
+```powershell
+& ./diagnostics/RecenterPanelValidation/Test-Preflight.ps1
+& ./scripts/Test-SteamVRDriverInventory.ps1
+& ./scripts/Test-RefusedHeadset.ps1
+```
+
+These exercise the policy, inventory parser and synthetic cleanup decisions.
+No actual monitor quit, process discovery or installed SteamVR is needed.
+
+## First proof, after separate authorization only
+
+Require the exact reviewed checkout, clean tree, independently pinned diagnostic
+DLL and pose, installed SteamVR 2.19.7 and hashes of its runtime images and
+manifests. Confirm the existing Steam session belongs to the validator, the
+desktop is reserved and no game, Unity, VR client or SteamVR is running.
+Keep the prior refusal evidence. Inspect the driver list offline and require
+exact SlimeVR spelling. Do not change installed drivers or global settings.
+
+In one fresh dedicated shell on the leased desktop, capture stdout, stderr,
+exit status and elapsed time for this single command.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-IsolatedBootCheck.ps1
+```
+
+Allow 240 seconds for planning. Never time out by killing a process. Retain
+the complete new evidence/openvr-* directory including start.log, path
+registry, bootstrap, persisted policy, logs/vrserver.txt, boot-inventory.json,
+boot-shutdown.json and boot-complete.json, or boot-refusal.txt on refusal.
+Pin the final log independently. Verify the registered paths and exact
+disabled sections, one simulator provider, exact activation and serial at
+both audits, unchanged startup identity, monitor-attributed quit, graceful
+exit, zero remaining runtime processes, unchanged pose and clean checkout.
+No success claim follows from cleanup alone. On any discrepancy preserve
+the evidence and stop. Keep the lease and escalate if cleanup is uncertain.
+Never retry or fall back to the ordinary stop helper.
+
+## Consumer contract
+
+Pass a fresh empty hashtable via `-RefusalBoot` to
+`Use-IsolatedTestHeadset.ps1 -StartMonitorWithSlowShutdown`. Only if the
+initial inventory is refused **before any client work**, invoke
+`& ./scripts/Stop-RefusedTestHeadset.ps1 -Boot $token` in that shell and
+propagate the original failure. The boot-only diagnostic also uses this
+path after successful inventory because it never starts a client. Once
+a probe or player can have run, this path is forbidden. Keep ordinary
+admitted shutdown and its idle checks unchanged.
+
+The one-use token expires after two minutes. Recovery requires the original
+monitor and initial server/compositor pair, exact process times, paths, user
+and Windows session, stable bootstrap and registry, and matching private
+startup and connection records. Only the installed monitor, compositor,
+VR web helpers and preexisting same-user Steam and Steam web helpers are
+eligible. Each New Connect record must match one completed ProcessConnected
+pair by PID, executable, numeric role and application key. A disconnect before
+quit prevents the request. A new connection during shutdown or a missing,
+unknown or repeated disconnect invalidates the final evidence.
+Missing ownership records, process churn, a changing log or unknown
+clients prevent quit. Incomplete driver activation may still permit cleanup
+when all ownership evidence is intact. A missing server or compositor does
+not. The helper requests one graceful quit through the installed monitor.
+It never force-closes or retries. Process and log checks cannot atomically
+exclude a concurrent external launch, so desktop exclusivity is required.

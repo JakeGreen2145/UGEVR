@@ -1,0 +1,46 @@
+# Exclusive validator only, in a new PowerShell process. No application or probe.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$token = @{}
+$mutex = New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
+$held = $false
+try {
+    $held = $mutex.WaitOne(0)
+    if (!$held) { throw 'Another scenario is active.' }
+    $start = . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -StartMonitorWithSlowShutdown -RefusalBoot $token
+    $base = Split-Path $env:VR_PATHREG_OVERRIDE -Parent
+    Write-Output $base
+    try {
+        $start | Set-Content -LiteralPath "$base/start.log" -Encoding UTF8
+        . "$PSScriptRoot/RefusedHeadset.ps1"
+        $boot = [AppDomain]::CurrentDomain.GetData($token.Key)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath $boot.Log) -or
+               !(Select-String -LiteralPath $boot.Log -SimpleMatch 'Active HMD set to ' -Quiet) -or
+               !(Select-String -LiteralPath $boot.Log -SimpleMatch 'vrcompositor.exe (VRApplication_Background)' -Quiet)) {
+            if ($clock.Elapsed.TotalSeconds -ge 35) { throw 'Incomplete private boot.' }
+            Start-Sleep -Milliseconds 250
+        }
+        # Allow the background web clients to finish connecting before taking the two snapshots.
+        Start-Sleep -Seconds 8
+        $policy = Get-BootPolicy
+        Assert-PanelConfigContinuity $boot.Policy $policy
+        $server = @(Get-Process -Name vrserver)
+        if ($server.Count -ne 1) { throw 'Ambiguous server.' }
+        $audit = Invoke-PanelDriverAudit $repo $policy $server[0].Id
+        $audit | ConvertTo-Json | Set-Content -LiteralPath "$base/boot-inventory.json" -Encoding UTF8
+    } catch {
+        $_.Exception.Message | Set-Content -LiteralPath "$base/boot-refusal.txt" -Encoding UTF8
+        throw
+    } finally {
+        $shutdown = & "$PSScriptRoot/Stop-RefusedTestHeadset.ps1" -Boot $token
+        $shutdown | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$base/boot-shutdown.json" -Encoding UTF8
+    }
+    if ($shutdown.ServerPid -ne $audit.serverPid) { throw 'Server changed after inventory.' }
+    $completed = & "$PSScriptRoot/Assert-SteamVRDriverInventory.ps1" -Log $shutdown.ServerLog -ServerPid $shutdown.ServerPid -Config $env:VR_CONFIG_PATH -Runtime $env:VR_OVERRIDE -Driver $policy.Driver -RequireExit -ExpectedSha256 $shutdown.FinalSha256
+    $completed | ConvertTo-Json | Set-Content -LiteralPath "$base/boot-complete.json" -Encoding UTF8
+    $completed
+} finally {
+    if ($held) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}
