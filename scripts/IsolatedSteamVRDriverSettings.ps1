@@ -6,7 +6,7 @@ function Get-IsolatedSteamVRDisabledDrivers([string]$Runtime) {
     }
     $directories = @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)
     if (!$directories.Count) { throw 'SteamVR driver inventory is empty.' }
-    $drivers = @('null')
+    $drivers = @()
     foreach ($directory in $directories) {
         if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Unexpected runtime driver reparse point $($directory.FullName)"
@@ -23,10 +23,17 @@ function Get-IsolatedSteamVRDisabledDrivers([string]$Runtime) {
             if ($identity -isnot [string] -or $identity -notmatch '^[a-zA-Z0-9_-]+$' -or $identity -eq 'unityvrtest') {
                 throw "Unexpected runtime driver identity in $manifestPath"
             }
-            $drivers += $identity.ToLowerInvariant()
         }
+        # The provider name is case-sensitive even on a case-insensitive disk.
+        # PowerShell cannot safely represent two case aliases in one settings object.
+        if ($manifest.name -ne $directory.Name -or $manifest.name -in $drivers -or
+            ($manifest.name -eq 'null' -and $manifest.name -cne 'null')) {
+            throw "Ambiguous runtime driver identity in $manifestPath"
+        }
+        $drivers += $manifest.name
     }
-    return @($drivers | Sort-Object -Unique)
+    if ('null' -notin $drivers) { $drivers += 'null' }
+    return @($drivers | Sort-Object)
 }
 
 function Assert-IsolatedSteamVRDriverSettings($Settings,[string[]]$DisabledDrivers) {
@@ -35,9 +42,9 @@ function Assert-IsolatedSteamVRDriverSettings($Settings,[string[]]$DisabledDrive
         $Settings.driver_unityvrtest.enable -isnot [bool] -or !$Settings.driver_unityvrtest.enable) {
         throw 'Expected a single forced unityvrtest driver.'
     }
-    $actual = @($Settings.PSObject.Properties.Name | Where-Object { $_ -like 'driver_*' -and $_ -ne 'driver_unityvrtest' })
+    $actual = @($Settings.PSObject.Properties.Name | Where-Object { $_ -like 'driver_*' })
     $expected = @($DisabledDrivers | ForEach-Object { "driver_$_" })
-    if (Compare-Object $expected $actual) { throw 'Unexpected isolated driver settings inventory.' }
+    if (Compare-Object ($expected + 'driver_unityvrtest') $actual -CaseSensitive) { throw 'Unexpected isolated driver settings inventory.' }
     foreach ($name in $expected) {
         $section = $Settings.PSObject.Properties[$name].Value
         if ($section.enable -isnot [bool] -or $section.enable) {

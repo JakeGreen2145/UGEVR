@@ -1,0 +1,271 @@
+# Private, pre-client boots only. This helper never initializes an OpenVR client.
+. "$PSScriptRoot/../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
+
+function Get-BootPolicy {
+    Get-PanelSimulatorConfig (Split-Path $PSScriptRoot -Parent) @{
+        Paths=$env:VR_PATHREG_OVERRIDE; Config=$env:VR_CONFIG_PATH
+        Logs=$env:VR_LOG_PATH; Runtime=$env:VR_OVERRIDE
+    }
+}
+
+function Get-BootProcesses {
+    # Include every matching process across Windows sessions. Missing metadata is fatal.
+    $names = 'vrmonitor','vrserver','vrcompositor','vrwebhelper','steam','steamwebhelper',
+        'Firewatch','OuterWilds','PanelValidation','VRProbe','Unity','vrdashboard','vrstartup','vrscene'
+    $filter = ($names | ForEach-Object { "Name='$_.exe'" }) -join ' OR '
+    foreach ($row in Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop) {
+        $owner = Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction Stop
+        $p = [Diagnostics.Process]::GetProcessById($row.ProcessId)
+        try {
+            if ($owner.ReturnValue -ne 0 -or !$owner.Sid -or !$row.ExecutablePath -or
+                $p.Path -ne $row.ExecutablePath -or $p.SessionId -ne $row.SessionId -or
+                [math]::Abs(($p.StartTime - $row.CreationDate).TotalMilliseconds) -gt 1 -or $p.HasExited) {
+                throw 'Uncertain process identity.'
+            }
+            [pscustomobject]@{
+                Name=$p.ProcessName; Id=$p.Id; Path=$p.Path; Ticks=$p.StartTime.ToUniversalTime().Ticks
+                Sid=$owner.Sid; Session=$p.SessionId
+            }
+        } finally { $p.Dispose() }
+    }
+}
+
+function New-RefusedHeadsetBoot {
+    $policy = Get-BootPolicy
+    $steam = (Resolve-Path -LiteralPath (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath).ProviderPath
+    if ($env:VR_OVERRIDE -ne "$steam\steamapps\common\SteamVR" -or
+        (Get-ChildItem -LiteralPath $env:VR_LOG_PATH -Force)) { throw 'Expected fresh private boot at installed runtime.' }
+    $images = @{
+        vrmonitor="$env:VR_OVERRIDE\bin\win64\vrmonitor.exe"
+        vrserver="$env:VR_OVERRIDE\bin\win64\vrserver.exe"
+        vrcompositor="$env:VR_OVERRIDE\bin\win64\vrcompositor.exe"
+        vrwebhelper="$env:VR_OVERRIDE\bin\vrwebhelper\win64\vrwebhelper.exe"
+        steam="$steam\steam.exe"; steamwebhelper="$steam\bin\cef\cef.win64\steamwebhelper.exe"
+    }
+    $hashes = @{}
+    foreach ($file in $images.Values) {
+        $item = Get-Item -LiteralPath $file
+        while ($item) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked image path $file" }
+            if ($item.PSIsContainer) { $item=$item.Parent } else { $item=$item.Directory }
+        }
+        $hashes[$file] = (Get-FileHash -LiteralPath $file).Hash
+    }
+    $before = @(Get-BootProcesses)
+    if ($before | Where-Object Name -NotIn 'steam','steamwebhelper') { throw 'Game or runtime already present.' }
+    @{
+        Policy=$policy; Images=$images; Hashes=$hashes; Before=$before
+        Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+        Earliest=[DateTime]::UtcNow.Ticks; Log="$env:VR_LOG_PATH\vrserver.txt"
+    }
+}
+
+function Read-BootLog($Boot) {
+    $file = Get-Item -LiteralPath $Boot.Log
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $file.CreationTimeUtc.Ticks -lt $Boot.Earliest -or $file.Length -gt 64MB) { throw 'Unexpected server log.' }
+    $stream = [IO.File]::Open($Boot.Log,'Open','Read','ReadWrite')
+    try {
+        $bytes = [byte[]]::new($file.Length)
+        $offset = 0
+        while ($offset -lt $bytes.Length) {
+            $n = $stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if (!$n) { throw 'Truncated server log.' }
+            $offset += $n
+        }
+        if ($stream.Length -ne $bytes.Length) { throw 'Unstable server log.' }
+    } finally { $stream.Dispose() }
+    $content = [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    if (!$content.EndsWith([char]10) -or $content -match '\x00|\r(?!\n)') { throw 'Incomplete server log.' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { @{Text=$content; Hash=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')} }
+    finally { $sha.Dispose() }
+}
+
+function Assert-BootClients($Boot,$Processes,[string]$Content,[hashtable]$Connected=@{}) {
+    $byId = @{}
+    foreach ($p in $Processes) {
+        if ($p.Id -le 0 -or $byId.ContainsKey($p.Id) -or !$Boot.Images[$p.Name] -or
+            $p.Path -ne $Boot.Images[$p.Name] -or $p.Sid -ne $Boot.Sid -or $p.Session -ne $Boot.Session) {
+            throw 'Game, unrelated client or ambiguous owner.'
+        }
+        if ($p.Name -in 'steam','steamwebhelper') {
+            if (!($Boot.Before | Where-Object { $_.Id -eq $p.Id -and $_.Ticks -eq $p.Ticks -and $_.Path -eq $p.Path })) {
+                throw 'New Steam client.'
+            }
+        } elseif ($p.Ticks -lt $Boot.MonitorTicks) { throw 'Stale runtime process.' }
+        $byId[$p.Id] = $p
+    }
+    $monitor = $byId[$Boot.MonitorId]
+    if ($Boot.MonitorTicks -lt $Boot.Earliest -or $monitor.Name -ne 'vrmonitor' -or
+        $monitor.Ticks -ne $Boot.MonitorTicks) { throw 'Monitor boot mismatch.' }
+    foreach ($name in 'vrserver','vrmonitor','vrcompositor') {
+        if (@($Processes | Where-Object Name -eq $name).Count -ne 1) { throw "Ambiguous or missing $name" }
+    }
+    foreach ($name in 'vrserver','vrcompositor') {
+        $pin = @($Boot.Core | Where-Object ProcessName -eq $name)
+        if ($pin.Count -ne 1 -or $byId[$pin[0].Id].Name -ne $name -or
+            $byId[$pin[0].Id].Ticks -ne $pin[0].Ticks) { throw "Replaced or unpinned $name" }
+    }
+    $server = $Processes | Where-Object Name -eq 'vrserver'
+    $config = $Boot.Policy.Overrides.Config
+    $runtime = $Boot.Policy.Overrides.Runtime
+    $startup = "vrserver 2.19.7 startup with PID=$($server.Id), config=$config, runtime=$runtime, arch=win64"
+    $types = @{vrmonitor='VRMonitor';vrcompositor='Background';vrwebhelper='WebHelper';steam='Background';steamwebhelper='Background'}
+    # EVRApplicationType and application keys observed on the private 2.19.7 boot.
+    $roles = @{VRMonitor=5;Background=3;WebHelper=8}
+    $apps = @{vrmonitor='openvr.component.vrmonitor';vrcompositor='openvr.component.vrcompositor'
+        vrwebhelper='openvr.component.vrwebhelper';steam='steam.client';steamwebhelper='system.generated.steamwebhelper.exe'}
+    $prefix = '^(?<stamp>[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3}) \[Info\] - '
+    $started = $false
+    $seen = @{}
+    $pending = $null
+    foreach ($line in $Content -split '\r?\n') {
+        if ($line -match 'quit all|watchdog timeout|graceful exit|VRApplication_(Scene|Overlay|Transition|Bootstrapper)|scene application|scene process') {
+            throw 'Scene or shutdown activity.'
+        }
+        if ($line -match 'startup\s+with\s+PID') {
+            if ($started -or $line -notmatch ($prefix + [regex]::Escape($startup) + '$')) { throw 'Wrong server startup.' }
+            $time = [DateTime]::ParseExact(($Matches.stamp -replace '  ',' '),'ddd MMM d yyyy HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+            $delay = ($time.ToUniversalTime().Ticks - $server.Ticks) / 1e7
+            if ($delay -lt -0.001 -or $delay -gt 5) { throw 'Server PID reuse or stale log.' }
+            $started = $true
+        }
+        if ($line -match 'Process\s*(?:Dis)?Connect') {
+            if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected BEGIN ([1-9]\d*) (.+\.exe) (\d+) (\S+)$')) {
+                $id = [int]$Matches[1]
+                $client = $byId[$id]
+                if ($pending -or !$seen[$id] -or $Connected.ContainsKey($id) -or
+                    $client.Path -ne $Matches[2] -or $Matches[3] -cne [string]$roles[$types[$client.Name]] -or
+                    $Matches[4] -cne $apps[$client.Name]) { throw 'Unmatched client lifecycle.' }
+                $pending = $id
+            } elseif ($pending -and $line -cmatch ($prefix + 'AppInfoManager\.ProcessConnected END$')) {
+                $Connected[$pending] = $apps[$byId[$pending].Name]
+                $pending = $null
+            } else { throw 'Malformed or interrupted client lifecycle.' }
+        } elseif ($line -match 'new\s+connect|connect\s+message') {
+            if (!$started -or $line -notmatch ($prefix + 'New Connect message from (.+?\.exe) \(VRApplication_(\w+)\) \(Args: .*\) ([1-9]\d*)\s*$')) {
+                throw 'Malformed client evidence.'
+            }
+            $id = [int]$Matches[3]
+            $client = $byId[$id]
+            if (!$client -or $seen[$id] -or $client.Path -ne $Matches[1] -or $types[$client.Name] -cne $Matches[2]) {
+                throw 'Unrelated or repeated connection.'
+            }
+            $seen[$id] = $true
+        } elseif ($line -match 'VRApplication_' -and
+                  $line -notmatch 'Creating Builtin AppInfo for .+\.exe \(VRApplication_(Background|WebHelper|VRMonitor)\)\. .*, (\d+)\s*$') {
+            throw 'Unknown application evidence.'
+        } elseif ($line -match 'Creating Builtin AppInfo for (.+\.exe) \(VRApplication_(\w+)\)\. .*, (\d+)\s*$') {
+            $id = [int]$Matches[3]
+            if (!$seen[$id] -or $byId[$id].Path -ne $Matches[1] -or $types[$byId[$id].Name] -cne $Matches[2]) {
+                throw 'Unmatched application evidence.'
+            }
+        }
+    }
+    if ($pending -or $Connected.Count -ne $seen.Count) { throw 'Incomplete client lifecycle.' }
+    foreach ($p in $Processes) {
+        if ($p.Name -in 'vrmonitor','vrcompositor','vrwebhelper' -and !$seen[$p.Id]) { throw 'Missing runtime client proof.' }
+    }
+    return $server.Id
+}
+
+function Get-BootSnapshot($Boot) {
+    if ([DateTime]::UtcNow.Ticks -gt ($Boot.Earliest + 1200000000L) -or
+        [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $Boot.Sid -or
+        [Diagnostics.Process]::GetCurrentProcess().SessionId -ne $Boot.Session) { throw 'Expired or foreign boot.' }
+    Assert-PanelConfigContinuity $Boot.Policy (Get-BootPolicy)
+    foreach ($file in $Boot.Hashes.Keys) {
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $Boot.Hashes[$file]) { throw 'Changed installed image.' }
+    }
+    $processes = @(Get-BootProcesses | Sort-Object Id)
+    $log = Read-BootLog $Boot
+    $connected = @{}
+    $serverId = Assert-BootClients $Boot $processes $log.Text $connected
+    @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected}
+}
+
+function Request-BootQuit($Boot,$Snapshot) {
+    $handles = @()
+    try {
+        foreach ($p in $Snapshot.Processes) {
+            $live = [Diagnostics.Process]::GetProcessById($p.Id)
+            $handles += $live
+            $null = $live.Handle
+            if ($live.StartTime.ToUniversalTime().Ticks -ne $p.Ticks -or $live.Path -ne $p.Path) {
+                throw 'Replaced process before quit.'
+            }
+            if ($p.Name -eq 'vrmonitor') { $monitor = $live }
+            if ($p.Name -eq 'vrserver') { $server = $live }
+        }
+        $remaining = @(Get-Process | Where-Object ProcessName -In 'vrmonitor','vrserver','vrcompositor','vrwebhelper','Unity','Firewatch','OuterWilds','VRProbe','PanelValidation')
+        if ((@($remaining.Id | Sort-Object) -join ',') -ne
+            (@($Snapshot.Processes | Where-Object Name -NotIn 'steam','steamwebhelper' | Select-Object -ExpandProperty Id) -join ',') -or
+            (Read-BootLog $Boot).Hash -ne $Snapshot.Log.Hash -or ($handles | Where-Object HasExited)) {
+            throw 'Boot changed immediately before quit.'
+        }
+        Start-Process -FilePath $Boot.Images.vrmonitor -ArgumentList 'vrmonitor://quit' -WindowStyle Hidden
+        if (!$server.WaitForExit(110000) -or !$monitor.WaitForExit(5000)) { throw 'Unconfirmed runtime exit.' }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (Get-Process | Where-Object ProcessName -In 'vrserver','vrmonitor','vrcompositor','vrwebhelper') {
+            if ($timer.Elapsed.TotalSeconds -ge 5) { throw 'Runtime processes remain.' }
+            Start-Sleep -Milliseconds 100
+        }
+    } finally { foreach ($handle in $handles) { $handle.Dispose() } }
+}
+
+function Assert-BootExit($Boot,$Connected,$Tail) {
+    $prefix = '^[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3} \[Info\] - '
+    $quit = $exited = $false
+    $disconnected = @{}
+    foreach ($line in $Tail -split '\r?\n') {
+        if (!$line) { continue }
+        if ($exited -or $line -match 'startup\s+with\s+PID|watchdog timeout|new\s+connect|connect\s+message|VRApplication_|Process\s*Connect|scene application|scene process') {
+            throw 'Unexpected activity during shutdown.'
+        }
+        if ($line -match 'quit all') {
+            if ($quit -or $line -cnotmatch ($prefix + "Process $($Boot.MonitorId): vrmonitor has initiated a quit all$")) {
+                throw 'Unattributed quit.'
+            }
+            $quit = $true
+        } elseif ($line -match 'Process\s*Disconnect') {
+            if (!$quit) { throw 'Premature client disconnect.' }
+            if ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected processid=([1-9]\d*) eLaunchingApp=LaunchingApp_None$')) {
+                $id = [int]$Matches[1]
+                if (!$Connected[$id] -or $disconnected[$id]) { throw 'Unmatched disconnect.' }
+                $disconnected[$id] = $true
+            } elseif ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected: Clearing application (\S+) PID (?:was ([1-9]\d*)|because ([1-9]\d*) has exited)$')) {
+                $id = [int]($Matches[2] + $Matches[3])
+                $app = $Connected[$id]
+                # A web helper may host the built-in system UI at disconnect.
+                if (!$disconnected[$id] -or ($Matches[1] -cne $app -and
+                    !($app -ceq 'openvr.component.vrwebhelper' -and $Matches[1] -ceq 'system.systemui'))) {
+                    throw 'Unmatched application cleanup.'
+                }
+            } else { throw 'Malformed disconnect.' }
+        } elseif ($line -match 'graceful exit') {
+            if (!$quit -or $line -cnotmatch ($prefix + '\[vrserver\] Graceful exit$')) { throw 'Unexpected exit.' }
+            $exited = $true
+        }
+    }
+    if (!$exited -or !$Connected.Count -or $disconnected.Count -ne $Connected.Count) { throw 'Unconfirmed graceful exit.' }
+}
+
+function Invoke-BootShutdown($Boot) {
+    $first = Get-BootSnapshot $Boot
+    $second = Get-BootSnapshot $Boot
+    if ($first.Log.Hash -ne $second.Log.Hash -or
+        ($first.Processes | ConvertTo-Json -Compress) -cne ($second.Processes | ConvertTo-Json -Compress)) {
+        throw 'Changed boot identities or client log.'
+    }
+    Request-BootQuit $Boot $second
+    $final = Read-BootLog $Boot
+    if (!$final.Text.StartsWith($second.Log.Text,[StringComparison]::Ordinal)) { throw 'Replaced server log.' }
+    $tail = $final.Text.Substring($second.Log.Text.Length)
+    Assert-BootExit $Boot $second.Connected $tail
+    [pscustomobject]@{
+        GracefulExit=$true; ServerLog=$Boot.Log; BeforeSha256=$second.Log.Hash; FinalSha256=$final.Hash
+        ServerPid=$second.ServerId; MonitorPid=$Boot.MonitorId; Processes=$second.Processes
+    }
+}

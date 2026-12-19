@@ -12,7 +12,7 @@ the depth test to preserve it.
 
 Independent pre-render and post-render callbacks verify that the two eye
 draws observe the same game tick, input poll and foreground position. The
-observer reads three center scanlines from both distinct eye targets after the pair.
+observer reads rows 120, 128 and 136 from both eye targets after the pair.
 The edge check covers columns 192–255, including a black guard band before
 the nearest quad at x=225. The native loader checks the moving white marker
 in the middle of these rows on each submitted slice. The scanline oracle
@@ -52,18 +52,22 @@ $sha = '8c7acf58a04b9b42239e25304cb3b82de5698d7654ff95190474001d77379ce9'
 Require eight numbered occlusion receipts and eight valid native swapchain
 pairs, with strictly increasing frame identities and matching last display
 time. Each pair must have two eye callbacks, the same game state in both eyes
-and the expected scanline in each target. Require at least two input states
+and all three expected scanlines in each target. Require at least two input states
 in the captures. Require zero player exit, desktop restoration and all four
 successful OpenXR destruction calls. Retain the result, build and player
 logs, package manifest and recorded hashes. Report cleanup independently if
 an assertion fails. The runner stages no OpenVR binaries.
 
-To replay, verify the logs against the hashes in `result.json` and run both
-readers with the recorded player exit code and final display time.
+Verify the logs against the hashes in `result.json` and replay the native
+reader with the recorded player exit code. Run the eight-pair reader only
+when the receipt includes a final display time. A missing time leaves the
+eight-pair check unverified.
 
 ```powershell
 ./scripts/Read-UnityOpenXRProbe.ps1 -Log $log -ExitCode $receipt.exitCode -Injected
-./scripts/Read-UnityOpenXREdgeOcclusion.ps1 -Log $log -LastDisplayTime $receipt.lastDisplayTime
+if ($null -ne $receipt.lastDisplayTime) {
+    ./scripts/Read-UnityOpenXREdgeOcclusion.ps1 -Log $log -LastDisplayTime $receipt.lastDisplayTime
+}
 ```
 
 This procedure covers a scripted game input consumer and pre-transfer eye
@@ -72,9 +76,30 @@ and HDRP are outside this fixture because the packaged OpenXR eye owner
 requires Built-in. Shipped-game input and physics, lit or temporal effects,
 external runtimes, and physical presentation require their own evidence.
 
-The first authorized attempt used harness `66740a4` and package `9ea4534`.
-The left eye read black at x=246 where the oracle expected the rear quad.
-The player exited 1 and all four OpenXR destroy calls succeeded. The failed
-attempt recorded the classified pixel alone, so its cause remains unresolved.
-The dedicated shader and expanded readback remove implicit color conversions
-and capture diagnostic RGB runs while preserving the horizontal edge checks.
+## Controlled refusal at 66740a4
+
+One run used the reviewed 66740a4 harness and the verified 9ea4534 package.
+The player exited 1 after the first independent pixel refusal. Eye 0 at
+input 2, column 246, expected the rear quad and read background. The
+command took 32.31 s. The eight-pair occlusion and cadence gate remains
+unverified.
+
+The separate cleanup receipt shows tick 4 drained with a skipped frame
+and four zero destroy results. No owned process remained. All four
+recorded log hashes matched and offline replay reproduced the native
+reader's refusal and cleanup fields. The eight-pair reader lacked a
+completed pair sequence and final display time. The queue recorded
+failure after cleanup.
+
+Evidence is in `evidence/unity-openxr-0c80cc6498b94978a6f2630e64bb8dd6`
+with replay at `X:\u43edge-66740a4-replay.json`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| result.json | `42b7a2fc60b4897fa3dc4b581ba36081f6908a8aecfafb4726d1204bd962781f` |
+| player.log | `c23b3bedd53ec99150a073750ef2b7dfe0455a45855c6458c14487d791d1a9bb` |
+| Replay JSON | `1d9e740c1ec1da6f769463356a3a2c3d74a0c8ebd16d4dbbbb977c1c6bf1648d` |
+
+That harness recorded only the pixel classification. The cause remains
+unresolved. The dedicated shader, three-row readback and RGB diagnostics
+described above were introduced after this attempt.

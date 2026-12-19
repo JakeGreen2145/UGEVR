@@ -6,11 +6,15 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [switch]$TestTrackingLoss,
       [switch]$TestTrackingPause,
       [switch]$StartMonitorWithSlowShutdown,
-      [switch]$RecordHandHaptics)
+      [switch]$RecordHandHaptics,
+      [hashtable]$RefusalBoot)
 
 # Run in a dedicated PowerShell process. Its children inherit the overrides.
 & {
     $ErrorActionPreference = 'Stop'
+    if ($null -ne $RefusalBoot -and (!$StartMonitorWithSlowShutdown -or $RefusalBoot.Count)) {
+        throw 'Refusal recovery requires a fresh empty boot token and monitor launch.'
+    }
     if ($ObservedLayout -and !$SimulateHands) { throw 'ObservedLayout requires SimulateHands.' }
     if ($RecordHandHaptics -and (!$SimulateHands -or $HmdProfile)) {
         throw 'RecordHandHaptics requires SimulateHands without a named profile.'
@@ -93,8 +97,27 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         $info.CreateNoWindow = $true
         $info.WindowStyle = 'Hidden'
         $info.EnvironmentVariables['STEAMVR_DISABLE_THREAD_WATCHDOGS'] = '1'
+        if ($null -ne $RefusalBoot) {
+            . "$PSScriptRoot/RefusedHeadset.ps1"
+            $ownership = New-RefusedHeadsetBoot
+        }
         $monitor = [Diagnostics.Process]::Start($info)
         try {
+            if ($null -ne $RefusalBoot) {
+                $ownership.MonitorId = $monitor.Id
+                $ownership.MonitorTicks = $monitor.StartTime.ToUniversalTime().Ticks
+                # Bind the initial server and compositor before admission. A partial
+                # boot with no such pair cannot be recovered by this capability.
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                do {
+                    $core = @(Get-Process | Where-Object ProcessName -In 'vrserver','vrcompositor')
+                    if ($core.Count -ge 2) { break }
+                    Start-Sleep -Milliseconds 200
+                } while ($timer.Elapsed.TotalSeconds -lt 15)
+                $ownership.Core = @($core | Select-Object Id,ProcessName,@{n='Ticks';e={$_.StartTime.ToUniversalTime().Ticks}})
+                $RefusalBoot.Key = 'UGEVR.Refusal.' + [guid]::NewGuid().ToString('N')
+                [AppDomain]::CurrentDomain.SetData($RefusalBoot.Key,$ownership)
+            }
             Write-Output "Started isolated monitor PID $($monitor.Id) with SteamVR thread watchdogs suppressed for this test."
         } finally {
             $monitor.Dispose()

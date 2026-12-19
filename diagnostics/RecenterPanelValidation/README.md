@@ -100,3 +100,26 @@ The private registry, config and server log are in
 `evidence/openvr-12bd572dd32e4c7c84439c6232d1d0cb`. The server log
 SHA-256 is
 `77a773f74da0fe3c33e201d0196dbad3c8e6e847b64df5d12221b9945f50e1c0`.
+
+## Controlled driver inventory refusal at 3b5b645
+
+The private bootstrap allowed only unityvrtest, disabled multiple-driver
+activation, and explicitly disabled all 16 discovered runtime driver
+identities. The fresh fixture built successfully. The server still
+loaded both unityvrtest and SlimeVR. The independent startup audit
+refused after 22.58 s, before any panel case or VR probe ran. The
+SteamVR hold was reinstated.
+
+The queue lease stayed active until separately authorized recovery.
+The verifier matched the original process handles, paths and creation
+times, the private registry, and the eight previously observed platform
+client identities before issuing one graceful quit. The monitor initiated
+the quit and the server recorded graceful exit. Recovery took 41.89 s
+with no probe or forced termination. The pose and checkout matched,
+no SteamVR process remained, and the queue recorded failure.
+
+The refusal and recovery receipts are `X:\u49panel-3b5b645-run.json`
+and `X:\u49panel-3b5b645-no-probe-recovery.json`. The full server log in
+`evidence/openvr-c2b7f6b13b474debbba312070f7869bf` has SHA-256
+`ad40e7d42b1c290bbbdd393a9414e9a4d8e33ab007a0ebcaf5c49146101f773d`.
+All five panel cases remain unverified.

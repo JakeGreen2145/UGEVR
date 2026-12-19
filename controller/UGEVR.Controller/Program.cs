@@ -19,6 +19,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --native-component PATH.dll, --managed-component PATH.dll and --lua-component PATH.lua for a v2 ZIP.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
+                Console.WriteLine("UGEVR profile inspect-lua-request|issue-lua-request --storage-root PATH --archive PATH.zip --game-id ID --build-sha256 HASH --profile-id GUID --host-id HASH [--expected-plan SHA256 (issue)]");
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
@@ -693,8 +694,11 @@ internal static partial class Program
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "wait-for-render", "expected-run-id", "expected-command-revision");
-        if (o.Has("expected-command-revision") && (!o.Has("expected-run-id") || enabled))
-            throw new ArgumentException("A disable revision guard requires --expected-run-id and disabled rendering.");
+        bool guarded = o.Has("expected-command-revision");
+        if (guarded && (!o.Has("expected-run-id") || (enabled &&
+            (!o.Has("retain-game-tilt") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
+             o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
+            throw new ArgumentException("A revision guard requires --expected-run-id and either disable or a tilt-only configuration.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "true" or "false" or "position" or "horizontal" or "yaw" or "height" or "horizon" or "rotation" or "reset-horizon")) throw new ArgumentException("Unsupported recenter operation.");
@@ -726,8 +730,15 @@ internal static partial class Program
                 locked["executable"] != session["executable"])
                 throw new InvalidOperationException("Session process changed before command.");
             var prior = LastCommand(path);
-            if (o.Has("expected-command-revision") && o.Required("expected-command-revision") != Number(prior.Revision))
+            if (guarded && o.Required("expected-command-revision") != Number(prior.Revision))
                 throw new InvalidOperationException("Command changed. Review current status before retrying.");
+            if (guarded && enabled)
+            {
+                var view = View(directory, locked);
+                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Tilt changes require an owned session with active rendering and no pending command.");
+            }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))

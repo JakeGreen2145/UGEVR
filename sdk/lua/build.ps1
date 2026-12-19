@@ -1,34 +1,63 @@
-param([switch]$Tests)
+[CmdletBinding(DefaultParameterSetName='Standalone')]
+param(
+    [Parameter(ParameterSetName='Standalone')][switch]$Tests,
+    [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorArchive,
+    [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorOutput,
+    [Parameter(Mandatory, ParameterSetName='Contributor')][string]$Compiler,
+    [Parameter(Mandatory, ParameterSetName='Contributor')][string]$PathMapRoot,
+    [Parameter(Mandatory, ParameterSetName='Contributor')][string]$Tar
+)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
-$out = New-Item -Force -ItemType Directory "$root\build\LuaPose"
-$archive = "$out\lua-5.4.8.tar.gz"
-if (!(Test-Path -LiteralPath $archive)) {
-    Invoke-WebRequest -UseBasicParsing https://www.lua.org/ftp/lua-5.4.8.tar.gz -OutFile $archive
+$contributor = $PSCmdlet.ParameterSetName -eq 'Contributor'
+$nativeFlags = @()
+if ($contributor) {
+    $out = Get-Item -LiteralPath $ContributorOutput
+    $work = New-Item -ItemType Directory -Path (Join-Path $out.Parent.FullName 'lua-compile')
+    $archive = Join-Path $work.FullName 'lua-5.4.8.tar.gz'
+    Copy-Item -LiteralPath $ContributorArchive -Destination $archive
+    $nativeFlags = '/Z7','/experimental:deterministic',"/pathmap:$PathMapRoot=/_/ugevr"
+} else {
+    $out = New-Item -Force -ItemType Directory "$root\build\LuaPose"
+    $archive = "$out\lua-5.4.8.tar.gz"
+    $Compiler = 'cl.exe'
+    $Tar = 'tar.exe'
+    if (!(Test-Path -LiteralPath $archive)) {
+        Invoke-WebRequest -UseBasicParsing https://www.lua.org/ftp/lua-5.4.8.tar.gz -OutFile $archive
+    }
 }
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
     '4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae') {
     throw "Lua source digest mismatch. Replace $archive"
 }
-$work = New-Item -ItemType Directory "$out\$([guid]::NewGuid())"
+if (!$contributor) {
+    $work = New-Item -ItemType Directory -Path (Join-Path $out.FullName ([guid]::NewGuid().ToString()))
+}
 Push-Location $work.FullName
 try {
-    tar.exe -xf $archive
+    & $Tar -xf $archive
     if ($LASTEXITCODE) { throw 'Lua extraction failed' }
     $lua = 'lua-5.4.8\src'
     $core = 'api code ctype debug do dump func gc lex mem object opcodes parser state string table tm undump vm zio auxlib'.Split(' ')
     $sources = $core | ForEach-Object { "$lua\l$_.c" }
-    cl.exe /nologo /O2 /TC /c $sources
+    & $Compiler /nologo /O2 /TC /c @nativeFlags $sources
     if ($LASTEXITCODE) { throw 'Lua compilation failed' }
     $flags = '/nologo','/O2','/W4','/WX','/UNDEBUG','/std:c++17','/EHs',"/I$root\sdk\include"
-    cl.exe @flags /c "/I$lua" "$PSScriptRoot\Script.cpp"
+    & $Compiler @flags @nativeFlags /c "/I$lua" "$PSScriptRoot\Script.cpp"
     if ($LASTEXITCODE) { throw 'Client compilation failed' }
-    $objects = (Get-ChildItem *.obj).Name
+    $objects = (Get-ChildItem *.obj | Sort-Object Name).Name
+    if ($contributor) {
+        & $Compiler @flags @nativeFlags "/I$root\sdk\host" "/I$PSScriptRoot" "$root\sdk\host\PosePublisher.cpp" "$PSScriptRoot\main.cpp" @objects "/Fe:$out\lua-pose.exe" /link /MACHINE:X64 /Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:lua-pose.pdb
+        if ($LASTEXITCODE) { throw 'Offline Lua pose example compilation failed' }
+        Copy-Item -LiteralPath "$PSScriptRoot\height.lua" -Destination $out
+        Copy-Item -LiteralPath 'lua-5.4.8\doc\readme.html' -Destination "$out\Lua-5.4.8-notices.html"
+        return
+    }
     # Independent consumer DLL. The injector supplies the only publisher.
-    cl.exe @flags /LD "$PSScriptRoot\Adapter.cpp" @objects "/Fe:$out\UGEVRLuaPose.dll"
+    & $Compiler @flags /LD "$PSScriptRoot\Adapter.cpp" @objects "/Fe:$out\UGEVRLuaPose.dll"
     if ($LASTEXITCODE) { throw 'Lua adapter compilation failed' }
     function Build-PoseHost($source, $name) {
-        cl.exe @flags "/I$root\sdk\host" "/I$PSScriptRoot" "$root\sdk\host\PosePublisher.cpp" $source @objects "/Fe:$out\$name.exe"
+        & $Compiler @flags "/I$root\sdk\host" "/I$PSScriptRoot" "$root\sdk\host\PosePublisher.cpp" $source @objects "/Fe:$out\$name.exe"
         if ($LASTEXITCODE) { throw "$name compilation failed" }
     }
     Build-PoseHost "$PSScriptRoot\main.cpp" 'pose'
@@ -50,5 +79,11 @@ try {
     }
 } finally {
     Pop-Location
-    Remove-Item -LiteralPath $work.FullName -Recurse -Force
+    if (!$contributor) {
+        $resolved = Get-Item -LiteralPath $work.FullName -Force
+        if ($resolved.Parent.FullName -ne $out.FullName -or ($resolved.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe Lua scratch directory cleanup.'
+        }
+        Remove-Item -LiteralPath $resolved.FullName -Recurse -Force
+    }
 }

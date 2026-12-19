@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$EditorPath,
     [Parameter(Mandatory)][string]$BepInExArchive,
-    [string]$PackageCache, [string]$CompilerRoot, [string]$SdkRoot
+    [string]$PackageCache, [string]$CompilerRoot, [string]$SdkRoot, [string]$LuaSourceArchive
 )
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot '..\..\scripts\Build-Contributor.ps1'
@@ -16,6 +16,11 @@ $expected = @(
     'UGEVR.Controller.runtimeconfig.json','UGEVR.Pose.dll','UGEVR.Pose.pdb','pose-client.obj',
     'PoseRegistration.dll','PoseRegistration.pdb'
 )
+$nativeSymbols = @('UnityVRRenderBridge.pdb')
+if ($PSBoundParameters.ContainsKey('LuaSourceArchive')) {
+    $expected += 'lua-pose.exe','lua-pose.pdb','height.lua','Lua-5.4.8-notices.html'
+    $nativeSymbols += 'lua-pose.pdb'
+}
 
 function Assert-Refusal($Options, $Path, $Message) {
     try { & $build @Options -Destination $Path }
@@ -31,9 +36,17 @@ Assert-Refusal $bad "$root\wrong-editor" 'Expected Unity.exe'
 $bad = $inputs.Clone()
 $bad.BepInExArchive = $build
 Assert-Refusal $bad "$root\wrong-loader" 'Missing or mismatched pinned input'
+if ($LuaSourceArchive) {
+    $bad = $inputs.Clone()
+    $bad.LuaSourceArchive = "$root\missing.tar.gz"
+    Assert-Refusal $bad "$root\missing-lua" 'Missing or mismatched pinned input'
+    $bad.LuaSourceArchive = $build
+    Assert-Refusal $bad "$root\wrong-lua" 'Missing or mismatched pinned input'
+}
 if (Test-Path -LiteralPath $root) { throw 'Invalid inputs left output.' }
 
 New-Item -ItemType Directory -Path $root | Out-Null
+if ($LuaSourceArchive) { & "$PSScriptRoot\Test-LuaSnapshot.ps1" -LuaSourceArchive $LuaSourceArchive -Root $root }
 '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>' |
     Set-Content "$root\Directory.Packages.props"
 '<Project><Import Project="missing-sentinel.props" /></Project>' | Set-Content "$root\Directory.Build.props"
@@ -58,6 +71,10 @@ try {
         }
         Assert-Refusal $inputs $path 'Destination exists'
         $report = Get-Content -LiteralPath "$path\provenance.json" -Raw | ConvertFrom-Json
+        if ($LuaSourceArchive -and ($report.luaOfflineExample.sourceArchiveSha256 -ne (Get-FileHash -LiteralPath $LuaSourceArchive).Hash -or
+                $report.luaOfflineExample.tarSha256 -ne (Get-FileHash -LiteralPath "$([Environment]::SystemDirectory)\tar.exe").Hash)) {
+            throw 'Missing or inconsistent Lua input provenance.'
+        }
         if ((Compare-Object $expected (Get-ChildItem -LiteralPath "$path\out" -Name -Force)) -or
             (Compare-Object $expected $report.outputSha256.PSObject.Properties.Name)) { throw 'Unexpected inventory.' }
         foreach ($name in $expected) {
@@ -72,15 +89,16 @@ try {
     $env:UGEVR_GAME_MANAGED = $oldGame
     $env:GameManaged = $oldProperty
 }
-$native = 'UnityVRRenderBridge.pdb'
 foreach ($name in $expected) {
     if ($reports[0].outputSha256.$name -ne $reports[1].outputSha256.$name) {
-        if ($name -ne $native) { throw "Output differs: $name" }
-        Write-Warning "Native symbols differ across paths. Each report records its own $native hash."
+        if ($name -notin $nativeSymbols) { throw "Output differs: $name" }
+        Write-Warning "Native symbols differ across paths. Each report records its own $name hash."
     } else { Write-Host "Identical: $name" }
 }
-foreach ($report in $reports) { $report.outputSha256.PSObject.Properties.Remove($native) }
+foreach ($report in $reports) {
+    foreach ($name in $nativeSymbols) { $report.outputSha256.PSObject.Properties.Remove($name) }
+}
 if (($reports[0] | ConvertTo-Json -Depth 5) -cne ($reports[1] | ConvertTo-Json -Depth 5)) {
     throw 'Provenance differs beyond the native symbol hash.'
 }
-Write-Host 'Contributor build comparison passed (native PDB exempt).'
+Write-Host 'Contributor build comparison passed (native PDBs exempt).'

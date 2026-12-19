@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$EditorPath,
     [Parameter(Mandatory)][string]$BepInExArchive,
     [string]$PackageCache = $(if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME\.nuget\packages" }),
-    [string]$CompilerRoot, [string]$SdkRoot
+    [string]$CompilerRoot, [string]$SdkRoot,
+    [string]$LuaSourceArchive
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -14,6 +15,23 @@ if (Test-Path -LiteralPath $root) { throw 'Destination exists. Choose a new priv
 function Assert-InputHash($Path, $Expected) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-FileHash -LiteralPath $Path).Hash -ne $Expected) {
         throw "Missing or mismatched pinned input: $Path"
+    }
+}
+
+$lua = $null
+if ($PSBoundParameters.ContainsKey('LuaSourceArchive')) {
+    $luaHash = '4F18DDAE154E793E46EEAB727C59EF1C0C0C2B744E7B94219710D76F530629AE'
+    Assert-InputHash $LuaSourceArchive $luaHash
+    $luaArchive = (Get-Item -LiteralPath $LuaSourceArchive).FullName
+    $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+    $tarHash = (Get-FileHash -LiteralPath $tar).Hash
+    $tarVersion = & $tar --version
+    if ($LASTEXITCODE -or !$tarVersion) { throw 'Windows tar version lookup failed.' }
+    $lua = [ordered]@{
+        version = '5.4.8'
+        sourceArchiveSha256 = $luaHash
+        tarVersion = $tarVersion
+        tarSha256 = $tarHash
     }
 }
 
@@ -96,11 +114,14 @@ try {
     foreach ($suffix in 'dll','pdb','exe','deps.json','runtimeconfig.json') {
         Copy-Item -LiteralPath "controller\UGEVR.Controller\bin\Release\net10.0\UGEVR.Controller.$suffix" -Destination $out
     }
+    if ($lua) {
+        & .\sdk\lua\build.ps1 -ContributorArchive $luaArchive -ContributorOutput $out -Compiler $compiler.FullName -PathMapRoot $root -Tar $tar
+    }
     $hashes = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $out -File | Sort-Object Name) {
         $hashes[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
     }
-    [ordered]@{
+    $provenance = [ordered]@{
         revision = $revision
         dotnet = (dotnet --version)
         compiler = $compiler.VersionInfo.FileVersion
@@ -110,7 +131,9 @@ try {
         bepInExSha256 = $loaderHash
         nuget103Sha256 = $packages
         outputSha256 = $hashes
-    } | ConvertTo-Json -Depth 4 | Set-Content "$root\provenance.json" -Encoding UTF8
+    }
+    if ($lua) { $provenance.luaOfflineExample = $lua }
+    $provenance | ConvertTo-Json -Depth 4 | Set-Content "$root\provenance.json" -Encoding UTF8
 } finally {
     Pop-Location
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }

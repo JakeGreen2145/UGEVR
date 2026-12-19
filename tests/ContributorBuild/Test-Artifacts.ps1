@@ -30,6 +30,31 @@ $symbols = "$root\debugger"
 & dotnet "$public\UGEVR.Controller.dll" --help
 if ($LASTEXITCODE) { throw 'Detached controller help failed.' }
 
+$manifest = Get-Content -LiteralPath "$public\manifest.json" -Raw | ConvertFrom-Json
+if ($manifest.luaOfflineExample) {
+    if (!(Select-String -LiteralPath "$public\Lua-5.4.8-notices.html" -Pattern 'Permission is hereby granted' -Quiet) -or
+        !(Test-Path -LiteralPath "$symbols\lua-pose.pdb" -PathType Leaf)) {
+        throw 'Lua notices or private symbols are missing.'
+    }
+    foreach ($mode in '--off','--startup','--manual') {
+        $arguments = @($mode)
+        if ($mode -ne '--off') { $arguments += 'demo', "$public\height.lua" }
+        $lines = @(& "$public\lua-pose.exe" @arguments)
+        if ($LASTEXITCODE) { throw "Detached Lua example $mode failed." }
+        if ($mode -eq '--off') {
+            if ($lines.Count -ne 1 -or $lines[0] -ne 'disabled') { throw 'Unexpected detached Lua example activation.' }
+        } elseif ($lines.Count -ne 2 -or $lines[0] -notmatch ' value=0$' -or $lines[1] -notmatch ' value=0\.25$') {
+            throw "Detached Lua example $mode returned the wrong heights."
+        }
+    }
+    Copy-Item -LiteralPath "$symbols\lua-pose.pdb" -Destination $public
+    Assert-Refusal { & $export -PublicDirectory $public } 'Unexpected artifact inventory'
+    Remove-Item -LiteralPath "$public\lua-pose.pdb"
+    [IO.File]::AppendAllText("$public\height.lua", 'modified')
+    Assert-Refusal { & $export -PublicDirectory $public } 'Checksum mismatch'
+    Copy-Item -LiteralPath "$root\first\public\height.lua" -Destination $public -Force
+}
+
 Assert-Refusal { & $export -PublicDirectory $public -MatchingSymbolsDirectory "$root\second\private-symbols" } 'Manifest checksum mismatch'
 Assert-Refusal { & $export -BuildDirectory $FirstBuild -Destination "$root\first" } 'Destination exists'
 Add-Content -LiteralPath "$public\manifest.json" -Value ' '

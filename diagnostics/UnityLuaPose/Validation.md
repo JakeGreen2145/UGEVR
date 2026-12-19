@@ -83,3 +83,26 @@ removal of the private settings file and directory. The runner removes its
 disposable project. Record the exact request result and evidence through the
 queue, then submit evidence for independent review. Timings describe synthetic
 callbacks only. This covers neither injection nor live tracking or game performance.
+
+## Controlled result at aa8c732
+
+One claimed Windows x64 Unity 2019.4.31f1 Mono Null observation passed.
+The editor and player exited zero in 24.06 s and 4.95 s respectively.
+The full command, including the repeated offline build, took 48.97 s.
+
+The desktop CLR and player receipts matched the required pose sequence,
+saved settings digest, profile isolation, retired save and generation
+refusals, replacement continuity and final release. The newly compiled
+Lua adapter was pinned by the observation. Both runtime module receipts
+matched those run-specific inputs. The private settings and disposable
+project were removed. Independent replay passed and no owned process
+remained.
+
+Evidence is retained in
+`evidence/lua-021c36ca08a64cde819ca6c8c64be99c`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| player.log | `d743474cb31787685183d9154023b14f127926f0bbfaf62c57c9a93978b25629` |
+| result.json | `18be1e87b708bb6091d5a63ad90b352a25296b93bce57c7e02610afa7e366e9e` |
+| hashes.json | `db44a8ae4e43b837a832da164c6682ff990d82f7738760441e61519fc48290d2` |

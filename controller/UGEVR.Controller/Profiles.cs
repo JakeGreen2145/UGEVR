@@ -256,7 +256,9 @@ internal static class ProfileCli
     {
         if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback|inspect-uevr|convert-uevr.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
-        if (action == "inspect-components") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        if (action == "inspect-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id");
+        else if (action == "issue-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id", "expected-plan");
+        else if (action == "inspect-components") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "select-component") o.Allow("storage-root", "game-id", "build-sha256", "archive", "component", "expected-plan");
         else if (action == "revoke-component") o.Allow("storage-root", "game-id", "archive", "component");
         else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive");
@@ -271,7 +273,12 @@ internal static class ProfileCli
         string? build = o.Has("build-sha256") ? o.Required("build-sha256") : null;
         if (build != null && !ProfileStore.ValidHash(build)) throw new ArgumentException("--build-sha256 must contain 64 lowercase hexadecimal characters.");
         var output = new Dictionary<string, string> { ["schema_version"] = "1", ["game_id"] = store.GameId, ["operation"] = action, ["runtime_applied"] = "false" };
-        if (action is "inspect-components" or "select-component" or "revoke-component")
+        if (action is "inspect-lua-request" or "issue-lua-request")
+        {
+            if (!Path.IsPathFullyQualified(o.Required("storage-root"))) throw new ArgumentException("Use an absolute store path.");
+            ProfilePackages.RunLuaRequest(store, action, o, output);
+        }
+        else if (action is "inspect-components" or "select-component" or "revoke-component")
         {
             ProfilePackages.RunComponents(store, action, o, output);
         }
