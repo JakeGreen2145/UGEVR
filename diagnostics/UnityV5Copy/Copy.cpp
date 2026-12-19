@@ -1,0 +1,247 @@
+#include "Copy.h"
+#include <IUnityGraphicsD3D12.h>
+#include <wrl/client.h>
+#include <mutex>
+
+using Microsoft::WRL::ComPtr;
+using namespace v5copy;
+
+namespace {
+std::mutex guard;
+HMODULE module;
+IUnityInterfaces* registry;
+IUnityGraphics* graphics;
+int eventId;
+bool stopped = true;
+UINT64 epoch, generation, serial;
+ComPtr<ID3D12Device> device;
+ComPtr<ID3D12Fence> fence;
+IUnityGraphicsD3D12v5* binding;
+
+// The worker may still be reading the list and state array after Execute returns.
+// Never move or recycle this storage while submission is outstanding.
+struct Flight {
+    void* token;
+    bool outstanding, canceled;
+    Result result;
+    DXGI_FORMAT format;
+    ComPtr<ID3D12Device> owner;
+    ComPtr<ID3D12Fence> completion;
+    UINT64 value;
+    ComPtr<ID3D12Resource> inputs[2], outputs[2];
+    UnityGraphicsD3D12ResourceState states[2];
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+} job{};
+
+bool Owned(ID3D12DeviceChild* child) {
+    ComPtr<ID3D12Device> owner;
+    return child && SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device.Get();
+}
+
+void Invalidate() {
+    if (job.token) job.canceled = true;
+    binding = nullptr;
+    generation = 0;
+    fence.Reset();
+    device.Reset();
+}
+
+void UNITY_INTERFACE_API DeviceEvent(UnityGfxDeviceEventType event) {
+    std::lock_guard lock(guard);
+    if (stopped) return;
+    Invalidate();
+    if (event != kUnityGfxDeviceEventInitialize && event != kUnityGfxDeviceEventAfterReset) return;
+    if (epoch == UINT64_MAX || graphics->GetRenderer() != kUnityGfxRendererD3D12) return;
+    auto* api = registry->Get<IUnityGraphicsD3D12v5>();
+    if (!api || !api->GetDevice || !api->GetFrameFence || !api->ExecuteCommandList) return;
+    device = api->GetDevice();
+    fence = api->GetFrameFence();
+    if (!device || device->GetNodeCount() != 1 || !Owned(fence.Get()) ||
+        FAILED(device->GetDeviceRemovedReason()) || fence->GetCompletedValue() == UINT64_MAX) {
+        Invalidate();
+        return;
+    }
+    binding = api;
+    generation = ++epoch;
+}
+
+bool Current() {
+    return graphics->GetRenderer() == kUnityGfxRendererD3D12 &&
+        registry->Get<IUnityGraphicsD3D12v5>() == binding &&
+        binding->GetDevice && binding->GetDevice() == device.Get() &&
+        binding->GetFrameFence && binding->GetFrameFence() == fence.Get() &&
+        binding->ExecuteCommandList && SUCCEEDED(device->GetDeviceRemovedReason());
+}
+
+bool Compatible(DXGI_FORMAT source, DXGI_FORMAT target) {
+    switch (target) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return source == target || source == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return source == target || source == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    default: return false;
+    }
+}
+
+bool Valid(Eyes inputs, DXGI_FORMAT target) {
+    if (inputs.left == inputs.right || !Owned(inputs.left) || !Owned(inputs.right)) return false;
+    const auto a = inputs.left->GetDesc(), b = inputs.right->GetDesc();
+    return a.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && b.Dimension == a.Dimension &&
+        a.Width == b.Width && a.Height == b.Height && a.Format == b.Format &&
+        Compatible(a.Format, target) && a.DepthOrArraySize == 1 && b.DepthOrArraySize == 1 &&
+        a.MipLevels == 1 && b.MipLevels == 1 && a.SampleDesc.Count == 1 && b.SampleDesc.Count == 1 &&
+        !a.SampleDesc.Quality && !b.SampleDesc.Quality &&
+        a.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && b.Layout == a.Layout &&
+        a.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && b.Flags == a.Flags;
+}
+
+bool Record() {
+    constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (FAILED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&job.allocator))) ||
+        FAILED(device->CreateCommandList(0, direct, job.allocator.Get(), nullptr,
+                                         IID_PPV_ARGS(&job.list)))) return false;
+    auto desc = job.inputs[0]->GetDesc();
+    desc.Format = job.format;
+    desc.Alignment = 0;
+    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    constexpr auto src = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    constexpr auto dst = D3D12_RESOURCE_STATE_COPY_DEST;
+    for (int i = 0; i < 2; ++i) {
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            dst, nullptr, IID_PPV_ARGS(&job.outputs[i])))) return false;
+        auto* eye = job.outputs[i].Get();
+        job.states[i] = {job.inputs[i].Get(), src, src};
+        job.list->CopyResource(eye, job.inputs[i].Get());
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition = {eye, 0, dst, src};
+        job.list->ResourceBarrier(1, &barrier);
+    }
+    return SUCCEEDED(job.list->Close());
+}
+
+void UNITY_INTERFACE_API Render(int id, void* token) {
+    std::lock_guard lock(guard);
+    if (!job.outstanding || id != eventId || token != job.token) return;
+    job.outstanding = false;
+    job.result = Result::Failed;
+    if (job.canceled || stopped) return;
+    if (!Current()) {
+        Invalidate();
+        return;
+    }
+    if (!Record()) return;
+    const auto before = fence->GetCompletedValue();
+    if (before == UINT64_MAX) {
+        Invalidate();
+        return;
+    }
+    job.completion = fence;
+    job.result = Result::Uncertain;
+    job.value = binding->ExecuteCommandList(job.list.Get(), 2, job.states);
+    if (job.value <= before || job.value == UINT64_MAX || !Current()) {
+        Invalidate();
+        return;
+    }
+    job.result = Result::Pending;
+}
+
+Result Collect(Eyes* output) {
+    if (job.outstanding) return Result::Scheduled;
+    if (job.result == Result::Uncertain) return Result::Uncertain;
+    if (job.result == Result::Pending) {
+        const auto done = job.completion->GetCompletedValue();
+        if (done == UINT64_MAX || FAILED(job.owner->GetDeviceRemovedReason())) {
+            job.result = Result::Uncertain;
+            Invalidate();
+            return job.result;
+        }
+        if (done < job.value) return Result::Pending;
+        if (!job.canceled) {
+            *output = {job.outputs[0].Detach(), job.outputs[1].Detach()};
+            job.result = Result::Ready;
+        }
+    }
+    const auto result = job.canceled ? Result::Canceled : job.result;
+    job = {};
+    return result;
+}
+}
+
+UINT64 V5Generation() {
+    std::lock_guard lock(guard);
+    return generation;
+}
+
+Ticket V5Stage(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    std::lock_guard lock(guard);
+    if (!gen || gen != generation || job.token || serial == UINT64_MAX || !Valid(inputs, format))
+        return {};
+    job.token = reinterpret_cast<void*>(++serial);
+    job.outstanding = true;
+    job.owner = device;
+    job.format = format;
+    job.inputs[0] = inputs.left;
+    job.inputs[1] = inputs.right;
+    return {Render, eventId, job.token};
+}
+
+Result V5Take(void* token, Eyes* output) {
+    std::lock_guard lock(guard);
+    if (!output) return Result::Unknown;
+    *output = {};
+    if (!token || token != job.token) return Result::Unknown;
+    return Collect(output);
+}
+
+bool V5Cancel(void* token, bool provenDiscard) {
+    std::lock_guard lock(guard);
+    if (!token || token != job.token || (provenDiscard && !job.outstanding)) return false;
+    job.canceled = true;
+    if (provenDiscard) job.outstanding = false;
+    return true;
+}
+
+bool V5Drain(bool shutdown) {
+    std::lock_guard lock(guard);
+    if (shutdown) {
+        stopped = true;
+        Invalidate();
+    }
+    if (job.token && job.canceled) Collect(nullptr);
+    return !job.token;
+}
+
+void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
+    if (module || !unity || !unity->GetInterface) return;
+    auto* gfx = unity->Get<IUnityGraphics>();
+    if (!gfx || !gfx->GetRenderer || !gfx->RegisterDeviceEventCallback ||
+        !gfx->UnregisterDeviceEventCallback || !gfx->ReserveEventIDRange) return;
+    const int id = gfx->ReserveEventIDRange(1);
+    if (id < 0 || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&module), &module)) return;
+    registry = unity;
+    graphics = gfx;
+    eventId = id;
+    stopped = false;
+    gfx->RegisterDeviceEventCallback(DeviceEvent);
+    DeviceEvent(kUnityGfxDeviceEventInitialize);
+}
+
+void UNITY_INTERFACE_API UnityPluginUnload() {
+    if (!graphics) return;
+    const bool safe = V5Drain(true);
+    graphics->UnregisterDeviceEventCallback(DeviceEvent);
+    graphics = nullptr;
+    registry = nullptr;
+    if (safe) {
+        FreeLibrary(module);
+        module = nullptr;
+    }
+    // Otherwise keep our loader reference and refuse reload for process lifetime.
+}
