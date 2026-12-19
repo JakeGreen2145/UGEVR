@@ -83,3 +83,26 @@ terminates processes it starts. Replay a completed receipt without Unity.
 ```powershell
 python -B diagnostics/UnityAlternatingEyes/verify.py <evidence-directory>
 ```
+
+## Controlled baseline refusal at 70c6a97
+
+The reviewed offline capture history and verifier controls passed. The
+disposable player built successfully. During the sequential baseline,
+Unity reported that all passes of Unlit/Color were removed. The log
+records two eye draw callbacks, followed by a geometry or projection
+oracle mismatch in the first checked step and player exit 1. The
+alternating case never launched. Offline replay rejected the unsuccessful
+baseline. No owned process remained, and the queue recorded failure.
+
+The project and original RGB24 captures are retained in the matched
+build and evidence roots named unity-alternating-12fdb9d1fb4144b4a56976bdcf5482f4.
+Cleanup and the replay refusal are in X:\alternating-eyes-70c6a97.
+The observed shader warning precedes the mismatch. Alternating-eye
+cadence and pixels remain unverified.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| baseline/player.log | df3695a890b1c87e97e673a6b7a873d1cef4dd0b4c966fb85029d280238f9628 |
+| hashes.json | be59719dd5154c5e0c93d46296b8cab554fdc8aef486392b93d310c16a42cab7 |
+| baseline/0-desktop.rgb | 67ef169731042f29786c6dd2e8a742d3f457cfa07bd49c6df1ebb818d121db2f |
+| baseline/0-mirror.rgb | 37d09df8568990472ed9f1db01cf24505811ad82b887ad31494716a77596d25f |
