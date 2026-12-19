@@ -52,6 +52,7 @@ namespace Ugevr.Gameplay
         readonly Position controllerForward;
         GameplayAim previousAim;
         Position previousDirection;
+        double? contactAzimuth;
         readonly MovementConversion movement;
         MovementSample movementSample;
         double lastTick = -1;
@@ -104,6 +105,7 @@ namespace Ugevr.Gameplay
                 return false;
             if (sample.Tick != consumerTick || (!enableAimToggle && !sample.IsLocalGameplay))
             {
+                contactAzimuth = null;
                 previousAim = GameplayAim.Game;
                 if (enableAimToggle)
                 {
@@ -138,6 +140,7 @@ namespace Ugevr.Gameplay
                 && ValidPose(sample.LeftHand) && ValidPose(sample.RightHand);
             if (enableAimToggle) ResolveAimToggle(sample, pairTracked, ref intent);
             else ResolveAim(sample, ref intent);
+            if (intent.EffectiveAim != aim) contactAzimuth = null;
             if (aimHalfLifeSeconds > 0)
             {
                 // A close pass changes the effective ray, but neither pose was
@@ -207,6 +210,7 @@ namespace Ugevr.Gameplay
         // sample can arrive. It still owns whether it applies an intent.
         public void CancelAimToggle()
         {
+            contactAzimuth = null;
             previousAim = GameplayAim.Game;
             if (!enableAimToggle || disposed) return;
             interrupted |= trackedAim;
@@ -235,9 +239,46 @@ namespace Ugevr.Gameplay
             const double contact = .05, full = .15;
             if (span <= contact) return;
             Position line = baseline * (1 / span);
-            double t = Math.Min(1, (span - contact) / (full - contact));
-            intent.RayDirection = Interpolate(intent.RayDirection, line, t*t*(3 - 2*t));
+            if (span >= full)
+            {
+                contactAzimuth = null;
+                intent.RayDirection = line;
+            }
+            else
+            {
+                double t = (span - contact) / (full - contact);
+                intent.RayDirection = BlendSupport(primary.Value.Rotation, intent.RayDirection, line, t*t*(3 - 2*t));
+            }
             intent.EffectiveAim = aim;
+        }
+
+        Position BlendSupport(Orientation primary, Position forward, Position line, double weight)
+        {
+            // Near the backward pole, tiny noise can reverse the shortest arc.
+            // Carry its turning plane in the pitched controller's local basis.
+            Position right = primary.Rotate(new Position(1, 0, 0));
+            Position up = primary.Rotate(new Position(0, controllerForward.Z, -controllerForward.Y));
+            double x = Dot(line, right), y = Dot(line, up), z = Dot(line, forward);
+            double azimuth = Math.Atan2(y, x);
+            if (z >= -.98)
+            {
+                contactAzimuth = azimuth;
+                return Interpolate(forward, line, weight);
+            }
+
+            // Lock within about 2.5 degrees of the pole. Widen the allowed
+            // turn to a full half-circle as the support leaves the cone.
+            double previous = contactAzimuth ?? 0;
+            double limit = Math.PI * Math.Max(0, (z + .999) / .019);
+            double delta = Math.IEEERemainder(azimuth - previous, 2 * Math.PI);
+            double turn = previous + Math.Max(-limit, Math.Min(limit, delta));
+            contactAzimuth = Math.IEEERemainder(turn, 2 * Math.PI);
+            Position tangent = right * Math.Cos(turn) + up * Math.Sin(turn);
+            double half = .5 * Math.Acos(Math.Max(-1, z));
+            Position middle = forward * Math.Cos(half) + tangent * Math.Sin(half);
+            // Both endpoints remain exact even while the plane is locked.
+            return weight <= .5 ? Interpolate(forward, middle, weight * 2)
+                                : Interpolate(middle, line, weight * 2 - 1);
         }
 
         bool ApplyPose(RigidPose? pose, GameplayAim effective, ref GameplayIntent intent)

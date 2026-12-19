@@ -73,8 +73,52 @@ static class Program
             CheckCrossing(leftPrimary, false, false);
             CheckCrossing(leftPrimary, true, false);
             CheckCrossing(leftPrimary, false, true);
+            CheckBackwardPass(leftPrimary);
         }
         Console.WriteLine("Local gameplay ownership, aim, movement and fallback checks passed.");
+    }
+
+    static void CheckBackwardPass(bool leftPrimary)
+    {
+        var local = new object();
+        var source = new object();
+        var two = leftPrimary ? GameplayAim.TwoHandLeftPrimary : GameplayAim.TwoHandRightPrimary;
+        var sample = new OwnedGameplayTick {
+            Recipient = local, PairedSource = source, Generation = 1, IsLocalGameplay = true,
+            GameMuzzle = Pose(default(Position), 0)
+        };
+        using (var input = new LocalGameplayInput(local, source, 1, two))
+        {
+            Position Step(double x, double span)
+            {
+                var primary = Pose(default(Position), 0);
+                var support = Pose(new Position(x, 0, -Math.Sqrt(span*span - x*x)), 0);
+                sample.LeftHand = leftPrimary ? primary : support;
+                sample.RightHand = leftPrimary ? support : primary;
+                ++sample.Tick;
+                Check(input.TryConsume(local, sample.Tick, sample, out var intent), "backward pass");
+                var ray = intent.RayDirection;
+                Near(ray.X*ray.X + ray.Y*ray.Y + ray.Z*ray.Z, 1);
+                return ray;
+            }
+            double peak = 0;
+            var last = Step(-1e-8, .1);
+            Near(last.X, 1);
+            foreach (double x in new[] { 0, 1e-8, .001, -.001, -1e-8, 1e-8 })
+            {
+                var ray = Step(x, .1);
+                peak = Math.Max(peak, Math.Acos(Math.Min(1, last.X*ray.X + last.Y*ray.Y + last.Z*ray.Z))*180/Math.PI);
+                last = ray;
+            }
+            Check(peak < .3, "backward mid-band flip");
+            Near(Step(0, .2).Z, -1);
+            Check(Step(-.04, .1).X < -.9, "negative turn entry");
+            Near(Step(0, .1).X, -1);
+            Near(Step(1e-8, .1).X, -1);
+            Near(Step(0, .04).Z, 1);
+            Near(Step(0, .1).X, 1);
+            Console.WriteLine("PASS {0} backward mid-band peak degrees={1:F5}", two, peak);
+        }
     }
 
     static void CheckCrossing(bool leftPrimary, bool axial, bool filteredToggle)
