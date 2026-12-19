@@ -16,12 +16,79 @@ namespace Ugevr
     }
 
     public delegate ControlledPanelPointer ReadControlledPanelPointer(ulong generation, ulong frame, RigidPose head);
+
+    [Flags]
+    public enum ControlledPanelMenuButtons { None = 0, Keyboard = 1, StickClick = 2 }
+
+    // The host routes only the returned levels to its cooperative gameplay
+    // sink. Reserved controls never go to that sink during this binding.
+    public sealed class ControlledPanelMenu : IDisposable
+    {
+        readonly Thread thread = Thread.CurrentThread;
+        readonly ControlledPanelMenuButtons reserved;
+        readonly Func<bool> eligible;
+        readonly Action toggle, close, detach;
+        ulong lastSequence;
+        bool armed, disposed;
+
+        internal ControlledPanelMenu(ControlledPanelMenuButtons reserved, Func<bool> eligible,
+            Action toggle, Action close, Action detach)
+        {
+            this.reserved = reserved;
+            this.eligible = eligible;
+            this.toggle = toggle;
+            this.close = close;
+            this.detach = detach;
+        }
+
+        public ControlledPanelMenuButtons Sample(ulong sequence, ControlledPanelMenuButtons down,
+            bool ownsInput, bool focused, bool tracked)
+        {
+            RequireThread();
+            if (disposed) throw new ObjectDisposedException(nameof(ControlledPanelMenu));
+            bool fresh = sequence > lastSequence;
+            if (fresh) lastSequence = sequence;
+            if (!fresh || !ownsInput || !focused || !tracked || !eligible()) Cancel();
+            else if ((down & reserved) == 0) armed = true;
+            else if (armed)
+            {
+                armed = false;
+                toggle();
+            }
+            return down & ~reserved;
+        }
+
+        internal void Disarm() { armed = false; }
+
+        void RequireThread()
+        {
+            if (Thread.CurrentThread != thread) throw new InvalidOperationException("Use the owning Unity thread.");
+        }
+
+        public void Cancel()
+        {
+            RequireThread();
+            Disarm();
+            if (!disposed) close();
+        }
+
+        public void Dispose()
+        {
+            RequireThread();
+            if (disposed) return;
+            disposed = true;
+            Disarm();
+            try { close(); }
+            finally { detach(); }
+        }
+    }
 }
 
 public partial class Injector
 {
     Thread panelThread;
     ReadControlledPanelPointer panelReader;
+    ControlledPanelMenu panelMenu;
     ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
@@ -29,11 +96,13 @@ public partial class Injector
     ulong panelGeneration, panelRecoveryFrame;
     long panelOrigin, panelSource, panelEditRevision;
     double panelTime;
-    bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement;
+    bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
 
     void OnApplicationFocus(bool focused)
     {
-        if (!focused && panelReader != null) ResetPanel();
+        if (focused) return;
+        panelMenu?.Disarm();
+        if (panelReader != null) ResetPanel();
     }
 
     bool PanelEnvironmentEligible()
@@ -54,6 +123,27 @@ public partial class Injector
     public bool OpenControlledPanel(ReadControlledPanelPointer reader)
     {
         return OpenControlledPanel(reader, session == null ? ControlledPanelPlacement.Fixed : session.AppliedPanelPlacement);
+    }
+
+    public ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
+        bool settings = false)
+    {
+        const ControlledPanelMenuButtons known = ControlledPanelMenuButtons.Keyboard | ControlledPanelMenuButtons.StickClick;
+        if (Thread.CurrentThread != panelThread || reader == null || panelReader != null || readingPanel ||
+            panelMenu != null || (settings && session == null) || reserved == ControlledPanelMenuButtons.None || (reserved & ~known) != 0 ||
+            reader.GetInvocationList().Length != 1 || !PanelEligible() || !RecenterPanelStereo.Supported)
+            return null;
+        ulong menuGeneration = generation;
+        panelMenu = new ControlledPanelMenu(reserved,
+            () => generation == menuGeneration && !readingPanel && PanelEligible(),
+            () =>
+            {
+                if (menuPanelOpen) ResetPanel();
+                else menuPanelOpen = settings ? OpenControlledPanelSettings(reader) : OpenControlledPanel(reader);
+            },
+            () => { if (menuPanelOpen) ResetPanel(); },
+            () => panelMenu = null);
+        return panelMenu;
     }
 
     public bool OpenControlledPanelSettings(ReadControlledPanelPointer reader)
@@ -91,6 +181,8 @@ public partial class Injector
 
     void ResetPanel()
     {
+        panelMenu?.Disarm();
+        menuPanelOpen = false;
         panelReader = null;
         panelEditingPlacement = false;
         panelSuspended = false;
@@ -112,7 +204,7 @@ public partial class Injector
     void SuspendPanelTracking()
     {
         if (panelReader == null) return;
-        if (panelEditingPlacement || panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
+        if (menuPanelOpen || panelEditingPlacement || panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
             !PanelFresh(InputClock()) || !PanelRegistrationEligible() || poseCommands.HasShortcut)
         {
             ResetPanel();
