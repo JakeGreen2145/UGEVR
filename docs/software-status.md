@@ -60,6 +60,14 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 ## Current work
 
+**Flat display and HUD isolation.** The [#532](https://github.com/JakeGreen2145/UGEVR/pull/532) private Mono D3D11 player at `379f978` failed its unrelated desktop HUD check. Staging and the editor exited successfully. The player exited 1 before hiding the HUD or entering flat mode. Of the 62 retained RGB24 files, only the initial stereo pair belongs to the display transition test. Replay did not start. Two cleanup checks found no remaining owned processes. The next run must identify any changed canvas field and verify isolation across all transitions.
+
+**IL2CPP.** [Four installed builds](il2cpp-candidate-inventory.md) lack all eight loader files checked by the admission inspector. The 21 method bodies remain unknown for each game. Missing wrappers do not establish stripping. Car Mechanic Simulator 2021 has the smallest inspection inputs. A follow-up manifest comparison favors Disco Elysium for renderer investigation. All 17 startup entries resolve to listed assemblies and none identify HDRP or URP. Car Mechanic lists two HDRP startup entries. Neither manifest proves the active renderer. No game was launched.
+
+**OpenXR.** The [external scene receipt checker](openxr-steamvr-preflight.md#external-scene-receipt-contract-offline-only) compares one private server, client session and projection. It returns `openXRBindingVerified=false` even for consistent records. SteamVR still needs an independently observed runtime connection and stereo delivery before repeating the test on a second runtime family.
+
+**D3D12.** Device recovery and external submission can proceed on the private v5 queue while direct v7 access waits for a compatible Unity host. Both inspected Unity 2019.4.31f1 installations ship headers declaring [v5 as the highest interface](../diagnostics/UnityD3D12/README.md).
+
 The [OpenVR pacing option](injector-session-protocol.md#optional-openvr-frame-pacing) removes desktop limits only after a valid pose. Tracking interruption restores them. If the game changes a setting, the injector preserves that edit and releases the other override. Simulated schedules tested ownership and game time. Player cadence remains unmeasured.
 
 The [profile attachment host](visual-attachment.md#save-startup-activation-and-smoothing) can remember an opt-in startup preference across launches. A saved rule still requires approval for the current target. In the moving-head regression, smoothing affected the rendered pose while calibration used the raw sample, so filter lag did not become a saved offset.
