@@ -50,7 +50,7 @@ bool Script::finish(int status) {
     return false;
 }
 
-bool Script::load(std::string_view source, const char* name) {
+bool Script::load(std::string_view source, const char* name, const char* expected) {
     if (state_ || source.empty() || source.size() > max_source) {
         std::snprintf(error_, sizeof error_, "invalid source or already loaded");
         return false;
@@ -64,7 +64,7 @@ bool Script::load(std::string_view source, const char* name) {
     if (!finish(luaL_loadbufferx(state_, source.data(), source.size(), name, "t")) ||
         !finish(run(state_))) return false;
     if (!lua_isfunction(state_, 1)) {
-        std::snprintf(error_, sizeof error_, "expected a pose callback");
+        std::snprintf(error_, sizeof error_, "%s", expected);
         return false;
     }
     return true;
@@ -122,22 +122,27 @@ int32_t UGEVR_CALL Script::callback(void* data, const ugevr_pose_api* api,
         std::snprintf(self.error_, sizeof self.error_, "pose generation changed");
         return UGEVR_EXPIRED;
     }
-    auto* L = self.state_;
     self.api_ = api;
     self.handle_ = handle;
-    // Only nonallocating pushes outside pcall, even with an exhausted heap.
-    lua_pushcfunction(L, invoke);
-    lua_pushlightuserdata(L, &self);
-    lua_pushvalue(L, 1);
-    const bool ok = self.finish(run(L, 2));
+    const int result = self.call(invoke, &self);
     self.api_ = nullptr;
     self.handle_ = {};
-    if (!ok) return 1;
+    return result;
+}
+
+int Script::call(int (*invoke_reader)(lua_State*), void* context) noexcept {
+    auto* L = state_;
+    if (!L || error_[0] || !lua_isfunction(L, 1)) return UGEVR_STOPPED;
+    // Only nonallocating pushes outside pcall, even with an exhausted heap.
+    lua_pushcfunction(L, invoke_reader);
+    lua_pushlightuserdata(L, context);
+    lua_pushvalue(L, 1);
+    if (!finish(run(L, 2))) return 1;
     if (lua_type(L, -1) != LUA_TNUMBER || !std::isfinite(lua_tonumber(L, -1))) {
-        std::snprintf(self.error_, sizeof self.error_, "expected finite number");
+        std::snprintf(error_, sizeof error_, "expected finite number");
         return 2;
     }
-    self.result_ = lua_tonumber(L, -1);
+    result_ = lua_tonumber(L, -1);
     lua_pop(L, 1);
     return 0;
 }

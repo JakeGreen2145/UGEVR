@@ -1,5 +1,8 @@
 # Offline Lua head-height example
 
+The [action callback example](Actions.md) uses a separate explicit approval
+and the local action SDK. Pose approval grants no action subscription.
+
 From the repository root in a Visual Studio 2019 x64 Native Tools prompt with
 Windows PowerShell and tar.exe, run
 

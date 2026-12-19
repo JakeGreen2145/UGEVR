@@ -1,6 +1,7 @@
 [CmdletBinding(DefaultParameterSetName='Standalone')]
 param(
     [Parameter(ParameterSetName='Standalone')][switch]$Tests,
+    [Parameter(ParameterSetName='Standalone')][switch]$Actions,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorArchive,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$ContributorOutput,
     [Parameter(Mandatory, ParameterSetName='Contributor')][string]$Compiler,
@@ -46,6 +47,10 @@ try {
     & $Compiler @flags @nativeFlags /c "/I$lua" "$PSScriptRoot\Script.cpp"
     if ($LASTEXITCODE) { throw 'Client compilation failed' }
     $objects = (Get-ChildItem *.obj | Sort-Object Name).Name
+    if ($Actions) {
+        & $Compiler @flags /LD "/I$lua" "$PSScriptRoot\ActionAdapter.cpp" @objects "/Fe:$out\UGEVRLuaActions.dll"
+        if ($LASTEXITCODE) { throw 'Lua action adapter compilation failed' }
+    }
     if ($contributor) {
         & $Compiler @flags @nativeFlags "/I$root\sdk\host" "/I$PSScriptRoot" "$root\sdk\host\PosePublisher.cpp" "$PSScriptRoot\main.cpp" @objects "/Fe:$out\lua-pose.exe" /link /MACHINE:X64 /Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:lua-pose.pdb
         if ($LASTEXITCODE) { throw 'Offline Lua pose example compilation failed' }
