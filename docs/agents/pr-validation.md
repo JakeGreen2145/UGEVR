@@ -17,6 +17,12 @@ The independent reviewer applies the repo-only publication and merge gates using
    ```
 6. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
+### Concurrent work during GPU validation
+
+Keep independent builds, offline tests, reviews and repo-only merges moving throughout admission, player execution and cleanup. The runtime lease protects the singleton session. Reviewers serialize only the `publish_and_merge.py` invocation because it shares the Issue mutex and authorization file.
+
+With `strict: false`, a disjoint merge can advance main while the approved base remains an ancestor. Check the actual merge preview against the running PR and its inputs. Hold a merge for coordination if it overlaps or conflicts with that work or changes `tools/pr_readiness/catalog.json`. An unrelated advance alone requires no rebase or repeat player run. Keep the result bound to the exact build tested.
+
 Schedule offline self-tests of the Issue and Consume binaries outside the reviewer’s publication window. The process check can see a short-lived self-test while looking for another publisher. If it stops the handoff, reconcile the process and check the hosted results and publication journals before proceeding.
 
 ## Agent assignments and check reuse
