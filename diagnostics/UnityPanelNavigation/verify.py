@@ -145,6 +145,40 @@ def color_bounds(image, color):
     return None if right < 0 else (left, bottom, right + 1, top + 1)
 
 
+def color_pixels(image, color):
+    offsets = []
+    offset = image.find(color)
+    while offset >= 0:
+        if offset % 3 == 0:
+            offsets.append(offset)
+        offset = image.find(color, offset + 1)
+    return offsets
+
+
+def check_hud_visibility(stereo, hidden):
+    hud = color_bounds(stereo, GREEN)
+    if hud is None or color_bounds(hidden, GREEN) is not None:
+        raise ValueError("Captured HUD visibility toggle failed")
+    world = color_pixels(stereo, CYAN)
+    if not world or color_pixels(hidden, CYAN) != world:
+        raise ValueError("World UI changed with captured HUD visibility")
+
+    # The exact green interior defines the HUD footprint. A two-pixel border
+    # admits raster edges without ignoring differences elsewhere in the eye.
+    left, bottom, right, top = hud
+    left, right = max(0, left - 2) * 3, min(WIDTH, right + 2) * 3
+    for y in range(HEIGHT):
+        row = y * WIDTH * 3
+        end = row + WIDTH * 3
+        if bottom - 2 <= y < top + 2:
+            equal = (stereo[row:row + left] == hidden[row:row + left] and
+                     stereo[row + right:end] == hidden[row + right:end])
+        else:
+            equal = stereo[row:end] == hidden[row:end]
+        if not equal:
+            raise ValueError("Pixels changed outside the captured HUD footprint")
+
+
 def check_flat_eye(image, mono, eye):
     # Independent projection of a 1.8 m, 4:3 plane 2 m ahead with
     # +/- 32 mm eye translations and the fixture's two horizontal frusta.
@@ -184,11 +218,8 @@ def check_display_frames(read):
         if any(color_bounds(image, YELLOW) is not None for image in
                (mono, stereo, hidden, flat, moved, flat_moved, returned)):
             raise ValueError("Unrelated display HUD leaked")
+        check_hud_visibility(stereo, hidden)
         world = color_bounds(stereo, CYAN)
-        if color_bounds(stereo, GREEN) is None or color_bounds(hidden, GREEN) is not None:
-            raise ValueError("Captured HUD visibility toggle failed")
-        if world is None or color_bounds(hidden, CYAN) != world:
-            raise ValueError("World UI changed with captured HUD visibility")
         moved_world = color_bounds(moved, CYAN)
         if moved_world is None or moved_world == world or flat != flat_moved:
             raise ValueError("Head motion did not separate stereo and flat presentation")

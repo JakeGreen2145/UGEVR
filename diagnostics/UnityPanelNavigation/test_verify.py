@@ -29,9 +29,16 @@ class OracleChecks(unittest.TestCase):
                 f"returned-{eye}.rgb": stereo,
             })
         check_display_frames(images.__getitem__)
+        hidden = images["hud-hidden-0.rgb"]
+        interior = (200 * WIDTH + 230) * 3
+        same_bounds_hole = hidden[:interior] + b"\0\0\0" + hidden[interior + 3:]
+        outside = (120 * WIDTH + 110) * 3
+        world_color_change = hidden[:outside] + bytes((255, 0, 0)) + hidden[outside + 3:]
         for name, value, failure in (
             ("hud-hidden-0.rgb", frame((YELLOW, 250, 200, 20, 20)), "Unrelated display HUD"),
             ("hud-hidden-0.rgb", frame(), "World UI changed"),
+            ("hud-hidden-0.rgb", same_bounds_hole, "World UI changed"),
+            ("hud-hidden-0.rgb", world_color_change, "outside the captured HUD footprint"),
             ("returned-0.rgb", frame(), "Returned stereo differs"),
         ):
             with self.subTest(name=name, failure=failure):

@@ -15,8 +15,10 @@ world-space canvas, a green captured screen overlay, and a yellow screen
 overlay assigned to a different display. The case drives the production
 `DisplayTransitions`, `FlatDisplayCapture`, and `FlatDisplayStereo`.
 
-The replay checks that hiding the captured HUD removes green without moving
-cyan, yellow never enters the eyes, authored head motion moves the stereo
+The replay checks that hiding the captured HUD removes green while preserving
+the complete cyan mask and pixels outside the green HUD footprint. Yellow
+must never enter the eyes. The fixture checks unrelated canvas state and
+borrow selection but does not prove the second display rendered. Authored head motion moves the stereo
 scene while the flat projection stays unchanged, and returned stereo matches
 its initial images byte for byte. It checks the flat markers in each eye
 against the mono capture and independently projected quad.
