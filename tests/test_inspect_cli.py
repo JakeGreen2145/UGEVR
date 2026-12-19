@@ -141,7 +141,7 @@ class Inspect(unittest.TestCase):
             self.assertCountEqual(adapter[key]['observed'], WRAPPER_KEYS if present else [])
             self.assertCountEqual(adapter[key]['missing'], [] if present else WRAPPER_KEYS)
         return adapter['inputs_sha256']
-    def assert_launch_refused(self, route):
+    def assert_launch_refused(self, route, action=None):
         session = self.scope/'uncreated session'
         distribution = self.scope/'dummy payload'
         distribution.mkdir()
@@ -154,6 +154,8 @@ class Inspect(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('error:', result.stdout)
         self.assertIn(route, result.stdout)
+        if action:
+            self.assertIn(action, result.stdout)
         self.assertFalse(session.exists(), 'Refusal must precede session creation')
     def test_engine_adapter_mono_signatures_and_preflight(self):
         self.mono()
@@ -202,6 +204,7 @@ class Inspect(unittest.TestCase):
         manage('Install', 'il2cpp_host_unavailable')
         self.assertFalse(journal.exists() or (self.root/'BepInEx').exists())
         (self.root/'GameAssembly.dll').unlink()
+        (self.data/'il2cpp_data/Metadata/global-metadata.dat').unlink()
         self.mono()
         self.core('wrappers')
         manage('Install')
@@ -214,6 +217,53 @@ class Inspect(unittest.TestCase):
         self.assertEqual((self.root/plugin).read_bytes(), self.managed['reference'].read_bytes())
         manage('Remove')
         self.assertFalse((self.root/plugin).exists())
+    def test_il2cpp_metadata_gap(self):
+        self.il2cpp()
+        metadata = self.data/'il2cpp_data/Metadata/global-metadata.dat'
+        metadata.unlink()
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'il2cpp_metadata_unavailable')
+        self.assertTrue(adapter['il2_cpp']['export_pair_observed'])
+        self.assertEqual(adapter['il2_cpp']['metadata_state'], 'absent')
+        self.assert_launch_refused(adapter['route'], 'global-metadata.dat')
+        write(metadata, b'invalid header')
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'il2cpp_metadata_unavailable')
+        self.assertEqual(adapter['il2_cpp']['metadata_state'], 'refused')
+        self.assertIsNone(adapter['inputs_sha256'])
+
+    def test_il2cpp_header_without_exports_never_falls_back_to_mono(self):
+        self.il2cpp()
+        (self.root/'GameAssembly.dll').unlink()
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'il2cpp_exports_unavailable')
+        self.assertIn('GameAssembly.dll', adapter['next_step'])
+        self.mono()
+        self.core('wrappers')
+        self.assert_launch_refused('backend_conflict')
+
+    def test_il2cpp_diagnostic_loader_is_not_launch_support(self):
+        self.il2cpp()
+        host = 'BepInEx/core/BepInEx.Unity.IL2CPP.dll'
+        facts = self.cli()['engine_adapter']['il2_cpp']
+        self.assertEqual(facts['metadata_header_version'], 24)
+        self.assertFalse(facts['launch_supported'])
+        self.assertIn('2019.4.31f1', facts['diagnostic_player'])
+        self.assertIn('6.0.0-be.794+54792c7', facts['diagnostic_loader'])
+        self.assertIn(host, facts['missing_loader_files'])
+        self.assertIn('dotnet/coreclr.dll', facts['missing_loader_files'])
+        write(self.root/host, self.managed['bep'].read_bytes())
+        after = self.cli()['engine_adapter']['il2_cpp']
+        self.assertNotIn(host, after['missing_loader_files'])
+        self.assertIn(host, after['unverified_loader_files'])
+        self.assertFalse(after['launch_supported'])
+        self.assert_launch_refused('il2cpp_host_unavailable', 'diagnostic-only')
+
+    def test_il2cpp_architecture_action_precedes_loader(self):
+        self.il2cpp()
+        write(self.exe, native(0x14c))
+        self.assert_launch_refused('architecture_unsupported', 'x64 Windows player')
+
     def test_engine_adapter_interop_cannot_supply_a_native_host(self):
         self.il2cpp()
         self.adapter('il2cpp_host_unavailable')

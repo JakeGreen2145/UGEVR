@@ -6,8 +6,52 @@ using System.Text.Json;
 namespace UGEVR.Controller;
 
 internal sealed record WrapperFacts(string[] Observed, string[] Missing, string[] Sources);
+internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion,
+    string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles)
+{
+    // Selected binary hashes from the controlled probe's pinned archive. Even a full
+    // match here says nothing about config, generated interop or callable methods.
+    public string DiagnosticPlayer => "Unity 2019.4.31f1 Windows x64 HostedCamera.exe";
+    public string DiagnosticLoader => "BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7";
+    public bool LaunchSupported => false;
+    internal bool Candidate => ExportPairObserved && MetadataHeaderVersion.HasValue;
+    internal const string Host = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
+    static readonly Dictionary<string, string> ProbeFiles = new()
+    {
+        [Host] = "e46b8d51d34f09317897ad0797302055e193c5fdad7dd2cac8710c41c28a76b7",
+        ["BepInEx/core/BepInEx.Core.dll"] = "8c3ff9591881426eb4a271cdd1969eec5b7e3f29f164ee070fbddaed18a465af",
+        ["BepInEx/core/Il2CppInterop.Runtime.dll"] = "7603cb8859c78492266cc10a80b6c47d580f6fb61131f50b2d0b3a3caa771491",
+        ["BepInEx/core/Il2CppInterop.Common.dll"] = "b5893cc9bf896821960d78163900e20184661e13805a6c8aba2d621b7a96f32c",
+        ["BepInEx/core/Il2CppInterop.Generator.dll"] = "0d8f62b6a66b4060123be37940422799a51b4066140eba1bfebacfab47d8148c",
+        ["BepInEx/core/0Harmony.dll"] = "6c898933b52149e8bcf6722305c7e4d94add47c9e53b364096f91721624c0877",
+        ["winhttp.dll"] = "0f39399eba05dea9419781187ae2a6b0555afcdf1859f1319b6213be7729013b",
+        ["dotnet/coreclr.dll"] = "04377968c540f704aae92ecb0ec9bbfd5fddfe226dfca30aa3eeb52006a44fd8"
+    };
+
+    internal static Il2CppPreflight? Describe(List<ArtifactFacts> files)
+    {
+        var native = files.SingleOrDefault(a => a.Role == "il2cpp_native_candidate");
+        var metadata = files.SingleOrDefault(a => a.Role == "il2cpp_metadata_candidate");
+        if (native is null or { State: "absent" } && metadata is null or { State: "absent" } &&
+            !files.Any(a => a.Path == Host && a.State != "absent")) return null;
+
+        var exports = native?.Pe?.RetainedExportNames ?? [];
+        List<string> missing = [], unverified = [];
+        foreach (var (path, hash) in ProbeFiles)
+        {
+            var file = files.SingleOrDefault(a => a.Path == path);
+            if (file?.State == "absent") missing.Add(path);
+            else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
+        }
+        return new(exports.Contains("il2cpp_domain_get") && exports.Contains("il2cpp_runtime_invoke"),
+            metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion,
+            missing.ToArray(), unverified.ToArray());
+    }
+}
+
 internal sealed record EngineAdapterFacts(string Route, string NextStep, string? InputsSha256,
     WrapperFacts MonoWrappers, WrapperFacts InteropWrappers, string[] NativeExportMarkers, WrapperFacts OpenxrScheduler,
+    Il2CppPreflight? Il2Cpp,
     string AotImplementations = "unobserved", string NativeCallability = "unobserved")
 {
     private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
@@ -85,7 +129,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         signature.ReadByte() == 0x12 && signature.ReadTypeHandle() == (EntityHandle)handle;
 
     internal static EngineAdapterFacts Describe(List<ArtifactFacts> artifacts, PeFileFacts? image,
-        bool complete, bool mono, bool il2cpp, bool architectureConflict, bool versionConflict, bool loaderConflict)
+        bool complete, bool mono, Il2CppPreflight? il2cpp, bool architectureConflict, bool versionConflict, bool loaderConflict)
     {
         WrapperFacts Surface(string role, string[] required)
         {
@@ -104,9 +148,15 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             ({ Managed: not null }, _, _) => ("managed_launcher", "Select the native Unity player executable."),
             ({ Machine: not "x64" } or { ImageKind: not "executable_image" }, _, _) =>
                 ("architecture_unsupported", "Select an x64 Windows player executable."),
-            _ when architectureConflict => ("architecture_conflict", "Verify the player and runtime architectures."),
-            (_, true, true) => ("backend_conflict", "Resolve mixed Mono and IL2CPP evidence before deployment."),
-            (_, _, true) => ("il2cpp_host_unavailable", "This distribution has no IL2CPP host. Select a Mono build."),
+            _ when architectureConflict => ("architecture_conflict", "Select a matching Windows x64 player and runtime from the same build."),
+            (_, true, not null) => ("backend_conflict", "Select a clean x64 Mono build without conflicting IL2CPP files or host."),
+            (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
+                ("il2cpp_metadata_unavailable", $"Metadata {il2cpp.MetadataState}. Verify the matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat from this build and inspect again. IL2CPP launch remains unsupported."),
+            (_, _, { MetadataHeaderVersion: not null, ExportPairObserved: false }) =>
+                ("il2cpp_exports_unavailable", "Verify the matching GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
+            (_, _, { Candidate: true }) => ("il2cpp_host_unavailable",
+                $"IL2CPP launch is unsupported. Select a validated x64 Mono build. {il2cpp.DiagnosticLoader} is diagnostic-only for {il2cpp.DiagnosticPlayer}. Do not replace the installed loader."),
+            (_, _, not null) => ("il2cpp_unconfirmed", "Verify GameAssembly.dll and global-metadata.dat belong to this player. Select a validated x64 Mono build for launch."),
             _ when !complete => ("incomplete_inventory", "Resolve refused, malformed or inaccessible files and inspect again."),
             _ when loaderConflict => ("loader_conflict", "Review the conflicting loaders before deployment."),
             _ when versionConflict => ("version_conflict", "Verify the player and managed assembly versions."),
@@ -122,6 +172,6 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         string? fingerprint = complete && image != null
             ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Version = 1, Inputs = inputs })))
             : null;
-        return new(route, action, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler));
+        return new(route, action, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler), il2cpp);
     }
 }
