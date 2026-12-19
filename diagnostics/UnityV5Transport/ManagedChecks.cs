@@ -460,6 +460,9 @@ class ManagedChecks
     }
 #else
     [DllImport("UgevrV5Transport")] static extern int FixtureDrain();
+    [DllImport("UgevrV5Transport")] static extern int FixtureFocus();
+    [DllImport("UgevrV5Transport")] static extern int FixtureFocusGate(int block);
+    [DllImport("UgevrV5Transport")] static extern int V5Retired(ref V5RenderTransport.Identity frame);
     [DllImport("UgevrV5Transport")] static extern int FixtureOptics();
     [DllImport("UgevrV5Transport")] static extern int FixtureBind(IntPtr a, IntPtr b, ulong revision);
     static void DrawOptics(Camera eye, uint frame, uint index, bool swap, bool flatten)
@@ -648,8 +651,10 @@ class ManagedChecks
 #else
         bool swap = args.Length == 1 && args[0] == "optics-swap";
         bool flat = args.Length == 1 && args[0] == "optics-flat";
-        bool optics = swap || flat || (args.Length == 1 && args[0] == "optics");
+        bool focus = args.Length == 1 && args[0] == "focus";
+        bool optics = swap || flat || focus || (args.Length == 1 && args[0] == "optics");
         if (optics) Check(FixtureOptics() == 1 && FixtureOptics() == 0);
+        if (focus) Check(FixtureFocus() == 1 && FixtureFocus() == 0);
         Check(transport.Initialized() && FixtureBind(a, b, 42) == 1);
 #endif
         var left = new RenderTexture { pointer = a, width = 128, height = 64 };
@@ -712,15 +717,55 @@ class ManagedChecks
             return;
         }
 #endif
+#if !UGEVR_V5_MONO
+        var stale = new V5RenderTransport.Identity();
+        IntPtr oldCallback = IntPtr.Zero;
+#endif
+        int skipped = 0;
         for (int n = 1; n <= 48; ++n)
         {
+#if !UGEVR_V5_MONO
+            if (focus && n == 3)
+            {
+                // Two complete wait/begin/end cycles, no acquired image or camera work.
+                for (; skipped < 2; ++skipped)
+                {
+                    WarpIssue(oldCallback, 2);
+                    Check(!owner.Tick() && transport.AwaitingFrame && transport.Current.Frame.Number == 2);
+                    Check(serial == 2 && queued == IntPtr.Zero && draws == 4 && V5Retired(ref stale) < 0);
+                    Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
+                }
+            }
+#endif
             Check(!owner.Tick() && serial == n && draws == n * 2);
             var id = transport.Current;
-            Check(id.Frame.Number == (ulong)n && id.Frame.DisplayTime == 123456789 + (n - 1) * 11111111);
+            Check(id.Frame.Number == (ulong)(n + skipped) &&
+                  id.Frame.DisplayTime == 123456789 + (n + skipped - 1) * 11111111);
+#if !UGEVR_V5_MONO
+            if (focus && n == 2) { stale = id; oldCallback = queued; }
+            if (focus && n == 3)
+            {
+                Check(id.Frame.Generation == stale.Frame.Generation && id.Revision == stale.Revision &&
+                      id.Epoch == stale.Epoch && V5Retired(ref stale) < 0);
+                WarpIssue(oldCallback, 2);
+            }
+#endif
             if (n > 1) WarpIssue(queued, n - 1);
             Check(!owner.Tick() && !owner.Tick() && draws == n * 2);
             deliver();
             Check(!owner.Tick());
+#if !UGEVR_V5_MONO
+            if (focus && (n == 2 || n == 3))
+            {
+                // Previous producer completion cannot retire this pair. After
+                // the new signal, a separate private queue gate still holds it.
+                Check(FixtureFocusGate(1) == 1);
+                WarpComplete();
+                Check(!owner.Tick() && !owner.Tick() && draws == n * 2 && queued == IntPtr.Zero);
+                Check(FixtureFocusGate(0) == 1);
+            }
+            else
+#endif
             WarpComplete();
             while (!owner.Tick()) Thread.Sleep(1);
 #if !UGEVR_V5_MONO
@@ -758,7 +803,12 @@ class ManagedChecks
 #endif
         WarpEnd();
 #if !UGEVR_V5_MONO
-        if (optics) Console.WriteLine("PASS WARP optics 48 pairs, six poses, 8192 pixels per eye");
+        if (focus)
+        {
+            Check(skipped == 2 && draws == 98 && source.enabled && !source.targetTexture && Camera.onPreRender == null);
+            Console.WriteLine("PASS WARP optics focus 48 pairs, skipped 3-4, resumed 5, restored and drained");
+        }
+        else if (optics) Console.WriteLine("PASS WARP optics 48 pairs, six poses, 8192 pixels per eye");
 #endif
         Console.WriteLine("PASS managed transport 48 pairs, late events, delayed fence and stop");
     }

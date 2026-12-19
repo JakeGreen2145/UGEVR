@@ -57,6 +57,83 @@ bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
 bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     return !flight.started && flight.Start({resource, resource}, binding);
 }
+
+// Only the isolated WARP dispatch installs this script. A visible but
+// unfocused session can still submit. WaitFrame decides when to skip.
+struct Transition { unsigned after; XrSessionState state; };
+constexpr Transition focusEvents[] = {
+    {0, XR_SESSION_STATE_SYNCHRONIZED}, {0, XR_SESSION_STATE_VISIBLE}, {0, XR_SESSION_STATE_FOCUSED},
+    {1, XR_SESSION_STATE_VISIBLE}, {2, XR_SESSION_STATE_SYNCHRONIZED},
+    {4, XR_SESSION_STATE_VISIBLE}, {4, XR_SESSION_STATE_FOCUSED}
+};
+unsigned transition, suppressed;
+UINT64 beforeSuppression;
+ComPtr<ID3D12Fence> focusGate;
+XrResult XRAPI_CALL FocusPoll(XrInstance i, XrEventDataBuffer* out) {
+    if (!events) return Poll(i, out); // original not-ready poll, then READY
+    if (transition == _countof(focusEvents) || waits < focusEvents[transition].after)
+        return XR_EVENT_UNAVAILABLE;
+    if (waits != focusEvents[transition].after) return XR_ERROR_CALL_ORDER_INVALID;
+    XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr,
+        session, focusEvents[transition++].state};
+    std::memcpy(out, &event, sizeof(event));
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL FocusWait(XrSession s, const XrFrameWaitInfo* info, XrFrameState* state) {
+    constexpr unsigned expected[] = {3, 4, 5, 5, 7};
+    if (transition != expected[waits < 4 ? waits : 4] || focusGate || flight.started)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    const auto result = Wait(s, info, state);
+    if (result == XR_SUCCESS && (waits == 3 || waits == 4)) state->shouldRender = XR_FALSE;
+    return result;
+}
+XrResult XRAPI_CALL FocusEnd(XrSession s, const XrFrameEndInfo* info) {
+    if (waits != 3 && waits != 4) return End(s, info);
+    const auto snap = Inspect();
+    if (phase != 2 || info->layerCount || flight.started || snap.callbacks != 2 ||
+        snap.id.frame.number != 2 || tag.number != 2 || waits != suppressed + 3 ||
+        !beforeSuppression || snap.submitted != beforeSuppression)
+        return XR_ERROR_VALIDATION_FAILURE;
+    const auto result = End(s, info);
+    if (result == XR_SUCCESS) {
+        ++suppressed;
+        display += 11111111;
+        phase = 0;
+    }
+    return result;
+}
+}
+
+int FixtureFocus() {
+    using namespace scripted;
+    if (owner || !optics || dispatch.poll != Poll) return 0;
+    dispatch.poll = FocusPoll;
+    dispatch.frames.wait = FocusWait;
+    dispatch.frames.end = FocusEnd;
+    return 1;
+}
+
+int FixtureFocusGate(int block) {
+    using namespace scripted;
+    if (owner != GetCurrentThreadId() || dispatch.poll != FocusPoll || (waits != 2 && waits != 5)) return 0;
+    if (block) {
+        if (focusGate || phase != 3 || !image) return 0;
+        const auto snap = Inspect();
+        if (snap.observed >= snap.submitted || snap.submitted == UINT64_MAX ||
+            (waits == 5 && (snap.before != beforeSuppression || snap.observed != beforeSuppression))) return 0;
+        ComPtr<ID3D12Device> gpu;
+        return SUCCEEDED(image->GetDevice(IID_PPV_ARGS(&gpu))) &&
+               SUCCEEDED(gpu->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&focusGate))) &&
+               FixtureDelay(focusGate.Get());
+    }
+    const auto snap = Inspect();
+    if (!focusGate || phase != 7 || !flight.started || flight.fence->GetCompletedValue() != 0 ||
+        snap.idle || snap.callbacks != tag.number + 1 || snap.submitted <= snap.before ||
+        snap.observed < snap.submitted || snap.observed == UINT64_MAX ||
+        FAILED(focusGate->Signal(1))) return 0;
+    if (waits == 2) beforeSuppression = snap.submitted;
+    focusGate.Reset();
+    return 1;
 }
 
 int FixtureOptics() {
@@ -115,7 +192,7 @@ int FixtureRead(const ugevr::v5::Identity* managed) {
     if (!managed || owner != GetCurrentThreadId() || !snapshot.id.epoch ||
         !snapshot.idle || !flight.started || phase != 7 || snapshot.id.epoch != V5Generation() ||
         std::memcmp(managed, &snapshot.id, sizeof(*managed)) ||
-        snapshot.id.frame.number != tag.number + 1 || snapshot.id.frame.displayTime != display ||
+        snapshot.id.frame.number != tag.number + suppressed + 1 || snapshot.id.frame.displayTime != display ||
         snapshot.callbacks != tag.number + 1) return -1;
     pixels[0] = pixels[1] = 0;
     const auto status = flight.Check();

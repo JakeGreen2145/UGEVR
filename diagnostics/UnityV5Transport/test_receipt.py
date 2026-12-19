@@ -96,6 +96,7 @@ class WarpOptics(unittest.TestCase):
             self.assertIn("PASS host-only DLL imports and exports", build.stdout)
             self.assertEqual(build.stdout.count("PASS WARP "), 20)
             for mode, expected in (("optics", "48 pairs, six poses, 8192 pixels per eye"),
+                                   ("focus", "focus 48 pairs, skipped 3-4, resumed 5, restored and drained"),
                                    ("optics-flat", "uncanted pair refused and drained"),
                                    ("optics-swap", "swapped pair refused and drained")):
                 with self.subTest(mode=mode):

@@ -77,12 +77,30 @@ batch followed by either loss or normal resumption. Faults include interrupted b
 wrong-thread callbacks, held producer and private fences, invalid completion,
 changed revision, swapped eyes and missing host binding.
 
+## R24 scripted focus and restoration
+
+The `WarpOptics` command below also runs `ManagedChecks.exe focus` against
+the private CPU WARP dispatch. Frame 1 is focused. Frame 2 remains visible
+after focus loss and still renders. In SYNCHRONIZED, frames 3 and 4 have
+`shouldRender=false`. Each must balance wait and begin with a zero-layer
+end before view location, with no draw, callback or swapchain acquisition.
+After VISIBLE and FOCUSED, frame 5 uses callback serial 3 and the original
+session, revision and epoch. Replayed serial 2 and its old retirement
+identity must fail to advance the new work.
+
+On both sides of suppression the producer fence must advance and an
+independent private queue gate must delay retirement. Require 48 verified
+stereo pairs through frame 50, desktop camera restoration and shutdown
+with the next rendered pair canceled before callback delivery. This
+exercises scripted OpenXR visibility and frame pacing only. OS focus,
+headset sleep, runtime restart and player behavior remain unverified.
+
 ## R09 offline IPD and eye orientation
 
 For the optics regression alone, run this from the repository root on
 the primary desktop with the same pinned references. It prepares its own
 temporary transport build, runs the existing 20 CPU WARP checks and then
-runs three extra CLR processes. No Unity or external runtime is launched.
+runs four extra CLR processes. No Unity or external runtime is launched.
 
 ```powershell
 python -B -m unittest diagnostics.UnityV5Transport.test_receipt.WarpOptics
