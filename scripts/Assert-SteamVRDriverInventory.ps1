@@ -47,7 +47,8 @@ if ($buffer[-1] -ne 10 -or $content.Contains([char]0) -or $content -match '\r(?!
     throw 'Incomplete or malformed server log.'
 }
 $serial = 'unityvr-diagnostic-simulated-hmd-001'
-$startup = "startup with PID=$ServerPid, config=$Config, runtime=$Runtime, arch=win64"
+$serverVersion = '2.19.7'
+$startup = "vrserver $serverVersion startup with PID=$ServerPid, config=$Config, runtime=$Runtime, arch=win64"
 $provider = "Loaded server driver unityvrtest (IServerTrackedDeviceProvider_004) from $Driver"
 $lines = $content -split '\r?\n'
 $recordPrefix = '^[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d{2}:\d{2}:\d{2}\.\d{3} \[Info\] - '
@@ -62,7 +63,7 @@ foreach ($line in $lines) {
     if ($line -match 'startup\s+with\s+PID|started\s+activation|server[\s_-]*driver|IServerTrackedDeviceProvider|Active\s+HMD\s+set|Graceful exit' -and
         $line -cnotmatch $recordPrefix) { throw "Malformed server evidence. $line" }
     if ($line -match 'startup\s+with\s+PID') {
-        if ($started -or $line -notmatch ($recordPrefix + 'vrserver [0-9.]+ ' + [regex]::Escape($startup) + '$')) {
+        if ($started -or $line -notmatch ($recordPrefix + [regex]::Escape($startup) + '$')) {
             throw "Wrong or repeated server startup. $line"
         }
         $started = $true
@@ -98,7 +99,7 @@ foreach ($line in $lines) {
 }
 if (!$active -or ($RequireExit -and !$exited)) { throw 'Incomplete simulator inventory.' }
 [pscustomobject]@{
-    serverPid=$ServerPid; config=$Config; runtime=$Runtime; log=$Log; logSha256=$digest
+    serverVersion=$serverVersion; serverPid=$ServerPid; config=$Config; runtime=$Runtime; log=$Log; logSha256=$digest
     loadedDrivers=@('unityvrtest'); driverPath=$Driver; serial=$serial; gracefulExit=$exited
     openXRBindingVerified=$false
 }

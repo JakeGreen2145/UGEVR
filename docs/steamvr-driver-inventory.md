@@ -19,7 +19,7 @@ $completed = & ./scripts/Assert-SteamVRDriverInventory.ps1 @session -RequireExit
 
 The first form checks a snapshot before client admission. The second checks
 the complete log after graceful shutdown. Each throws on refusal. Bind
-the returned serverPid, config, runtime, driverPath, log, logSha256, serial,
+the returned serverVersion, serverPid, config, runtime, driverPath, log, logSha256, serial,
 loadedDrivers and gracefulExit to the same run and profile. Require an
 independently retained full log digest for replay. A snapshot cannot
 predict later loads. Keep the full log check even after a passing snapshot.

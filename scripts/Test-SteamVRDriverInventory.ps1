@@ -22,6 +22,8 @@ New-Item -ItemType Directory -Path $config,$logs | Out-Null
 try {
     [IO.File]::WriteAllLines($log, $records)
     $snapshot = & $checker @argsForAudit
+    if ($snapshot.serverVersion -cne '2.19.7') { throw 'Missing or wrong server version' }
+    Assert-InventoryRejected ($records -replace '2\.19\.7 startup','2.19.8 startup')
     if ($snapshot.loadedDrivers.Count -ne 1 -or $snapshot.openXRBindingVerified) { throw 'Wrong inventory' }
     Assert-InventoryRejected ($records + $records[2].Replace('unityvrtest','SlimeVR'))
     Assert-InventoryRejected ($records + $records[2])
