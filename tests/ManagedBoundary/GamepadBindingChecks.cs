@@ -24,6 +24,80 @@ static class GamepadBindingChecks
                 delegate {++SingleReads;return Single;},delegate {++DualReads;if(ThrowPair)throw new InvalidOperationException("No private identity in reason.");return Pair;},sessionInput:sessionInput);
         }
     }
+    internal static void CheckMovement(Action<bool,string> check)
+    {
+        foreach(var mode in new[]{"default","game","head","left","right","timed"})
+        {
+            Hub.Reset();
+            var fixture=new Fixture();
+            var binding=fixture.Binding(sessionInput:mode!="timed");
+            var local=new object();
+            var sample=new MovementSample {Recipient=local,IsLocal=true,Generation=1,Context=StickContext.Gameplay,
+                Body=30,Head=120,LeftHand=-60,RightHand=210};
+            int reads=0;
+            var reference=mode=="game"?MovementReference.Game:mode=="left"?MovementReference.LeftHand:
+                mode=="right"?MovementReference.RightHand:MovementReference.Head;
+            if(mode!="default") binding.Dual.Movement=new MovementConversion(local,reference,()=>{
+                ++reads;
+                if(sample.Tick==2) throw new InvalidOperationException();
+                return sample;
+            });
+            for(int i=0;i<3;i++) binding.Tick(true,true,1,i*.1);
+            fixture.Pair.Left.Y=.6;
+            fixture.Pair.Right.X=-.6;
+            fixture.Pair.Right.Pressed=1UL<<(int)EVRButtonId.k_EButton_A;
+            void Observe(double time,double x,double y,string label)
+            {
+                binding.Tick(true,true,1,time);
+                Hub.NormalUpdate();
+                var pad=Pad.current;
+                var stick=pad.leftStick.Value;
+                check(Math.Abs(stick.x-x)<1e-6 && Math.Abs(stick.y-y)<1e-6 &&
+                      pad.rightStick.Value.x==-.5f && pad.rightStick.Value.y==0 && pad.buttonWest.isPressed,
+                      "Owned stick, look and action: "+label);
+            }
+            sample.Tick=.3;
+            Observe(.3,mode=="head"?.5:mode=="left"?-.5:0,
+                mode=="right"?-.5:mode=="head" || mode=="left"?0:.5,mode);
+            if(mode=="game" || mode=="default" || mode=="timed")
+            {
+                var raw=Pad.current.leftStick.Value;
+                check(reads==0 && BitConverter.SingleToInt32Bits(raw.x)==0 &&
+                    BitConverter.SingleToInt32Bits(raw.y)==BitConverter.SingleToInt32Bits(.5f),
+                    "Unconverted routes retain exact stick bits without sampling player state");
+            }
+            if(mode=="head")
+            {
+                sample.Tick=.35;sample.Head=-60;
+                Observe(.35,-.5,0,"heading change with held stick and unchanged packets");
+                Observe(.4,0,0,"stale tick releases held motion");
+                sample.Tick=.5;sample.Recipient=new object();
+                Observe(.5,0,0,"different player");
+                sample.Tick=.6;sample.Recipient=local;sample.IsLocal=false;
+                Observe(.6,0,0,"lost local authority");
+                sample.Tick=.7;sample.IsLocal=true;sample.Generation=2;
+                Observe(.7,0,0,"wrong generation");
+                sample.Tick=.8;sample.Generation=1;sample.Head=double.NaN;
+                Observe(.8,0,0,"nonfinite head");
+                sample.Tick=.9;sample.Context=StickContext.Menu;
+                Observe(.9,0,.5,"menu uses original axes");
+                sample.Tick=1;sample.Context=StickContext.Unknown;
+                Observe(1,0,0,"unknown context");
+                sample.Tick=1.1;sample.Context=StickContext.Gameplay;sample.Head=75;
+                fixture.Pair.Left.X=.6;
+                Observe(1.1,(Math.Sqrt(.72)-.2)/.8,0,"diagonal magnitude");
+                sample.Tick=2;
+                Observe(2,0,0,"provider failure");
+            }
+            if(mode=="left")
+            {
+                sample.Tick=.4;sample.LeftHand=null;
+                Observe(.4,0,0,"no fallback to other hand or head");
+            }
+            binding.Cancel("end",2.1);
+        }
+        Hub.Reset();
+    }
     static void CheckInitialPacketOrder(Action<bool,string> check)
     {
         foreach(bool left in new[]{true,false})

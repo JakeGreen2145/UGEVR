@@ -10,6 +10,7 @@ namespace Ugevr
         readonly double duration,deadzone;
         readonly bool sessionInput;
         internal CameraShortcuts Shortcuts;
+        internal MovementConversion Movement;
         bool Expired(double now) {return !sessionInput && now-startedAt>=duration;}
         double SampleExpiry(double now) {return sessionInput ? now+.5 : Math.Min(startedAt+duration,now+.5);}
         readonly bool captureReadback;
@@ -88,7 +89,7 @@ namespace Ugevr
             {
                 ResumeCount=ResumeCount+1,RepeatResume=true,startedAt=this.startedAt,identity=this.identity,
                 lastTick=now,hasTick=true,recoveryGeneration=this.recoveryGeneration,
-                Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()
+                Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()
             };
         }
 
@@ -138,7 +139,7 @@ namespace Ugevr
             resumeRequested=false;
             if(!Finite(now) || now<lastTick || Expired(now)) return null;
             return new RewiredFiveInputDiagnostic(factory,duration,deadzone,"refuse",captureReadback,profile,sessionInput)
-                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,startedAt=this.startedAt,identity=this.identity,lastTick=now,hasTick=true,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
+                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,startedAt=this.startedAt,identity=this.identity,lastTick=now,hasTick=true,Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
         // Only a clean callback timeout observed after validating this tick's
         // controller pair may start a replacement in the same VR generation.
@@ -153,7 +154,7 @@ namespace Ugevr
             {
                 ResumeCount=this.ResumeCount, RepeatResume=true, recoveryGeneration=generation,
                 startedAt=this.startedAt, identity=this.identity, lastTick=now, hasTick=true,
-                Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()
+                Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()
             };
         }
         void Map(double x,double y,out double ox,out double oy)
@@ -222,6 +223,12 @@ namespace Ugevr
             Map(input.Left.X,input.Left.Y,out values.MoveX,out values.MoveY);Map(input.Right.X,input.Right.Y,out values.LookX,out values.LookY);
             if(sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
                 input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && input.Right.Trigger==0,now)) values=new RewiredFiveValues();
+            if(sessionInput && Movement!=null)
+            {
+                values.UiX=values.MoveX;
+                values.UiY=values.MoveY;
+                Movement.Apply(generation,now,ref values.MoveX,ref values.MoveY);
+            }
             if(!values.Confirm) confirmQueuedAt=-1;
             else if(confirmQueuedAt<0) confirmQueuedAt=backend.AppliedUpdates;
             try {backend.SetDesired(values,SampleExpiry(now));CaptureReadback(now);}catch(Exception error) {CaptureFailure(error,"set_five_channel_input","public_api_exception");Cancel("public_state_failed",now);}
