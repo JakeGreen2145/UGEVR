@@ -138,6 +138,15 @@ namespace Ugevr
             ready = approved;
         }
 
+        public bool TryGetPendingFrame(out ulong poseGeneration, out ulong poseFrame)
+        {
+            poseGeneration = poseFrame = 0;
+            if (Thread.CurrentThread != owner || busy || !ready) return false;
+            poseGeneration = generation;
+            poseFrame = frame;
+            return true;
+        }
+
         public bool TryRender(GameObject[] roots, ulong poseGeneration, ulong poseFrame, RigidPose anchor,
             TrackingOrigin origin, double unitsPerMeter, bool retainGameTilt, Action draw,
             out AuthoringStatus targetStatus)
@@ -184,6 +193,7 @@ namespace Ugevr
         {
             approved = ready = false;
             attachment = null;
+            latest = default(HeadPose);
         }
     }
 }

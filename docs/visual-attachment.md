@@ -146,6 +146,8 @@ game callback by itself.
 3. At the synchronous draw, pass the current roots, exact feed generation
    and frame, game anchor, initialized origin, world scale and tilt policy to
    `TryRender`. It uses a matching fresh head pose received after approval.
+   `TryGetPendingFrame` returns its identity for the host's downstream draw.
+   Skip that draw if the frame has been superseded or the host missed its phase.
    Both eye draws can run in the one callback. The host uses the usual
    tracking composition with zero eye offset and the saved source-local
    calibration. The visual scope restores the pose and changed flag.

@@ -163,9 +163,12 @@ static class ProfileHmdAttachmentChecks
         Confirm(roots, offer);
         Check(!Render(roots, 1, 1, forbidden, out _), "preapproval pose cannot be reused");
         feed.Send(1, 2);
-        Check(!Render(roots, 1, 1, forbidden, out _) &&
-              Render(roots, 1, 2, () => Observe(first), out _) &&
-              !Render(roots, 1, 2, forbidden, out _), "exact feed frame draws once");
+        Check(host.TryGetPendingFrame(out var pendingGeneration, out var pendingFrame) &&
+              pendingGeneration == 1 && pendingFrame == 2 &&
+              !Render(roots, 1, 1, forbidden, out _) &&
+              Render(roots, pendingGeneration, pendingFrame, () => Observe(first), out _) &&
+              !Render(roots, 1, 2, forbidden, out _) && !host.TryGetPendingFrame(out _, out _),
+              "exact feed frame draws once");
         Restored(first);
 
         feed.Send(1, 3);
