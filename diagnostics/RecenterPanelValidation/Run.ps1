@@ -29,10 +29,18 @@ try {
     try { $owned = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
     if (!$owned) { throw 'Another simulator replay holds the runtime lock.' }
     Confirm-PanelSimulator $repo $isolated $attempt
+    $posePath = Assert-PanelMotionTarget $repo $isolated $attempt
+    $relativePose = 'diagnostics/test-hmd-driver/pose.txt'
+    $committedPose = & git -C $repo rev-parse "HEAD:$relativePose"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the committed simulator pose.' }
+    $workingPose = & git -C $repo hash-object "--path=$relativePose" -- $posePath
+    if ($LASTEXITCODE -ne 0 -or $workingPose -cne $committedPose) {
+        throw 'Simulator pose differs from this checkout. Recover the interrupted attempt before replay.'
+    }
     if ($Scenario -eq 'recenter') {
-        $posePath = Assert-PanelMotionTarget $repo $isolated $attempt
         $originalPose = [IO.File]::ReadAllBytes($posePath)
         $movedPose = Get-PanelMovedPose $originalPose
+        $motionJournal = Join-Path $attempt 'simulator-motion.json'
     }
     $env:UGEVR_PANEL_VALIDATION = $Scenario
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
@@ -47,10 +55,9 @@ try {
             $target = Assert-PanelMotionTarget $repo $isolated $attempt
             if ($target -ne $posePath -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) -ne
                 [Convert]::ToBase64String($originalPose)) { throw 'Simulator pose file changed before motion.' }
+            Save-PanelMotionJournal $target $motionJournal $originalPose ([Text.Encoding]::ASCII.GetBytes($movedPose)) $elapsed.ElapsedMilliseconds
             $motionWritten = $true
-            Write-PanelPose $target ([Text.Encoding]::ASCII.GetBytes($movedPose))
-            @{command=$movedPose;requestedDeltaMeters=.08;elapsedMs=$elapsed.ElapsedMilliseconds} |
-                ConvertTo-Json | Set-Content -Encoding ASCII (Join-Path $attempt 'simulator-motion.json')
+            Update-PanelPoseFromJournal $target $motionJournal
         }
     }
     $timedOut = !$process.HasExited
@@ -69,7 +76,7 @@ try {
     } finally {
         try {
             if ($motionWritten) {
-                Write-PanelPose $posePath $originalPose
+                Update-PanelPoseFromJournal $posePath $motionJournal -Restore
                 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($posePath)) -ne
                     [Convert]::ToBase64String($originalPose)) { throw 'Simulator pose restoration did not match original bytes.' }
                 [IO.File]::WriteAllText((Join-Path $attempt 'simulator-motion-restored.txt'),'original bytes restored')

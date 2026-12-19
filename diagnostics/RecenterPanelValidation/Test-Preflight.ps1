@@ -44,3 +44,30 @@ Assert-PanelRefusal 'Invalid simulator pose' {
     Get-PanelMovedPose ([Text.Encoding]::ASCII.GetBytes('NaN 1.7 0 0 0 0'))
 }
 Write-Output 'PASS bounded static simulator pose command'
+
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('panel-recovery-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixture | Out-Null
+$target = Join-Path $fixture 'pose.txt'
+$journal = Join-Path $fixture 'simulator-motion.json'
+try {
+    $initial = [Text.Encoding]::ASCII.GetBytes("0.19 1.83 -0.14 3 4 5`r`n")
+    $command = [Text.Encoding]::ASCII.GetBytes((Get-PanelMovedPose $initial))
+    [IO.File]::WriteAllBytes($target,$initial)
+    Save-PanelMotionJournal $target $journal $initial $command 1
+    Update-PanelPoseFromJournal $target $journal -Restore
+    Update-PanelPoseFromJournal $target $journal
+    Update-PanelPoseFromJournal $target $journal -Restore
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) -cne [Convert]::ToBase64String($initial)) {
+        throw 'Recovery did not preserve the exact nondefault original.'
+    }
+    [IO.File]::WriteAllText($target,'unexpected')
+    Assert-PanelRefusal 'Unexpected simulator pose bytes' { Update-PanelPoseFromJournal $target $journal -Restore }
+    if ([IO.File]::ReadAllText($target) -cne 'unexpected') { throw 'Recovery overwrote unexpected bytes.' }
+    [IO.File]::WriteAllBytes($target,$command)
+    [IO.File]::SetCreationTimeUtc($target,[DateTime]::UtcNow.AddDays(-1))
+    Assert-PanelRefusal 'identity changed' { Update-PanelPoseFromJournal $target $journal -Restore }
+    Write-Output 'PASS durable pose recovery and changed bytes/identity refusal'
+} finally {
+    Remove-Item -LiteralPath $target,$journal -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $fixture
+}

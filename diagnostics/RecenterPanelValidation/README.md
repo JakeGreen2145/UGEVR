@@ -41,6 +41,14 @@ python -B diagnostics/RecenterPanelValidation/verify.py '<attempt directory>' re
 
 ## Acceptance
 
+Before motion, the runner flushes the original and expected moved bytes and pose-file identity into the attempt's simulator-motion.json. Each replay requires the worktree pose to match the committed pose. If interrupted, stop the panel player and isolated runtime through the authorized workflow, preserve the attempt, then run the recovery command from the same worktree.
+
+~~~powershell
+.\diagnostics\RecenterPanelValidation\Recover-Pose.ps1 -Attempt '<interrupted attempt directory>'
+~~~
+
+Recovery accepts the exact moved bytes or an already restored original on the recorded target. It refuses changed file identity, reparse points and unexpected bytes, including a possible interrupted partial write. If it refuses, keep the journal and current file for inspection before authorizing any manual repair.
+
 - The default-off run refuses registration and produces baseline and refusal captures. The other runs accept one registration and refuse the duplicate. Readable failure logs and exit receipts identify the first failed stage.
 - Baseline and terminal pairs contain only black. Hover and pressed receipts match the host's exact generation and frame. Both eyes have the expected projected bounds and distinct disparity, upright glyph color and the selected button's hover or pressed color. The reader projects test pixels from raw OpenVR optics and the captured opening and current heads. It checks bounding boxes within four pixels and interior RGB within eight levels.
 - Recenter records exactly one applied action, matches the terminal head pose and shows motion between the hover and press pairs. Close only dismisses. Exclusive-pointer loss and origin epoch change cancel the held press. No canceled or refused attempt changes origin.
