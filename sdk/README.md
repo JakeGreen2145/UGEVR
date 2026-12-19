@@ -52,17 +52,46 @@ throw. Clients must catch their own exceptions and return a nonzero code.
   before dispatch reports status with zero remaining fields. There is no timeout,
   crash isolation or protection against a client that never returns.
 
-## Remaining integration
+## Opt-in OpenVR publication
 
-Production wiring is pending. The OpenVR candidate is the validated
-`StereoOptics.Pose` head in `src/Injector.cs`. The OpenXR candidate is
-`OpenXRStereo.Head` in `src/OpenXRBuiltInEyes.cs` after prediction and selection
-validation. Each route still needs explicit activation, owner-thread binding,
-generation mapping across scene replacement, dispatch outside runtime locks,
-report attribution and teardown before releasing client state. The [managed client](managed/README.md) uses explicit host bindings. Its
-net35 and net10.0 checks exercise callback rooting, exception translation and
-handle expiry against the controlled publisher.
+Build and deploy the managed injector and native bridge together. Set
+`EnablePoseHost = true` under `[Extensions]` in the injector configuration
+before startup. The default is off. This setting enables a registration
+point only. It never discovers, loads or approves a package.
 
-The controlled test covers version, size, capability, phase, thread, pose values,
-invalid samples, expiry, replacement, stop and failure. It establishes no live
-engine or hardware support. No actions, frame resources, hooks or events are exposed.
+An already trusted in-process client can read `Injector.PoseHost` on the Unity
+main thread once the first valid OpenVR head pose arrives. A null host
+means unavailable. Compile the [registration example](examples/OpenVrPoseRegistration.cs)
+with references to the injector and [managed SDK](managed/README.md).
+Call `OpenVrPoseRegistration.Attach(host, consume, out client)` once and
+retain the client. Call `client.Stop()` on that thread even after disable
+so the managed registration releases its GC handle. Retry Busy after return.
+A new host after disable needs a fresh registration. Only one client can
+register at a time. Tickets are scoped to that host.
+
+The callback sees tracking metres before recentering or eye composition.
+Generation and frame identify the injector pose request, which may never
+produce a submitted frame. Loss of tracking produces no new sample.
+Callbacks are synchronous and must return promptly. Never unload the client
+module. Disable inside a callback defers publisher deletion until return.
+An error retires the registration and logs status, client code and frame
+identity. The host exposes the last callback duration in nanoseconds.
+
+### Offline verification
+
+From the repository root in PowerShell, run the following in order.
+
+```powershell
+./scripts/Test-NativeFrameBridge.ps1
+$env:PATH = "$(Resolve-Path build/native-contract);$env:PATH"
+dotnet build tests/OpenVrPoseHost -c Release
+& ./tests/OpenVrPoseHost/bin/Release/net35/OpenVrPoseHost.exe
+dotnet ./tests/OpenVrPoseHost/bin/Release/net10.0/OpenVrPoseHost.dll
+```
+
+The checks use synthetic matrices, the shipping bridge DLL and the managed
+host source. They cover coordinate conversion, generation replacement,
+callback failure, stale stop, reentrant teardown and expired borrows.
+Both game reference builds compile the integration. Actual Unity callback
+timing, scene transitions, live game delivery and OpenXR publication remain
+unverified. Actions, frame resources, hooks and events remain open.
