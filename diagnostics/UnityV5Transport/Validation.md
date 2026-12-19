@@ -77,6 +77,45 @@ batch followed by either loss or normal resumption. Faults include interrupted b
 wrong-thread callbacks, held producer and private fences, invalid completion,
 changed revision, swapped eyes and missing host binding.
 
+## R09 offline IPD and eye orientation
+
+For the optics regression alone, run this from the repository root on
+the primary desktop with the same pinned references. It prepares its own
+temporary transport build, runs the existing 20 CPU WARP checks and then
+runs three extra CLR processes. No Unity or external runtime is launched.
+
+```powershell
+python -B -m unittest diagnostics.UnityV5Transport.test_receipt.WarpOptics
+```
+
+The fixture supplies six OpenXR view pairs in order, repeated eight times.
+Cant is the outward yaw of each eye relative to the head. The initial
+recenter removes the common 20 mm up and 80 mm forward displacement.
+
+| Pair in cycle | IPD (mm) | Cant per eye | Head yaw |
+|---|---:|---:|---:|
+| 1 | 54 | 0° | 0° |
+| 2 | 54 | 7° | 0° |
+| 3 | 72 | 7° | 0° |
+| 4 | 62 | 4° | 12° |
+| 5 | 66 | 10° | −10° |
+| 6 | 72 | 0° | 0° |
+
+The two quaternions use opposite signs to exercise shortest-arc averaging.
+The CLR host checks each hidden camera's position, forward axis and all
+four asymmetric near-plane bounds. It projects three markers at depths
+of 0.52, 0.72 and 1.04 metres onto 128×64 targets. WARP clears a 3×3
+square around each projected pixel. The private queue's readback compares
+all 8,192 pixels per eye to a separate table of expected centers.
+The scripted end-frame check also requires the original poses and fields
+of view. Require 48 verified pairs, cancellation of pair 49 and clean stop.
+
+The two negative controls remove cant from the projected markers on pair
+2 or exchange the eye images on pair 4. Require a pixel mismatch on that
+pair and successful drain. These checks exercise the transport and managed
+camera owner with a simulated Unity camera surface. Actual Unity rendering,
+physical headset IPD adjustment and compositor presentation remain untested.
+
 ## One authorized observation
 
 Only the exclusive validator after separate authorization and lease claim may run

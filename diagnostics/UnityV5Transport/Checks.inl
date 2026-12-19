@@ -183,13 +183,13 @@ HOST void WarpStart(ID3D12Resource** a, ID3D12Resource** b) {
     *a = targets[0].Get();
     *b = targets[1].Get();
 }
-#ifdef UGEVR_V5_MONO
-static ID3D12CommandQueue* privateQueue;
 HOST void WarpGrid(unsigned n, unsigned i, const D3D12_RECT* grid, UINT count) {
     CHECK(i < 2 && grid && count && count <= 16);
     submission = completion->GetCompletedValue() + 1;
     Draw(n, i, 0, grid, count);
 }
+#ifdef UGEVR_V5_MONO
+static ID3D12CommandQueue* privateQueue;
 static ComPtr<ID3D12Fence> gate;
 HOST int WarpPrivate(ID3D12CommandQueue* candidate) {
     privateQueue = candidate;
