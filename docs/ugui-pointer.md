@@ -33,6 +33,15 @@ after restoration. Pass the current selection each time. Forward a neutral
 sample first. On failed capture pass a null map or call `Cancel()` immediately.
 The host must signal loss even if no more samples arrive. Dispose on teardown.
 Recreate the pointer after replacing the canvas, camera or viewport.
+If the host can replace the ray source or capture session while keeping
+the same canvas, use the overload with an opaque reference token after
+`selected`. Keep the token stable across map updates from that capture;
+use a new token for a replacement and null when ownership is revoked.
+The first sample with a replacement token cancels the previous capture
+and is consumed. The next valid sample starts with zero movement delta.
+While the button is held after cancellation, hover can resume but press,
+drag and scroll wait for a valid released sample. Hosts using the original
+overload must still signal discontinuities via a null map or `Cancel()`.
 The pointer rechecks that the captured leaf, press and drag handlers still
 belong to the selected canvas across callbacks. Reparenting to another canvas
 cancels capture. Only owed up, end-drag and hover exit cleanup can reach
