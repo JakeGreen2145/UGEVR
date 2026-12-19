@@ -39,13 +39,13 @@ template<class T> T Load(HMODULE dll, const char* name) {
 
 #include "OpenXRProbePixels.h"
 
-ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide) {
+ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide, double distance = .395) {
     auto desc = Color(1, wide ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS);
     desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     desc.Width = desc.Height = 256;
     const UINT stride = wide ? 2 : 1;
     std::vector<uint32_t> pixels(256 * 256 * stride);
-    const float sample = static_cast<float>(.05 * (10 - .395) / (.395 * (10 - .05)));
+    const float sample = static_cast<float>(.05 * (10 - distance) / (distance * (10 - .05)));
     uint32_t raw = static_cast<uint32_t>(sample * 16777215 + .5);
     if (wide) memcpy(&raw, &sample, sizeof(raw));
     for (int y = 115; y < 141; ++y)
@@ -131,16 +131,21 @@ int wmain(int argc, wchar_t** argv) {
         const bool expired = !wcscmp(argv[2], L"depth-expired");
         const bool wide = !wcscmp(argv[2], L"depth-float");
         const bool refused = !wcscmp(argv[2], L"depth-refused");
-        const bool mismatch = swapped || forward || expired || refused;
+        const bool scaled = !wcsncmp(argv[2], L"depth-scale-", 12);
+        const bool identity = !wcscmp(argv[2], L"depth-scale-identity");
+        const bool baked = !wcscmp(argv[2], L"depth-scale-baked");
+        const bool omitSkip = !wcscmp(argv[2], L"depth-scale-no-skip");
+        const bool mismatch = swapped || forward || expired || refused || identity || baked;
         for (int i = 0; i < 8; ++i) {
             predict();
             left = Square(warp, 124 + 4*i);
             right = Square(warp, 103 + 4*i);
-            auto dl = DepthSquare(warp, 124 + 4*i, wide);
+            auto dl = DepthSquare(warp, 124 + 4*i, wide, baked ? .49375 : .395);
             auto dr = DepthSquare(warp, 103 + 4*i - (expired && i == 1 ? 4 : 0), wide || refused);
             if (swapped) dl.Swap(dr);
             int ticket = UgevrXr11QueueWithDepth(host, &p.frame, left.Get(), right.Get(),
-                dl.Get(), dr.Get(), .05f, 10.f, forward ? 0u : 1u);
+                dl.Get(), dr.Get(), scaled && !identity ? .0625f : .05f,
+                scaled && !identity ? 12.5f : 10.f, forward ? 0u : 1u);
             Check(ticket > 0, "depth ticket");
             render(ticket, host);
             LossStatus state{};
@@ -154,6 +159,15 @@ int wmain(int argc, wchar_t** argv) {
                 state.restart == static_cast<int>(Restart::Session), "empty end after released write refusal");
             if (mismatch && i == (expired ? 1 : 0)) break;
         }
+        if (scaled && !mismatch) {
+            predict();
+            if (!omitSkip) {
+                int skip = UgevrXr11Queue(host, &p.frame, nullptr, nullptr);
+                Check(skip > 0, "stale calibration skip");
+                render(skip, host);
+                tick();
+            }
+        }
         Check(!verified() && UgevrXr11Stop(host), "depth stop");
         render(0, host);
         LossStatus final{};
@@ -164,8 +178,20 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t submitted{}, valid{}, time{};
         int error{};
         Check(UgevrXr11Release(host) && read(&submitted, &valid, &time, &error), "depth drain and read");
-        Check(verified() == !mismatch && error == (refused ? 4 : swapped ? 5 : forward ? 3 : expired ? 6 : 0) &&
+        Check(verified() == !mismatch && error == (refused ? 4 : swapped || baked ? 5 : forward || identity ? 3 : expired ? 6 : 0) &&
             valid == (expired ? 1u : mismatch ? 0u : 8u), "depth receipt");
+        if (scaled) {
+            auto observed = Load<int (__cdecl *)(float*,float*,unsigned*,unsigned*)>(dll, "ProbeScaledDepth");
+            float n{}, f{};
+            unsigned raw{}, samples{};
+            Check(observed(&n, &f, &raw, &samples) == (!mismatch && !omitSkip), "scale receipt");
+            if (!mismatch && !omitSkip) {
+                Check(n == .0625f && f == 12.5f && samples == 7056 && raw &&
+                      final.tick == 11 && final.finished == 11 && final.outcome == static_cast<int>(Outcome::Skipped),
+                      "scaled endpoints, coverage and final skip");
+                std::printf("scaled raw=%u samples=%u\n", raw, samples);
+            }
+        }
         std::printf("%ls: valid=%llu error=%d\n", argv[2], valid, error);
         FreeLibrary(dll);
         return 0;

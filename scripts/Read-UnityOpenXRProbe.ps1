@@ -1,5 +1,5 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
@@ -19,6 +19,16 @@ $depthDevice = $null
 $depthSource = $null
 $depthPasses = @()
 $depthResult = $null
+$bound = $armed = $refusal = $null
+$expectedTick = 10
+$stopMode = 'disable'
+if ($ScaledDepth) {
+    if (!$MatchedDepth -or !$Injected -or $FocusCycle -or $RestartCycle -or $ResizeCycle) {
+        throw 'Scaled depth requires the isolated injected depth path.'
+    }
+    $expectedTick = 11
+    $stopMode = 'stale-clip'
+}
 $starts = 0
 $hostCleanup = $null
 $completed = 0
@@ -44,6 +54,12 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
             $report.failure = 'Invalid or unexpected depth device'
         }
         $depthDevice = $line.TrimEnd()
+    } elseif ($ScaledDepth -and $line -cmatch '^UGEVR OpenXR D24 bound\b') {
+        if ($bound -or !$depthDevice -or $depthSource -or
+            $line.TrimEnd(' ') -cne 'UGEVR OpenXR D24 bound generation=1 near=0.05m far=10m reversed=True. Submitted range 0.0625/12.5m.') {
+            $report.failure = 'Invalid scaled depth binding'
+        }
+        $bound = $line.TrimEnd()
     } elseif ($line -cmatch '^UGEVR OpenXR depth source\b') {
         if (!$MatchedDepth -or !$depthDevice -or $depthSource -or $hostCleanup -or $injections -or
             $line -cnotmatch '^UGEVR OpenXR depth source DXGI left=(19|20|39|40|44|45) right=\1 writeRefusal=none[ ]*$') {
@@ -59,8 +75,38 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
             [int]$Matches[4] -gt 360 -or ($pair -gt 1 -and [int]$Matches[4] -le $depthPasses[-1])) {
             $report.failure = 'Invalid or unexpected depth completion'
         } else { $depthPasses += [int]$Matches[4] }
+    } elseif ($line -cmatch '^OPENXR_SCALE_ARM\b') {
+        if (!$ScaledDepth -or !$bound -or $armed -or $depthPasses.Count -ne 8 -or $hostCleanup -or
+            $line.TrimEnd(' ') -cne 'OPENXR_SCALE_ARM pairs=8 draws=16 near=0.05 far=10 ipd=0.064 staleNear=0.1') {
+            $report.failure = 'Invalid scaled camera observation'
+        }
+        $armed = $line.TrimEnd()
+    } elseif ($ScaledDepth -and $line -cmatch '^\[Error\s*:Unity VR injector proof of concept\] OpenXR stopped\.') {
+        if (!$armed -or $refusal -or $hostCleanup -or
+            $line -cnotmatch '^\[Error\s*:Unity VR injector proof of concept\] OpenXR stopped\. System\.InvalidOperationException: OpenXR depth mismatch\. Expected 0\.05/10 m reversed=True, observed 0\.1/10 m reversed=True\.[ ]*$') {
+            $report.failure = 'Unexpected OpenXR stop'
+        }
+        $refusal = $line.TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_SCALE_RESULT\b') {
+        if (!$ScaledDepth -or !$refusal -or !$hostCleanup -or !$report.injected -or $depthResult -or $cleanups -or $completed -or
+            $line -cnotmatch '^OPENXR_SCALE_RESULT near=0\.0625 far=12\.5 raw=([1-9][0-9]{0,7}) samples=7056 staleDraws=0 empty=2 drain=yes[ ]*$') {
+            $report.failure = 'Invalid scaled depth receipt'
+        } else {
+            $raw = [int]$Matches[1]
+            $z = $raw / 16777215.0
+            $sourceMeters = 1 / ($z / .05 + (1 - $z) / 10)
+            $submittedMeters = 1 / ($z / .0625 + (1 - $z) / 12.5)
+            $shift = 128 * .016 / $submittedMeters
+            if ([math]::Abs($sourceMeters - .395) -gt .0001 -or
+                [math]::Abs($submittedMeters - .49375) -gt .000125 -or [math]::Abs($shift - 4.148) -gt .002) {
+                $report.failure = 'Scaled depth sample disagrees with the known plane'
+            }
+            $report.scaledDepth = [ordered]@{binding=$bound; camera=$armed; refusal=$refusal; lastD24=$raw
+                sourceMeters=$sourceMeters; submittedMeters=$submittedMeters; syntheticShiftPixels=$shift}
+            $depthResult = $line.TrimEnd()
+        }
     } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH\b') {
-        if (!$MatchedDepth -or !$depthDevice -or !$report.injected -or $depthResult -or $cleanups -or $completed -or
+        if ($ScaledDepth -or !$MatchedDepth -or !$depthDevice -or !$report.injected -or $depthResult -or $cleanups -or $completed -or
             $line -cnotmatch '^OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0\.05 far=10 drain=yes[ ]*$') {
             $report.failure = 'Invalid or unexpected matched depth observation'
         }
@@ -70,7 +116,8 @@ foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).Provider
     } elseif ($line -cmatch '^OPENXR_PROBE_INJECTOR\b') {
         ++$injections
         if ($Injected -and !$cleanups -and !$completed -and
-            $line -cmatch '^OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable\s*$') {
+            (!$ScaledDepth -or ($hostCleanup -and $refusal)) -and
+            $line.TrimEnd() -ceq "OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=$stopMode") {
             $report.injected = $true
         }
     } elseif ($line -cmatch '^OPENXR_PROBE_BEFORE_DRAIN\b' -and !$report.beforeDrain) {
@@ -128,7 +175,7 @@ $report.drained = !$report.cleanupFailure
 if ($MatchedDepth) {
     $report.matchedDepth = [ordered]@{device=$depthDevice; source=$depthSource; marker=$depthResult; pairPasses=$depthPasses}
     if (!$report.failure -and (!$Injected -or !$depthResult -or !$depthDevice -or !$depthSource -or
-        $depthPasses.Count -ne 8 -or $depthPasses[-1] -ne $report.passes)) {
+        $depthPasses.Count -ne 8 -or ($depthPasses[-1] + [int]$ScaledDepth.IsPresent) -ne $report.passes)) {
         $report.failure = 'Missing matched depth evidence'
     }
 }
@@ -141,7 +188,7 @@ if (!$report.failure) {
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
     elseif ($injections -ne [int]$Injected.IsPresent -or ($Injected -and
             (!$report.injected -or $starts -ne 1 -or $hostCleanup -cne $report.cleanup -or
-             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne 10 -or $report.lastDisplayTime -ne 8*$period))) {
+             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne $expectedTick -or $report.lastDisplayTime -ne 8*$period))) {
         $report.failure = 'Unexpected or incomplete injector evidence'
     }
     elseif ($resizeRecords -ne [int]$ResizeCycle.IsPresent -or

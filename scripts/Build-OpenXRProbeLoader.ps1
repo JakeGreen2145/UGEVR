@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$OutputDirectory, [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
-    [switch]$MatchedDepth, [switch]$ActionClient)
+    [switch]$MatchedDepth, [switch]$ActionClient, [switch]$ScaledDepth)
+if ($ScaledDepth -and !$MatchedDepth) { throw 'Scaled depth requires the matched depth loader.' }
 if ($MatchedDepth -and $ActionClient) { throw 'Choose one scripted probe mode.' }
 $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a fresh probe loader directory.' }
@@ -15,6 +16,7 @@ try {
     $env:LIB = $tools.Lib
     $defines = @()
     if ($MatchedDepth) { $defines += '/DUGEVR_DEPTH_PROBE' }
+    if ($ScaledDepth) { $defines += '/DUGEVR_SCALED_DEPTH_PROBE' }
     if ($ActionClient) { $defines += '/DUGEVR_ACTION_PROBE' }
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /Feopenxr_loader.dll @defines $source /link /Brepro /NOIMPLIB
     if ($LASTEXITCODE) { throw 'Probe loader compilation failed.' }
