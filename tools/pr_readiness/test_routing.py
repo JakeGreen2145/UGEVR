@@ -78,7 +78,7 @@ class Routing(unittest.TestCase):
     def test_panel_navigation_requires_player_for_staged_sources_and_replay(self):
         folder = "diagnostics/UnityPanelNavigation/"
         staged = [folder + name for name in ("BuildPanelNavigation.cs", "FixtureOptics.cs",
-                  "PanelNavigationScenario.cs", "Stage.ps1", "verify.py")]
+                  "PanelNavigationScenario.cs", "PanelNavigationHost.cs", "Stage.ps1", "verify.py")]
         staged += ["tests/PanelNavigation/PanelNavigation.csproj",
                    "tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj"]
         controls = [folder + name for name in ("check_offline.py", "test_check_offline.py", "test_verify.py")]
@@ -90,6 +90,40 @@ class Routing(unittest.TestCase):
                 self.assertEqual(route["exclusive"], ["panel-navigation-d3d11"] if path in staged else [])
                 self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
         self.assertNotIn("panel-navigation-offline", r.plan(subject(folder + "Validation.md"))["tests"])
+
+    def test_tracked_rig_checks_staged_sources_and_offline_controls(self):
+        for folder, staged, controls in (
+            ("diagnostics", ("BuildRig.cs", "RigPlayer.cs", "Stage.ps1", "verify.py"),
+             ("Test.ps1", "test_verify.py")),
+            ("sdk/examples", ("CooperativeRigHost.cs", "RigChecks.cs", "RigProbe.cs"),
+             ("Offline.cs", "Test.ps1", "Cooperative.csproj")),
+        ):
+            for name in staged + controls:
+                with self.subTest(folder=folder, name=name):
+                    change = subject(f"{folder}/UnityTrackedRig/{name}")
+                    route = r.plan(change)
+                    self.assertIn("tracked-rig-offline", route["tests"])
+                    self.assertEqual(route["exclusive"], ["tracked-rig-player"] if name in staged else [])
+                    self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+            self.assertNotIn("tracked-rig-offline", r.plan(subject(f"{folder}/UnityTrackedRig/README.md"))["tests"])
+
+    def test_rig_helper_requires_both_lifecycles_and_replay(self):
+        markers = [
+            b"generation=7 callbacks=3 staleReset=Expired reset=2 movement=verified",
+            b"destroyed=right remaining=unchanged disconnect=Ok",
+            b"retired=expired replacement=unchanged",
+            b"generation=8 callbacks=2 stalePublish=Expired staleReset=Expired staleStop=Expired",
+            b"disabled=expired stop=Ok",
+        ]
+        replay = [b"Ran 3 tests in 0.01s", b"OK", b"Rig replay controls passed."]
+        with patch.object(openxr_offline, "run_check") as check:
+            check.return_value = b"\n".join(markers * 2 + replay)
+            self.assertEqual(openxr_offline.run("tracked-rig-offline"), check.return_value)
+            for rows in (markers + replay, markers + markers[::-1] + replay,
+                         markers * 2 + replay[1:], markers * 2 + replay[:-1]):
+                check.return_value = b"\n".join(rows)
+                with self.assertRaises(ValueError):
+                    openxr_offline.run("tracked-rig-offline")
 
     def test_mono_dial_driver_and_its_staged_dependencies_require_one_player(self):
         for folder, staged, offline in (

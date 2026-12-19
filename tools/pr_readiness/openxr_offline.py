@@ -80,6 +80,29 @@ def v5_copy_warp():
 
 
 def run(name):
+    if name == "tracked-rig-offline":
+        output = run_check("diagnostics/UnityTrackedRig/Test.ps1", (), (
+            b"Unity component and additive scene coroutine compiled (reference only).",
+            b"Cooperative host passed on 2.",
+            b"Cooperative host passed on 10.",
+            b"REFERENCE ONLY rig driver and editor compiled.",
+            b"Rig replay controls passed.",
+        ))
+        lines = output.splitlines()
+        lifecycle = [
+            b"generation=7 callbacks=3 staleReset=Expired reset=2 movement=verified",
+            b"destroyed=right remaining=unchanged disconnect=Ok",
+            b"retired=expired replacement=unchanged",
+            b"generation=8 callbacks=2 stalePublish=Expired staleReset=Expired staleStop=Expired",
+            b"disabled=expired stop=Ok",
+        ]
+        if [line for line in lines if line in lifecycle] != lifecycle * 2:
+            raise ValueError("incomplete tracked rig lifecycle")
+        counts = re.findall(rb"(?m)^Ran ([0-9]+) tests in ", output)
+        if (len(counts) != 1 or int(counts[0]) < 3
+                or lines[-2:] != [b"OK", b"Rig replay controls passed."]):
+            raise ValueError("incomplete tracked rig replay")
+        return output
     if name == "mono-dial-offline":
         # The player controls call the base reference suite before compiling the driver.
         return run_check("diagnostics/UnityMonoDialPlayer/Test.ps1", (), (
