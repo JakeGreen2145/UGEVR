@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $log = [IO.Path]::GetTempFileName()
+$archive = 'A' * 64
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $info = '[Info   :Unity VR injector proof of concept]'
 $err = '[Error  :Unity VR injector proof of concept]'
 function Read-ColorFixture([string[]]$lines, [int]$code=0) {
@@ -8,6 +10,9 @@ function Read-ColorFixture([string[]]$lines, [int]$code=0) {
 }
 try {
     foreach ($space in 'Linear','Gamma') {
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $root $space) -Force).FullName
+        $receipt = [ordered]@{evidence='controlled-unity-scripted-openxr-color'; space=$space
+            archiveSha256=$archive; passed=$true; cases=@(); logs=[ordered]@{}}
         foreach ($offer in 28,29,91,87) {
             $trace = @("$info OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.")
             if ($offer -eq 87 -or ($space -eq 'Gamma' -and $offer -ne 28)) {
@@ -33,6 +38,11 @@ try {
             $trace += "OPENXR_PROBE_OK $end"
             $report = Read-ColorFixture $trace
             if (!$report.passed) { throw "Rejected $space $offer $($report.failure)" }
+            $name = "player-$offer.log"
+            $caseLog = Join-Path $dir $name
+            Copy-Item -LiteralPath $log -Destination $caseLog
+            $receipt.logs[$name] = (Get-FileHash -LiteralPath $caseLog).Hash
+            $receipt.cases += $report
             if ((& "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode 0 -Injected).passed) {
                 throw 'Color trace accepted as baseline'
             }
@@ -56,6 +66,27 @@ try {
                 throw 'Bad exit or duplicate record accepted'
             }
         }
+        $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $dir 'result.json')
     }
+    $replay = "$PSScriptRoot\Replay-UnityOpenXRColor.ps1"
+    $linear = Join-Path $root 'Linear\result.json'
+    $gamma = Join-Path $root 'Gamma\result.json'
+    $matrix = & $replay -LinearReceipt $linear -GammaReceipt $gamma -ArchiveSha256 $archive
+    if ($matrix.Linear.Count -ne 4 -or $matrix.Gamma.Count -ne 4) { throw 'Incomplete replay' }
+    Add-Content -LiteralPath (Join-Path $root 'Linear\player-28.log') -Value 'Different run'
+    $rejected = $false
+    try { & $replay -LinearReceipt $linear -GammaReceipt $gamma -ArchiveSha256 $archive | Out-Null }
+    catch { $rejected = $_.Exception.Message -match 'Invalid Linear log hash' }
+    if (!$rejected) { throw 'Changed log accepted' }
     'Color report passed all eight cases and rejection controls.'
-} finally { Remove-Item -LiteralPath $log -Force }
+} finally {
+    Remove-Item -LiteralPath $log -Force
+    foreach ($space in 'Linear','Gamma') {
+        $dir = Join-Path $root $space
+        if (Test-Path -LiteralPath $dir) {
+            foreach ($file in Get-ChildItem -LiteralPath $dir -File) { Remove-Item -LiteralPath $file.FullName }
+            Remove-Item -LiteralPath $dir
+        }
+    }
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root }
+}

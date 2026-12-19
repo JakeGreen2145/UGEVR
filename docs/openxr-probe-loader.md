@@ -65,8 +65,15 @@ The receipt reports the actual swapchain format and final center samples in
 storage order. Refusal requires stage 15, failure -26, no space, swapchain,
 prediction or pair, then successful session and instance destruction.
 
-Retain both evidence directories. Replay each `player-<case>.log` with
-`Read-UnityOpenXRColor.ps1 -ColorSpace <space> -Offer <case> -Log <path> -ExitCode <observed>`.
+Retain both evidence directories with their original receipts. Replay the
+matrix with the independently verified archive hash used to run it.
+
+```powershell
+./scripts/Replay-UnityOpenXRColor.ps1 -LinearReceipt $linearResult -GammaReceipt $gammaResult -ArchiveSha256 $sha
+```
+
+Set the receipt paths to the two retained `result.json` files. Replay checks
+the recorded artifact hashes and uses the recorded exit code for each case.
 For offline checks run `Test-OpenXRProbeLoader.ps1`, `Test-UnityOpenXRColorReport.ps1`
 and `Test-UnityOpenXRProbe.ps1` without player switches. WARP supplies synthetic
 eye textures and cannot verify Unity shader compilation or camera output.
