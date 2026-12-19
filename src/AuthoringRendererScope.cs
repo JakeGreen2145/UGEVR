@@ -9,7 +9,8 @@ namespace Ugevr
 
     public enum AuthoringRendererResult
     {
-        Rendered, Disabled, InvalidSelection, UnsupportedRenderer, Overlap, WouldRevealRenderer
+        Rendered, Disabled, InvalidSelection, UnsupportedRenderer, Overlap, WouldRevealRenderer,
+        InvalidSlot, UnavailableMaterial
     }
 
     public sealed class AuthoringRendererRestorationException : Exception
@@ -28,21 +29,14 @@ namespace Ugevr
     // The caller owns a synchronous, render-only callback on the browser's Unity thread.
     public sealed class AuthoringRendererScope
     {
-        // Unity equality also recognizes two wrappers for the same renderer.
-        static readonly HashSet<Renderer> borrowed = new HashSet<Renderer>();
-
-        readonly AuthoringHandle selected;
-        readonly AuthoringSelector objectPath;
+        readonly AuthoringRendererBorrow borrow;
         readonly AuthoringRendererMode mode;
-        bool retired;
 
         public AuthoringRendererScope(AuthoringHandle selected, AuthoringRendererMode mode = AuthoringRendererMode.None)
         {
-            if (selected == null) throw new ArgumentNullException("selected");
             if (mode < AuthoringRendererMode.None || mode > AuthoringRendererMode.NoShadowCasting)
                 throw new ArgumentOutOfRangeException("mode");
-            this.selected = selected;
-            objectPath = new AuthoringSelector(selected.Selector.SceneName, selected.Selector.Path);
+            borrow = new AuthoringRendererBorrow(selected, mode != AuthoringRendererMode.None);
             this.mode = mode;
         }
 
@@ -51,7 +45,42 @@ namespace Ugevr
             AuthoringHandle approvedRenderer, Action draw)
         {
             if (draw == null) throw new ArgumentNullException("draw");
-            if (mode == AuthoringRendererMode.None || retired) return AuthoringRendererResult.Disabled;
+            return borrow.Run(browser, approvedRoots, approvedRenderer, renderer =>
+            {
+                if (mode == AuthoringRendererMode.Hidden)
+                    return AuthoringRendererBorrow.Draw(renderer, () => renderer.forceRenderingOff,
+                        value => renderer.forceRenderingOff = value, renderer.forceRenderingOff, true, draw);
+
+                var original = renderer.shadowCastingMode;
+                if (original == ShadowCastingMode.ShadowsOnly)
+                    return AuthoringRendererResult.WouldRevealRenderer;
+                return AuthoringRendererBorrow.Draw(renderer, () => renderer.shadowCastingMode,
+                    value => renderer.shadowCastingMode = value, original, ShadowCastingMode.Off, draw);
+            });
+        }
+    }
+
+    internal sealed class AuthoringRendererBorrow
+    {
+        // The same Unity renderer cannot be borrowed by two visual scope instances.
+        static readonly HashSet<Renderer> borrowed = new HashSet<Renderer>();
+        readonly AuthoringHandle selected;
+        readonly AuthoringSelector objectPath;
+        readonly bool enabled;
+        bool retired;
+
+        internal AuthoringRendererBorrow(AuthoringHandle selected, bool enabled)
+        {
+            if (selected == null) throw new ArgumentNullException("selected");
+            this.selected = selected;
+            this.enabled = enabled;
+            objectPath = new AuthoringSelector(selected.Selector.SceneName, selected.Selector.Path);
+        }
+
+        internal AuthoringRendererResult Run(AuthoringBrowser browser, GameObject[] approvedRoots,
+            AuthoringHandle approvedRenderer, Func<Renderer, AuthoringRendererResult> render)
+        {
+            if (!enabled || retired) return AuthoringRendererResult.Disabled;
             if (browser == null || !ReferenceEquals(selected, approvedRenderer) ||
                 browser.Validate(approvedRoots, selected) != AuthoringStatus.Unique)
                 return AuthoringRendererResult.InvalidSelection;
@@ -68,15 +97,7 @@ namespace Ugevr
                 if (!borrowed.Add(renderer)) return AuthoringRendererResult.Overlap;
             try
             {
-                if (mode == AuthoringRendererMode.Hidden)
-                    return RenderWith(renderer, () => renderer.forceRenderingOff, value => renderer.forceRenderingOff = value,
-                        renderer.forceRenderingOff, true, draw);
-
-                var original = renderer.shadowCastingMode;
-                if (original == ShadowCastingMode.ShadowsOnly)
-                    return AuthoringRendererResult.WouldRevealRenderer;
-                return RenderWith(renderer, () => renderer.shadowCastingMode, value => renderer.shadowCastingMode = value,
-                    original, ShadowCastingMode.Off, draw);
+                return render(renderer);
             }
             catch
             {
@@ -89,7 +110,7 @@ namespace Ugevr
             }
         }
 
-        static AuthoringRendererResult RenderWith<T>(Renderer renderer, Func<T> read, Action<T> write,
+        internal static AuthoringRendererResult Draw<T>(Renderer renderer, Func<T> read, Action<T> write,
             T original, T requested, Action draw)
         {
             var equals = EqualityComparer<T>.Default;

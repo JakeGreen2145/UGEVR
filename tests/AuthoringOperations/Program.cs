@@ -162,5 +162,6 @@ class Program
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
+        MaterialScopeChecks.Run();
     }
 }
