@@ -96,8 +96,7 @@ $dotnetRoot=Split-Path (Get-Command dotnet -CommandType Application).Source -Par
 Copy-Item -LiteralPath (Join-Path $dotnetRoot 'LICENSE.txt') -Destination (Join-Path $package 'vendor/DotNetHost-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $dotnetRoot 'ThirdPartyNotices.txt') -Destination (Join-Path $package 'vendor/DotNetHost-ThirdPartyNotices.txt')
 if ($IncludeOpenXRHost) {
-    $hostDirectory = New-Item -ItemType Directory -Path (Join-Path $package 'experimental/openxr-d3d11')
-    Copy-Item -LiteralPath (Join-Path $hostBuild 'UGEVR.OpenXR.dll') -Destination $hostDirectory.FullName
+    Copy-Item -LiteralPath (Join-Path $hostBuild 'UGEVR.OpenXR.dll') -Destination $payload
     Copy-Item -LiteralPath (Join-Path $repo 'vendor/openxr') -Recurse -Destination (Join-Path $package 'vendor/openxr')
     Copy-Item -Path (Join-Path $repo 'docs/openxr-d3d11-*.md') -Destination (Join-Path $package 'docs')
 }
@@ -116,7 +115,7 @@ $instructions=@(
     'Do not treat this development package as a passed physical compatibility gate.'
 ) -join "`n"
 if ($IncludeOpenXRHost) {
-    $instructions+="`n`nThe experimental OpenXR D3D11 host is outside payload/. It has no loader or automatic activation. See docs/openxr-d3d11-host.md."
+    $instructions+="`n`nThe experimental OpenXR D3D11 host requires -ugevrOpenXR and an absolute trusted loader path. No loader is included. See docs/openxr-d3d11-host.md."
 }
 if($DisableBepInExDiskLog) {
     $instructions+="`n`nBepInEx disk logging is disabled in this package. Collect the Unity player log for diagnostics."
@@ -142,7 +141,7 @@ $headers=[ordered]@{
     openvr_revision=(Get-Content -LiteralPath (Join-Path $repo 'vendor/OpenVR-commit.txt')).Trim();
     ugevr_license='not-declared'; manifest_self_hash='excluded'
 }
-if ($IncludeOpenXRHost) { $headers.openxr_d3d11_host='experimental/openxr-d3d11/UGEVR.OpenXR.dll' }
+if ($IncludeOpenXRHost) { $headers.openxr_d3d11_host='payload/UGEVR.OpenXR.dll' }
 foreach($entry in $headers.GetEnumerator()) { $lines.Add($entry.Key+': '+(Scalar $entry.Value)) }
 $lines.Add('source_files:')
 foreach($source in $sourceEntries) {

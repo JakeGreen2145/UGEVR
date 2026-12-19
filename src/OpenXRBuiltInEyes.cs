@@ -37,10 +37,7 @@ namespace Ugevr
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
         {
-            if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.Length < 4 ||
-                trustedLoader[1] != ':' || trustedLoader[2] != '\\' ||
-                Path.GetFullPath(trustedLoader) != trustedLoader ||
-                !String.Equals(Path.GetFileName(trustedLoader), "openxr_loader.dll", StringComparison.OrdinalIgnoreCase))
+            if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");

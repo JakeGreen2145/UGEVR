@@ -77,6 +77,6 @@ The checks keep functional package behavior separate from the physical gate. Nat
 
 ## Optional OpenXR D3D11 host
 
-Add `-IncludeOpenXRHost` to the package command to build the [managed render host](openxr-d3d11-host.md) for integration work. The manifest records the production DLL at `experimental/openxr-d3d11/UGEVR.OpenXR.dll`, plus source hashes for the Khronos headers and license. The distribution check verifies their contents and rejects an undeclared or misplaced host. It also rejects bundled OpenXR loaders.
+Add `-IncludeOpenXRHost` to the package command to build the [managed render host](openxr-d3d11-host.md) for integration work. The manifest records the production DLL at `payload/UGEVR.OpenXR.dll`, plus source hashes for the Khronos headers and license. The distribution check verifies their contents and rejects an undeclared or misplaced host. It also rejects bundled OpenXR loaders.
 
-The default package omits this DLL. Neither package activates OpenXR during game deployment. Live Unity scheduling and runtime qualification remain open.
+The default package omits this DLL. Neither package activates OpenXR during game deployment. The standalone Mono route requires an explicit player argument and a separately supplied trusted loader. Controller sessions remain OpenVR-only.

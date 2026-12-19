@@ -2,12 +2,22 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$RunPlayer,
+    [string]$InjectorArchive,
+    [string]$ArchiveSha256,
     [switch]$FocusCycle,
     [switch]$RestartCycle,
     [switch]$ResizeCycle
 )
 $ErrorActionPreference = 'Stop'
 if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
+if ($InjectorArchive -or $ArchiveSha256) {
+    if (!$InjectorArchive -or $ArchiveSha256 -notmatch '^[0-9a-f]{64}$' -or
+        (Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
+        $FocusCycle -or $RestartCycle -or $ResizeCycle -or $env:UGEVR_SESSION_ID) {
+        throw 'Use one verified injector archive and its SHA256 without a cycle or existing controller session.'
+    }
+    $InjectorArchive = (Resolve-Path -LiteralPath $InjectorArchive).ProviderPath
+}
 $repo = Split-Path $PSScriptRoot -Parent
 $source = Join-Path $repo 'diagnostics\UnityOpenXR'
 $Editor = (Resolve-Path -LiteralPath $Editor).ProviderPath
@@ -19,7 +29,8 @@ $player = Join-Path $project 'Player'
 $canRemove = $true
 
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
-    $process = Start-Process -FilePath $file -WorkingDirectory $project -WindowStyle Hidden -PassThru -ArgumentList (
+    $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
+    $process = Start-Process -FilePath $file -WorkingDirectory $working -WindowStyle Hidden -PassThru -ArgumentList (
         $options + @('-logFile', ('"' + $log + '"')))
     if (!$process.WaitForExit($seconds * 1000)) {
         $script:canRemove = $false
@@ -51,21 +62,41 @@ New-Item -ItemType Directory -Path $logs,$project | Out-Null
 try {
     $assets = Join-Path $project 'Assets'
     New-Item -ItemType Directory -Path "$assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
-    '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
+    '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.ui":"1.0.0","com.unity.modules.imageconversion":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
     & $loaderBuilder -OutputDirectory "$project\loader"
-    & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
+    if ($InjectorArchive) {
+        Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
+        $payload = "$project\package\payload"
+        if (!(Test-Path -LiteralPath "$payload\UGEVR.OpenXR.dll") -or
+            (Get-ChildItem -LiteralPath $payload -Filter openxr_loader.dll -Recurse)) { throw 'Invalid OpenXR package' }
+        Copy-Item -LiteralPath "$project\package\distribution.yaml" -Destination $logs
+    } else {
+        & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
+    }
     $editorExit = Invoke-ProbeProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),
         '-executeMethod','BuildOpenXRProbe.Build') "$logs\editor.log" 240
 
     if ($editorExit -ne 0) { throw "Editor exit $editorExit. See $logs\editor.log" }
 
-    & dotnet build "$repo\src\UnityVRInjector.csproj" -c Release -t:Rebuild "-p:GameManaged=$player\Probe_Data\Managed" -o "$project\managed"
-    if ($LASTEXITCODE) { throw 'Managed injector build failed' }
-    $binaries = @("$project\loader\openxr_loader.dll","$project\host\UGEVR.OpenXR.dll","$project\managed\UnityVRInjector.dll")
     $hashes = [ordered]@{}
+    $binaries = @("$project\loader\openxr_loader.dll")
+    if ($InjectorArchive) {
+        # Omit both OpenVR binaries so an accidental fallback cannot initialize SteamVR.
+        foreach ($name in 'BepInEx','doorstop_config.ini','winhttp.dll','.doorstop_version') {
+            Copy-Item -LiteralPath "$payload\$name" -Destination $player -Recurse -Force
+        }
+        $plugin = "$player\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll"
+        $hashes['UnityVRInjector.dll'] = (Get-FileHash -LiteralPath $plugin).Hash
+        $hashes['winhttp.dll'] = (Get-FileHash -LiteralPath "$player\winhttp.dll").Hash
+        $binaries += "$payload\UGEVR.OpenXR.dll"
+    } else {
+        & dotnet build "$repo\src\UnityVRInjector.csproj" -c Release -t:Rebuild "-p:GameManaged=$player\Probe_Data\Managed" -o "$project\managed"
+        if ($LASTEXITCODE) { throw 'Managed injector build failed' }
+        $binaries += @("$project\host\UGEVR.OpenXR.dll","$project\managed\UnityVRInjector.dll")
+    }
     foreach ($binary in $binaries) {
         $name = Split-Path $binary -Leaf
         $target = Join-Path $player $name
@@ -77,8 +108,13 @@ try {
     if ($FocusCycle) { $options += '-ugevrFocusCycle' }
     if ($RestartCycle) { $options += '-ugevrRestartCycle' }
     if ($ResizeCycle) { $options += '-ugevrResizeCycle' }
+    if ($InjectorArchive) { $options += @('-ugevrOpenXR', ('"' + "$player\openxr_loader.dll" + '"')) }
     $playerExit = Invoke-ProbeProcess "$player\Probe.exe" $options $log 90
-    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle
+    if (Test-Path -LiteralPath "$player\BepInEx\LogOutput.log") {
+        Copy-Item -LiteralPath "$player\BepInEx\LogOutput.log" -Destination $logs
+    }
+    $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive)
+    if ($InjectorArchive) { $report.archiveSha256 = $ArchiveSha256 }
     $report.run = $run
     $report.evidence = 'controlled-unity-scripted-openxr'
     $report.binaries = $hashes

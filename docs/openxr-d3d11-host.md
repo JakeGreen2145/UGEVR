@@ -1,9 +1,32 @@
 # Managed OpenXR D3D11 host (#43)
 
 The x64 development package can include this host with `-IncludeOpenXRHost`.
-It stays under `experimental/openxr-d3d11/`, outside the game payload.
-The build checks the eight host exports without loading the DLL. No loader
-is bundled and the injector continues to select OpenVR.
+The optional package places `payload/UGEVR.OpenXR.dll` beside the player
+and shares the same managed injector as OpenVR. The build checks the eight
+host exports without loading the DLL. No OpenXR loader is bundled.
+
+## Standalone injector startup
+
+In an isolated Windows x64 Mono Built-in D3D11 player with this payload,
+pass `-ugevrOpenXR "C:\trusted\openxr_loader.dll"` on the player command line.
+Use only a trusted loader you have verified separately. The DLL executes
+inside the player. The option selects OpenXR before OpenVR can claim the
+Unity domain. Omitting it preserves the normal OpenVR route. Malformed
+arguments, missing files, an active Unity XR device, incompatible graphics
+or a controller session refuse startup without falling back to OpenVR.
+
+The standalone route uses one game unit per metre and retains game tilt.
+Each LateUpdate selects a valid desktop main camera or the highest-depth
+eligible fallback. It uses the owner and sequential stereo scheduler below.
+OpenVR controller commands, presets, camera stacks and SRP are outside
+this route. Disable, destruction, application quit or a pump failure request
+terminal stop. A one-pixel readback flushes the queued drain on the Unity
+thread. If acknowledgement fails, retain resources and restart the player.
+Inspect the BepInEx log for startup refusal, host failure and independent
+cleanup results. A drain by itself does not prove successful projection.
+
+## Host API
+
 Build OpenXRD3D11Host.cpp with the [handoff](openxr-d3d11-handoff.md) and
 its dependencies in UGEVR.OpenXR.dll. Compile OpenXRD3D11Host.cs and
 OpenXRD3D11Handoff.cs into the same managed assembly as the caller. Use only
