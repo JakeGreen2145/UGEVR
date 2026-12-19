@@ -68,7 +68,7 @@ In the successor `a26eb80`, Unity changed the unrelated canvas position and size
 
 A fresh qualification of the same source verified the required role name before the claim. It reproduced the warmup resize and passed all four phases with 73 images. Replay verified the authored transitions, restoration and teardown. Both cleanup observations found zero owned processes. The earlier records are preserved.
 
-**IL2CPP.** [Four installed builds](il2cpp-candidate-inventory.md) lack all eight loader files checked by the admission inspector. The 21 method bodies remain unknown for each game. Missing wrappers do not establish stripping. Car Mechanic Simulator 2021 has the smallest inspection inputs. A [follow-up manifest comparison](il2cpp-renderer-candidates.md) favors Disco Elysium for renderer investigation. All 17 startup entries resolve to listed assemblies and none identify HDRP or URP. Car Mechanic lists two HDRP startup entries. Neither manifest proves the active renderer. The [Disco Elysium report](il2cpp-disco-admission.md) maps each unresolved method to its renderer requirement. All four capability groups lack the matching CoreModule wrapper. The [generated-source reader](il2cpp-admission.md#check-the-generated-source-reader) targets Unity 2019. The selected 2020.3 build requires a separately verified reader and matching original source. No game was launched.
+**IL2CPP.** [Four installed builds](il2cpp-candidate-inventory.md) lack all eight loader files checked by the admission inspector. The 21 method bodies remain unknown for each game. Missing wrappers do not establish stripping. Car Mechanic Simulator 2021 has the smallest inspection inputs. A [follow-up manifest comparison](il2cpp-renderer-candidates.md) favors Disco Elysium for renderer investigation. All 17 startup entries resolve to listed assemblies and none identify HDRP or URP. Car Mechanic lists two HDRP startup entries. Neither manifest proves the active renderer. The [Disco Elysium report](il2cpp-disco-admission.md) maps each unresolved method to its renderer requirement. All four capability groups lack the matching CoreModule wrapper. The [offline inspector](il2cpp-admission.md#compare-shipped-declarations) now compares startup entries with assembly names on request. Its [capability summary](il2cpp-admission.md#separate-dependency-failures-from-wrapper-gaps) counts 42 distinct signatures and distinguishes an unavailable dependency from a missing wrapper method. The [generated-source reader](il2cpp-admission.md#check-the-generated-source-reader) targets Unity 2019. The selected 2020.3 build requires a separately verified reader and matching original source. No game was launched.
 
 **OpenXR.** The [external scene receipt checker](openxr-steamvr-preflight.md#external-scene-receipt-contract-offline-only) compares one private server, client session and projection. It returns `openXRBindingVerified=false` even for consistent records. The [offline collector](openxr-steamvr-collector.md) can correlate a synthetic scene timeline with both eyes on a single image. A SteamVR run still needs independent observation of the connection and a synchronized final image from the compositor. The current simulator driver supplies display geometry only. A [second runtime family](openxr-steamvr-collector.md#second-family-feasibility) also needs verified software graphics sharing and a compositor that produces observable stereo frames.
 
@@ -211,6 +211,8 @@ The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-reso
 
 ### Installation and recovery
 
+The [console profile tests](../tests/check_frontend_profile_fields.py) saved all 14 rendering and tracking fields in a disposable personal profile. Each invalid replacement left the file unchanged. For a [whole-scope reset](console-frontend.md#edit-saved-settings), the controller rechecks the confirmed values under the global, personal and shared writer locks. A competing writer or a changed fallback requires a fresh review. Separate [CLI checks](profiles.md) showed that a personal reset exposed the global value for one game. A later global reset restored the built-in value while the other game kept its personal setting.
+
 Integrated [desktop controls](console-frontend.md), [profiles](profiles.md), [rollback](profile-packages.md), [reversible installation](persistent-installation.md) and [support export](support-bundle.md). Import can preserve selected shared settings and roll back the result. V2 packages disclose executable components.
 
 The [session view](console-frontend.md#check-unity-callback-progress) shows Unity callback state, epoch and thread from a fresh heartbeat. Refreshing compares update and end-of-frame counts within the same running epoch and thread. A repeated heartbeat alone cannot establish a stall.
@@ -226,6 +228,8 @@ To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), t
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
 ### Input and feedback
+
+The [legacy trackpad diagnostic](legacy-controller-profiles.md) requires an explicit profile and a declared right-hand trackpad. In offline traces, lifting the thumb cleared movement even when the last coordinates remained cached. Pad clicks did not send West. A separate [dual-stick diagnostic](legacy-trigger-interact.md) sent West only on a declared trigger click. Touch and pressure alone had no effect. The fixtures refused missing capabilities and invalid poses. These tests did not measure game input.
 
 The [two-stick trace](openxr-local-player.md#two-stick-receiver-trace) exercised both handedness settings for synthetic Touch and Index inputs. The cooperative receiver saw signed extrema and simultaneous diagonals. Each stick clipped independently and could return to neutral while the other stayed held. The test used the default 0.2 deadzone.
 
@@ -300,6 +304,10 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+An [opt-in transform scope](phase-owned-transform.md) lets a cooperative host move an approved child for one synchronous simulation callback. The managed fixture checked muzzle and collider-child positions and preserved a scale edit and its change flag. The host still owns physics synchronization. No Unity collision query ran.
+
+A [managed scene replacement](camera-mount.md) invalidated both attachment and camera mount approvals even when their old wrappers remained available. Renewing the attachment did not renew the mount. Both saved revisions stayed intact. Verification in a running player remains open.
 
 A [nearby-object query](object-authoring.md#select-a-nearby-object) checks pivots within a supplied radius and excludes the protected player subtree. Ambiguous matches return no handle. A unique candidate still requires approval. In a [separate Lua example](../sdk/examples/lua-hand/README.md), an approved script requested pose updates for one authored target. The host rechecked the target before committing each update. Both examples used managed stand-ins.
 
