@@ -12,6 +12,15 @@ The callback runs synchronously before shortcut application for each valid pose.
 
 The one-argument call starts with a fixed placement one meter ahead of the head pose at opening. To select placement for a specific open, call `OpenControlledPanel(reader, placement)` with a `Ugevr.ControlledPanelPlacement` value. `HeadFollow` uses the current head pose at the same distance. `Wrist` uses the freshly supplied nullable `Wrist` pose and places the center 12 cm along its local +Z. The host supplies the desired panel-axis orientation in that pose. A missing or invalid wrist pose hides the wrist panel. The game and injector do not discover or select a controller for this purpose.
 
+For a custom size or offset, call
+`OpenControlledPanel(reader, placement, distanceMeters, scale)`. Distance is
+0.05–5 m along the selected pose's local +Z. Uniform scale is 0.25–4 times
+the standard 0.6 by 0.2 m size. The original overloads keep their default
+distances and scale 1. Both eyes and hit testing use the same size. These
+values apply only to that open, persist through brief moving-placement
+tracking recovery, and do not change either session placement preferences
+or game HUD geometry. Close and reopen explicitly to change them.
+
 ## Preview and apply the default placement
 
 With the same opt-in and exclusive reader, a trusted host can explicitly call
@@ -71,7 +80,7 @@ outside this route.
 
 ## Stereo presentation
 
-The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
+The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters at scale 1. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
 
 ## Verification
 

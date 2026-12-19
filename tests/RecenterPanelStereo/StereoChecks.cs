@@ -351,7 +351,86 @@ public partial class Injector
         CloseControlledPanel(read);
         CheckStatus();
         CheckMenuEntry();
+        CheckGeometry();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
+
+        void CheckGeometry()
+        {
+            head=opening;
+            sample.Down=false;
+            sample.Aim=head;
+            var hudTarget=new RenderTexture();
+            var hudViewport=new Rect(.1f,.2f,.5f,.6f);
+            var hudCamera=new Camera {orthographic=true,targetTexture=hudTarget,rect=hudViewport};
+            var sceneCameras=new[] {desktop,hudCamera};
+            Camera.allCameras=sceneCameras;
+            var sceneCenter=origin.Center;
+            var sceneYaw=origin.Yaw;
+
+            void CheckPair(double distance,double scale)
+            {
+                Check(GL.vertices.Count==8,"independent panel emits four corners per eye");
+                for(int i=0;i<8;i++)
+                {
+                    var corner=GL.vertices[i];
+                    int sign=i<4?-1:1;
+                    double u=i%4>=2?1:0, v=i%4==1 || i%4==2?1:0;
+                    double x=(u-.5)*.6*scale-sign*.032, z=distance-.01;
+                    double s=Math.Sin(sign*.1), c=Math.Cos(.1);
+                    Check(corner.target==eyes[i/4] && corner.u==u && corner.v==v &&
+                        Math.Abs(corner.x-(c*x-s*z))<1e-6 &&
+                        Math.Abs(corner.y-(v-.5)*.2*scale)<1e-6 &&
+                        Math.Abs(corner.z+(s*x+c*z))<1e-6,"independent scaled eye corner "+i);
+                }
+                Check(Camera.allCameras==sceneCameras && cameras.Current==desktop &&
+                    hudCamera.orthographic && hudCamera.targetTexture==hudTarget && hudCamera.rect==hudViewport &&
+                    !hudTarget.destroyed && origin.Center.Equals(sceneCenter) && origin.Yaw.Equals(sceneYaw),
+                    "game HUD camera, viewport, target and tracking stay unchanged");
+            }
+            foreach(var invalid in new[] {(.0,1.0),(5.01,1.0),(double.NaN,1.0),(1.0,.24),(1.0,4.01),(1.0,double.PositiveInfinity)})
+                Check(!OpenControlledPanel(read,ControlledPanelPlacement.Fixed,invalid.Item1,invalid.Item2),
+                    "refuse invalid panel geometry");
+            Check(panelReader==null,"geometry refusal does not retain a registration");
+            foreach(var geometry in new[] {(1.0,1.0),(2.0,1.0),(1.0,1.5),(2.0,1.5)})
+            {
+                Check(OpenControlledPanel(read,ControlledPanelPlacement.Fixed,geometry.Item1,geometry.Item2),"explicit panel geometry");
+                Step();
+                CheckPair(geometry.Item1,geometry.Item2);
+                sample.Aim=new RigidPose(head.Position+head.Rotation.Rotate(new Position(.33,0,0)),head.Rotation);
+                Step();
+                Check(panel.Hover==(geometry.Item2>1 ? PanelAction.Close : PanelAction.None),
+                    "scaled rendered control and hit region agree outside the default extent");
+                CloseControlledPanel(read);
+                sample.Aim=head;
+            }
+            Check(OpenControlledPanel(read,ControlledPanelPlacement.HeadFollow,1.75,1.25),"custom head follow");
+            Step();
+            head.Position.Z-=.15;
+            Step();
+            CheckPair(1.75,1.25);
+            Step(ETrackingResult.Running_OutOfRange);
+            Check(panelSuspended && !panel.Visible,"custom follow suspends on tracking loss");
+            Step();
+            AcknowledgePanelSubmit();
+            sample.Down=true;
+            Step();
+            Check(!panel.Visible,"held input cannot recover custom geometry");
+            sample.Down=false;
+            Step();
+            CheckPair(1.75,1.25);
+            CloseControlledPanel(read);
+            sample.Wrist=head;
+            Check(OpenControlledPanel(read,ControlledPanelPlacement.Wrist,.25,.5),"custom wrist geometry");
+            Step();
+            CheckPair(.25,.5);
+            CloseControlledPanel(read);
+            sample.Wrist=null;
+            Check(OpenControlledPanel(read,ControlledPanelPlacement.Fixed),"default geometry after custom opens");
+            Step();
+            CheckPair(1,1);
+            CloseControlledPanel(read);
+            Camera.allCameras=new[] {desktop};
+        }
 
         void CheckMenuEntry()
         {

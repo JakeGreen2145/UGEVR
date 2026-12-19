@@ -167,7 +167,7 @@ namespace UnityEngine
         public GameObject gameObject { get; } = new();
         public int GetInstanceID() => GetHashCode();
         public int targetDisplay => 0;
-        public Rect rect => new(0,0,1,1);
+        public Rect rect { get; set; } = new(0,0,1,1);
         public float depth => 1;
     }
 }
