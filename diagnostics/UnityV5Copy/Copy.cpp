@@ -212,6 +212,13 @@ Result Collect(Eyes* output) {
 
 UINT64 V5Generation() {
     std::lock_guard lock(guard);
+#ifdef UGEVR_V5_MONO
+    // A device notification may lag removal. Never confirm a replacement
+    // epoch on a poisoned frame fence, even during an unrelated rebind.
+    // Invalidate leaves any pending ticket's original COM references intact.
+    if (generation && (FAILED(device->GetDeviceRemovedReason()) || fence->GetCompletedValue() == UINT64_MAX))
+        Invalidate();
+#endif
     return generation;
 }
 

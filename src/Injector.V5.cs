@@ -80,7 +80,8 @@ public partial class Injector
                     throw new InvalidOperationException("D3D12 OpenXR loader or stereo negotiation refused.");
                 eyes = new V5CameraBinding(Transport, camera,
                     delegate { return stillOwned() && selection.Valid(token); }, Allocate,
-                    delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); });
+                    delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); },
+                    delegate { return (int)Screen.fullScreenMode; });
                 eyes.Bind(width, height);
             }
             if (!ReferenceEquals(selection.Current, camera)) throw new InvalidOperationException("Desktop camera changed.");

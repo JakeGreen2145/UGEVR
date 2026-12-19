@@ -42,6 +42,7 @@ class ManagedChecks
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("WarpHost")] static extern void WarpReset(int after);
     [DllImport("WarpHost")] static extern void WarpBlock(int delay);
+    [DllImport("WarpHost")] static extern void WarpLostFence();
     [DllImport("WarpHost")] static extern void WarpOriginalComplete();
     [DllImport("WarpHost")] static extern void WarpReplace(int w, int h, out IntPtr a, out IntPtr b);
     [DllImport("WarpHost")] static extern int WarpLeased();
@@ -135,6 +136,7 @@ class ManagedChecks
         var active = RenderTexture.active = new RenderTexture();
         var targets = new RenderTexture[2];
         int allocations = 0, releases = 0, draws = 0;
+        int displayMode = 3;
         var binding = new V5CameraBinding(transport, desktop, delegate { return true; },
             delegate(int w, int h) {
                 int index = allocations++ % 2;
@@ -149,7 +151,7 @@ class ManagedChecks
             }, delegate(RenderTexture target) {
                 Check(WarpLeased() == 0 && target == targets[releases++ % 2]);
                 if (target.IsCreated()) target.Release();
-            });
+            }, delegate { return displayMode; });
         int initial = gridWidth == 0 ? 128 : gridWidth;
         int initialHeight = odd ? 49 : initial / 2;
         binding.Bind(initial, initialHeight);
@@ -163,6 +165,7 @@ class ManagedChecks
             if (gridWidth != 0)
                 Grid(eye, index, (uint)draws / 2 + 1, targets[index].width, targets[index].height);
             else WarpDraw((uint)draws / 2 + 1, index, center);
+            if (mode == "fullscreen-render") displayMode = 1;
             ++draws;
         };
         Action restored = delegate {
@@ -197,6 +200,18 @@ class ManagedChecks
             return;
         }
         Check(!binding.Tick() && draws == 0); // wait for READY
+        if (mode == "fullscreen-render")
+        {
+            try { binding.Tick(); Check(false); }
+            catch (InvalidOperationException e) { Check(e.Message.Contains("eye binding changed")); }
+            Check(draws == 1 && callback() == IntPtr.Zero && allocations == 2 && releases == 0);
+            restored();
+            Check(!binding.Stop() && serial() == 0);
+            deliver();
+            Check(binding.Stop() && releases == 2 && GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);
+            WarpEnd();
+            return;
+        }
         Check(!binding.Tick() && serial() == 1 && draws == 2);
         var stale = transport.Current;
         var oldCallback = callback();
@@ -205,10 +220,10 @@ class ManagedChecks
         bool resize = mode == "resize" || lifetime || recovery || gridWidth != 0;
         bool loss = mode == "target-loss";
         bool session = mode == "session-reset";
-        bool privateLoss = mode == "target-private" || mode == "format-private";
+        bool privateLoss = mode == "target-private" || mode == "format-private" || mode == "fullscreen-private";
         int boundary = resize ? 60 : loss || session ? 3 : 1;
         bool timeout = mode == "timeout";
-        bool reset = mode == "reset";
+        bool reset = mode == "reset" || mode == "lost-fence";
         if (mode == "session-timeout")
         {
             Check(binding.RequestSessionReset(stale));
@@ -279,6 +294,23 @@ class ManagedChecks
                 Check(targets[0].IsCreated() && !targets[1].IsCreated());
             }
         }
+        else if (mode == "lost-fence")
+        {
+            WarpLostFence();
+            Check(!binding.Tick() && releases == 0 && draws == 2);
+            deliver(); // invalidated before recording, no Execute
+            Check(!binding.Tick() && binding.Revision == 1 && releases == 0);
+            WarpReset(1);
+        }
+        else if (mode == "fullscreen-producer")
+        {
+            deliver();
+            displayMode = 1;
+            Check(!binding.Tick() && WarpLeased() == 1 && releases == 0);
+            displayMode = 0; // coalesce the transition while retirement is blocked
+            Check(!binding.Tick() && serial() == 1 && draws == 2 && allocations == 2);
+            WarpComplete();
+        }
         else if (mode == "target-producer" || mode == "format-producer")
         {
             deliver();
@@ -295,7 +327,8 @@ class ManagedChecks
             WarpBlock(1);
             WarpComplete();
             Check(!binding.Tick()); // submitted but blocked on the private queue
-            if (mode == "format-private") targets[0].graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
+            if (mode == "fullscreen-private") displayMode = 1;
+            else if (mode == "format-private") targets[0].graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
             else if (privateLoss) targets[1].Release();
             else { WarpReset(0); WarpReset(1); }
             Check(!binding.Tick() && !binding.Tick() && releases == 0 && WarpLeased() == 1);
@@ -651,7 +684,8 @@ class ManagedChecks
                 Recovery("session-reset", transport, deliver, () => queued, () => serial, a, b);
                 return;
             }
-            if (mode == "msaa-lifetime" || mode == "msaa-recovery" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
+            if (mode == "fullscreen-producer" || mode == "fullscreen-private" || mode == "fullscreen-render" || mode == "lost-fence" ||
+                mode == "msaa-lifetime" || mode == "msaa-recovery" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 mode == "scale-unit" || args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
                 args[1] == "session-reset" || args[1] == "session-timeout" ||

@@ -741,6 +741,7 @@ class Package(unittest.TestCase):
             self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
+            self.check_display_recovery(tests)
             self.check_optics(tests)
             self.check_scaled_grid(tests)
             self.check_debug_lifetime(tests)
@@ -778,6 +779,24 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_display_recovery(self, tests):
+        for mode in ("lost-fence", "fullscreen-producer", "fullscreen-private", "fullscreen-render"):
+            folder = tests / mode
+            folder.mkdir()
+            loader = folder / "openxr_loader.dll"
+            loader.write_bytes((tests / loader.name).read_bytes())
+            env = dict(os.environ)
+            if mode == "fullscreen-private":
+                env["UGEVR_TEST_PRIVATE"] = "1"
+            check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader), mode],
+                                   cwd=tests, capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            expected = (["cancel 123456789", "close CCLSI"] if mode == "fullscreen-render" else
+                        ["pair 1 123456789 8192 8192", "close CCLSCLSI"] if mode == "fullscreen-private" else
+                        ["cancel 123456789", "pair 1 134567900 8192 8192",
+                         "close CCLSCLSCLSI" if mode == "lost-fence" else "close CCLSCLSI"])
+            self.assertEqual((folder / "loader.receipt").read_text().splitlines(), expected)
 
     def check_optics(self, tests):
         for case in ("markers", "upright", "bias", "flip-right", "flip-both", "winding-loss", "winding-throw",

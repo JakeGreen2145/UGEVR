@@ -233,6 +233,13 @@ HOST void WarpReset(int after) {
     }
     renderer->Issue(ResetEvent, after);
 }
+// Only the stand-in producer fence is signaled. No device removal, API
+// failure or change to a physical display. A queued callback has no list yet.
+HOST void WarpLostFence() {
+    CHECK(!work && completion == fence.Get() && !previous);
+    OK(completion->Signal(UINT64_MAX));
+    CHECK(completion->GetCompletedValue() == UINT64_MAX && SUCCEEDED(device->GetDeviceRemovedReason()));
+}
 HOST void WarpOriginalComplete() {
     CHECK(previous && work);
     Execute();
