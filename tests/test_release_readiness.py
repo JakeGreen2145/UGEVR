@@ -53,6 +53,24 @@ class ReleaseReadiness(unittest.TestCase):
                 report(self.archive, self.write_zip(change), [])
         self.assertNotEqual(sha, self.write_zip(comment=b"repacked"))
 
+    def test_archive_rewrite_after_hash_uses_pinned_snapshot(self):
+        sha = self.write_zip()
+        replacement = {"payload/UnityVRRenderBridge.dll": b"replacement"}
+        real_digest = hashlib.file_digest
+
+        def digest_then_rewrite(*args):
+            digest = real_digest(*args)
+            if digest.hexdigest() == sha:
+                self.write_zip(replacement, declared={**self.files, **replacement})
+            return digest
+
+        with patch("diagnostics.release_readiness.hashlib.file_digest", side_effect=digest_then_rewrite):
+            result = report(self.archive, sha, [])
+        self.assertNotEqual(hashlib.sha256(self.archive.read_bytes()).hexdigest(), sha)
+        self.assertEqual(result["package"]["archiveSha256"], sha)
+        self.assertEqual(result["componentSha256"]["payload/UnityVRRenderBridge.dll"],
+                         hashlib.sha256(b"fixture").hexdigest())
+
     def test_exact_replay_and_repack(self):
         sha = self.write_zip()
         package = report(self.archive, sha, [])["package"]

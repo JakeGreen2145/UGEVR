@@ -4,7 +4,9 @@ import hashlib
 import json
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import stat
+from tempfile import TemporaryFile
 from zipfile import BadZipFile, ZipFile
 
 import yaml
@@ -16,7 +18,10 @@ from .smoke_scenarios import require
 
 def archive_identity(path, expected_sha):
     require(re.fullmatch("[0-9a-fA-F]{64}", expected_sha), "Expected a 64-digit archive SHA-256")
-    with path.open("rb") as stream:
+    with TemporaryFile() as stream:
+        with path.open("rb") as source:
+            shutil.copyfileobj(source, stream)
+        stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         require(digest == expected_sha.lower(), "Archive SHA-256 does not match the trusted pin")
         stream.seek(0)
@@ -110,3 +115,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

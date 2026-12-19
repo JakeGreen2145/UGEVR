@@ -4,7 +4,7 @@ Run from the repository with Python 3.11 or newer and the
 [simulator Python dependencies](simulator-feedback.md). Get the expected ZIP
 SHA-256 from a trusted build record. The report verifies the ZIP against that
 pin, checks its file membership and component checksums against distribution.yaml,
-and writes JSON to stdout. It reads the archive directly.
+and writes JSON to stdout. It hashes and parses a private temporary copy without extracting archive members.
 
     python -m diagnostics.release_readiness candidate.zip --sha256 <trusted-sha256>
 
