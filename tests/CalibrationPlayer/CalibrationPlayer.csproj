@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <UnityEditorDir Condition="'$(UnityEditorDir)' == ''">C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor</UnityEditorDir>
+    <UnityManaged>$(UnityEditorDir)/Data/Managed</UnityManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../diagnostics/UnityProfileCalibration/*.cs" />
+    <Compile Include="../../src/CameraLifetime.cs;../../src/CameraLifetime.Calibration.cs;../../src/RenderActivity.cs;../../src/CameraOffset.cs;../../src/TrackingMath.cs;../../src/PoseCommands.cs;../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs;../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs" />
+    <Reference Include="UnityEditor" HintPath="$(UnityManaged)/UnityEditor.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(UnityManaged)/UnityEngine.dll" Private="false" />
+  </ItemGroup>
+</Project>
