@@ -128,7 +128,9 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
-The [offline optics test](../diagnostics/UnityV5Transport/Validation.md#r09-offline-ipd-and-eye-orientation) varies eye spacing, outward eye rotation and head yaw over 48 stereo pairs. The host projects three markers per eye. CPU WARP draws the markers, and a separate table predicts their positions. The test compares all 8,192 pixels per eye and catches both missing eye rotation and swapped images. The camera surface is simulated. Unity rendering still needs a separate check.
+The [offline optics test](../diagnostics/UnityV5Transport/Validation.md#r09-offline-ipd-and-eye-orientation) varies eye spacing, outward eye rotation and head yaw over 48 stereo pairs. The host projects three markers per eye. CPU WARP draws the markers, and a separate table predicts their positions. The test compares all 8,192 pixels per eye and catches both missing eye rotation and swapped images. This test uses a simulated camera surface.
+
+The [Unity optics fixture](../diagnostics/UnityV5Mono/Validation.md#r09-center-and-edge-optics-profile) rendered 48 stereo pairs in 96 draws with the private Mono D3D12 player. It cycled through 54 and 72 mm eye spacing with and without outward cant. Each eye used an asymmetric frustum. The loader checked every pixel against rays from the raw views. Independent replay matched the position and area of all five markers per eye and confirmed desktop restoration, target release and shutdown. The identical top and bottom markers leave vertical inversion untested.
 
 Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
 
