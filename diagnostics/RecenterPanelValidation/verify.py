@@ -85,6 +85,12 @@ def check_pixels(image, sample, optical, scenario, phase):
 
 
 def verify(root, scenario):
+    probe = json.loads((root/"simulator-probe.json").read_text(encoding="utf-8-sig"))
+    isolation = json.loads((root/"simulator-isolation.json").read_text(encoding="utf-8-sig"))
+    require(probe["serial"]=="unityvr-diagnostic-simulated-hmd-001" and
+            probe["valid"] is True and probe["connected"] is True and probe["focusProcess"]==0 and
+            probe["trackingResult"]=="Running_OK" and isolation["serverPid"]>0,
+            "missing isolated simulator admission")
     outcome = json.loads((root/"exit.json").read_text(encoding="utf-8-sig"))
     require(outcome["scenario"] == scenario, "scenario receipt mismatch")
     require(outcome["exit"] == 0 and not outcome["timedOut"], f"player exit {outcome}")
@@ -166,6 +172,13 @@ def self_test():
     draw.rectangle((269,511,293,516),fill=(248,252,255))
     require(check_pixels(image,pose,eye,"recenter","hover")== (200,400,800,600),
             "identity projection")
+    # At the center of a panel one metre away, this canted eye sees the
+    # point 30 degrees off axis. The asymmetric frustum shifts both axes.
+    canted = ((-1, .5, -.75, 1.25),
+              (math.sqrt(3)/2,0,-.5,0, 0,1,0,0, .5,0,math.sqrt(3)/2,0))
+    center = project(pose,canted,(1500,1000),0,0)
+    require(math.dist(center,(1000-1000/math.sqrt(3),625))<1e-9,
+            "asymmetric canted projection")
     for bad, phase in ((image.transpose(Image.Transpose.FLIP_TOP_BOTTOM),"hover"), (image,"pressed")):
         try:
             check_pixels(bad,pose,eye,"recenter",phase)

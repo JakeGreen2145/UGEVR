@@ -1,37 +1,25 @@
 param(
     [Parameter(Mandatory)][string]$Project,
-    [Parameter(Mandatory)][string]$Payload,
+    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ArchiveSha256,
     [Parameter(Mandatory)][ValidateSet('off','recenter','close','loss','epoch')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $Project = (Resolve-Path -LiteralPath $Project).ProviderPath
-$Payload = (Resolve-Path -LiteralPath $Payload).ProviderPath
-$player = Join-Path $Project 'Player'
-$hostDll = Join-Path $Project 'PanelValidationHost.dll'
-$attempt = Join-Path $Project ("attempt-$Scenario-"+[Guid]::NewGuid().ToString('N'))
-$required = @(
-    "$player\PanelValidation.exe", "$player\PanelValidation_Data\Managed\Assembly-CSharp.dll", $hostDll,
-    "$Payload\winhttp.dll", "$Payload\openvr_api.dll", "$Payload\UnityVRRenderBridge.dll",
-    "$Payload\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll"
-)
-foreach ($file in $required) { if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" } }
+$Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
+. "$PSScriptRoot\SimulatorPreflight.ps1"
 foreach ($name in @('UGEVR_SESSION_ID','UGEVR_SESSION_DIRECTORY')) {
     if ([Environment]::GetEnvironmentVariable($name)) { throw "Run from a shell without $name" }
 }
-New-Item -ItemType Directory -Path $attempt | Out-Null
+$overrides = @{ Paths=$env:VR_PATHREG_OVERRIDE; Config=$env:VR_CONFIG_PATH
+                Logs=$env:VR_LOG_PATH; Runtime=$env:VR_OVERRIDE }
+$isolated = Get-PanelSimulatorConfig $repo $overrides
+$attempt = Join-Path $Project ("attempt-$Scenario-"+[Guid]::NewGuid().ToString('N'))
 Write-Output $attempt
-Get-ChildItem -LiteralPath $player | Copy-Item -Destination $attempt -Recurse
-Get-ChildItem -LiteralPath $Payload -Force | Copy-Item -Destination $attempt -Recurse
-Copy-Item -LiteralPath $hostDll -Destination "$attempt\BepInEx\plugins"
-$allow = if ($Scenario -eq 'off') { 'false' } else { 'true' }
-@"
-[Extensions]
-EnableControlledRecenterPanel = $allow
-[Diagnostics]
-CaptureImages = true
-"@ | Set-Content -Encoding ASCII "$attempt\BepInEx\config\dev.codex.unityvrinjector.cfg"
-Get-FileHash -LiteralPath $required | Select-Object Path,Hash |
-    ConvertTo-Json | Set-Content -Encoding UTF8 "$attempt\hashes.json"
+& python -B "$PSScriptRoot\stage.py" $Project $Archive $ArchiveSha256 $attempt $Scenario
+if ($LASTEXITCODE -ne 0) { throw 'Fixture or trusted distribution staging failed.' }
+Confirm-PanelSimulator $repo $isolated $attempt
 $previous = $env:UGEVR_PANEL_VALIDATION
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
 try {

@@ -4,31 +4,36 @@ This fixture runs the production panel in one purpose-built Unity 2019.4.31f1 Wi
 
 ## Offline preparation
 
-Use the pinned BepInEx 5.4.23.5 references, locally installed Unity 2019.4.31f1 reference modules, .NET SDK and Python with Pillow. Populate BepInEx with the existing Fetch-Dependencies script if needed. The default Prepare invocation compiles the injector, editor builder, scene component and host against local references, and stages a fresh Unity project under build. It performs no editor or player launch. Keep the printed path.
+Use the pinned BepInEx 5.4.23.5 references, locally installed Unity 2019.4.31f1 reference modules, .NET SDK and Python with Pillow and PyYAML. Populate BepInEx with the existing Fetch-Dependencies script if needed. The default Prepare invocation compiles the injector, editor builder, scene component and host against local references, and stages a fresh Unity project under build. Keep the printed path.
 
 ~~~powershell
 .\diagnostics\RecenterPanelValidation\Prepare.ps1
 python -B diagnostics/RecenterPanelValidation/verify.py --self-test
+python -B diagnostics/RecenterPanelValidation/test_stage.py
+.\diagnostics\RecenterPanelValidation\Test-Preflight.ps1
 ~~~
 
-The reader self-test checks independent known pixel bounds and rejects vertical inversion and incorrect color state. The repository's RecenterPanelStereo and RecenterPanelTexture fixtures cover canted optics and additional model failures.
+The offline checks cover known pixel bounds, asymmetric canted projection, vertical inversion, incorrect color state, missing isolation, a non-simulator identity, an occupied simulator, archive inventory mismatches, an extra plugin and attempts to replace the fixture executable or assembly.
 
 ## Exclusive runtime replay
 
-Prerequisites are a licensed Unity 2019.4.31f1 editor with Windows Mono build support, a matching prepared development distribution payload with only the stock loader and current injector, and an exclusive SteamVR OpenVR scene session. The repository's simulated HMD is suitable if it reports valid standing poses, input availability and configurable tracked translation. Use a clean shell without controller session or profile settings. Keep the player foreground and avoid gameplay inputs. The editor build may take up to four minutes and each attempt has a 65-second cap. Budget roughly 6 to 10 minutes including SteamVR startup, movement and evidence handling. No player timing is established yet.
+For the authorized validation worker, use a licensed Unity 2019.4.31f1 editor with Windows Mono support, a clean development distribution ZIP with disk logging enabled, its SHA-256 from a trusted build receipt, and the repository VRProbe Release build. Use a dedicated PowerShell with all SteamVR processes stopped before starting the isolated test headset. The runner checks the registry and settings, fresh runtime process identity and exact simulator serial before each launch. Use a clean shell without controller session or profile settings, keep the player foreground and avoid gameplay inputs. The editor build may take up to four minutes and each attempt has a 65-second cap. Budget roughly 6 to 10 minutes including SteamVR startup, movement and evidence handling.
 
 ~~~powershell
 .\diagnostics\RecenterPanelValidation\Prepare.ps1 -BuildPlayer
 $project = '<printed project directory>'
-$payload = '<verified development distribution payload directory>'
+$archive = '<clean development distribution ZIP>'
+$sha256 = '<archive SHA-256 from trusted build receipt>'
+. .\scripts\Use-IsolatedTestHeadset.ps1 -CantedEyes -SimulateHands -ObservedLayout -StartMonitorWithSlowShutdown
 foreach ($case in 'off','recenter','close','loss','epoch') {
-    .\diagnostics\RecenterPanelValidation\Run.ps1 -Project $project -Payload $payload -Scenario $case
+    .\diagnostics\RecenterPanelValidation\Run.ps1 -Project $project -Archive $archive -ArchiveSha256 $sha256 -Scenario $case
 }
+.\scripts\Stop-IsolatedTestHeadset.ps1
 ~~~
 
-For the recenter attempt, start centered and watch the player log from a separate console. At PANEL_MOVE, translate the tracked head sideways 4 to 15 cm while maintaining focus and keep it stable through release. Use the simulator pose channel if running the simulated HMD. On refusal or timeout, preserve the first failing attempt directory before retrying. Run copies the same build and payload into a new attempt directory for each case, writes the opt-in and capture settings there and waits for only that player PID. A timed-out process is killed by its runner and recorded as a failure. The exclusive worker owns SteamVR teardown and should report it separately.
+Wait for the isolated monitor, server and compositor before beginning the attempts. For recenter, start with the simulator centered and watch the player log from a separate console. At PANEL_MOVE, translate the simulator through its pose file by 4 to 15 cm sideways while maintaining player focus, and keep it stable through release. Reset the simulator pose after the test. On refusal or timeout, preserve the first failing attempt directory. Each attempt verifies the trusted archive hash and manifest inventory, rejects fixture path collisions and hashes the staged files. A timeout stops only the owned player and records a failure. The exclusive worker owns SteamVR teardown and reports it separately.
 
-Archive the attempt's hashes, exit receipt, input and host traces in player.log, BepInEx/LogOutput.log, injector configuration and UnityVR-evidence. Keep the matching editor log and payload manifest. Replay any attempt with the pure evidence reader.
+Archive the staged hashes, simulator probe and isolation receipts, player exit receipt, player.log, BepInEx/LogOutput.log, injector configuration and UnityVR-evidence. Keep the matching editor log and distribution manifest. Replay any attempt with the pure evidence reader.
 
 ~~~powershell
 python -B diagnostics/RecenterPanelValidation/verify.py '<attempt directory>' recenter
