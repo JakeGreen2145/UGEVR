@@ -14,12 +14,21 @@ def unit(*names):
     return [sys.executable, "-m", "unittest", *names]
 
 
+def policy_source(base, head, path):
+    """Untouched policy stays at the current base, including on pre-policy forks."""
+    delta = changes(base, head)
+    if any(p != path and p.casefold() == path.casefold() for p in delta):
+        raise ValueError("ambiguous policy path")
+    return head if path in delta else base
+
+
 def retained_exclusions(base, head):
     """Validate inert data only. The candidate registry cannot confer authority."""
     from .single_app import _registry
 
     path = "tools/pr_readiness/trial_exclusions.json"
-    new = _registry(git("show", head + ":" + path))
+    source = policy_source(base, head, path)
+    new = _registry(git("show", source + ":" + path))
     if not git("ls-tree", base, "--", path):
         return True  # Initial introduction of the registry.
     old = _registry(git("show", base + ":" + path))
