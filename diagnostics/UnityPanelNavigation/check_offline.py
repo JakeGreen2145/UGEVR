@@ -71,6 +71,13 @@ def check_stage(stage):
             raise RuntimeError(f"Staged source hash mismatch: {target}")
 
 
+def check_suite(filename):
+    suite = unittest.defaultTestLoader.discover(str(HERE), pattern=filename)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.testsRun or result.skipped or result.expectedFailures or not result.wasSuccessful():
+        raise RuntimeError(f"Expected a nonempty, fully passing offline suite: {filename}")
+
+
 def main():
     if len(sys.argv) != 1:
         raise ValueError("This offline entry point takes no arguments.")
@@ -88,10 +95,8 @@ def main():
         compile_references(dotnet, scratch / "artifacts")
         run([dotnet, "run", "--project", "tests/RecenterPanelStereo/RecenterPanelStereo.csproj"],
             STEREO_PASS)
-        suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_*.py")
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
-        if not result.testsRun or result.skipped or result.expectedFailures or not result.wasSuccessful():
-            raise RuntimeError("Expected a nonempty, fully passing offline suite.")
+        check_suite("test_verify.py")
+        check_suite("test_check_offline.py")
         stage = scratch / "stage"
         run([powershell, "-NoProfile", "-NonInteractive", "-File", str(HERE / "Stage.ps1"),
              "-Destination", str(stage)])
