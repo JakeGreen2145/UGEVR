@@ -140,7 +140,7 @@ Run `dotnet run --project tests/OwnedFeedback -c Release -f net10.0` for the con
 
 ### Optional legacy pulse conversion
 
-An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. The driver receives a width, with no request to sustain or repeat the vibration. A stop leaves any in-flight pulse to expire.
+An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. OpenVR receives a width. [SteamVR can translate that width into amplitude](../diagnostics/test-hmd-driver/hand-haptics.md#observed-steamvr-translation). A stop leaves any in-flight pulse to expire.
 
 The adapter exposes the last command result separately for each hand. It drops requests during cooldown and checks the supplied ownership predicate and admitted pair again on subsequent requests. No game installs this adapter automatically.
 

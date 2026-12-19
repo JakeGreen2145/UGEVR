@@ -46,4 +46,16 @@ Use `-SimulateHands -RecordHandHaptics` with `scripts/Use-IsolatedTestHeadset.ps
 
 For the independent sequence left 1,000 microseconds, right 3,000 microseconds, left 2,000 microseconds, run `python -m diagnostics.hand_trace PATH_TO_VRSERVER_LOG` from the repository after driver cleanup. The verifier requires exactly one complete trace with two distinct hands, matching handles, ordered events, pulse durations within half a microsecond, and no reported drops or binding failures. It reports the observed amplitude, frequency and receipt times. It cannot infer sender identity, prove timing at the actuator or rule out upstream losses.
 
-The offline check feeds events through the C++ recorder and replays its actual output with deliberate corruptions. SteamVR translation of legacy pulse widths is still unverified.
+The offline check feeds events through the C++ recorder and replays its actual output with deliberate corruptions. The isolated run below shows why the replay checks width separately.
+
+## Observed SteamVR translation
+
+The first run stopped before initialization because the server held a log writer. After changing the reader to share the live log, isolated run `openvr-1fdfa1ac52d640c19311d7288ccff779` on SteamVR 2.19.7 recorded three requests and three events. The client exited zero. The driver reported no drops or binding failures and two full polling batches. Shutdown completed normally.
+
+| Hand | Requested width | Reported duration | Frequency | Amplitude |
+|---|---:|---:|---:|---:|
+| Left | 1 ms | 5 ms | 100 Hz | 0.25 |
+| Right | 3 ms | 5 ms | 100 Hz | 0.75000006 |
+| Left | 2 ms | 5 ms | 100 Hz | 0.5 |
+
+The hand sequence and both handle pairs matched. Exact pulse duration failed on every event. The verifier prints measured durations alongside expected widths for a structurally complete trace and exits 2 on this mismatch. This single diagnostic run cannot establish a general conversion law, gameplay delivery, actuator timing or physical vibration.
