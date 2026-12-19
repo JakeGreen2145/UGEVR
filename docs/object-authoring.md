@@ -202,6 +202,12 @@ collider requires a new preview. Only successful confirmation returns an
 object handle. Use its normal stale-handle validation when applying a later
 visual operation.
 
+Each collider query replaces the pending preview, including a query that
+finds nothing. Call `CancelNearbyCollider` with the pending preview when the
+host dismisses selection or changes scene. Old previews can neither confirm
+nor cancel a newer result. Cancellation leaves previously confirmed object
+handles subject to their usual lifetime and scope checks.
+
 ## Limits and evidence
 
 Each call accepts 1 to 32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.

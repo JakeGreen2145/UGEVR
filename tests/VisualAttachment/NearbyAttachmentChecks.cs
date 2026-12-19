@@ -115,6 +115,20 @@ static class NearbyAttachmentChecks
         Check(Preview(out var ambiguous) == AuthoringStatus.Ambiguous && ambiguous == null,
               "two overlapping objects return no preview");
         trigger.enabled = false;
+        Check(Preview(out var oldPreview) == AuthoringStatus.Unique, "first pending collider preview");
+        Check(Preview(out var currentPreview) == AuthoringStatus.Unique &&
+              browser.ConfirmNearbyCollider(scope, oldPreview, out _) == AuthoringStatus.Stale &&
+              browser.CancelNearbyCollider(oldPreview) == AuthoringStatus.Stale,
+              "superseded approval cannot confirm or cancel the current preview");
+        Check(Task.Run(() => browser.CancelNearbyCollider(currentPreview)).GetAwaiter().GetResult() ==
+              AuthoringStatus.WrongThread &&
+              browser.CancelNearbyCollider(currentPreview) == AuthoringStatus.Complete &&
+              browser.ConfirmNearbyCollider(scope, currentPreview, out _) == AuthoringStatus.Stale,
+              "only the Unity thread cancels the exact pending preview");
+        Check(Preview(out var beforeMiss) == AuthoringStatus.Unique &&
+              browser.PreviewNearbyCollider(scope, player, new Vector3(100, 0, 0), 1, filter, out _) ==
+              AuthoringStatus.Missing && browser.ConfirmNearbyCollider(scope, beforeMiss, out _) == AuthoringStatus.Stale,
+              "a newer miss retires the previously displayed candidate");
         Check(Preview(out var approved) == AuthoringStatus.Unique, "disabled collider is ignored");
         Check(browser.ConfirmNearbyCollider(scope, approved, out var candidate) == AuthoringStatus.Unique &&
               browser.ConfirmNearbyCollider(scope, approved, out _) == AuthoringStatus.Stale,
