@@ -3,8 +3,9 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>7.3</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../sdk/turning/LocalTurning.cs;../../sdk/roomscale/HorizontalRoomscale.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+    <Compile Include="Program.cs;../../sdk/turning/LocalTurning.cs;../../sdk/roomscale/HorizontalRoomscale.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
   </ItemGroup>
 </Project>

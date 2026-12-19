@@ -14,6 +14,25 @@ When roomscale is present, the rebase callback must use the same phase tick and 
 
 Run `dotnet run --project tests/Turning/Turning.csproj -c Release`. The synthetic consumer checks clear and blocked pivots, partial accepted yaw, independent body and HMD transforms, repeated smooth input, snap hysteresis, same-tick and old-tick refusal, neutral after loss and rebind, an untouched remote route and no next-phase roomscale sweep.
 
-## Controlled runtime follow-up
+## Authored Unity fixture
 
-Use a dedicated authored local actor with scripted post-filter samples and an independent observer. In its owning phase, record the body transform, composed HMD world transform, turn authority, roomscale and contact before and after each turn. Run a clear pivot and a physically blocked pivot, then remove the obstruction and check that no rejected movement replays. Include a remote actor, duplicate and stale ticks, tracking loss and a source rebind with held input followed by neutral. Require stable HMD world position through accepted body yaw, collision-limited displacement, one yaw write per accepted phase, an unchanged remote actor, and no accepted turn until fresh neutral after loss. This follow-up requires separately queued authorization with the exact build and fixture. The offline consumer establishes no Unity, game, SteamVR or physical acceptance.
+The fixture targets Unity 2019.4.31f1, Windows x64, Mono. It stages an empty project, disables built-in VR, builds the authored scene, then runs a synthetic input sequence using an actual `CharacterController` for pivot sweeps. The editor and player both require batch mode and Null graphics. The scene has no camera, input device, XR loader or game dependencies.
+
+Offline compilation against the installed editor references and independent replay controls run without Unity execution.
+
+```powershell
+dotnet build tests/Turning/UnityReferences/UnityReferences.csproj -c Release
+python -B tests/Turning/test_verify.py
+```
+
+The receipt captures before/after transforms for the local body, composed HMD and remote body. Replay checks them against independent geometry. The clear 90-degree turn moves the capsule by (1, 0, 1). The blocked snap requests 180 degrees and the authored motor accepts 90. Its capsule must stop near the wall front at Z=.60 less the capsule radius of .25. The composed HMD must remain in place through both turns. A marker independently exercises head contact across invalidation and resampling. After removing the wall and marker, the held sample must produce no additional pivot and the actual roomscale adapter must report a stationary phase. The trace also checks game-default authority, remote refusal, duplicate and stale ticks, tracking and identity loss, invalid initial geometry and a fresh reverse snap.
+
+Before the clear turn, the roomscale adapter accepts a .25-unit sweep along world X. Replay requires its view correction to change from (-.25, 0, 0) to (0, 0, .25) when rebased to the turned basis, then checks that the anchor moves by (-.25, 0, -.25) while the HMD stays fixed. Reconciling against the pre-rebase correction would produce a zero anchor delta and fail replay.
+
+Run only after independent review of the exact fixture commit and separate authorization from the exclusive validation queue. Use the primary desktop and allow 120 seconds for editor build plus 15 seconds for the player.
+
+```powershell
+& ./diagnostics/Turning/Run-Headless.ps1 -ReviewedCommit 'FULL_REVIEWED_SHA'
+```
+
+Retain the reported evidence directory with source commit, build and player logs, process exit records, binary hashes, phase receipt and replay result. If a stage times out, preserve its process record and recover the owned process through the queue before continuing. Replay a retained receipt offline with `python -B diagnostics/Turning/verify.py <phases.jsonl>`. This fixture establishes a controlled cooperative motor route once it passes. Live game integration, SteamVR and physical acceptance require separate evidence.
