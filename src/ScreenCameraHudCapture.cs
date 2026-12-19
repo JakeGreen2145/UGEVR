@@ -64,10 +64,11 @@ namespace Ugevr
             if (!ViewmodelPass.BuiltIn || camera==null || canvas==null || target==null ||
                 !target.IsCreated() || target.width<=0 || target.height<=0 ||
                 camera.enabled || !camera.gameObject.activeInHierarchy ||
+                camera.stereoTargetEye!=StereoTargetEyeMask.None ||
                 camera.targetTexture!=target || camera.cullingMask!=(1<<layer) ||
                 camera.clearFlags!=CameraClearFlags.Color || !camera.backgroundColor.Equals(Color.clear) ||
                 !camera.rect.Equals(new Rect(0,0,1,1)))
-                throw new InvalidOperationException("HUD capture requires a disabled Built-in camera, private clear target, and exclusive layer.");
+                throw new InvalidOperationException("HUD capture requires a disabled mono Built-in camera, private clear target, and exclusive layer.");
             if (!canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
                 canvas.renderMode!=RenderMode.ScreenSpaceCamera || canvas.worldCamera!=camera ||
                 canvas.targetDisplay!=camera.targetDisplay || !(canvas.planeDistance>0 && canvas.planeDistance<float.PositiveInfinity) ||

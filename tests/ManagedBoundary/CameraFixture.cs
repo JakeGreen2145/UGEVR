@@ -165,6 +165,7 @@ namespace UnityEngine
         public static bool ThrowActive;
         public static RenderTexture active {get {++ActiveQueries;if(ThrowActive) throw new System.InvalidOperationException();return savedActive;} set {savedActive=value;}}
     }
+    public enum StereoTargetEyeMask {None=0,Left=1,Right=2,Both=3}
     public enum CameraClearFlags { Skybox=1, Color=2, Depth=3, Nothing=4 }
     public class Transform : Component
     {
@@ -342,6 +343,7 @@ namespace UnityEngine
         public Color backgroundColor;
         public CameraClearFlags clearFlags;
         public int cullingMask=-1,targetDisplay;
+        public StereoTargetEyeMask stereoTargetEye=StereoTargetEyeMask.Both;
         public float nearClipPlane=1;
         float farPlane=2500;
         public int FarWrites;

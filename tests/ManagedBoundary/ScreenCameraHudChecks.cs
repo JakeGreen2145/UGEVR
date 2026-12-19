@@ -20,7 +20,7 @@ internal static class ScreenCameraHudChecks
         var previous=new RenderTexture();
         var camera=new Camera {
             targetTexture=target, cullingMask=1<<layer, clearFlags=CameraClearFlags.Color,
-            rect=new Rect(0,0,1,1)
+            rect=new Rect(0,0,1,1), stereoTargetEye=StereoTargetEyeMask.None
         };
         var canvas=new Canvas {renderMode=RenderMode.ScreenSpaceCamera,worldCamera=camera,planeDistance=2};
         canvas.gameObject.layer=layer;
@@ -72,8 +72,11 @@ internal static class ScreenCameraHudChecks
                 "owned HUD capture does not rewrite unrelated or owned canvas settings");
 
             camera.enabled=true;
-            Refuse("disabled Built-in");
+            Refuse("disabled mono Built-in");
             camera.enabled=false;
+            camera.stereoTargetEye=StereoTargetEyeMask.Both;
+            Refuse("disabled mono Built-in");
+            camera.stereoTargetEye=StereoTargetEyeMask.None;
             canvas.renderMode=RenderMode.WorldSpace;
             Refuse("root screen-camera");
             canvas.renderMode=RenderMode.ScreenSpaceCamera;
@@ -118,6 +121,16 @@ internal static class ScreenCameraHudChecks
             camera.RenderAction=() =>
             {
                 render();
+                camera.stereoTargetEye=StereoTargetEyeMask.Left;
+            };
+            Refuse("disabled mono Built-in");
+            check(camera.stereoTargetEye==StereoTargetEyeMask.Left &&
+                RenderTexture.active==previous && GL.sRGBWrite && !GL.invertCulling,
+                "a callback enabling stereo refuses the sample and leaves the host camera change intact");
+            camera.stereoTargetEye=StereoTargetEyeMask.None;
+            camera.RenderAction=() =>
+            {
+                render();
                 throw new InvalidOperationException("controlled render failure");
             };
             Refuse("controlled render failure");
@@ -131,11 +144,11 @@ internal static class ScreenCameraHudChecks
             });
             thread.Start();
             thread.Join();
-            check(foreignThread is InvalidOperationException && renders==3,
+            check(foreignThread is InvalidOperationException && renders==4,
                 "foreign thread refusal precedes any render");
             camera.RenderAction=render;
             capture.Capture();
-            check(renders==4,"capture leaves the owning thread available after failure");
+            check(renders==5,"capture leaves the owning thread available after failure");
         }
         finally
         {
