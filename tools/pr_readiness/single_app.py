@@ -26,8 +26,11 @@ TRIAL_PRS = {288, 299, 306}
 TRIAL_HEADS = {TRIAL_HEAD, "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
                "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f",
                "4330f95469209c092518945518ba5c06d79a99db"}
-TRIAL_FILES = {TRIAL_FILE, "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
+TRIAL_EVIDENCE = {TRIAL_FILE, "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
                "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
+               # Scratch portable report, superseded hold report and synthetic fixture.
+               "1e1948f76aaac58c40f6ba9a496069297de76b070ddc535de2deac1ddc71e002",
+               "da0952f413c8805914cff625b619506afde56f46277bae0c7601b63e41fa5969",
                "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f",
                "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409"}
 TRIAL_ROLES = {
@@ -57,7 +60,7 @@ def _trial_material(binding):
     return (binding["pr"] in TRIAL_PRS or binding["head"] in TRIAL_HEADS
             or binding["base"] in TRIAL_HEADS
             or not TRIAL_HEADS.isdisjoint(binding["dependencies"].values())
-            or not TRIAL_FILES.isdisjoint(binding["evidence_sha256"]))
+            or not TRIAL_EVIDENCE.isdisjoint(binding["evidence_sha256"]))
 
 
 def verify_decision(raw, *, operation, current, assignment, pin, revoked, checked_at, now):
@@ -170,8 +173,8 @@ def evaluate(subject, paths, results, *, enabled, trial, observed, grants, assig
                 key = digest(desktop.receipt)
                 if (scope != desktop.scope or trusted.get(key) != IDENTITY or key == portable_sha256
                         or not policy.verified(subject, "desktop", desktop, trusted, revoked)
-                        or desktop.request_sha256 in TRIAL_FILES
-                        or not TRIAL_FILES.isdisjoint(desktop.receipt["evidence_sha256"])
+                        or desktop.request_sha256 in TRIAL_EVIDENCE
+                        or not TRIAL_EVIDENCE.isdisjoint(desktop.receipt["evidence_sha256"])
                         or not revoked.isdisjoint(desktop.receipt["evidence_sha256"])):
                     reasons.append("INVALID_EVIDENCE")
                 evidence.append(key)

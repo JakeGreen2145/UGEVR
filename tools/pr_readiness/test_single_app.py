@@ -82,6 +82,8 @@ class SingleApp(unittest.TestCase):
                       "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
                       "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca",
                       "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409",
+                      "1e1948f76aaac58c40f6ba9a496069297de76b070ddc535de2deac1ddc71e002",
+                      "da0952f413c8805914cff625b619506afde56f46277bae0c7601b63e41fa5969",
                       "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f"):
             with self.subTest(value=value):
                 self.blocked(fixture(False, artifact=value))
