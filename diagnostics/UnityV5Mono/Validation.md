@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require twenty-two receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require twenty-seven receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -83,7 +83,7 @@ of the old serial and identity, desktop restoration and `close CCLSCLSI`.
 Separate controls check half-pixel rounding, zero and oversized results,
 a tight maximum on one view and invalid launch arguments.
 
-**Controlled scale profiles.** For the proposed single-sample downscale
+**Controlled scale profiles.** For a single-sample downscale
 observation append `-EyeScale 0.75` to the preparation command above.
 Require `v5-mono-scale75` in the pinned preflight. Only with a separate
 grant, prepare a fresh `-EyeScale 1.25` comparison (`v5-mono-scale125`).
@@ -105,8 +105,44 @@ checks locations as well as counts. Require revision and generation
 1→2 at pair 61, stable nonzero epoch, release of the original pair,
 stale callback posting and identity refusal, restoration, final target
 release and ordered `CCLSCLSI` closure. Only WARP forces late delivery.
-Compare the two replays separately against the same poses and normalized
-grid. No scaled player result is claimed here.
+### Compare two pinned scale captures offline
+
+Use the original capture roots and independently retained SHA-256 pins
+for each `preflight.json` and `run.json`. Do not rebuild the first player
+or substitute a WARP receipt. The comparison only reads capture files.
+
+```powershell
+python -B diagnostics/UnityV5Mono/observe.py compare-scales `
+    --down $root75 $preflight75 $run75 `
+    --up $root125 $preflight125 $run125
+```
+
+The same editor hash, scene and probe sources, injector, transport,
+configuration and grid loader are required. The overlay guide may differ.
+The loader comparison ignores only the COFF and debug timestamps after
+each original DLL passes its own pinned hash check.
+
+Both replays must independently match every prescribed pose, display
+time, recommendation, retired owner and asymmetric projection check.
+The two processes can have different device epochs. Each epoch must
+remain stable across its own resize. The comparison aligns all 63 rows
+by pair and display time, then checks measured dimensions and normalized
+white coverage. The original loader checks every white and black pixel
+including the edge bands. The captures retain those checks as counts,
+without raw images or individual projection coefficients. Exit and
+process cleanup evidence remains a separate validator requirement.
+
+The package test compares the omitted scale with explicit `1` through
+the same WARP resize. Both must allocate exactly the recommended sizes
+and produce identical stereo receipts through shutdown. No default
+player run is needed for this software control.
+
+The [#443](https://github.com/JakeGreen2145/UGEVR/pull/443) observation
+at `ab0b866` covers 0.75 only. Its preflight pin is
+`6bf93b0e9dcc8dca3a11ae3bfee0fc6882bf9a5e6a4d26e33e7f8a1b9095a49c`
+and its run pin is
+`4299dbc24ec58578f57f415d99be31558ee2de6e267c2095bbbe2fd17c5db806`.
+A 1.25 player observation requires separate authorization.
 
 ### Offline 4× controls
 

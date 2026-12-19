@@ -3,6 +3,7 @@ import configparser
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -108,6 +109,9 @@ def loss_evidence(session=False):
 
 class Checks(unittest.TestCase):
     def setUp(self):
+        self.new_fixture()
+
+    def new_fixture(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -249,6 +253,79 @@ class Checks(unittest.TestCase):
                 o.verify(log, proof.replace("63,0,189,255", color, 1), msaa=True)
         with self.assertRaises(ValueError):
             o.verify(log, proof.replace("256,256", "256,255", 1), msaa=True)
+
+    def grid_run(self, scale, changed=None, mutate=None):
+        self.new_fixture()
+        manifest = self.root / "preflight.json"
+        info = json.loads(manifest.read_bytes())
+        info["profile"] = f"v5-mono-scale{scale}"
+        if changed:
+            path = self.root / changed
+            path.write_bytes(b"different binary")
+            info["files"][changed] = o.digest(path)
+        manifest.unlink()
+        self.sha = o.save(manifest, info)
+        rows = grid_evidence(scale*10)
+        if mutate:
+            rows = tuple(part.replace(*mutate, 1) for part in rows)
+        with patch(__name__ + ".grid_evidence", return_value=rows):
+            result = self.capture()
+        self.assertEqual(result["status"], "failed" if mutate else "passed")
+        return self.root, self.sha, o.digest(self.root / "run.json")
+
+    def test_paired_grids(self):
+        low, high = self.grid_run(75), self.grid_run(125)
+        comparison = o.compare_scales(low, high)
+        self.assertEqual(comparison["framesCompared"], 63)
+        self.assertEqual([p["whitePerEye"] for p in comparison["phases"]], [[2448, 6800], [9792, 27200]])
+        self.assertEqual(comparison["phases"][1]["blackPerEye"], [8640, 24000])
+        for a, b in ((high, low), (low, low), (low, (high[0], low[1], high[2])),
+                     (low, (high[0], high[1], low[2]))):
+            with self.assertRaises(ValueError):
+                o.compare_scales(a, b)
+
+    def test_paired_input_drift(self):
+        low = self.grid_run(75)
+        for key in ("Overlay/" + o.PLUGIN, "Overlay/" + o.INJECTOR, "Overlay/doorstop_config.ini"):
+            high = self.grid_run(125, changed=key)
+            with self.assertRaisesRegex(ValueError, "Different fixture input"):
+                o.compare_scales(low, high)
+
+    def test_paired_measurement_drift(self):
+        low = self.grid_run(75)
+        for change in (("recommended=256x128", "recommended=320x160"), ("frustum=1", "frustum=0"),
+                       ("white=6800,6800", "white=6800,6799"), ("aspect=2", "aspect=1"),
+                       ("released=1", "released=0"), ("restored=1", "restored=0"),
+                       ("owner=1", "owner=0"), ("staleRejected=1", "staleRejected=0")):
+            high = self.grid_run(125, mutate=change)
+            with self.assertRaisesRegex(ValueError, "Failed scale replay"):
+                o.compare_scales(low, high)
+
+    def test_loader_build_time_only(self):
+        def image(stamp):
+            data = bytearray(1024)
+            data[:2] = b"MZ"
+            struct.pack_into("<I", data, 60, 64)
+            struct.pack_into("<4sHHI", data, 64, b"PE", 0x8664, 1, stamp)
+            struct.pack_into("<H", data, 84, 240)
+            struct.pack_into("<H", data, 88, 0x20b)
+            struct.pack_into("<II", data, 88 + 112 + 48, 4096, 28)
+            struct.pack_into("<III", data, 88 + 240 + 12, 4096, 512, 512)
+            struct.pack_into("<I", data, 516, stamp)
+            return data
+        first, other = image(1), image(2)
+        self.assertEqual(o.loader_image(first), o.loader_image(other))
+        other[600] = 1
+        self.assertNotEqual(o.loader_image(first), o.loader_image(other))
+        other[516] = 3
+        with self.assertRaises(ValueError):
+            o.loader_image(other)
+
+    def test_implicit_scale_absent(self):
+        for profile in o.PROFILE_ARGS.keys() - o.GRIDS.keys():
+            commands = o.commands(self.root, dict(profile=profile, editor="editor"))
+            for args in commands.values():
+                self.assertFalse(any(arg.lower().startswith("-ugevrv5eyescale") for arg in args))
 
     def test_grid_downscale(self):
         self.check_grid_command(75, ["96x48", "192x96"])
@@ -584,6 +661,16 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), rows)
 
     def check_scaled_grid(self, tests):
+        # The omitted option and an explicit 1 must produce identical pixels
+        # through the same resize, callback replay and two-session retirement.
+        unit = tests / "scale-unit"
+        unit.mkdir()
+        dll = unit / "openxr_loader.dll"
+        dll.write_bytes((tests / dll.name).read_bytes())
+        subprocess.run([str(tests / "ManagedChecks.exe"), str(dll), "scale-unit", "-v5FixtureResize"],
+                       cwd=tests, timeout=60, check=True)
+        self.assertEqual((unit / "loader.receipt").read_bytes(), (tests / "resize/loader.receipt").read_bytes())
+
         for mode, flag, initial in (("scale75", "-v5FixtureGrid75", 96),
                                     ("scale125", "-v5FixtureGrid125", 160),
                                     ("msaa-scale125", "-v5FixtureGrid125", 160),
