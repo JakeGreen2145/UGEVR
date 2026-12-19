@@ -1,4 +1,4 @@
-"""Version 1 stored attachment fixture. The default path is entirely offline."""
+"""Versioned stored attachment fixtures. The default path is entirely offline."""
 import argparse
 import hashlib
 import json
@@ -12,9 +12,21 @@ import probe
 
 EXTRA = [probe.ROOT / "src/StoredVisualAttachment.cs",
          probe.HERE / "StoredAttachmentProbe.cs", probe.HERE / "StoredAttachmentCli.cs"]
+RESET_SOURCES = [probe.ROOT / "src/RebindingVisualAttachment.cs", probe.HERE / "StoredAttachmentResetProbe.cs"]
+V1 = "stored-attachment-v1"
+V2 = "stored-attachment-v2"
 RECTS = {**probe.RECTS, "during0": (90, 60, 20, 40), "during1": (200, 170, 40, 20)}
+RESET_RECTS = {
+    "reset-adjusted": (140, 150, 40, 20),
+    "reset-baseline": (170, 90, 40, 20),
+    "reset-saved": (190, 130, 20, 40),
+    "reset-restored": (170, 90, 40, 20),
+    "reset-fault-restored": (170, 90, 40, 20),
+}
 MARKERS = ["poses and frame refusals", "scene replacement and draw restoration",
            "modified and removed rules refused"]
+RESET_MARKERS = ["reset stale preview refused", "reset saved pose and restoration",
+                 "reset saved records unchanged"]
 
 
 def stage_controller(project):
@@ -90,32 +102,39 @@ def validate_snapshot(logs, build):
     probe.require(snapshot == expected, "resolved snapshot mismatch")
 
 
-def verify_player_markers(log):
+def verify_player_markers(log, reset=False):
     # Unity's player logger may append ASCII spaces to the message line.
     markers = [line.rstrip(" ") for line in log.splitlines()
                if line.startswith(("STORED ", "ATTACH end "))]
-    probe.require(markers == ["STORED " + marker for marker in MARKERS] + ["ATTACH end 0"],
+    expected = MARKERS[:2] + RESET_MARKERS + MARKERS[2:] if reset else MARKERS
+    probe.require(markers == ["STORED " + marker for marker in expected] + ["ATTACH end 0"],
                   "player markers")
 
 
 def replay(logs):
     run = json.loads((logs / "run.json").read_text())
-    probe.require(run["schema"] == "stored-attachment-v1" and run["exit"] == 0, "player exit")
+    probe.require(run["schema"] in (V1, V2) and run["exit"] == 0, "player exit")
+    reset = run["schema"] == V2
     validate_snapshot(logs, run["hashes"]["Assembly-CSharp.dll"])
     context = (logs / "stored-context.txt").read_text(encoding="utf-8").splitlines()
     probe.require(context[2:4] == [probe.GAME, run["hashes"]["Assembly-CSharp.dll"]] and
                   context[4:] == [f"{digest} {name}" for name, digest in run["controller"].items()],
                   "controller deployment receipt")
-    verify_player_markers((logs / "player.log").read_text(errors="replace"))
+    verify_player_markers((logs / "player.log").read_text(errors="replace"), reset)
+    if reset:
+        probe.require(all(path.name in run["hashes"] for path in RESET_SOURCES), "reset fixture fingerprints")
+        for after, before in (("reset-resolved", "resolved"), ("reset-aim", "other-calibration")):
+            probe.require(probe.parse((logs / (after + ".yaml")).read_bytes()) ==
+                          probe.parse((logs / (before + ".yaml")).read_bytes()), "reset saved records changed")
     images = {}
-    for name, rectangle in RECTS.items():
+    for name, rectangle in (RECTS | RESET_RECTS if reset else RECTS).items():
         raw = (logs / (name + ".rgb")).read_bytes()
         probe.require(raw == probe.rectangle(rectangle), "unexpected RGB pixels in " + name)
         images[name] = hashlib.sha256(raw).hexdigest()
     return {"passed": True, "build": run["hashes"]["Assembly-CSharp.dll"], "images": images}
 
 
-def launch(project, logs, deployment, controller_hashes):
+def launch(project, logs, deployment, controller_hashes, schema):
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "if(Get-Process Unity,AttachmentProbe,Firewatch,OuterWilds,vrserver,vrmonitor "
                     "-ErrorAction SilentlyContinue){exit 1}"], check=True, timeout=15)
@@ -130,8 +149,8 @@ def launch(project, logs, deployment, controller_hashes):
     hashes = {path.name: probe.sha(path) for path in files}
     prepare(logs, project / "profiles", hashes[assembly.name], deployment, controller_hashes)
     code, player_ms = probe.invoke(project, exe, ["-force-d3d11", "-screen-fullscreen", "0",
-                                   "--stored-attachment-v1"], logs / "player.log", 60)
-    (logs / "run.json").write_text(json.dumps(dict(schema="stored-attachment-v1", hashes=hashes,
+                                   "--" + schema], logs / "player.log", 60)
+    (logs / "run.json").write_text(json.dumps(dict(schema=schema, hashes=hashes,
                                                    controller=controller_hashes,
                                                    exit=code, buildMs=build_ms, playerMs=player_ms), indent=2))
     probe.require(all(probe.sha(path) == hashes[path.name] for path in files), "build changed")
@@ -144,24 +163,28 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run-player", action="store_true")
     mode.add_argument("--replay", type=Path)
+    parser.add_argument("--reset-v2", action="store_true", help="Stage the reset fixture instead of v1")
     args = parser.parse_args()
     if args.replay:
+        if args.reset_v2:
+            parser.error("--replay selects the mode from the retained receipt")
         print(json.dumps(replay(args.replay)))
         return
+    schema = V2 if args.reset_v2 else V1
     build_dir = probe.ROOT / "build"
     build_dir.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="stored-attachment-v1-", dir=build_dir) as folder:
+    with tempfile.TemporaryDirectory(prefix=schema + "-", dir=build_dir) as folder:
         project = Path(folder)
         deployment, controller_hashes = stage_controller(project)
-        probe.stage(project, EXTRA)
+        probe.stage(project, EXTRA + RESET_SOURCES if args.reset_v2 else EXTRA)
         offline = project / "offline"
         offline.mkdir()
         prepare(offline, offline / "profiles", probe.sha(project / "compile.dll"), deployment, controller_hashes)
         subprocess.run(["dotnet", "run", "--project", probe.ROOT / "tests/VisualAttachment", "-c", "Release",
                         "--", offline], check=True, timeout=60)
         if args.run_player:
-            launch(project, probe.ROOT / "evidence" / ("stored-attachment-v1-" + uuid.uuid4().hex),
-                   deployment, controller_hashes)
+            launch(project, probe.ROOT / "evidence" / (schema + "-" + uuid.uuid4().hex),
+                   deployment, controller_hashes, schema)
 
 
 if __name__ == "__main__":
