@@ -17,7 +17,7 @@ const UINT& height = imageHeight;
 UINT64 privateDone;
 UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
-UINT gridWidth, white[2];
+UINT gridWidth, white[2], leftEdge[2], rightEdge[2];
 UINT sessionWidth, sessionHeight;
 bool optics;
 struct Marker { UINT first, count; };
@@ -73,11 +73,19 @@ bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     if (gridWidth) {
         // Inverse map each output pixel into the reference 128 x 64 view.
         // The camera harness instead projects world-space strips at z=1.
-        const UINT column = x * 128 / width, row = y * 64 / height;
+        // Sample the pixel center. At odd extents a strip boundary can
+        // coincide with that center (left/top inclusive, right/bottom out).
+        const bool odd = gridWidth % 2 != 0;
+        const UINT column = odd ? (2 * x + 1) * 64 / width : x * 128 / width;
+        const UINT row = odd ? (2 * y + 1) * 32 / height : y * 64 / height;
         const UINT offset = centers[tag.number % 3][eye] + 2;
         const BYTE value = ((column + 128 - offset) % 16 < 4 ||
                             row % 12 < 4) ? 255 : 0;
-        if (pixel[0] == 255) ++white[eye];
+        if (pixel[0] == 255) {
+            ++white[eye];
+            if (!x) ++leftEdge[eye];
+            if (x + 1 == width) ++rightEdge[eye];
+        }
         return pixel[0] == value && pixel[1] == value && pixel[2] == value && pixel[3] == 255;
     }
     const auto scale = width / 128;
@@ -139,6 +147,17 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
     if (GetModuleHandleW(L"WarpHost.dll")) {
+        if (Requested(L"-warpOddGrid")) {
+            // Each eye limits a different dimension. The expected swapchain
+            // size is fixed independently of the host's scale arithmetic.
+            const bool resized = tag.number >= 60;
+            const UINT w = resized ? 134 : 129, h = resized ? 70 : 65;
+            imageWidth = gridWidth = resized ? 101 : 97;
+            imageHeight = resized ? 53 : 49;
+            out[0] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, w, 192, h + 6, 96, 1, 1};
+            out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, w + 8, 192, h, 96, 1, 1};
+            return XR_SUCCESS;
+        }
         if (Requested(L"-warpGridRound") || Requested(L"-warpGridZero") || Requested(L"-warpGridHuge")) {
             const UINT w = Requested(L"-warpGridRound") ? 131 : Requested(L"-warpGridZero") ? 1 : UINT_MAX;
             for (int k = 0; k < 2; ++k)
@@ -192,6 +211,7 @@ XrResult RecordPair() {
     }
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
     if (gridWidth) fprintf(proof, " grid=%ux%u white=%u,%u", width, height, white[0], white[1]);
+    if (gridWidth % 2) fprintf(proof, " edges=%u,%u/%u,%u", leftEdge[0], rightEdge[0], leftEdge[1], rightEdge[1]);
     fputc('\n', proof);
     fflush(proof);
     phase = 0;
@@ -240,6 +260,7 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     if (flight.started || !flight.Start({resource, resource}, binding)) return false;
     pixels[0] = pixels[1] = 0;
     resolved[0] = resolved[1] = 0;
+    leftEdge[0] = leftEdge[1] = rightEdge[0] = rightEdge[1] = 0;
     white[0] = white[1] = 0;
     if (optics) std::memset(markers, 0, sizeof(markers));
     // The WARP host holds the private queue behind a test fence. Validate

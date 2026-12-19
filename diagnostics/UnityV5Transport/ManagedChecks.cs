@@ -90,14 +90,19 @@ class ManagedChecks
     {
         var m = eye.projectionMatrix;
         double shift = index == 0 ? -.0625 : .0625;
-        Check(w == 2 * h && m.n > 0 && Math.Abs(m.l / m.n + 1 - shift) < .00001 &&
+        Check((w == 2 * h || (w == 97 && h == 49) || (w == 101 && h == 53)) &&
+              m.n > 0 && Math.Abs(m.l / m.n + 1 - shift) < .00001 &&
               Math.Abs(m.r / m.n - 1 - shift) < .00001 && Math.Abs(m.t / m.n - .5) < .00001 &&
               Math.Abs(m.b / m.n + .5) < .00001);
         // Project world-space strips through the actual eye frustum. The
         // loader independently computes the expected pattern per pixel.
-        Func<double, int> x = world => Math.Max(0, Math.Min(w, (int)Math.Round(
+        // Round projected edges to D3D's 8-bit subpixel grid before the
+        // top-left coverage rule so float noise cannot reverse a tie.
+        Func<double, int> edge = p => w == 2 * h ? (int)Math.Round(p) :
+            (int)Math.Ceiling(Math.Round(p * 256) / 256 - .5);
+        Func<double, int> x = world => Math.Max(0, Math.Min(w, edge(
             ((world - eye.transform.position.x) * m.n - m.l) * w / (m.r - m.l))));
-        Func<double, int> y = world => (int)Math.Round((m.t - world * m.n) * h / (m.t - m.b));
+        Func<double, int> y = world => edge((m.t - world * m.n) * h / (m.t - m.b));
         var rects = new System.Collections.Generic.List<int>();
         for (int i = -5; i <= 5; ++i)
         {
@@ -113,7 +118,8 @@ class ManagedChecks
     static void Recovery(string mode, V5RenderTransport transport, Action deliver, Func<IntPtr> callback,
                          Func<int> serial, IntPtr a, IntPtr b)
     {
-        int gridWidth = mode == "scale75" ? 96 : mode == "scale125" || mode == "msaa-scale125" ? 160 : 0;
+        bool odd = mode == "scale-odd";
+        int gridWidth = odd ? 97 : mode == "scale75" ? 96 : mode == "scale125" || mode == "msaa-scale125" ? 160 : 0;
         var desktop = new Camera();
         var active = RenderTexture.active = new RenderTexture();
         var targets = new RenderTexture[2];
@@ -134,9 +140,10 @@ class ManagedChecks
                 if (target.IsCreated()) target.Release();
             });
         int initial = gridWidth == 0 ? 128 : gridWidth;
-        binding.Bind(initial, initial / 2);
-        Check(transport.RecommendedWidth == 128 && transport.RecommendedHeight == 64 &&
-              transport.AllocatedWidth == initial && transport.AllocatedHeight == initial / 2);
+        int initialHeight = odd ? 49 : initial / 2;
+        binding.Bind(initial, initialHeight);
+        Check(transport.RecommendedWidth == (odd ? 129 : 128) && transport.RecommendedHeight == (odd ? 65 : 64) &&
+              transport.AllocatedWidth == initial && transport.AllocatedHeight == initialHeight);
         Camera.during = delegate(Camera eye) {
             uint index = (uint)(draws % 2);
             Check(eye.targetTexture == targets[index]);
@@ -327,11 +334,12 @@ class ManagedChecks
                 deliver();
             }
             Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
-            int next = resize ? 2 * initial : initial;
-            Check(targets[0].width == next && targets[1].height == next / 2 &&
-                  transport.AllocatedWidth == next && transport.AllocatedHeight == next / 2 &&
-                  transport.RecommendedWidth == (resize ? 256 : 128) &&
-                  transport.RecommendedHeight == (resize ? 128 : 64));
+            int next = odd ? 101 : resize ? 2 * initial : initial;
+            int nextHeight = odd ? 53 : next / 2;
+            foreach (var target in targets) Check(target.width == next && target.height == nextHeight);
+            Check(transport.AllocatedWidth == next && transport.AllocatedHeight == nextHeight &&
+                  transport.RecommendedWidth == (odd ? 134 : resize ? 256 : 128) &&
+                  transport.RecommendedHeight == (odd ? 70 : resize ? 128 : 64));
         }
         if (!timeout && mode != "private" && !privateLoss)
         {
@@ -516,12 +524,13 @@ class ManagedChecks
         int scaleMilli;
         string option = request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5";
         string[] command = new [] { "player", option, args[0] };
-        if (mode == "scale75" || mode == "scale125" || mode == "msaa-scale125" || mode == "scale-limit")
-            command = new [] { "player", "-ugevrV5EyeScale=" + (mode == "scale75" ? "0.75" : "1.25"), option, args[0] };
+        bool downscale = mode == "scale75" || mode == "scale-odd";
+        if (downscale || mode == "scale125" || mode == "msaa-scale125" || mode == "scale-limit")
+            command = new [] { "player", "-ugevrV5EyeScale=" + (downscale ? "0.75" : "1.25"), option, args[0] };
         if (mode == "scale-unit")
             command = new [] { "player", "-ugevrV5EyeScale=1", option, args[0] };
         string path = V5MonoOptions.Loader(command, out resolve, out scaleMilli);
-        Check(scaleMilli == (mode == "scale75" ? 750 : mode == "scale-unit" || command.Length == 3 ? 1000 : 1250));
+        Check(scaleMilli == (downscale ? 750 : mode == "scale-unit" || command.Length == 3 ? 1000 : 1250));
         Check(path == args[0] && resolve == request);
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
             mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
@@ -611,9 +620,10 @@ class ManagedChecks
         if (unavailable || args[1] == "missing" || mode == "scale-limit") Check(!resultOpen);
         else
         {
-            if (mode == "scale75" || mode == "scale125" || mode == "msaa-scale125")
+            if (downscale || mode == "scale125" || mode == "msaa-scale125")
             {
-                Check(resultOpen && w == (mode == "scale75" ? 96 : 160) && h == w / 2);
+                Check(resultOpen && w == (mode == "scale-odd" ? 97 : downscale ? 96 : 160) &&
+                      h == (mode == "scale-odd" ? 49 : w / 2));
                 Check(V5Connect(a, b, 1) == 0); // original, unscaled pair
                 WarpReplace(w, h, out a, out b);
                 Recovery(mode, transport, deliver, () => queued, () => serial, a, b);
