@@ -46,6 +46,17 @@ namespace UnityEngine
         }
     }
 
+    public sealed class MeshRenderer : Component
+    {
+        public Transform Anchor;
+        public int AnchorReads, Writes;
+        public Transform probeAnchor
+        {
+            get { ++AnchorReads; return Anchor; }
+            set { ++Writes; Anchor = value; }
+        }
+    }
+
     public sealed class GameObject : Object
     {
         public Scene scene = new("Map", 1);
