@@ -124,7 +124,14 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
-At [0.75 eye scale](https://github.com/JakeGreen2145/UGEVR/pull/443), the private single-sample player at `ab0b866` rendered 60 pairs at 96 by 48 pixels and three at 192 by 96. Each eye preserved the 2:1 aspect ratio and matched the grid, with 2,448 and 9,792 white pixels respectively. The resize at pair 61 rejected stale serial 60. Replay matched all 126 draws, target release and restoration. The validator confirmed clean exit. The 1.25 scale still needs a player run.
+Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
+
+| Eye scale | First 60 pairs | Last 3 pairs | White pixels per eye before and after resize |
+| --- | --- | --- | --- |
+| 0.75 | 96 ? 48 | 192 ? 96 | 2,448 then 9,792 |
+| 1.25 | 160 ? 80 | 320 ? 160 | 6,800 then 27,200 |
+
+All 63 pairs matched across runs for projected grid coverage, 2:1 aspect ratio and viewing frustum. Each run recorded 126 draws, rejected stale input after resize, restored and released the targets and exited cleanly. These runs used the private loader without an external XR runtime.
 
 The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The original Unity fixture in #409 used a fixed size.
 
