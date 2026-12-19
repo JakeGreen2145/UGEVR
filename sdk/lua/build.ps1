@@ -75,6 +75,9 @@ try {
         Build-PoseHost "$root\tests\LuaPose\test.cpp" 'test'
         & "$out\test.exe"
         if ($LASTEXITCODE) { throw 'Lua tests failed' }
+        Build-PoseHost "$PSScriptRoot\Stereo.cpp" 'stereo'
+        & "$out\stereo.exe" --approved-fixture
+        if ($LASTEXITCODE) { throw 'Lua stereo isolation failed' }
         foreach ($mode in '--off','--startup','--manual') {
             $arguments = @($mode)
             if ($mode -ne '--off') { $arguments += 'demo', "$PSScriptRoot\height.lua" }

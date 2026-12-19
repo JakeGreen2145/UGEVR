@@ -50,6 +50,10 @@ bool Script::finish(int status) {
     return false;
 }
 
+bool Script::step_gc() noexcept {
+    return state_ && lua_gc(state_, LUA_GCSTEP, 0) >= 0;
+}
+
 bool Script::load(std::string_view source, const char* name, const char* expected) {
     if (state_ || source.empty() || source.size() > max_source) {
         std::snprintf(error_, sizeof error_, "invalid source or already loaded");

@@ -80,6 +80,9 @@ public:
     }
 
     uint64_t active() const { return script_ ? last_ : 0; }
+    bool step_gc(uint64_t ticket) {
+        return owner() && ticket && ticket == active() && script_->step_gc();
+    }
     const std::string& name() const { return name_; }
     const std::string& error() const { return error_; }
     double result() const { return script_->result(); } // After successful publish only.
