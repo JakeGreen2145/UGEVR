@@ -63,6 +63,7 @@ stage the already-built player with
 python diagnostics\Il2CppHosted\prepare.py "$project\Hosted" --player "$project\Player"
 ~~~
 
+The dependency cache must resolve outside Player, even when fetching.
 The staging command checks the fixture layout, x64 PE signatures, serialized
 version, metadata and loader conflicts. It creates Hosted-build and Hosted
 siblings. It launches nothing. Compare all copied player files with baseline
@@ -80,7 +81,11 @@ logs. Require zero exit and run
 python diagnostics\Il2CppHosted\verify.py <unity-log> <bepinex-log>
 ~~~
 
-The verifier requires motion, replacement, a cleared gap, reacquisition,
+Both logs include Unity Time.frameCount. Rebuild the fixture when upgrading
+from logs without frame IDs. The verifier matches native readback at all six
+truth frames and requires consecutive callback frames. Motion and replacement
+must appear in the same update. Destruction and scene replacement may take
+effect in that LateUpdate or the next one. Require motion, a cleared gap, reacquisition,
 scene change, two observed destructions and four generations, plus ordered
 native readback and exactly one successful drain. Preserve both logs on
 failure. Distinguish provider startup, interop generation, stripped wrappers,

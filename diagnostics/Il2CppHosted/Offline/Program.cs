@@ -39,6 +39,7 @@ namespace UnityEngine.SceneManagement
 }
 namespace UnityEngine
 {
+    public static class Time { public static int frameCount = 105; }
     public static class Application { public static string unityVersion = "2019.4.31f1"; }
     public class Object
     {
@@ -92,22 +93,22 @@ class Offline
         other.Join();
         Camera.main = new Camera(22);
         owner.LateUpdate();
-        Expect("sample 1 1 22 10 0 11 2 -3 0 0 0 1");
+        Expect("sample 1 105 1 22 10 0 11 2 -3 0 0 0 1");
         Camera.main = new Camera(22) { position = (12, 2, -3) };
         owner.LateUpdate();
-        Expect("sample 2 1 22 10 0 12 2 -3 0 0 0 1");
+        Expect("sample 2 105 1 22 10 0 12 2 -3 0 0 0 1");
         Camera.main = new Camera(23);
         owner.LateUpdate();
-        Expect("sample 3 2 23 10 0 11 2 -3 0 0 0 1");
+        Expect("sample 3 105 2 23 10 0 11 2 -3 0 0 0 1");
         Camera.main.Dead = true;
         owner.LateUpdate();
-        Expect("sample 4 2 0 0 1 0 0 0 0 0 0 0");
+        Expect("sample 4 105 2 0 0 1 0 0 0 0 0 0 0");
         Camera.main = new Camera(22);
         owner.LateUpdate();
-        Expect("sample 5 3 22 10 0 11 2 -3 0 0 0 1");
+        Expect("sample 5 105 3 22 10 0 11 2 -3 0 0 0 1");
         SceneManager.Active.handle = 12;
         owner.LateUpdate();
-        Expect("sample 6 4 22 12 0 11 2 -3 0 0 0 1");
+        Expect("sample 6 105 4 22 12 0 11 2 -3 0 0 0 1");
         if (args[1] == "fault")
         {
             Camera.main.position.x = float.NaN;

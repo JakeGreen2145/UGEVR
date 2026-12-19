@@ -39,7 +39,7 @@ public sealed class Scenario : MonoBehaviour
             Camera c = Camera.main;
             int id = c != null && c.isActiveAndEnabled && c.gameObject.scene.isLoaded ? c.GetInstanceID() : 0;
             int scene = SceneManager.GetActiveScene().handle;
-            Debug.Log("HOST_TRUTH " + frame + " " + id + " " + scene + " " +
+            Debug.Log("HOST_TRUTH " + frame + " " + Time.frameCount + " " + id + " " + scene + " " +
                 (id == 0 ? 0 : Mathf.RoundToInt(c.transform.position.x)) + " " +
                 (id == 0 ? 0 : Mathf.RoundToInt(c.transform.rotation.y * 1000)));
         }

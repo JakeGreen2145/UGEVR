@@ -157,7 +157,7 @@ sealed class Session : IDisposable
         Snapshot copy = default;
         Check(Operation.Read, ref copy);
         if (!copy.Equals(s)) throw new InvalidOperationException("readback");
-        Report(FormattableString.Invariant($"sample {copy.sequence} {copy.generation} {copy.camera} {copy.scene} {copy.destroyed} {copy.x} {copy.y} {copy.z} {copy.qx} {copy.qy} {copy.qz} {copy.qw}"));
+        Report(FormattableString.Invariant($"sample {copy.sequence} {Time.frameCount} {copy.generation} {copy.camera} {copy.scene} {copy.destroyed} {copy.x} {copy.y} {copy.z} {copy.qx} {copy.qy} {copy.qz} {copy.qw}"));
     }
 
     public void Dispose()

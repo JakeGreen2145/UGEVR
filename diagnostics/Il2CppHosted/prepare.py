@@ -119,15 +119,23 @@ def stage(player, out, cache):
     shutil.copytree(build_dir / "bundle", out, dirs_exist_ok=True)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "build/hosted-cache")
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--player", type=Path)
-    args = parser.parse_args()
-    dependencies(args.cache.resolve(), args.fetch)
-    if args.player:
-        stage(args.player.resolve(), args.output.resolve(), args.cache.resolve())
+    args = parser.parse_args(argv)
+    cache = args.cache.resolve()
+    player = args.player.resolve() if args.player else None
+    if player and cache.is_relative_to(player):
+        raise SystemExit("Dependency cache must be outside the pristine player")
+    dependencies(cache, args.fetch)
+    if player:
+        stage(player, args.output.resolve(), cache)
     else:
-        build(args.output.resolve(), args.cache.resolve())
+        build(args.output.resolve(), cache)
+
+
+if __name__ == "__main__":
+    main()
