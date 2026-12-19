@@ -214,3 +214,14 @@ FIXTURE void CheckFrame(unsigned count, void* token, int release, int superseded
 }
 
 FIXTURE void FinishCopy() { Commands(device.Get()).Run(queue.Get()); }
+
+void GetXRBinding(ID3D12Device*& gpu, ID3D12CommandQueue*& direct, ID3D12Resource*& l, ID3D12Resource*& r) {
+    gpu = device.Get();
+    direct = queue.Get();
+    l = left.Get();
+    r = right.Get();
+}
+
+FIXTURE void HideQueue(int hidden) {
+    api.GetCommandQueue = hidden ? +[]() -> ID3D12CommandQueue* { return nullptr; } : +[] { return queue.Get(); };
+}

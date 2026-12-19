@@ -81,6 +81,13 @@ static class StereoOffline
         StartupCamera.Boot();
         Camera source = Make();
         Offline.owner.LateUpdate();
+        if (args[0] == "initial")
+        {
+            Make();
+            Refused(delegate { new CooperativeStereo("offline"); });
+            StartupCamera.Disable();
+            return;
+        }
         var route = new CooperativeStereo("offline");
         Action pump = delegate { OpenXRD3D11Handoff.Frame f; route.Pump(out f); };
         Exception failure = null;

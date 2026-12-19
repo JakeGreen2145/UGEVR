@@ -256,15 +256,46 @@ bool D3D12Session::Poll() {
     return !status.stopped && !status.draining;
 }
 
+Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+    if (!status.generation) return {{generation, number, 0}};
+    auto report = resources->frame->Predict(generation, number, views);
+    return Observe({report, {}, {}}).protocol;
+}
+
+D3D12StereoReport D3D12Session::Finish(const Frame& frame, D3D12StereoSource* source) noexcept {
+    if (!status.generation) return {{frame}, {}, {}};
+    auto report = resources->frame->Finish(frame, source);
+    return Observe(report);
+}
+
+d3d12::Result D3D12Session::Fence() noexcept {
+    return status.generation ? resources->frame->Poll() : d3d12::Result::InvalidBinding;
+}
+
 D3D12StereoReport D3D12Session::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
     if (!status.generation) return {{{generation, number, 0}}, {}, {}};
-    auto report = resources->frame->Run(generation, number, source);
+    return Observe(resources->frame->Run(generation, number, source));
+}
+
+D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
         auto restart = report.transfer == d3d12::Result::DeviceLost ? D3D12Restart::Device : D3D12Restart::Session;
-        for (auto result : {p.wait, p.begin, p.locate, p.acquire, p.imageWait, p.retry, p.release, p.end})
-            if (result == XR_ERROR_INSTANCE_LOST) restart = D3D12Restart::Instance;
-        Retire(D3D12Stage::Frame, {}, restart);
+        std::optional<XrResult> first;
+        auto observe = [&](std::optional<int32_t> result) {
+            if (!result || *result == XR_SUCCESS) return;
+            if (!first) first = static_cast<XrResult>(*result);
+            if (*result == XR_ERROR_INSTANCE_LOST) restart = D3D12Restart::Instance;
+        };
+        observe(p.wait);
+        if (p.begin != XR_FRAME_DISCARDED) observe(p.begin);
+        observe(p.locate);
+        observe(p.acquire);
+        if (p.imageWait != XR_TIMEOUT_EXPIRED || p.retry != XR_SUCCESS) observe(p.imageWait);
+        observe(p.retry);
+        observe(p.release);
+        observe(p.end);
+        Retire(D3D12Stage::Frame, first, restart);
     }
     return report;
 }

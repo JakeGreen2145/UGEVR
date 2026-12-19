@@ -71,7 +71,9 @@ private:
 
     const Dispatch xr;
     const RunningStereo owner;
+    friend class D3D11Session;
     FrameLoop loop;
+    XrTime localChange = 0;
     std::vector<XrSwapchainImageD3D11KHR> images;
     std::array<XrView, 2> views{};
     XrExtent2Di extent{};

@@ -37,9 +37,8 @@ namespace Ugevr.Il2Cpp
         internal CooperativeStereo(string loader)
         {
             // StartupCamera.Read checks its Unity thread before consulting Unity objects.
-            if (!StartupCamera.Read(out current) || current.camera == 0 || current.destroyed != 0)
+            if (!StartupCamera.ReadSource(out current, out source) || current.destroyed != 0)
                 throw new InvalidOperationException("Cooperative camera unavailable");
-            source = Camera.main;
             if (!OwnsSample()) throw new InvalidOperationException("Cooperative camera changed");
             owner = new OpenXRBuiltInOwner(loader, OwnsSample, 1, true);
         }

@@ -1,6 +1,6 @@
 # OpenXR D3D11 handoff (#43)
 
-This opt-in source boundary has no injector or package wiring. Build the native
+The [opt-in injector](openxr-d3d11-host.md#standalone-injector-startup) uses this handoff. Build the native
 handoff and the existing instance, session, frame, frame loop and transfer
 sources together in the x64 UGEVR.OpenXR.dll host. Compile
 OpenXRD3D11Handoff.cs into its managed client. No loader runs on DLL import.
@@ -70,8 +70,6 @@ callback from C#. CPU WARP readback checks distinct eye pixels. The fixture
 also checks 64-bit identity, asymmetry, single consumption, delayed callbacks,
 owner affinity, skip, abandonment, reference release and stop ordering.
 
-Unity host creation, trusted loader and format selection, event scheduling,
-deadline policy, camera transforms, texture lifetime fencing, device changes
-and recovery integration remain open. Validate actual image and pose timing,
+The [session owner](openxr-d3d11-session.md#timed-local-space-changes) skips the transition frame on a timed LOCAL change. Validate actual image and pose timing,
 restoration and physical output separately on each runtime. No live runtime,
 Unity, GPU or headset compatibility is established by this check.

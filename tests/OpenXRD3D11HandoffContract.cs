@@ -7,6 +7,7 @@ class Contract
 {
     const string Library = "UGEVR.OpenXR.dll";
     [DllImport(Library)] static extern IntPtr Start(out IntPtr left, out IntPtr right);
+    [DllImport(Library)] static extern void Transition(ulong number);
     [DllImport(Library)] static extern void Predict(ulong number);
     [DllImport(Library)] static extern void Verify(int step);
     [DllImport(Library)] static extern void DestroyFixture();
@@ -27,13 +28,15 @@ class Contract
         for (int step = 0; step < 4; ++step)
         {
             ulong number = 0x200000001UL + (ulong)step;
+            if (step == 1) Transition(number);
+            if (step > 0) number++;
             Predict(number);
             int ticket = 0;
             var worker = new Thread(() => {
                 Xr.Prediction p, empty;
                 Check(Xr.Take(host, out p) == 1 && Xr.Take(host, out empty) == 0);
-                Check(p.Id.Number == number && p.Id.Generation == 0x100000001UL &&
-                    p.Id.DisplayTime == 0x12345678AL + step && p.Width == 13 && p.Height == 7);
+                Check(p.Id.Number == number && p.Id.Generation == (step == 0 ? 0x100000001UL : 0x100000002UL) &&
+                    p.Id.DisplayTime == 0x12345678AL + step + (step > 0 ? 1 : 0) && p.Width == 13 && p.Height == 7);
                 Check(p.Left.X == -.03f && p.Right.X == .03f && p.Left.Qw == 1 && p.Right.Qy == 1 &&
                     p.Left.AngleLeft == -.9f && p.Left.AngleRight == .7f &&
                     p.Right.AngleUp == .6f && p.Right.AngleDown == -.8f);

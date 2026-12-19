@@ -306,6 +306,49 @@ int main() {
         State(owner, XR_SESSION_STATE_READY);
     }
     Expect("RSLCPBIIcls");
+    waitResult = XR_SUCCESS;
+    auto local = XrEventDataReferenceSpaceChangePending{XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING,
+        nullptr, session, XR_REFERENCE_SPACE_TYPE_LOCAL, 55};
+    {
+        D3D11Session owner(Api(), counter);
+        Check(Create(owner), "overlapping reference changes");
+        State(owner, XR_SESSION_STATE_READY);
+        Queue(local);
+        Check(owner.Poll(), "first change pending");
+        Queue(local);
+        Check(!owner.Poll() && owner.Status().reason == Stage::ReferenceChange &&
+              !owner.Status().generation, "second pending change requires restart");
+        Expect("RSLCPBIIPPcls");
+    }
+    {
+        D3D11Session owner(Api(), counter);
+        Check(Create(owner), "reference change across pause");
+        State(owner, XR_SESSION_STATE_READY);
+        Queue(local);
+        Check(owner.Poll(), "pending before stop");
+        State(owner, XR_SESSION_STATE_STOPPING);
+        State(owner, XR_SESSION_STATE_IDLE);
+        State(owner, XR_SESSION_STATE_READY);
+        const auto resumed = counter;
+        Check(owner.Run(resumed, 1, source).protocol.outcome == Outcome::Skipped &&
+              owner.Status().generation == resumed + 1, "paused change lost");
+        owner.Stop();
+        Expect("RSLCPBIIPPEPPBIIWbecls");
+    }
+    {
+        auto api = Api();
+        api.frames.end = [](XrSession, const XrFrameEndInfo*) { return XR_ERROR_INSTANCE_LOST; };
+        D3D11Session owner(api, counter);
+        Check(Create(owner), "reference boundary end failure");
+        State(owner, XR_SESSION_STATE_READY);
+        Queue(local);
+        Check(owner.Poll(), "pending before failure");
+        const auto initial = counter;
+        Check(owner.Run(initial, 1, source).protocol.outcome == Outcome::EndFailed &&
+              owner.Status().restart == Restart::Instance && counter == initial &&
+              !owner.Status().generation, "failed end cannot publish replacement");
+        Expect("RSLCPBIIPWbcls");
+    }
     Check(References(device) == refs && References(image) == imageRefs, "scope releases device only");
     std::puts("OpenXR D3D11 session contract passed (scripted dispatch, WARP).");
 }

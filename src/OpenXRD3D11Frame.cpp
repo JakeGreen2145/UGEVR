@@ -66,7 +66,8 @@ int32_t D3D11Frame::WaitFrame(int64_t& time, bool& render) noexcept {
     auto result = xr.wait(owner.session, &info, &state);
     if (XR_SUCCEEDED(result)) {
         time = state.predictedDisplayTime;
-        render = state.shouldRender == XR_TRUE;
+        // Never expose the transition frame to a producer using old calibration.
+        render = state.shouldRender == XR_TRUE && (!localChange || time < localChange);
     }
     return result;
 }

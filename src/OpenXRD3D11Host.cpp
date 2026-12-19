@@ -88,8 +88,15 @@ struct Host {
             }
         }
         if (bridge->Abandon()) ++status.abandoned;
-        // One event per checkpoint bounds work even under a continuous event stream.
-        (void)bridge->Poll();
+        // A visibility event can precede an already-effective LOCAL change.
+        // Do not locate views until the queue is empty, even across busy ticks.
+        for (unsigned count = 0; bridge->Poll(); ++count) {
+            if (count == 15) {
+                status.phase = Phase::Waiting;
+                Observe();
+                return;
+            }
+        }
         auto generation = bridge->Instance().Session()->generation;
         status.phase = generation ? Phase::Running : Phase::Waiting;
         if (generation) (void)bridge->Predict(generation, status.tick);

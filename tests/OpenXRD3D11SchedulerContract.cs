@@ -136,7 +136,7 @@ class SchedulerContract
         earlyPump();
         Verify("", 1, 0);
         Graphics.Run("-1 ");
-        Verify("CPWL", 0, 0);
+        Verify("CPPWL", 0, 0);
         Check(s.Pump(Record) == Scheduler.Pass.Submitted);
         GC.Collect();
         Check(eye.IsAlive);
@@ -169,7 +169,7 @@ class SchedulerContract
         try { s.Pump(ThrowCamera); throw new Exception("camera error swallowed"); }
         catch (ApplicationException e) { Check(e.Message == "camera"); }
         Graphics.Run("1 -2 ");
-        Verify("CPWLsPWL", 0, 1);
+        Verify("CPPWLsPWL", 0, 1);
         Check(!s.TryDrain());
         Graphics.Run("0 ");
         Check(s.TryDrain());
