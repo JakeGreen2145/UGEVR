@@ -8,6 +8,9 @@ namespace Ugevr
     public enum OpenXRLocalPhase { Admitted, Sample, Cancelled }
     public enum OpenXRLocalSource { OpenXR, Gamepad }
     public enum OpenXRLocalConfirmSource { None, RightTrigger, SouthButton }
+    public enum OpenXRLocalStick { None, Move, Look }
+    public enum OpenXRLocalModifier { None, West, South }
+    public enum OpenXRLocalDirection { None, Up, Right, Down, Left }
 
     public struct OpenXRLocalEvent
     {
@@ -24,6 +27,8 @@ namespace Ugevr
         public bool West, South, East, Start;
         public OpenXRLocalConfirmSource ConfirmSource;
         public bool Confirm;
+        public OpenXRLocalDirection Dpad;
+        public bool DpadShifted;
     }
 
     public interface IOpenXRLocalPlayer
@@ -103,14 +108,73 @@ namespace Ugevr
             internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
             enum TriggerState { Ready, Pressed, Releasing }
             TriggerState trigger;
+            OpenXRLocalStick dpadStick;
+            OpenXRLocalModifier dpadModifier;
+            OpenXRLocalDirection direction;
+            bool shifting, waitForCenter;
 
             internal void MapConfirm(IOpenXRLocalPlayer player, OpenXRLocalConfirmSource source)
             {
                 Owner.RequireSelection(this);
                 if (!ReferenceEquals(player, Player) || Admitted || ConfirmSource != OpenXRLocalConfirmSource.None ||
+                    (source == OpenXRLocalConfirmSource.SouthButton && dpadModifier == OpenXRLocalModifier.South) ||
                     (source != OpenXRLocalConfirmSource.RightTrigger && source != OpenXRLocalConfirmSource.SouthButton))
                     throw new InvalidOperationException("Select one supported confirm source before local admission");
                 ConfirmSource = source;
+            }
+
+            internal void MapDpad(IOpenXRLocalPlayer player, OpenXRLocalStick stick, OpenXRLocalModifier modifier)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || Admitted || dpadStick != OpenXRLocalStick.None ||
+                    (stick != OpenXRLocalStick.Move && stick != OpenXRLocalStick.Look) ||
+                    (modifier != OpenXRLocalModifier.West && modifier != OpenXRLocalModifier.South) ||
+                    (modifier == OpenXRLocalModifier.South && ConfirmSource == OpenXRLocalConfirmSource.SouthButton))
+                    throw new InvalidOperationException("Select one local stick and an unused modifier before admission");
+                dpadStick = stick;
+                dpadModifier = modifier;
+            }
+
+            static OpenXRLocalDirection Cardinal(double x, double y, double threshold)
+            {
+                // Same cardinal gate as CameraShortcuts, on mapped game axes.
+                if (Math.Abs(x) <= .25 && Math.Abs(y) >= threshold)
+                    return y > 0 ? OpenXRLocalDirection.Up : OpenXRLocalDirection.Down;
+                if (Math.Abs(y) <= .25 && Math.Abs(x) >= threshold)
+                    return x > 0 ? OpenXRLocalDirection.Right : OpenXRLocalDirection.Left;
+                return OpenXRLocalDirection.None;
+            }
+
+            internal void ApplyDpad(ref OpenXRLocalEvent input)
+            {
+                if (dpadStick == OpenXRLocalStick.None) return;
+                bool move = dpadStick == OpenXRLocalStick.Move;
+                double x = move ? input.MoveX : input.LookX;
+                double y = move ? input.MoveY : input.LookY;
+                bool centered = Math.Abs(x) < .001 && Math.Abs(y) < .001;
+                bool held = dpadModifier == OpenXRLocalModifier.West ? input.West : input.South;
+                if (!held && !shifting) {
+                    // Do not translate an already held movement into a press.
+                    waitForCenter = !centered;
+                    return;
+                }
+                input.DpadShifted = true;
+                if (move) input.MoveX = input.MoveY = 0;
+                else input.LookX = input.LookY = 0;
+                if (dpadModifier == OpenXRLocalModifier.West) input.West = false;
+                else input.South = false;
+
+                shifting = held || !centered;
+                if (centered) {
+                    direction = OpenXRLocalDirection.None;
+                    waitForCenter = false;
+                } else if (!held || (direction != OpenXRLocalDirection.None && Cardinal(x, y, .6) != direction)) {
+                    direction = OpenXRLocalDirection.None;
+                    waitForCenter = true;
+                } else if (!waitForCenter && direction == OpenXRLocalDirection.None) {
+                    direction = Cardinal(x, y, .8);
+                }
+                input.Dpad = direction;
             }
 
             internal bool Confirm(OwnedDualPadState pad)
@@ -246,6 +310,7 @@ namespace Ugevr
                 ConfirmSource = binding.ConfirmSource, Confirm = binding.Confirm(pad),
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
+            binding.ApplyDpad(ref input);
             binding.Last = input;
             binding.Admitted = true;
             dispatching = true;
