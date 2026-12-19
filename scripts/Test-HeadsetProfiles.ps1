@@ -17,7 +17,7 @@ try {
         if((Get-ProfileBuildHashes) -ne $build){throw 'Build changed'}
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $boot=@{}
-        $folder=$admission=$null
+        $folder=$admission=$client=$stop=$null
         $attempted=$checking=$false
         $target=$id.ToLowerInvariant()
         try {
@@ -30,25 +30,35 @@ try {
             if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
             do {
                 Start-Sleep -Seconds 2
+                if ((Get-ProfileBuildHashes) -ne $build) { throw 'Build changed before readback' }
                 $checking=$true
                 & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
                 $checking=$false
                 $attempted=$true
                 $child=Start-Process -FilePath $probe -WindowStyle Hidden -RedirectStandardOutput $snapshot -PassThru
                 try {
+                    $pidAtStart=$child.Id
+                    $started=$child.StartTime.ToUniversalTime().ToString('o')
                     if(!$child.WaitForExit(12000)){ $child.Kill(); throw 'Readback timeout' }
                     $child.WaitForExit()
                     if(!$child.ExitCode){
                         $data=Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json
-                        if($data.valid -and $data.hands[0] -and $data.hands[1]){break}
+                        if($data.valid -and $data.hands[0] -and $data.hands[1]){
+                            $client=[ordered]@{pid=$pidAtStart;startedUtc=$started
+                                exitedUtc=$child.ExitTime.ToUniversalTime().ToString('o');build=$build
+                                snapshotSha256=(Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()}
+                            break
+                        }
                     }
                 } finally { $child.Dispose() }
             } while($clock.Elapsed.TotalSeconds -lt 45)
             $checking=$true
             & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
             $checking=$false
+            if (!$client) { throw "No successful readback client for $id" }
             $receipt=& python "$repo/diagnostics/hmd_profiles.py" $id.ToLowerInvariant() $snapshot
             if($LASTEXITCODE){throw "Readback failed for $id"}
+            $client | ConvertTo-Json -Compress | Set-Content -LiteralPath "$folder/probe-client.json" -Encoding utf8
         } finally {
             if ($boot.Key -and !($attempted -and $checking)) {
                 $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" -Boot $boot -ClientAttempted $attempted -RunDirectory $folder -Headset $target -Admission $admission
