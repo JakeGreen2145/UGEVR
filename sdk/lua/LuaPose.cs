@@ -1,0 +1,137 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using Ugevr;
+using UGEVR.Pose;
+
+namespace UGEVR.Examples
+{
+    // Compile in the trusted consumer. One object owns one registration.
+    // Never finalize or unload callback code while the host can still call it.
+    public sealed class LuaPose
+    {
+        const string Library = "UGEVRLuaPose";
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr LuaCreate(out OpenVrPoseHost.Client descriptor);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern int LuaLoad(IntPtr script, byte[] source, uint length, string name);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr LuaReport(IntPtr script, out ulong generation, out ulong frame, out double value);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern void LuaRelease(IntPtr script);
+
+        readonly Thread owner = Thread.CurrentThread;
+        readonly OpenVrPoseHost host;
+        IntPtr script;
+        ulong ticket;
+
+        public readonly string Name, Sha256;
+
+        LuaPose(OpenVrPoseHost host, string name, string digest)
+        {
+            this.host = host;
+            Name = name;
+            Sha256 = digest;
+        }
+
+        static bool Label(string s)
+        {
+            const string allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+            if (String.IsNullOrEmpty(s) || s.Length > 64 || s == "." || s == "..") return false;
+            foreach (char c in s) if (allowed.IndexOf(c) < 0) return false;
+            return true;
+        }
+
+        public static PoseStatus TriggerTrusted(OpenVrPoseHost host, string profile, string file,
+            byte[] source, string approvedSha256, out LuaPose registration, out string error)
+        {
+            registration = null;
+            error = null;
+            if (host == null) return PoseStatus.Stopped;
+            if (!Label(profile) || !Label(file) || source == null || source.Length == 0 ||
+                source.Length > 16384) return PoseStatus.Invalid;
+
+            // No path lookup or second read between approval and execution.
+            byte[] copy = (byte[])source.Clone();
+            string digest;
+            using (var sha = SHA256.Create())
+                digest = BitConverter.ToString(sha.ComputeHash(copy)).Replace("-", "");
+            string name = profile + "/" + file;
+            if (!String.Equals(digest, approvedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                error = name + " unapproved source SHA-256 " + digest;
+                return PoseStatus.Invalid;
+            }
+
+            var candidate = new LuaPose(host, name, digest);
+            OpenVrPoseHost.Client descriptor;
+            candidate.script = LuaCreate(out descriptor);
+            if (candidate.script == IntPtr.Zero) return PoseStatus.Exhausted;
+            try
+            {
+                // Reserve the slot on the frame owner before running any Lua.
+                var status = (PoseStatus)host.Start(descriptor, out candidate.ticket);
+                if (status != PoseStatus.Ok) return status;
+                status = (PoseStatus)LuaLoad(candidate.script, copy, (uint)copy.Length, "@" + name);
+                if (status != PoseStatus.Ok)
+                {
+                    ulong generation, frame;
+                    double value;
+                    candidate.Read(out generation, out frame, out value, out error);
+                    return status;
+                }
+                registration = candidate;
+                return PoseStatus.Ok;
+            }
+            finally
+            {
+                if (registration == null) candidate.Disable();
+            }
+        }
+
+        // Last observation only. The host can close or detach without notification.
+        public PoseStatus Read(out ulong generation, out ulong frame, out double value, out string error)
+        {
+            generation = frame = 0;
+            value = 0;
+            error = null;
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            if (script == IntPtr.Zero) return PoseStatus.Stopped;
+            IntPtr message = LuaReport(script, out generation, out frame, out value);
+            if (Marshal.ReadByte(message) != 0)
+            {
+                error = Name + " SHA-256 " + Sha256 + " " + Marshal.PtrToStringAnsi(message);
+                value = 0;
+                return PoseStatus.CallbackFailed;
+            }
+            return frame == 0 ? PoseStatus.Stopped : PoseStatus.Ok;
+        }
+
+        public PoseStatus Disable()
+        {
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            if (script == IntPtr.Zero) return PoseStatus.Stopped;
+            if (ticket != 0)
+            {
+                var status = (PoseStatus)host.Stop(ticket);
+                if (status != PoseStatus.Ok) return status;
+            }
+            LuaRelease(script);
+            script = IntPtr.Zero;
+            return PoseStatus.Ok;
+        }
+
+        public PoseStatus ReloadTrusted(byte[] source, string approvedSha256,
+            out LuaPose replacement, out string error)
+        {
+            replacement = null;
+            error = null;
+            var status = Disable();
+            if (status != PoseStatus.Ok) return status;
+            int slash = Name.IndexOf('/');
+            return TriggerTrusted(host, Name.Substring(0, slash), Name.Substring(slash + 1),
+                source, approvedSha256, out replacement, out error);
+        }
+    }
+}

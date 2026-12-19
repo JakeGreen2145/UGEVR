@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net35;net10.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="Host/Host.csproj" />
+    <ProjectReference Include="../../sdk/managed/UGEVR.Pose.csproj" />
+    <Compile Include="../../sdk/lua/LuaPose.cs;Program.cs" />
+  </ItemGroup>
+</Project>

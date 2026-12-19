@@ -24,6 +24,9 @@ try {
     cl.exe @flags /c "/I$lua" "$PSScriptRoot\Script.cpp"
     if ($LASTEXITCODE) { throw 'Client compilation failed' }
     $objects = (Get-ChildItem *.obj).Name
+    # Independent consumer DLL. The injector supplies the only publisher.
+    cl.exe @flags /LD "$PSScriptRoot\Adapter.cpp" @objects "/Fe:$out\UGEVRLuaPose.dll"
+    if ($LASTEXITCODE) { throw 'Lua adapter compilation failed' }
     function Build-PoseHost($source, $name) {
         cl.exe @flags "/I$root\sdk\host" "/I$PSScriptRoot" "$root\sdk\host\PosePublisher.cpp" $source @objects "/Fe:$out\$name.exe"
         if ($LASTEXITCODE) { throw "$name compilation failed" }

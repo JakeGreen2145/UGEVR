@@ -96,6 +96,22 @@ int Script::invoke(lua_State* L) {
 int32_t UGEVR_CALL Script::callback(void* data, const ugevr_pose_api* api,
                                     ugevr_pose_handle handle) noexcept {
     auto& self = *static_cast<Script*>(data);
+    if (!self.state_ || self.error_[0]) return UGEVR_STOPPED;
+    // The injector owns generation selection. Pin on first delivery, including
+    // for scripts that never call their reader.
+    ugevr_pose pose{};
+    auto status = ugevr::read_pose(api, handle, pose);
+    if (status != UGEVR_OK) {
+        std::snprintf(self.error_, sizeof self.error_, "pose unavailable (%d)", int(status));
+        return status;
+    }
+    const auto previous = self.generation_;
+    self.generation_ = pose.generation;
+    self.frame_ = pose.frame;
+    if (previous && previous != pose.generation) {
+        std::snprintf(self.error_, sizeof self.error_, "pose generation changed");
+        return UGEVR_EXPIRED;
+    }
     auto* L = self.state_;
     self.api_ = api;
     self.handle_ = handle;
