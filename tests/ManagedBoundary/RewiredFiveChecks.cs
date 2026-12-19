@@ -249,6 +249,42 @@ static class RewiredFiveChecks
         Rewired.ReInput.Reset();
     }
 
+    internal static void CheckMovement(Action<bool,string> check)
+    {
+        Rewired.ReInput.Reset();
+        const string profile=PublicOwnedRewiredInput.ObservedMenuPairProfile;
+        var runtime=new Runtime();
+        var adapter=new PublicOwnedRewiredInput(typeof(Rewired.ReInput).Assembly,new Rewired.InputManager_Base(),
+            ()=>runtime.Clock,()=>true,false,PublicOwnedRewiredInput.PairChannels(profile));
+        var local=new object();
+        var sample=new MovementSample {Recipient=local,IsLocal=true,Generation=1,Context=StickContext.Gameplay,
+            Body=350,Head=80,RightHand=260};
+        var feed=new RewiredFiveInputDiagnostic(()=>adapter,5,.2,"refuse",false,profile,true)
+            {Movement=new MovementConversion(local,MovementReference.RightHand,()=>sample)};
+        for(int i=0;i<6;i++)
+        {
+            sample.Tick=runtime.Clock=i*.01;
+            if(i==3)
+            {
+                runtime.LY=1;runtime.RX=-1;runtime.Trigger=.75f;
+                runtime.LeftPressed=runtime.RightPressed=1UL<<(int)EVRButtonId.k_EButton_A;
+            }
+            if(i==4) sample.Body=null;
+            if(i==5) {sample.Body=350;sample.Recipient=new object();}
+            feed.Tick(true,true,1,Read(runtime,profile),runtime.Clock);
+            if(i<3) continue;
+            Rewired.ReInput.Pulse();
+            var state=adapter.CaptureReadback();
+            check(state.FailedFields==0 && state.PlayerAction29==(i==3?-1:0) &&
+                Math.Abs(state.PlayerAction30.Value)<1e-6 && state.PlayerAction17==0 && state.PlayerAction18==1 &&
+                state.PlayerAction31==-1 && state.PlayerAction32==0 && state.PlayerAction36==.75 &&
+                state.PlayerAction23==1 && state.PlayerAction33==1,
+                "Rewired changes only movement and releases it on missing body or wrong owner "+i);
+        }
+        feed.Cancel("end",.06);
+        check(Rewired.ReInput.Subscribers==0,"Movement feed cleanup");
+        Rewired.ReInput.Reset();
+    }
     public static void Run(Action<bool,string> check)
     {
         CheckTrackingRecovery(check);

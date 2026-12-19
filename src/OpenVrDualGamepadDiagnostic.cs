@@ -22,6 +22,7 @@ namespace Ugevr
         readonly double duration,deadzone;
         readonly bool sessionInput;
         internal CameraShortcuts Shortcuts;
+        internal MovementConversion Movement;
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
         IOwnedDualGamepad pad;
@@ -143,7 +144,7 @@ namespace Ugevr
             resumeConsumed=true;
             // Keep the original deadline and identity, but no queued values or device references.
             return new OpenVrDualGamepadDiagnostic(factory,duration,deadzone,preferOwned?"prefer-owned":"refuse",triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
-                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
+                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
         void Map(double inputX,double inputY,out double x,out double y)
         {double magnitude=Math.Sqrt(inputX*inputX+inputY*inputY);x=y=0;if(magnitude<=deadzone) return;double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x=inputX*scale;y=inputY*scale;}
@@ -236,6 +237,7 @@ namespace Ugevr
                     button=south=east=false;trigger=0;
                     moveX=moveY=lookX=lookY=0;
                 }
+                if(sessionInput && Movement!=null) Movement.Apply(generation,now,ref moveX,ref moveY);
                 if(button==lastButton && south==lastSouth && east==lastEast && pause==lastPause && trigger==lastTrigger && moveX==lastMoveX && moveY==lastMoveY && lookX==lastLookX && lookY==lastLookY) return;
                 lastButton=button;lastMoveX=moveX;lastMoveY=moveY;lastLookX=lookX;lastLookY=lookY;
                 lastSouth=south;lastEast=east;lastPause=pause;lastTrigger=trigger;
