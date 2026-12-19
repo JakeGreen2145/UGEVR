@@ -103,7 +103,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             return false;
         }
     }
-    transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target);
+    transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding);
     if (transfer != TransferResult::CopiesIssued) return false;
     D3D11_TEXTURE2D_DESC desc{};
     target->GetDesc(&desc);

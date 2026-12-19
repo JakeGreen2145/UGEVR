@@ -34,6 +34,7 @@ struct RunningStereo {
 struct Eyes {
     ID3D11Texture2D* left;
     ID3D11Texture2D* right;
+    EyeEncoding encoding = EyeEncoding::Typed;
 };
 
 struct StereoSource {

@@ -54,6 +54,7 @@ private:
     Prediction prediction{};
     int serial = 0;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right;
+    EyeEncoding encoding = EyeEncoding::Typed;
     StereoReport last{};
 };
 

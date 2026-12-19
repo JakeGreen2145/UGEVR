@@ -18,6 +18,11 @@ format. Never execute, dispose, retain or attach the buffer. Returning false
 or supplying invalid dimensions or pointers discards partial commands and
 queues a skip. A camera exception also attempts a skip and tick before
 propagating. A refused completion leaves abandonment to the next tick.
+Only one tick may be outstanding. Pump returns Pending without recording
+or executing commands until the host acknowledges the previous tick.
+This also covers the interval between the render thread completing a pair
+and executing its subsequent tick. A missing callback requires the caller
+to time out and drain. Never resubmit the buffer to force progress.
 Pass results describe scheduling only. Inspect Read for native outcomes.
 
 Keep the scheduler rooted. The caller owns all textures. Keep the bootstrap

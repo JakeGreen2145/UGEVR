@@ -4,8 +4,9 @@ namespace ugevr::openxr {
 namespace {
 struct CompletedEyes final : StereoSource {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right;
+    EyeEncoding encoding = EyeEncoding::Typed;
     Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
-        return {left.Get(), right.Get()};
+        return {left.Get(), right.Get(), encoding};
     }
 };
 }
@@ -58,6 +59,7 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
         (!eyes.left != !eyes.right) || (eyes.left && eyes.left == eyes.right)) return 0;
     left = eyes.left;
     right = eyes.right;
+    encoding = eyes.encoding;
     state = State::Queued;
     return ++serial;
 }
@@ -72,6 +74,7 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
         if (ticket && (state != State::Queued || ticket != serial)) return false;
         source.left.Swap(left);
         source.right.Swap(right);
+        source.encoding = encoding;
         id = prediction.frame;
         state = State::Empty;
     }

@@ -40,8 +40,11 @@ namespace UnityEngine
         public IntPtr GetNativeTexturePtr() { return pointer; }
         public static implicit operator bool(Texture value) { return value != null; }
     }
+    enum RenderTextureFormat { ARGB32, Other }
     class RenderTexture : Texture
     {
+        public RenderTextureFormat format = RenderTextureFormat.Other;
+        public bool sRGB = false;
         public int width = 13, height = 7;
         public bool IsCreated() { return true; }
     }
@@ -59,10 +62,14 @@ namespace UnityEngine
             pending = buffer.work.ToArray();
         }
 #endif
-        internal static void Run(string expected)
+        internal static void Run(string expected, Action beforeTick = null)
         {
             if (CommandBuffer.live != 0) throw new Exception("buffer leaked");
-            foreach (var command in pending) command();
+            for (int i = 0; i < pending.Length; ++i)
+            {
+                if (i == pending.Length - 1 && beforeTick != null) beforeTick();
+                pending[i]();
+            }
             if (order != expected) throw new Exception("unexpected order: " + order);
             order = "";
             pending = null;
@@ -119,6 +126,13 @@ class SchedulerContract
         var device = new Texture { pointer = l };
         var s = new Scheduler(Loader, device, 28);
         Check(s.Pump(Record) == Scheduler.Pass.Tick);
+        // The game thread can advance before the first prediction, or between
+        // a completion and the following tick on Unity's render thread.
+        Action earlyPump = () => {
+            var queued = Graphics.pending;
+            Check(s.Pump(ThrowCamera) == Scheduler.Pass.Pending && Graphics.pending == queued);
+        };
+        earlyPump();
         Verify("", 1, 0);
         Graphics.Run("-1 ");
         Verify("CPWL", 0, 0);
@@ -126,7 +140,8 @@ class SchedulerContract
         GC.Collect();
         Check(eye.IsAlive);
         Verify("", 1, 0);
-        Graphics.Run("LR 1 -2 ");
+        earlyPump();
+        Graphics.Run("LR 1 -2 ", earlyPump);
         Verify("AwREPWL", 0, 1);
         Check(s.Pump(Partial) == Scheduler.Pass.Skipped);
         Graphics.Run("2 -3 ");

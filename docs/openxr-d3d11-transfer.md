@@ -12,14 +12,22 @@ Inside `Adapter::WriteStereo`, pass the session's D3D11 device, the current fram
 
 The caller owns frame and generation checks, acquire/wait/release, resource lifetime and synchronization. Supply live borrowed COM pointers on the serialized immediate-context owner after eye rendering, with resources unmapped and ready for copy. The transfer retains no references across calls. It cannot inspect wait status or infer view encoding, alpha semantics or orientation. Use only when those already agree.
 
-All three resources must be distinct, on that device, equally sized, single mip, default usage, render-target bindable, with zero CPU access and miscellaneous flags. Eyes have one slice each and the target has two. Sample count must be one with quality zero. All formats must match exactly and be one of these DXGI formats.
+All three resources must be distinct, on that device, equally sized, single mip, default usage, render-target bindable, with zero CPU access and miscellaneous flags. Eyes have one slice each and the target has two. Sample count must be one with quality zero. By default all formats must match exactly and be one of these DXGI formats.
 
 - `R8G8B8A8_UNORM`
 - `R8G8B8A8_UNORM_SRGB`
 - `B8G8R8A8_UNORM`
 - `B8G8R8A8_UNORM_SRGB`
 
-Typeless resources, including runtime images backed by typeless storage, are refused. Both whole-slice copies preserve bytes and row order. There is no scaling, UV flip, gamma conversion, alpha processing or MSAA resolve.
+The default queue rejects typeless storage. Unity 2019.4 can allocate
+`R8G8B8A8_TYPELESS` storage for a linear ARGB32 RenderTexture. When both
+eye views are ARGB32 with sRGB disabled, the scheduler uses the explicit
+`UgevrXr11QueueLinearRGBA8` entry point. This declaration travels with the
+frame ticket. Only matching RGBA8 sources (both typeless or both UNORM)
+can use that entry point, with a typed `R8G8B8A8_UNORM` destination.
+Typeless runtime images remain unsupported.
+
+Both whole-slice copies preserve bytes and row order. There is no scaling, UV flip, gamma conversion, alpha processing or MSAA resolve.
 
 Input refusals precede both writes. The two D3D11 copy calls return void. Success means both commands were issued with no device removal observed. It cannot guarantee completion. Device loss detected after submission can leave partial work and requires owner recovery.
 
