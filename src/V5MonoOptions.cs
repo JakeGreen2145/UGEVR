@@ -5,6 +5,13 @@ namespace Ugevr
 {
     internal static class V5MonoOptions
     {
+        internal static void RequireRuntime(bool builtIn, bool d3d12, bool linear)
+        {
+            ExistingXr.RequireInactive();
+            if (!builtIn || !d3d12 || !linear)
+                throw new InvalidOperationException("V5 requires Built-in linear D3D12.");
+        }
+
         internal static string Loader(string[] args)
         {
             string path = null;

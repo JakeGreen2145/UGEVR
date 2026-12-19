@@ -47,6 +47,8 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
 }
 XrResult XRAPI_CALL Project(XrSession s, const XrFrameEndInfo* info) {
     const auto result = End(s, info);
+    if (result == XR_SUCCESS && !info->layerCount && proof)
+        fprintf(proof, "cancel %lld\n", info->displayTime);
     if (result != XR_SUCCESS || phase != 7) return result;
     if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != 8192 || pixels[1] != 8192)
         return XR_ERROR_VALIDATION_FAILURE;

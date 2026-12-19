@@ -22,13 +22,15 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require five receipt tests, four WARP passes, the exact plugin and managed
+Require five receipt tests, six WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
 identities, check missing v5 and missing loader refusal, reject an incorrect
 adapter, verify ordered WARP pixels for 48 pairs, and confirm the loader is
-still held during cancellation until the final render marker.
+still held during cancellation until the final render marker. Two callback
+controls activate Unity XR during the first draw or lose D3D12 during the
+second. Both require zero staged pairs, a canceled prediction and full drain.
 
 ## Exclusive validator after separate authorization and lease claim
 

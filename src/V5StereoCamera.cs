@@ -99,6 +99,8 @@ namespace Ugevr
                 frame = next;
                 pending = true;
                 Render(new OpenXRStereo(frame));
+                // Render callbacks and camera restoration can re-enter Unity.
+                CheckLease();
                 transport.Stage(pointers[0], pointers[1], revision, frame);
                 return false;
             }
@@ -139,6 +141,7 @@ namespace Ugevr
                     current.AllowUiCamera(eye);
                     for (int i = 0; i < 2; ++i)
                     {
+                        CheckLease();
                         if (targets[i].width != pair.Width || targets[i].height != pair.Height)
                             throw new InvalidOperationException("Unexpected prediction extent");
                         var p = poses[i].Position;

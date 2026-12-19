@@ -20,12 +20,14 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin import failed' }
     & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3d12.lib dxgi.lib /FeWarpHost.dll
     if ($LASTEXITCODE) { throw 'WARP bridge compilation failed' }
-    $sources = 'V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
+    $sources = 'ExistingXr','V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
         ForEach-Object { "$repo\src\$_.cs" }
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /target:library /out:UnityEngine.XRModule.dll "$PSScriptRoot\XRSettings.cs"
+    if ($LASTEXITCODE) { throw 'XR callback control compilation failed' }
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /nowarn:0649 /define:UGEVR_V5_MONO /out:ManagedChecks.exe /main:ManagedChecks `
-        "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
+        /r:UnityEngine.XRModule.dll "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
     if ($LASTEXITCODE) { throw 'Managed checks compilation failed' }
-    foreach ($mode in 'no-v5','missing','bad-luid','pass') {
+    foreach ($mode in 'no-v5','missing','bad-luid','xr-loss','graphics-loss','pass') {
         $dir = (New-Item -ItemType Directory -Path $mode).FullName
         if ($mode -ne 'missing') { Copy-Item -LiteralPath openxr_loader.dll -Destination $dir }
         $start = [Diagnostics.ProcessStartInfo]::new("$folder\ManagedChecks.exe", ('"{0}\openxr_loader.dll" {1}' -f $dir,$mode))
@@ -44,9 +46,14 @@ try {
         $proof = "$dir\loader.receipt"
         if ($mode -eq 'pass') {
             $lines = Get-Content $proof
-            if ($lines.Count -ne 49 -or $lines[48] -ne 'close CCLSI') { throw 'Incomplete cleanup' }
+            if ($lines.Count -ne 50 -or $lines[48] -ne 'cancel 656790117' -or $lines[49] -ne 'close CCLSI') { throw 'Incomplete cleanup' }
             for ($n=1; $n -le 48; ++$n) {
                 if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+            }
+        } elseif ($mode -in 'xr-loss','graphics-loss') {
+            $lines = Get-Content $proof
+            if ($lines.Count -ne 2 -or $lines[0] -ne 'cancel 123456789' -or $lines[1] -ne 'close CCLSI') {
+                throw 'Ownership loss must cancel without projection and drain'
             }
         } elseif ($mode -eq 'bad-luid') {
             if ((Get-Content $proof) -ne 'close CI') { throw 'Instance cleanup not confirmed' }

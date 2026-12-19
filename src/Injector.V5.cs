@@ -101,6 +101,14 @@ public partial class Injector
         }
     }
 
+    void RequireV5Ownership()
+    {
+        if (!OwnsOpenXR()) throw new InvalidOperationException("V5 ownership lost.");
+        V5MonoOptions.RequireRuntime(ViewmodelPass.BuiltIn,
+            SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12,
+            QualitySettings.activeColorSpace == ColorSpace.Linear);
+    }
+
     bool TryV5Mono()
     {
         openXRRequested = v5Selected = true;
@@ -114,12 +122,10 @@ public partial class Injector
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")))
                 throw new InvalidOperationException("Standalone V5 requires exclusive runtime ownership.");
             if (Application.isEditor || Application.platform != RuntimePlatform.WindowsPlayer || IntPtr.Size != 8 ||
-                Type.GetType("Mono.Runtime") == null || Application.unityVersion != "2019.4.31f1" ||
-                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !ViewmodelPass.BuiltIn ||
-                QualitySettings.activeColorSpace != ColorSpace.Linear)
+                Type.GetType("Mono.Runtime") == null || Application.unityVersion != "2019.4.31f1")
                 throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
-            ExistingXr.RequireInactive();
+            RequireV5Ownership();
             v5 = retainedV5 = new V5Lease(path);
             v5.Start();
             Logger.LogInfo("UGEVR_V5_MONO starting");
@@ -139,11 +145,12 @@ public partial class Injector
         pumpingXR = true;
         try
         {
-            ExistingXr.RequireInactive();
-            if (!OwnsOpenXR() || !ViewmodelPass.BuiltIn || SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
-                throw new InvalidOperationException("V5 ownership lost.");
+            RequireV5Ownership();
             var selected = SelectCamera();
-            if (v5.Tick(selected, delegate { return OwnsOpenXR() && ReferenceEquals(SelectCamera(), selected); }) &&
+            if (v5.Tick(selected, delegate {
+                RequireV5Ownership();
+                return ReferenceEquals(SelectCamera(), selected);
+            }) &&
                 (v5.Pairs == 1 || v5.Pairs % 48 == 0))
             {
                 var id = v5.Transport.Current;
