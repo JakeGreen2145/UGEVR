@@ -103,13 +103,18 @@ class Routing(unittest.TestCase):
                 self.assertEqual(r.plan(s)["exclusive"], ["stored-attachment-d3d11"])
 
     def test_three_routes_and_resource_metadata(self):
-        for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
-            s = subject(*paths)
-            route = r.plan(s)
-            self.assertEqual(route["route"], expected)
-            self.assertTrue(r.evaluate(s, **decisions(s))["ready"])
-            self.assertEqual(bool(route["exclusive"]), GPU in paths)
-            self.assertEqual(bool(route["tests"]), CODE in paths)
+        # All current player paths also have offline coverage. Model a GPU-only
+        # fixture here and exercise the real Mono loader separately above.
+        catalog = deepcopy(r.CATALOG)
+        catalog["tests"]["v5-mono-offline"]["paths"].remove(GPU)
+        with patch.object(r, "CATALOG", catalog), patch.object(r, "CATALOG_SHA256", digest(catalog)):
+            for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
+                s = subject(*paths)
+                route = r.plan(s)
+                self.assertEqual(route["route"], expected)
+                self.assertTrue(r.evaluate(s, **decisions(s))["ready"])
+                self.assertEqual(bool(route["exclusive"]), GPU in paths)
+                self.assertEqual(bool(route["tests"]), CODE in paths)
         self.assertEqual(r.plan(subject("docs/example.md"))["tests"], ["integrity", "links"])
         self.assertEqual(r.plan(subject("diagnostics/UnityLocalInput/BuildLocalInputPlayer.cs"))["route"],
                          "triage")
