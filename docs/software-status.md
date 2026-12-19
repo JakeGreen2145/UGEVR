@@ -72,7 +72,7 @@ In the successor `a26eb80`, Unity changed the unrelated canvas position and size
 
 A fresh qualification of the same source verified the required role name before the claim. It reproduced the warmup resize and passed all four phases with 73 images. Replay verified the authored transitions, restoration and teardown. Both cleanup observations found zero owned processes. The earlier records are preserved.
 
-**IL2CPP.** The [cooperative camera inventory](il2cpp-admission.md#inventory-cooperative-metadata-declarations) matched four public and three private method declarations in Unity 2019 metadata. The reader also found the field name behind two interop accessors. These observations establish neither executable bodies nor stripping. The reader skips Unity 2020 metadata.
+**IL2CPP.** The [cooperative camera inventory](il2cpp-admission.md#inventory-cooperative-metadata-declarations) matched four public and three private method declarations in Unity 2019 metadata. The reader also found the field name behind two interop accessors. The [callback inspection](il2cpp-admission.md#camera-pre-render-callback) found a public `Invoke` declaration and a generated dispatch marker. The field type and wrapper accessors remain unresolved. The eight camera samples came from `LateUpdate`. Those samples do not establish callback execution or stripping. The reader skips Unity 2020 metadata.
 
 [Callback replay](../diagnostics/UnityIl2Cpp/README.md#optional-callback-and-teardown-evidence) separately checked the retained cooperative build against its linker settings and generated source. The log placed eight readbacks between startup and successful cleanup. This evidence applies only to that build.
 
