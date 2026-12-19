@@ -28,6 +28,29 @@ For mixed PRs, run repository checks in the implementation lane and queue only t
 
 The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
 
+## V3 canary result and rollout boundary
+
+[PR #319](https://github.com/JakeGreen2145/UGEVR/pull/319) reached
+`CANARY_PAIR_VERIFIED_NEVER_MERGE` on successor head
+`7316d1c3464097a85e2b7d9f9d9e4c9664252025` against isolated base
+`c52a02b9762420136e236258085e8a8e4d9353a3`. Readback verified readiness
+check run `155683173349` and independent-review check run `155683194541`
+from the same App, `6294629`. The implementation worker ran `integrity`
+and `links`, and an independent reviewer made a separate decision. The
+repo-only canary used no validator or queue. #319 remains unmerged with
+auto-merge disabled and stays excluded from production.
+
+Keep earlier trial outcomes in the audit history. #288 failed local
+confirmation after a hosted check, #299 still reported `REVIEW_REQUIRED`,
+and #306 received a live 403 and must not be retried. #308 stays frozen.
+The successor result applies only to its exact #319 binding.
+
+A production proof needs a separate eligible PR targeting `main`, current
+worker results and independent review, and explicit approval for the
+provisioned production broker. The steward verifies the current binding and
+reads back the actual issuer and check results before reporting enforcement.
+The isolated canary establishes no production enforcement or runtime qualification.
+
 ## Archived App and shadow design
 
 The following sections record the earlier App and shadow design. The resource-based policy above governs current routing. Historical reason codes, trial instructions and check names are retained for interpreting evidence. Publication and new trials remain on hold.
