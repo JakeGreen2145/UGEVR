@@ -111,6 +111,8 @@ namespace Ugevr
             internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
             enum TriggerState { Ready, Pressed, Releasing }
             TriggerState trigger;
+            const double TriggerRest = .02;
+            double triggerPress = .8, triggerRelease = .6;
             bool reserveWest, waitForUp;
             long westSince;
 
@@ -161,6 +163,18 @@ namespace Ugevr
                     (source != OpenXRLocalConfirmSource.RightTrigger && source != OpenXRLocalConfirmSource.SouthButton))
                     throw new InvalidOperationException("Select one supported confirm source before local admission");
                 ConfirmSource = source;
+            }
+
+            internal void MapTriggerConfirm(IOpenXRLocalPlayer player, double pressAt, double releaseBelow)
+            {
+                // Validate before reserving Confirm. The rest band belongs to neutral admission.
+                if (!(TriggerRest < pressAt && pressAt <= 1))
+                    throw new ArgumentOutOfRangeException("pressAt", "Expected 0.02 < pressAt <= 1");
+                if (!(TriggerRest < releaseBelow && releaseBelow < pressAt))
+                    throw new ArgumentOutOfRangeException("releaseBelow", "Expected 0.02 < releaseBelow < pressAt");
+                MapConfirm(player, OpenXRLocalConfirmSource.RightTrigger);
+                triggerPress = pressAt;
+                triggerRelease = releaseBelow;
             }
 
             internal void MapDpad(IOpenXRLocalPlayer player, OpenXRLocalStick stick, OpenXRLocalModifier modifier)
@@ -252,11 +266,10 @@ namespace Ugevr
             {
                 if (ConfirmSource == OpenXRLocalConfirmSource.SouthButton) return pad.SouthDown;
                 if (ConfirmSource != OpenXRLocalConfirmSource.RightTrigger) return false;
-                // Match the paired menu pressure thresholds. A partial release
-                // cannot produce another press until the trigger returns to rest.
-                if (pad.RightTrigger <= .02) trigger = TriggerState.Ready;
-                else if (trigger == TriggerState.Pressed && pad.RightTrigger < .6) trigger = TriggerState.Releasing;
-                else if (trigger == TriggerState.Ready && pad.RightTrigger >= .8) trigger = TriggerState.Pressed;
+                // A partial release cannot produce another press until the trigger returns to rest.
+                if (pad.RightTrigger <= TriggerRest) trigger = TriggerState.Ready;
+                else if (trigger == TriggerState.Pressed && pad.RightTrigger < triggerRelease) trigger = TriggerState.Releasing;
+                else if (trigger == TriggerState.Ready && pad.RightTrigger >= triggerPress) trigger = TriggerState.Pressed;
                 return trigger == TriggerState.Pressed;
             }
 

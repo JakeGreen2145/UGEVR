@@ -182,17 +182,20 @@ static class LocalConfirmContract
                           profile==1 ? "Touch" : "Index");
     }
 
-    static void Analog(uint profile)
+    static void Analog(uint profile, bool custom = false)
     {
         var slot = new OpenXRLocalDelivery();
         var player = new Player();
         var link = slot.Bind(player, () => true);
-        link.MapConfirm(player, Mapping.RightTrigger);
+        if (custom) link.MapTriggerConfirm(player, .625, .375);
+        else link.MapConfirm(player, Mapping.RightTrigger);
         var pad = new Pad();
         var mapper = new OpenXRGameplay(() => pad, false);
         // Held at startup, neutral admission, threshold chatter, partial
         // release, attempted re-press, return to rest and a second pull.
-        float[] levels = { 1, 0, 0, 0, .4f, .79f, .8f, .75f, .6f, .59f, .95f, .02f, 1 };
+        float[] levels = custom
+            ? new float[] { 1, 0, 0, 0, .4f, .624f, .625f, .624f, .375f, .374f, .95f, .02f, 1 }
+            : new float[] { 1, 0, 0, 0, .4f, .79f, .8f, .75f, .6f, .59f, .95f, .02f, 1 };
         const string expected = "0000001110001";
         for (int i = 0; i < levels.Length; ++i) {
             var pair = new ActionPair {
@@ -217,7 +220,49 @@ static class LocalConfirmContract
         Check(mapper.Drain(1) && mapper.Refusal == null && pad.CleanupConfirmed, "mapper cleanup");
         Check(player.Presses == 2 && player.Releases == 1 && player.Cancellations == 1 &&
               player.Last.ConfirmSource == Mapping.RightTrigger, "false release");
-        Console.WriteLine("PASS {0} confirm presses=2 releases=1 cancellations=1", profile == 1 ? "Touch" : "Index");
+        Console.WriteLine("PASS {0} confirm presses=2 releases=1 cancellations=1{1}", profile == 1 ? "Touch" : "Index",
+                          custom ? " custom thresholds and proportional pressure" : "");
+    }
+
+    static void ThresholdSelection()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        foreach (var pair in new[] {
+            new[] { double.NaN, .4 }, new[] { .8, double.NaN },
+            new[] { double.PositiveInfinity, .4 }, new[] { .8, double.NegativeInfinity },
+            new[] { 1.01, .4 }, new[] { .8, .02 }, new[] { .5, .5 }, new[] { .4, .5 }
+        }) {
+            try { link.MapTriggerConfirm(player, pair[0], pair[1]); }
+            catch (ArgumentOutOfRangeException) { continue; }
+            throw new Exception("invalid thresholds accepted");
+        }
+        Reject(() => link.MapTriggerConfirm(new Player(), .625, .375));
+        link.MapTriggerConfirm(player, 1, .5);
+        Reject(() => link.MapTriggerConfirm(player, .7, .4));
+        Reject(() => link.MapConfirm(player, Mapping.SouthButton));
+        Reject(() => link.MapVector(player, Stick.Move, Modifier.West, Direction.Right, Output.Confirm));
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { RightTrigger=.99 });
+        Check(!player.Last.Confirm && player.Last.Trigger==.99, "failed configuration mutated press");
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { RightTrigger=1 });
+        Check(player.Last.Confirm, "full pressure unavailable");
+        slot.Revoke();
+
+        var fresh = slot.Bind(player, () => true);
+        fresh.MapConfirm(player, Mapping.RightTrigger);
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { RightTrigger=.8 });
+        Check(player.Last.Confirm, "replacement inherited press threshold");
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { RightTrigger=.55 });
+        Check(!player.Last.Confirm, "replacement inherited release threshold");
+        slot.Revoke();
+        var late = slot.Bind(player, () => true);
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        Reject(() => late.MapTriggerConfirm(player, .625, .375));
+        slot.Close();
+        Console.WriteLine("PASS threshold validation, exclusive selection and restored defaults");
     }
 
     static void Limited()
@@ -456,6 +501,9 @@ static class LocalConfirmContract
     {
         Analog(1);
         Analog(2);
+        Analog(1, true);
+        Analog(2, true);
+        ThresholdSelection();
         PauseSelect(1);
         PauseSelect(2);
         MenuAndVector();

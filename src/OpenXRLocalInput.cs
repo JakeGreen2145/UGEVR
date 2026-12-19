@@ -42,6 +42,12 @@ namespace Ugevr
             binding.MapConfirm(player as IOpenXRLocalPlayer, source);
         }
 
+        public void MapTriggerConfirm(MonoBehaviour player, double pressAt, double releaseBelow)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            binding.MapTriggerConfirm(player as IOpenXRLocalPlayer, pressAt, releaseBelow);
+        }
+
         public void MapDpad(MonoBehaviour player, OpenXRLocalStick stick, OpenXRLocalModifier modifier)
         {
             if (binding == null) throw new InvalidOperationException("No selected local player");
