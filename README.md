@@ -63,7 +63,7 @@ The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations 
 
 ## Development and validation
 
-To build without a game installation, [package a private release candidate](docs/release-candidate.md) from the contributor build. The detached check inspects a synthetic player, deploys the package and verifies that rollback restores every original file. It never launches the player. See [PR validation](docs/agents/pr-validation.md) for review roles and evidence requirements.
+To build without a game installation, [package a private release candidate](docs/release-candidate.md) from the contributor build. Use `-IncludeFrontend` on the contributor build to bundle the console with its matching controller. The detached check inspects a synthetic player, deploys the package and verifies that rollback restores every original file. It never launches the player. See [PR validation](docs/agents/pr-validation.md) for review roles and evidence requirements.
 
 Start with [offline replay and focused checks](docs/simulator-feedback.md#incremental-edits). Use a single-game smoke test for a changed route and the [full simulated regression](docs/simulated-openvr-regression.md) for release candidates or substantial shared runtime changes. The [manual prototype guide](docs/manual-prototype.md) covers direct installation, isolated SteamVR setup, pose sweeps, image comparison and shutdown.
 
