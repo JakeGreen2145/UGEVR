@@ -84,6 +84,23 @@ static class StoredAttachmentChecks
         Check(saved == (r.localPosition, r.localRotation, r.hasChanged) &&
               !host.TryRender(replacementRoots, fresh, 3, Sample(3), forbidden), "restored and retired");
 
+        var reattachment = new RebindingVisualAttachment(Thread.CurrentThread, snapshot, context[2], context[3],
+            selector, 1, 1, 1, source, cli.Resolve);
+        Check(reattachment.InspectTarget(roots, out var firstOffer) == AuthoringStatus.Unique &&
+              reattachment.ConfirmTarget(roots, firstOffer) == AuthoringStatus.Unique, "real rule confirmation");
+        Check(!reattachment.TryRender(replacementRoots, 2, Sample(2), forbidden, out var sceneStatus) &&
+              sceneStatus == AuthoringStatus.Stale, "real rule scene transition");
+        Check(reattachment.InspectTarget(replacementRoots, out var nextOffer) == AuthoringStatus.Unique &&
+              reattachment.ConfirmTarget(replacementRoots, nextOffer) == AuthoringStatus.Unique &&
+              reattachment.TryRender(replacementRoots, 2, Sample(2), () =>
+                  Check(r.position == new Vector3(10.125f, 20.25f, 29.5f), "real rule reattachment pose"),
+                  out _), "real rule replacement draw");
+        reattachment.Detach();
+        Check(cli.Resolve() == snapshot && saved == (r.localPosition, r.localRotation, r.hasChanged),
+              "detach preserves real saved rule and restored pose");
+        Check(reattachment.InspectTarget(replacementRoots, out nextOffer) == AuthoringStatus.Unique &&
+              reattachment.ConfirmTarget(replacementRoots, nextOffer) == AuthoringStatus.Unique, "reattach saved rule");
+
         var modified = Enable(snapshot, context[3], source, 1);
         var revoked = Enable(snapshot, context[3], source, 1);
         Check(modified.ResolveTarget(replacementRoots, out var modifiedTarget) == AuthoringStatus.Unique, "modified target");
@@ -117,6 +134,8 @@ static class StoredAttachmentChecks
         cli.Run("remove", "--expected-revision 2");
         Check(!revoked.TryRender(replacementRoots, revokedTarget, 1, Sample(1), forbidden) &&
               r.Writes == writes, "removed rule made no writes");
+        Check(!reattachment.TryRender(replacementRoots, 3, Sample(3), forbidden, out var removed) &&
+              removed == AuthoringStatus.Disabled && r.Writes == writes, "saved removal retires live workflow");
         Console.WriteLine("Stored attachment checks passed with real controller snapshots");
     }
 }

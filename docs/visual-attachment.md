@@ -91,3 +91,32 @@ can resolve and independently approve a replacement under a current scope.
 The host reuses the synchronous visual render and restoration API. The fixture
 uses a controller process per admitted scope for validation and has no
 automatic startup or production render hook.
+
+## Inspect and reattach after a scene change
+
+Use `RebindingVisualAttachment` for an opt-in workflow that keeps live approval
+in one place. Enable it with the same reviewed selector, rule, calibration and
+current resolver as the controlled stored-rule host. On the Unity thread, call
+`InspectTarget` under the full approved roots and show the result to the author.
+`Missing` means the saved path has no match, `Ambiguous` means it has multiple
+matches, and `Unique` offers one candidate for review. The offer is transient and
+only the latest one can be confirmed.
+
+After separate visual-only approval of that candidate, call `ConfirmTarget`.
+It checks the current scope and saved snapshot before giving the candidate live
+approval. A scene or target change between inspection and confirmation invalidates
+the offer. Call `TryRender` with a new trusted source-matched sample each frame
+only after confirmation. If it refuses with `Missing`, `Ambiguous`, `Destroyed`
+or `Stale`, present that result and inspect again when ready. A later unique
+result still requires explicit confirmation. `Unique` on a render refusal
+means the target still matches but the pose or visual scope was refused.
+
+Call `Detach` on the Unity thread outside the render scope to clear both a
+pending offer and live approval. Detach keeps the saved rule and personal
+calibration available. Call it on a known transition before pooling can reuse
+an indistinguishable wrapper. Use the separate revision-checked
+`attachment remove` command to remove the rule. A removed or changed saved
+snapshot disables the current host on confirmation or the next eligible draw.
+Review a new snapshot and create a new host to resume after that refusal.
+Drawing still uses the existing visual-only scope, including its restoration
+and retired-on-error behavior.
