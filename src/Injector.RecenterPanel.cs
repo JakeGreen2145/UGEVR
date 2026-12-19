@@ -143,7 +143,7 @@ public partial class Injector
     void ApplyPoseShortcut(RigidPose head, bool fromPanel = false)
     {
         bool fromKeyboard;
-        if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
+        if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),head,out fromKeyboard,session))
         {
             if (!fromKeyboard)
             {

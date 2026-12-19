@@ -16,6 +16,11 @@ class Program
     static RigidPose Rigid(Position position,Orientation rotation) { return new RigidPose(position,rotation); }
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--calibration-producer")
+        {
+            CalibrationProducer.Run();
+            return;
+        }
         if (args.Length == 1 && args[0] == "--session-checks")
         {
             var timer = Stopwatch.StartNew();
@@ -692,38 +697,40 @@ class Program
                 "Disabled recenter rejected before admission "+operation);
         var disable=Poll("revision=1\nenabled=false\nrecenter=false");
         Assert(disable!=null && !disable.Enabled && !disable.NeedsPose,"Explicit false remains a valid disable");
-        var origin=new TrackingOrigin();
         var head=Rigid(new Position(2,3,4),Orientation.Yaw(Math.PI/3));
         var shortcuts=new PoseCommands();
+        var origin=shortcuts.Origin;
         bool keyboard;
         shortcuts.RequestShortcut(1,true,false);
-        Assert(!shortcuts.ApplyShortcut(1.1,true,origin,head,out keyboard),"F9 while disabled cannot survive enable");
+        Assert(!shortcuts.ApplyShortcut(1.1,true,head,out keyboard),"F9 while disabled cannot survive enable");
         shortcuts.RequestShortcut(2,true,true);
-        Assert(!shortcuts.ApplyShortcut(2.251,true,origin,head,out keyboard),"Expired F9 cannot recenter");
+        Assert(!shortcuts.ApplyShortcut(2.251,true,head,out keyboard),"Expired F9 cannot recenter");
         shortcuts.RequestShortcut(3,false,true);
-        Assert(!shortcuts.ApplyShortcut(3.1,false,origin,head,out keyboard) &&
-            !shortcuts.ApplyShortcut(3.2,true,origin,head,out keyboard),"Lost focus consumes the shortcut");
+        Assert(!shortcuts.ApplyShortcut(3.1,false,head,out keyboard) &&
+            !shortcuts.ApplyShortcut(3.2,true,head,out keyboard),"Lost focus consumes the shortcut");
         shortcuts.RequestShortcut(4,true,true);
         shortcuts.CancelShortcut();
-        Assert(!shortcuts.ApplyShortcut(4.1,true,origin,head,out keyboard) && !origin.Initialized,
+        Assert(!shortcuts.ApplyShortcut(4.1,true,head,out keyboard) && !origin.Initialized,
             "Tracking interruption drops local input");
         shortcuts.RequestShortcut(5,true,true);
         shortcuts.RequestShortcut(5.1,false,true);
-        Assert(shortcuts.ApplyShortcut(5.25,true,origin,head,out keyboard) && keyboard && origin.Center.Y==3 &&
+        Assert(shortcuts.ApplyShortcut(5.25,true,head,out keyboard) && keyboard && origin.Center.Y==3 &&
             !shortcuts.HasShortcut,"F9 applies once at expiry and retains keyboard attribution");
         Near(origin.Yaw.Y,.5,"F9 records the current sixty-degree heading");
         shortcuts.RequestShortcut(6,false,true);
-        Assert(shortcuts.ApplyShortcut(6.01,true,origin,head,out keyboard) && !keyboard,
+        Assert(shortcuts.ApplyShortcut(6.01,true,head,out keyboard) && !keyboard,
             "Controller shortcut retains its own attribution");
-        origin=new TrackingOrigin();
+        var poseCommands=new PoseCommands();
+        origin=poseCommands.Origin;
         disable.Recenter="true";
-        Assert(!PoseCommands.ApplySession(session,disable,true,origin,head,ref units,ref tilt) &&
+        Assert(!poseCommands.ApplySession(session,disable,true,head,ref units,ref tilt) &&
             !origin.Initialized && session.AcknowledgedRevision==0,"Malformed disable cannot consume a pose");
         var edit=Poll(prefix+"units_per_meter=0.75\nretain_game_tilt=false\nrecenter=yaw\ncamera=custom:10,0,0");
         Assert(edit.NeedsPose && edit.Camera.X==10 && edit.Recenter=="yaw" && units==1.25 && tilt && session.AcknowledgedRevision==0,"Compound edit waits for pose");
-        Assert(!PoseCommands.ApplySession(session,edit,false,origin,head,ref units,ref tilt) &&
+        Assert(!poseCommands.ApplySession(session,edit,false,head,ref units,ref tilt) &&
             session.AcknowledgedRevision==0 && units==1.25 && tilt,"No partial edit while paused");
-        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+        poseCommands.InitializeCalibration(session,Rigid(new Position(),Orientation.Identity));
+        Assert(poseCommands.ApplySession(session,edit,true,head,ref units,ref tilt) &&
             session.AppliedCamera.X==10 && origin.Offset.X==10 && session.AcknowledgedRevision==1,
             "Apply camera and tracking before acknowledgment");
         Near(origin.Yaw.Y,.5,"Session yaw recenter records the current sixty-degree heading");
@@ -738,10 +745,10 @@ class Program
             report.Contains("\nTracking_UnitsPerMeter: '1.25'"),"Report both startup and live settings");
         edit=Poll("revision=3\nenabled=true\nrecenter=position");
         shortcuts.CancelShortcut();
-        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+        Assert(poseCommands.ApplySession(session,edit,true,head,ref units,ref tilt) &&
             origin.Center.X==2 && origin.Center.Y==3 && origin.Center.Z==4 && session.AcknowledgedRevision==3,
             "Session recenter survives local input cancellation");
-        Assert(!PoseCommands.ApplySession(session,edit,true,origin,default,ref units,ref tilt) &&
+        Assert(!poseCommands.ApplySession(session,edit,true,default,ref units,ref tilt) &&
             origin.Center.X==2,"Acknowledged recenter cannot replay");
         const string waiting="revision=4\nenabled=true\nrecenter=position\nunits_per_meter=2";
         edit=Poll(waiting);
@@ -750,14 +757,14 @@ class Program
             "Stopping during pose wait retires the request without acknowledging it");
         Assert(Poll(waiting)==null && Poll("revision=4\nenabled=true")==null &&
             Poll("revision=3\nenabled=true")==null,"Polling cannot restart a cancelled enable");
-        Assert(!PoseCommands.ApplySession(session,delayed,true,origin,default,ref units,ref tilt) &&
+        Assert(!poseCommands.ApplySession(session,delayed,true,default,ref units,ref tilt) &&
             units==.75 && origin.Center.X==2,"Delayed pose cannot apply cancelled calibration");
         edit=Poll("revision=5\nenabled=false");
         Assert(edit!=null && !session.CancelPendingEnable(ref edit) && !edit.Enabled,
             "Cancellation preserves a pending drain");
         session.Acknowledge(edit);
         edit=Poll("revision=6\nenabled=true\nrecenter=position");
-        Assert(PoseCommands.ApplySession(session,edit,true,origin,head,ref units,ref tilt) &&
+        Assert(poseCommands.ApplySession(session,edit,true,head,ref units,ref tilt) &&
             session.AcknowledgedRevision==6,"New explicit request works after cancellation");
     }
     static Canvas Overlay(string name,int layer)
