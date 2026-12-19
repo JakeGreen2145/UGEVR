@@ -13,7 +13,7 @@ attachment still uses its own mesh safety checks.
 2. Call `ConfirmTarget` with the exact current preview. No write occurs until
    the host calls `TryRunPhase` with that approval, its phase owner, and a
    strictly increasing step. Pass a local position in Unity units and a
-   quaternion in the selected object's parent space.
+   unit quaternion in the selected object's parent space.
 3. Run synchronous receiver work inside the callback and finish it before
    return. The host owns simulation scheduling and any required physics
    synchronization. The scope applies no forces, dispatches no actions,

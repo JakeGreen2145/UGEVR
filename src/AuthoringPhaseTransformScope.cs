@@ -66,7 +66,7 @@ namespace Ugevr
         }
 
         public bool TryRunPhase(GameObject[] roots, object owner, AuthoringHandle approval, long step,
-            RigidPose localPose, Action consume)
+            Vector3 localPosition, Quaternion localRotation, Action consume)
         {
             if (consume == null) throw new ArgumentNullException("consume");
             if (!enabled || busy || !ReferenceEquals(owner, phaseOwner) || attached == null ||
@@ -77,20 +77,16 @@ namespace Ugevr
                 if (status != AuthoringStatus.WrongThread) attached = null;
                 return false;
             }
-            var p = localPose.Position;
-            if (!(Math.Abs(p.X) <= float.MaxValue && Math.Abs(p.Y) <= float.MaxValue &&
-                  Math.Abs(p.Z) <= float.MaxValue)) return false;
-            Orientation q;
-            try { q = localPose.Rotation.Normalized(); }
-            catch (ArgumentException) { return false; }
+            if (!(Math.Abs(localPosition.x) <= float.MaxValue && Math.Abs(localPosition.y) <= float.MaxValue &&
+                  Math.Abs(localPosition.z) <= float.MaxValue)) return false;
+            if (!(Math.Abs(Quaternion.Dot(localRotation, localRotation) - 1) <= .00001f)) return false;
             var target = ((GameObject)approval.Target).transform;
             lock (Borrowed) if (!Borrowed.Add(target)) return false;
             busy = true;
             lastStep = step;
             try
             {
-                RunOwned(target, new Vector3((float)p.X, (float)p.Y, (float)p.Z),
-                    new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W), consume);
+                RunOwned(target, localPosition, localRotation, consume);
                 return true;
             }
             catch { attached = null; throw; }

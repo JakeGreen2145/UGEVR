@@ -37,7 +37,9 @@ static class PhaseTransformChecks
         var owner = new object();
         var scope = new AuthoringPhaseTransformScope(browser, owner, true);
         var selection = new AuthoringSelector("MountRoom", new[] { "Fixture", "Prop" });
-        var borrowed = new RigidPose(new Position(4, 5, 6), Orientation.Yaw(Math.PI / 2));
+        var borrowedPosition = new Vector3(4, 5, 6);
+        float quarter = MathF.Sqrt(.5f);
+        var borrowedRotation = new Quaternion(0, quarter, 0, quarter);
         var original = prop.transform.localPosition;
         var orientation = prop.transform.localRotation;
         Action forbidden = () => throw new InvalidOperationException("unexpected gameplay phase");
@@ -48,48 +50,50 @@ static class PhaseTransformChecks
         Check(scope.PreviewTarget(roots, selection, out var previous) == Unique, "preview exact child target");
         Check(scope.PreviewTarget(roots, selection, out var approval) == Unique &&
               scope.ConfirmTarget(roots, previous) == Stale &&
-              !scope.TryRunPhase(roots, owner, approval, 0, borrowed, forbidden), "preview alone grants no writes");
+              !scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, borrowedRotation, forbidden), "preview alone grants no writes");
         Check(scope.ConfirmTarget(roots, approval) == Unique &&
               scope.ConfirmTarget(roots, approval) == Stale, "exact one-use confirmation");
-        Check(!scope.TryRunPhase(roots, new object(), approval, 0, borrowed, forbidden) &&
-              !Task.Run(() => scope.TryRunPhase(roots, owner, approval, 0, borrowed, forbidden)).GetAwaiter().GetResult() &&
+        Check(!scope.TryRunPhase(roots, new object(), approval, 0, borrowedPosition, borrowedRotation, forbidden) &&
+              !Task.Run(() => scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, borrowedRotation, forbidden)).GetAwaiter().GetResult() &&
               prop.transform.PoseWrites == 0, "wrong owner and wrong thread perform no writes");
+        Check(!scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, default, forbidden) &&
+              prop.transform.PoseWrites == 0, "invalid local pose performs no writes");
         var peer = new AuthoringPhaseTransformScope(browser, owner, true);
         Check(peer.PreviewTarget(roots, selection, out var peerApproval) == Unique &&
               peer.ConfirmTarget(roots, peerApproval) == Unique, "independent approval of same target");
 
         Check(Near(muzzle.transform.position, 11, 22, 35) && Near(shape.Center, 12, 22, 33), "baseline receivers");
         int calls = 0;
-        Check(scope.TryRunPhase(roots, owner, approval, 0, borrowed, () =>
+        Check(scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, borrowedRotation, () =>
         {
             ++calls;
             Check(Near(muzzle.transform.position, 16, 25, 36) && Near(shape.Center, 14, 25, 35),
                   "muzzle and collider center observe the translated and rotated prop in the phase");
-            Check(!scope.TryRunPhase(roots, owner, approval, 1, borrowed, forbidden) && scope.Detach(roots) == Disabled,
+            Check(!scope.TryRunPhase(roots, owner, approval, 1, borrowedPosition, borrowedRotation, forbidden) && scope.Detach(roots) == Disabled,
                   "synchronous phase cannot be entered or detached recursively");
-            Check(!peer.TryRunPhase(roots, owner, peerApproval, 0, borrowed, forbidden),
+            Check(!peer.TryRunPhase(roots, owner, peerApproval, 0, borrowedPosition, borrowedRotation, forbidden),
                   "separate approval cannot overlap borrowed transform");
         }) && calls == 1 && prop.transform.localPosition == original && prop.transform.localRotation == orientation &&
               !prop.transform.hasChanged && Near(muzzle.transform.position, 11, 22, 35) &&
               Near(shape.Center, 12, 22, 33), "restore both receiver observations after consumption");
-        Check(!scope.TryRunPhase(roots, owner, approval, 0, borrowed, forbidden), "step watermark rejects repeats");
+        Check(!scope.TryRunPhase(roots, owner, approval, 0, borrowedPosition, borrowedRotation, forbidden), "step watermark rejects repeats");
 
         var fault = new ApplicationException("fixture receiver failed");
         try
         {
-            scope.TryRunPhase(roots, owner, approval, 1, borrowed, () => throw fault);
+            scope.TryRunPhase(roots, owner, approval, 1, borrowedPosition, borrowedRotation, () => throw fault);
             throw new InvalidOperationException("receiver fault was swallowed");
         }
         catch (ApplicationException error) when (ReferenceEquals(error, fault)) { }
         Check(prop.transform.localPosition == original && prop.transform.localRotation == orientation &&
-              !scope.TryRunPhase(roots, owner, approval, 2, borrowed, forbidden), "fault restores and clears approval");
+              !scope.TryRunPhase(roots, owner, approval, 2, borrowedPosition, borrowedRotation, forbidden), "fault restores and clears approval");
 
         Check(scope.PreviewTarget(roots, selection, out approval) == Unique && scope.ConfirmTarget(roots, approval) == Unique,
               "renew after fault");
         var foreign = new Vector3(9, 8, 7);
         try
         {
-            scope.TryRunPhase(roots, owner, approval, 2, borrowed, () =>
+            scope.TryRunPhase(roots, owner, approval, 2, borrowedPosition, borrowedRotation, () =>
             {
                 prop.transform.localPosition = foreign;
                 throw fault;
@@ -108,7 +112,7 @@ static class PhaseTransformChecks
               "fresh approval after conflict");
         prop.name = "Retired";
         var replacement = new GameObject("Prop", root);
-        Check(!scope.TryRunPhase(roots, owner, approval, 3, borrowed, forbidden) && replacement.transform.PoseWrites == 0 &&
+        Check(!scope.TryRunPhase(roots, owner, approval, 3, borrowedPosition, borrowedRotation, forbidden) && replacement.transform.PoseWrites == 0 &&
               scope.Detach(roots) == Complete && root.transform.PoseWrites == 0 && sibling.transform.PoseWrites == 0,
               "replacement, protected root and unrelated object untouched");
         Console.WriteLine("Cooperative phase transform and independent receiver checks passed.");

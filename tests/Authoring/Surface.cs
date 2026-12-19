@@ -42,7 +42,10 @@ namespace UnityEngine
     }
 
     public readonly record struct Vector3(float x, float y, float z);
-    public readonly record struct Quaternion(float x, float y, float z, float w);
+    public readonly record struct Quaternion(float x, float y, float z, float w)
+    {
+        public static float Dot(Quaternion a, Quaternion b) => a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
+    }
 
     public class Collider : Component
     {
@@ -58,6 +61,8 @@ namespace UnityEngine
         public Vector3 position;
         public Vector3 localPosition;
         public Quaternion rotation, localRotation;
+        public Transform parent;
+        public bool hasChanged;
         public readonly List<GameObject> Children = new();
         public int childCount => Children.Count;
         public static int ChildReads;
