@@ -187,6 +187,21 @@ not install a gameplay hook or require a physics query. The managed fixture
 checks the spatial filter, stale replacement and scoped visual restoration
 while leaving the player subtree untouched.
 
+For collider geometry, call `PreviewNearbyCollider` instead. This checks for
+sphere overlap using the closest point of an enabled, non-trigger BoxCollider,
+SphereCollider or CapsuleCollider on an active object. It can find a surface
+within reach even when the object's pivot is farther away. It uses the same
+approved roots, protected player subtree and optional component filter. The
+managed fixture supplies controlled closest points and does not exercise a
+Unity physics scene.
+
+Show the returned selector, then pass the exact preview and current approved
+roots to `ConfirmNearbyCollider`. Confirmation is single-use and reruns the
+bounded query. A moved-out surface, a second candidate, or a replacement
+collider requires a new preview. Only successful confirmation returns an
+object handle. Use its normal stale-handle validation when applying a later
+visual operation.
+
 ## Limits and evidence
 
 Each call accepts 1 to 32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.

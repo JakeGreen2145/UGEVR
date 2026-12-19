@@ -32,3 +32,19 @@ Before new acceptance, verify a private runtime configuration that prevents othe
 | Stack | `unity-stack-c6c225d96c7041678fba1743b2ad7c97` | `openvr-e09165909ae54b0c8f7a64e09ea2a26b` | `41c166e88d0df015e192ea42beeccbd6df5331b0928fbb820995b37270a79351` |
 | Stack | `unity-stack-30d5c2d05dda40d2ad67a878eb595ba9` | `openvr-b0bbd94e4d1f4ac5ba5a3ddd91596a84` | `a982448b69daab4f36e8c3f32f9712113d716ed0bfe0f83b113688fbdd8a09f9` |
 | Stack | `unity-stack-f6dda503113f4890b83be5ce92e6bb4f` | `openvr-b58fdb7ecda148cfbc73de096578a711` | `b163a5d6d7998d092249f4699c627853722a0a3e70ed0ffc5ce20a0548a80708` |
+
+## Diagnostic probe lifecycle
+
+Each of the five diagnostic logs above has **three** no-argument background VRProbe connections. The retained `probe.json` timestamp falls inside the second connection in every case. The [historical reader](https://github.com/JakeGreen2145/UGEVR/blob/5375f8e6f600d99e3da484276a6556a30c1f4e09/scripts/Test-HeadsetProfiles.ps1) could repeat acquisition and overwrite its snapshot. The [shutdown script](https://github.com/JakeGreen2145/UGEVR/blob/5375f8e6f600d99e3da484276a6556a30c1f4e09/scripts/Stop-IsolatedTestHeadset.ps1) opened another probe. The retained snapshot cannot establish why the first invocation did not supply the saved result.
+
+For each of the 15 distinct process IDs, the server recorded a background connection, assigned `system.generated.vrprobe.exe` to that PID, completed the connection, disconnected the same PID, then cleared the application with both the `PID was` and `because ... has exited` records. This establishes the historical application key and event order. It does not prove single-attempt readiness, private driver isolation or current runtime behavior.
+
+To reproduce the timing comparison, verify the five server hashes above and match each `New Connect message` for `VRProbe.exe` with empty arguments to its `ProcessConnected BEGIN` and `SetApplicationPid` entries. Compare the UTC snapshot timestamp converted to Eastern Standard Time (UTC-5 on 18 December) with the local server timestamps for `Processing message VRMsg_Connect` and `ProcessDisconnected processid` for that PID. Gaps below are rounded to the nearest millisecond. The historical snapshots lack independent process lifetime receipts.
+
+| Profile | Sampled PID | Connect to sample (ms) | Sample to disconnect (ms) | Retained probe.json SHA-256 |
+|---|---:|---:|---:|---|
+| quest3 | 13816 | 53 | 62 | `dd38c321ce9d14f9546ed1046de5b1a8ded5bb960c9dddd2c5ae099c9c701f9e` |
+| quest2 | 41460 | 63 | 75 | `d90d5304b27098a050739bb90208b2db4691178a5be56757ef1789ddfe167f9b` |
+| quest3s | 12104 | 56 | 61 | `244fd8a368771231cf39801e094ff7d9d12b512f8b0036e05677cabec73093fd` |
+| index | 3784 | 57 | 63 | `cffa60120f6448d9453f864dd5c94bdad2f2af5674948931693bc1df7add2c42` |
+| frame | 50156 | 60 | 72 | `af444ecf01a0b517b690e6b671f7691a20b3c84d40420713d1fdcfeb7c24a7d4` |

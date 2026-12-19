@@ -48,6 +48,10 @@ namespace Ugevr.Gameplay
         readonly ulong generation;
         readonly GameplayAim aim;
         readonly bool enableAimToggle;
+        readonly double aimHalfLifeSeconds;
+        readonly Position controllerForward;
+        GameplayAim previousAim;
+        Position previousDirection;
         readonly MovementConversion movement;
         MovementSample movementSample;
         double lastTick = -1;
@@ -59,12 +63,25 @@ namespace Ugevr.Gameplay
 
         public LocalGameplayInput(object localRecipient, object pairedSource, ulong generation,
             GameplayAim aim, GameplayMovement movement, bool enableAimToggle)
+            : this(localRecipient, pairedSource, generation, aim, movement, enableAimToggle, 0, 0) { }
+
+        // For nonzero half-life both tick values must be monotonic seconds.
+        public LocalGameplayInput(object localRecipient, object pairedSource, ulong generation,
+            GameplayAim aim, GameplayMovement movement, bool enableAimToggle,
+            double aimHalfLifeSeconds, double controllerPitchDegrees)
         {
             recipient = localRecipient ?? throw new ArgumentNullException(nameof(localRecipient));
             source = pairedSource ?? throw new ArgumentNullException(nameof(pairedSource));
             if (generation == 0) throw new ArgumentOutOfRangeException(nameof(generation));
             if (!Enum.IsDefined(typeof(GameplayAim), aim)) throw new ArgumentOutOfRangeException(nameof(aim));
             if (enableAimToggle && aim == GameplayAim.Game) throw new ArgumentException("A toggle requires a configured tracked aim method.", nameof(aim));
+            if (!Finite(aimHalfLifeSeconds) || aimHalfLifeSeconds < 0)
+                throw new ArgumentOutOfRangeException(nameof(aimHalfLifeSeconds));
+            if (!(Math.Abs(controllerPitchDegrees) <= 90))
+                throw new ArgumentOutOfRangeException(nameof(controllerPitchDegrees));
+            this.aimHalfLifeSeconds = aimHalfLifeSeconds;
+            double pitch = controllerPitchDegrees * Math.PI / 180;
+            controllerForward = new Position(0, Math.Sin(pitch), Math.Cos(pitch));
             this.generation = generation;
             this.aim = aim;
             this.enableAimToggle = enableAimToggle;
@@ -81,12 +98,13 @@ namespace Ugevr.Gameplay
         public bool TryConsume(object actualRecipient, double consumerTick, OwnedGameplayTick sample, out GameplayIntent intent)
         {
             intent = default(GameplayIntent);
-            if (disposed || (!enableAimToggle && !sample.IsLocalGameplay) || !ReferenceEquals(recipient, actualRecipient)
+            if (disposed || !ReferenceEquals(recipient, actualRecipient)
                 || !ReferenceEquals(recipient, sample.Recipient) || !ReferenceEquals(source, sample.PairedSource)
                 || sample.Generation != generation || !Finite(consumerTick) || consumerTick < 0 || consumerTick <= lastTick)
                 return false;
-            if (sample.Tick != consumerTick)
+            if (sample.Tick != consumerTick || (!enableAimToggle && !sample.IsLocalGameplay))
             {
+                previousAim = GameplayAim.Game;
                 if (enableAimToggle)
                 {
                     lastTick = consumerTick;
@@ -94,6 +112,7 @@ namespace Ugevr.Gameplay
                 }
                 return false;
             }
+            double elapsed = consumerTick - lastTick;
             lastTick = consumerTick;
             if (!sample.IsLocalGameplay || !Stick(sample.Right) || !Stick(sample.Forward) || !WorldPosition(sample.GameMuzzle.Position)
                 || !ValidRotation(sample.GameMuzzle.Rotation))
@@ -117,7 +136,37 @@ namespace Ugevr.Gameplay
             intent.EffectiveAim = GameplayAim.Game;
             if (enableAimToggle) ResolveAimToggle(sample, ref intent);
             else ResolveAim(sample, ref intent);
+            if (aimHalfLifeSeconds > 0)
+            {
+                if (intent.EffectiveAim != GameplayAim.Game && previousAim == intent.EffectiveAim)
+                    intent.RayDirection = Interpolate(previousDirection, intent.RayDirection,
+                        1 - Math.Pow(.5, elapsed / aimHalfLifeSeconds));
+                previousDirection = intent.RayDirection;
+                previousAim = intent.EffectiveAim;
+            }
             return true;
+        }
+
+        static double Dot(Position a, Position b) => a.X*b.X + a.Y*b.Y + a.Z*b.Z;
+
+        // Follow the short arc at a frame-rate independent fraction of the
+        // remaining angle. Opposite rays have no unique turning plane.
+        static Position Interpolate(Position from, Position to, double fraction)
+        {
+            if (fraction >= 1) return to;
+            double cosine = Dot(from, to);
+            Position tangent = to - from * cosine;
+            double sine = Math.Sqrt(Dot(tangent, tangent));
+            double angle = Math.Atan2(sine, cosine) * fraction;
+            if (sine < 1e-10)
+            {
+                if (cosine > 0) return to;
+                Position axis = Math.Abs(from.X) < .9 ? new Position(1, 0, 0) : ForwardAxis;
+                tangent = axis - from * Dot(axis, from);
+                sine = Math.Sqrt(Dot(tangent, tangent));
+            }
+            Position result = from * Math.Cos(angle) + tangent * (Math.Sin(angle) / sine);
+            return result * (1 / Math.Sqrt(Dot(result, result)));
         }
 
         void ResolveAimToggle(OwnedGameplayTick sample, ref GameplayIntent intent)
@@ -153,6 +202,7 @@ namespace Ugevr.Gameplay
         // sample can arrive. It still owns whether it applies an intent.
         public void CancelAimToggle()
         {
+            previousAim = GameplayAim.Game;
             if (!enableAimToggle || disposed) return;
             interrupted |= trackedAim;
             trackedAim = toggleArmed = false;
@@ -180,10 +230,10 @@ namespace Ugevr.Gameplay
             intent.EffectiveAim = aim;
         }
 
-        static bool ApplyPose(RigidPose? pose, GameplayAim effective, ref GameplayIntent intent)
+        bool ApplyPose(RigidPose? pose, GameplayAim effective, ref GameplayIntent intent)
         {
             if (!ValidPose(pose)) return false;
-            intent.RayDirection = pose.Value.Rotation.Rotate(ForwardAxis);
+            intent.RayDirection = pose.Value.Rotation.Rotate(effective == GameplayAim.Head ? ForwardAxis : controllerForward);
             intent.EffectiveAim = effective;
             return true;
         }

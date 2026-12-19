@@ -25,6 +25,8 @@ namespace Ugevr
         internal readonly StereoCadence Cadence;
         internal readonly EyeCapture Left, Right;
         internal readonly int SelectedEye, DisplayFrame;
+        internal long PoseSkewTicks { get { return Math.Abs(Left.PoseTicks - Right.PoseTicks); } }
+        internal long ImageSkewTicks { get { return Math.Abs(Left.ImageTicks - Right.ImageTicks); } }
 
         internal StereoMirrorFrame(StereoCadence cadence, EyeCapture left, EyeCapture right, int eye, int frame)
         {
@@ -41,14 +43,20 @@ namespace Ugevr
         readonly EyeCapture[] captures = new EyeCapture[2];
         int next, lastFrame = -1;
         long lastImage;
+        StereoCadence previous;
 
         internal long Generation { get; private set; }
 
-        internal void Reset()
+        void RetireEyes()
         {
             Generation = checked(Generation + 1);
             Array.Clear(captures, 0, captures.Length);
             next = 0;
+        }
+
+        internal void Reset()
+        {
+            RetireEyes();
             lastImage = 0;
             lastFrame = -1;
         }
@@ -63,6 +71,11 @@ namespace Ugevr
                     (lastFrame >= 0 && frame - lastFrame != 1))
                     throw new InvalidOperationException("Invalid stereo capture sequence");
 
+                // The desktop owner normally resets when replacing targets.
+                // A cadence-only change must also invalidate retained eyes,
+                // without letting a direct caller rewind the frame or clock.
+                if (lastFrame >= 0 && previous != cadence) RetireEyes();
+                previous = cadence;
                 if (cadence == StereoCadence.Alternating)
                 {
                     Record(next, frame, render(next));
