@@ -6,7 +6,41 @@ The API does not discover a game, edit runtime settings or change an active
 session. The packaged action host uses built-in choices unless the launch
 explicitly forwards a resolved selection.
 
-## Edit a profile
+## Edit bindings offline
+
+Use `UGEVR openxr-bindings --help` to list the supported choices. These
+PowerShell 7 examples use a disposable profile root and a Release build. For existing settings
+point `--storage-root` at the same root used by the controller's profile
+commands and supply the selected game's ID.
+
+~~~powershell
+$root = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
+$touch = @('--storage-root',$root,'--game-id','steam:1001','--profile','touch')
+./scripts/UGEVR.ps1 openxr-bindings show @touch --scope personal
+./scripts/UGEVR.ps1 openxr-bindings set @touch --scope global --hand left --primary y/click --swap-trigger-squeeze true
+./scripts/UGEVR.ps1 openxr-bindings set @touch --scope personal --hand right --primary b/click --swap-trigger-squeeze false
+./scripts/UGEVR.ps1 openxr-bindings show @touch --scope personal
+./scripts/UGEVR.ps1 openxr-bindings reset-hand @touch --scope personal --hand right
+./scripts/UGEVR.ps1 openxr-bindings remove @touch --scope personal
+./scripts/UGEVR.ps1 openxr-bindings show @touch --scope personal
+~~~
+
+Use `--profile index` for Valve Index. Each `set` replaces one hand's two
+choices and preserves the other hand. `show` reports both hands, their
+combined flags and the winning source at the requested scope. Personal
+lookup includes inherited values. Global lookup ignores personal files,
+and **global edits affect every game without its own override**.
+
+In the example, the second personal lookup reports `source: "personal"`
+and `native_flags: "7"`. Resetting the right hand keeps the personal file.
+Removing it restores global inheritance, so the last lookup reports
+`source: "global"` and `native_flags: "5"`. Removing at global scope
+instead returns the global profile to factory defaults. An absent file
+returns `removed: "false"`. Invalid options or an invalid selected file
+return exit code 2. These commands never start a player or apply edits
+to a running session.
+
+## Edit through the controller API
 
 Supply a profile store for the selected game. This example edits the global
 Touch left hand, then changes the right hand for this game alone.
