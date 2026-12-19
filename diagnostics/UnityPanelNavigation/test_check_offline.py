@@ -9,6 +9,20 @@ import check_offline
 
 
 class OfflineChecks(unittest.TestCase):
+    def test_new_fixture_source_must_be_in_a_compile_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory).resolve()
+            known = fixture / "Known.cs"
+            known.touch()
+            check_offline.check_fixture_sources(fixture, [known])
+
+            added = fixture / "NewHost.cs"
+            added.touch()
+            with self.assertRaisesRegex(RuntimeError, "omitted from both compile projects: NewHost.cs"):
+                check_offline.check_fixture_sources(fixture, [known])
+
+            check_offline.check_fixture_sources(fixture, [known, added])
+
     def test_staged_vr_module_matches_reference_compile(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
