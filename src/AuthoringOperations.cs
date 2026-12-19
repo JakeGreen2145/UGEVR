@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask, ResetView }
+    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask, ResetView, SetDepth, RestoreDepth }
 
     public enum AuthoringOperationStatus
     {
@@ -20,9 +20,13 @@ namespace Ugevr
         public readonly AuthoringHandle Target;
         public readonly AuthoringOperationKind Kind;
         public readonly int? Mask;
+        public readonly float? Depth;
+        public readonly float? ExpectedDepth;
         public readonly long Frame;
         public const string Phase = "LateUpdate";
-        public bool Reversible { get { return Kind == AuthoringOperationKind.SetMask; } }
+        public bool Reversible { get { return Kind == AuthoringOperationKind.SetMask || Kind == AuthoringOperationKind.SetDepth; } }
+        internal bool IsRestore { get { return Kind == AuthoringOperationKind.RestoreMask || Kind == AuthoringOperationKind.RestoreDepth; } }
+        internal bool ChangesDepth { get { return Kind == AuthoringOperationKind.SetDepth || Kind == AuthoringOperationKind.RestoreDepth; } }
         public string Signature
         {
             get
@@ -33,6 +37,9 @@ namespace Ugevr
                         return "void UnityEngine.Camera.ResetProjectionMatrix()";
                     case AuthoringOperationKind.ResetView:
                         return "void UnityEngine.Camera.ResetWorldToCameraMatrix()";
+                    case AuthoringOperationKind.SetDepth:
+                    case AuthoringOperationKind.RestoreDepth:
+                        return "UnityEngine.Camera.depth = System.Single";
                     default:
                         return "UnityEngine.Camera.cullingMask = System.Int32";
                 }
@@ -40,12 +47,15 @@ namespace Ugevr
         }
 
         internal AuthoringOperation(string owner, AuthoringHandle target,
-                                    AuthoringOperationKind kind, int? mask, long frame)
+                                    AuthoringOperationKind kind, int? mask, long frame,
+                                    float? depth = null, float? expectedDepth = null)
         {
             Owner = owner;
             Target = target;
             Kind = kind;
             Mask = mask;
+            Depth = depth;
+            ExpectedDepth = expectedDepth;
             Frame = frame;
         }
     }
@@ -65,7 +75,7 @@ namespace Ugevr
         }
     }
 
-    public sealed class AuthoringOperations
+    public sealed partial class AuthoringOperations
     {
         readonly AuthoringBrowser browser;
         readonly Thread thread = Thread.CurrentThread;
@@ -106,6 +116,9 @@ namespace Ugevr
         {
             if (Thread.CurrentThread != thread) return Result(edit, AuthoringOperationStatus.WrongThread);
             if (edit == null || edit != applied) return Result(edit, AuthoringOperationStatus.Stale);
+            if (edit.Kind == AuthoringOperationKind.SetDepth)
+                return Preview(roots, new AuthoringOperation(edit.Owner, edit.Target,
+                    AuthoringOperationKind.RestoreDepth, null, frame, edit.ExpectedDepth, edit.Depth));
             return Preview(roots, new AuthoringOperation(edit.Owner, edit.Target,
                 AuthoringOperationKind.RestoreMask, original, frame));
         }
@@ -115,9 +128,10 @@ namespace Ugevr
             if (Thread.CurrentThread != thread) return Result(command, AuthoringOperationStatus.WrongThread);
             if (!supported) return Result(command, AuthoringOperationStatus.Unsupported);
             if (string.IsNullOrEmpty(command.Owner) || command.Owner.Length > 128 ||
-                command.Owner.Trim().Length == 0 || command.Frame < 0)
+                command.Owner.Trim().Length == 0 || command.Frame < 0 ||
+                (command.ChangesDepth && (!IsFinite(command.Depth) || !IsFinite(command.ExpectedDepth))))
                 return Result(command, AuthoringOperationStatus.InvalidRequest);
-            if (executing || pending != null || (applied != null && command.Kind != AuthoringOperationKind.RestoreMask))
+            if (executing || pending != null || (applied != null && !command.IsRestore))
                 return Result(command, AuthoringOperationStatus.Busy);
             var validation = ValidateTarget(roots, command);
             if (validation != AuthoringStatus.Unique)
@@ -171,8 +185,17 @@ namespace Ugevr
         AuthoringStatus ValidateTarget(GameObject[] roots, AuthoringOperation command)
         {
             var status = browser.Validate(roots, command.Target);
-            if (status != AuthoringStatus.Unique || command.Kind != AuthoringOperationKind.ResetView)
+            if (status != AuthoringStatus.Unique)
                 return status;
+
+            if (command.ChangesDepth)
+            {
+                var camera = command.Target.Target as Camera;
+                if (ReferenceEquals(camera, null)) return status; // The preview reports an unsupported type.
+                GameObject targetOwner;
+                return browser.ValidateComponentOwner(roots, command.Target, camera, out targetOwner);
+            }
+            if (command.Kind != AuthoringOperationKind.ResetView) return status;
 
             // The camera type must not silently disambiguate two objects with the same path.
             var selector = command.Target.Selector;
@@ -183,12 +206,14 @@ namespace Ugevr
         AuthoringOperationResult InvalidTarget(AuthoringOperation command, AuthoringStatus validation)
         {
             // Once identity is lost, later matches cannot revive ownership of a prior edit.
-            if (command.Kind == AuthoringOperationKind.RestoreMask) applied = null;
+            if (command.IsRestore) applied = null;
             return new AuthoringOperationResult(command, AuthoringOperationStatus.InvalidTarget, validation);
         }
 
         AuthoringOperationResult Apply(Camera camera, AuthoringOperation command)
         {
+            if (command.ChangesDepth) return ApplyDepth(camera, command);
+
             if (command.Kind == AuthoringOperationKind.ResetView)
             {
                 camera.ResetWorldToCameraMatrix();
@@ -219,6 +244,31 @@ namespace Ugevr
             camera.cullingMask = command.Mask.Value;
             applied = command;
             return Result(command, AuthoringOperationStatus.Applied);
+        }
+
+        AuthoringOperationResult ApplyDepth(Camera camera, AuthoringOperation command)
+        {
+            float current;
+            try { current = camera.depth; }
+            catch (Exception) { return Result(command, AuthoringOperationStatus.ReadFailed); }
+
+            bool restoring = command.IsRestore;
+            if (restoring) applied = null;
+            if (current != command.ExpectedDepth.Value)
+                return Result(command, AuthoringOperationStatus.ExternalChange);
+            if (current == command.Depth.Value)
+                return Result(command, AuthoringOperationStatus.Unchanged);
+
+            camera.depth = command.Depth.Value;
+            if (camera.depth != command.Depth.Value)
+                return Result(command, AuthoringOperationStatus.EffectUnknown);
+            if (!restoring) applied = command;
+            return Result(command, restoring ? AuthoringOperationStatus.Restored : AuthoringOperationStatus.Applied);
+        }
+
+        static bool IsFinite(float? value)
+        {
+            return value.HasValue && !float.IsNaN(value.Value) && !float.IsInfinity(value.Value);
         }
 
         static AuthoringOperationResult Result(AuthoringOperation command, AuthoringOperationStatus status)
