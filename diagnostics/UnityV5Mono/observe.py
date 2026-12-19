@@ -30,9 +30,12 @@ MSAA_OPTION = "-ugevrOpenXRV5MSAA4x"
 SHADER = "Project/Assets/Resolve4x.shader"
 OPTICS = "v5-mono-optics"
 OPTICS_SWITCH = "-v5FixtureOptics"
+UPRIGHT = "v5-mono-upright"
+UPRIGHT_SWITCH = "-v5FixtureUpright"
 GRIDS = {"v5-mono-scale75": (750, "-v5FixtureGrid75", "-ugevrV5EyeScale=0.75"),
          "v5-mono-scale125": (1250, "-v5FixtureGrid125", "-ugevrV5EyeScale=1.25")}
-PROFILE_ARGS = {"v5-mono": [], OPTICS: [OPTICS_SWITCH], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH], SESSION: [SESSION_SWITCH],
+PROFILE_ARGS = {"v5-mono": [], OPTICS: [OPTICS_SWITCH], UPRIGHT: [UPRIGHT_SWITCH],
+                RESIZE: [SWITCH], LOSS: [LOSS_SWITCH], SESSION: [SESSION_SWITCH],
                 MSAA: [MSAA_SWITCH], RECOVERY: [RECOVERY_SWITCH]}
 PROFILE_ARGS.update({key: [flag, option] for key, (_, flag, option) in GRIDS.items()})
 
@@ -99,7 +102,7 @@ def commands(root, info):
     project = root / "Work"
     msaa = info["profile"] in (MSAA, RECOVERY)
     options = PROFILE_ARGS[info["profile"]]
-    scene = options[:1] if msaa or info["profile"] == OPTICS or info["profile"] in GRIDS else []
+    scene = options[:1] if msaa or info["profile"] in (OPTICS, UPRIGHT) or info["profile"] in GRIDS else []
     return dict(editor=[info["editor"], "-batchmode", "-quit", "-projectPath", str(project), "-buildTarget",
                         "Win64", "-executeMethod", "BuildV5Player.Build", *scene],
                 player=[str(project / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
@@ -107,14 +110,18 @@ def commands(root, info):
                         *options, MSAA_OPTION if msaa else "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def marker_receipt(pose):
+def marker_receipt(pose, upright=False):
     # Project the physical quad boundaries forward. Each token is the
     # first covered pixel in row-major order and the measured white area.
     tokens = []
+    differences = []
+    upper_x = .1875 if upright else 0
     for side, principal, focal in ((-1, 66, 64), (1, 63, 2048 / 31)):
         slope = side * .04 if pose >= 2 else 0
         origin = side * (.036 if pose % 2 else .027)
-        for x, y, z in ((0, 0, .5), (-.8125, 0, 1), (.8125, 0, 1), (0, -.4375, 1), (0, .4375, 1)):
+        mask = set()
+        for x, y, z in ((0, 0, .5), (-.8125, 0, 1), (.8125, 0, 1),
+                        (0, -.4375, 1), (upper_x, .4375, 1)):
             def column(offset):
                 a = (x - origin) / z + offset
                 return principal + 64 * (a - slope) / (1 + a * slope)
@@ -127,12 +134,22 @@ def marker_receipt(pose):
                                if abs((32 - v - .5) / scale - y / z) < 1/32)
             require(covered, "Invisible optics marker")
             tokens.append(f"{min(covered)}:{len(covered)}")
+            if upright:
+                mask.update(covered)
+        if upright:
+            flipped = {(63 - p // 128) * 128 + p % 128 for p in mask}
+            differences.append(len(mask ^ flipped))
+    if upright:
+        require(all(differences), "Ambiguous vertical orientation")
+        tokens.append(f"reverseDiff={differences[0]},{differences[1]}")
     return " ".join(tokens)
 
 
-def verify(log, proof, resize=False, loss=False, session=False, msaa=False, recovery=False, grid=0, optics=False):
+def verify(log, proof, resize=False, loss=False, session=False, msaa=False, recovery=False, grid=0,
+           optics=False, upright=False):
     require(grid in (0, 750, 1250), "Unexpected grid scale")
-    require(sum((resize, loss, session, msaa, recovery, bool(grid), optics)) <= 1, "Mixed profiles")
+    require(sum((resize, loss, session, msaa, recovery, bool(grid), optics, upright)) <= 1, "Mixed profiles")
+    optics = optics or upright
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -205,7 +222,7 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
     require(len(pairs) == len(native) == count+1 and pairs[-1] == end and
             native[-1] == close, "Missing ordered shutdown")
     binding = None
-    markers = [marker_receipt(i) for i in range(4)] if optics else []
+    markers = [marker_receipt(i, upright) for i in range(4)] if optics else []
     for n in range(1, count+1):
         time = 123456789 + (n - 1) * 11111111
         generation = 2 if boundary and n > boundary else 1
@@ -227,6 +244,8 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
         if optics:
             pose = (n - 1) % 4
             suffix = f" 128x64 serial={n} optics={pose} poses=2 frusta=2 owner=1"
+            if upright:
+                suffix += " chart=upper-right gpuY=positive winding=restored"
             row += f" optics={pose} {markers[pose]}"
         if msaa or recovery:
             mixed = 1024 if large else 256
@@ -241,7 +260,9 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False, reco
         require(values == expected and all(0 < v < 2**64 for v in values), "Binding drift")
     result = dict(status="passed", pairs=count, draws=count*2, binding=binding, restored=True, drained=True, dispatch="scripted")
     if optics:
-        result.update(profile=OPTICS, samples=1, poses=4, markersPerEye=5, released=True)
+        result.update(profile=UPRIGHT if upright else OPTICS, samples=1, poses=4, markersPerEye=5, released=True)
+        if upright:
+            result.update(upperMarker="right", rowZero="positiveY")
     if recovery:
         result.update(profile=RECOVERY, samples=4, view="R8G8B8A8_UNorm", resolvedPerEye=[256, 1024, 1024],
                       firstResizedPair=61, firstRecreatedPair=64, replacement=values, stalePosted=[60, 63],
@@ -278,7 +299,7 @@ def outcome(root, stage, identity, args):
         grid = next((milli for milli, flag, option in GRIDS.values() if flag in player and option in player), 0)
         return verify(log, (root / PROOF).read_text(), resize=SWITCH in player, loss=LOSS_SWITCH in player,
                       session=SESSION_SWITCH in player, msaa=MSAA_SWITCH in player, recovery=RECOVERY_SWITCH in player,
-                      grid=grid, optics=OPTICS_SWITCH in player)
+                      grid=grid, optics=OPTICS_SWITCH in player, upright=UPRIGHT_SWITCH in player)
     except ValueError as error:
         return dict(result, reason=str(error))
 

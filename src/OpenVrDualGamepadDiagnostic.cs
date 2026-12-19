@@ -19,7 +19,7 @@ namespace Ugevr
     public sealed class OpenVrDualGamepadDiagnostic
     {
         readonly Func<IOwnedDualGamepad> factory;
-        readonly double duration,deadzone;
+        readonly double duration,deadzone,lookDeadzone;
         readonly bool sessionInput;
         CameraShortcuts shortcuts;
         internal bool SupportsRightTriggerShortcuts {get {return sessionInput && analog && !rightConfirm;}}
@@ -76,6 +76,13 @@ namespace Ugevr
             (GameplayRefusal==null?"":";gameplayRefusal="+GameplayRefusal)+
             (firstAddFailure==null?"":";firstAddCleanup="+firstAddFailure);}}
         public OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,string conflictPolicy,bool triggerConfirm=false,bool sessionInput=false,bool triggerCancel=false,bool analog=false,bool rightConfirm=false)
+            : this(factory,seconds,deadzone,deadzone,conflictPolicy,triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
+        {
+            // Preserve the double-precision limit for existing single-radius callers.
+            if(deadzone>.8) throw new ArgumentOutOfRangeException("deadzone");
+        }
+
+        internal OpenVrDualGamepadDiagnostic(Func<IOwnedDualGamepad> factory,double seconds,double deadzone,double lookDeadzone,string conflictPolicy,bool triggerConfirm,bool sessionInput,bool triggerCancel,bool analog,bool rightConfirm)
         {
             if(analog && !triggerCancel) throw new ArgumentException("Analog input requires paired triggers.");
             if(rightConfirm && !analog) throw new ArgumentException("Right-hand confirm requires analog input.");
@@ -83,10 +90,15 @@ namespace Ugevr
             this.analog=analog;
             if(triggerCancel && !triggerConfirm) throw new ArgumentException("Paired triggers require confirm.");
             this.triggerCancel=triggerCancel;this.triggerConfirm=triggerConfirm;this.sessionInput=sessionInput;
-            if(factory==null || (!sessionInput && (!Finite(seconds) || seconds<5 || seconds>300)) || !Finite(deadzone) || deadzone<.1 || deadzone>.8 || (conflictPolicy!="refuse" && conflictPolicy!="prefer-owned")) throw new ArgumentException("Select bounded dual input duration5..300, deadzone.1...8 and an explicit current-device policy.");
+            if(factory==null || (!sessionInput && (!Finite(seconds) || seconds<5 || seconds>300)) || !ValidRadius(deadzone) || (conflictPolicy!="refuse" && conflictPolicy!="prefer-owned")) throw new ArgumentException("Select bounded dual input duration5..300, deadzone.1...8 and an explicit current-device policy.");
+            if(!ValidRadius(lookDeadzone)) throw new ArgumentOutOfRangeException("lookDeadzone");
+            this.lookDeadzone=lookDeadzone;
             this.factory=factory;duration=seconds;this.deadzone=deadzone;preferOwned=conflictPolicy=="prefer-owned";Status="waiting_neutral";Reason="";
         }
         static bool Finite(double value) {return !Double.IsNaN(value) && !Double.IsInfinity(value);}
+        // OpenXR axes and explicitly selected radii are floats. Keep the exact
+        // single-precision upper endpoint for an at-radius sample.
+        static bool ValidRadius(double value) {return value>=.1 && (value<=.8 || value==.8f);}
         static bool ValidHand(LegacyHandSample hand,ETrackedControllerRole role)
         {return hand.Available && hand.Index<OpenVR.k_unMaxTrackedDeviceCount && hand.Role==role && !String.IsNullOrEmpty(hand.Identity) && hand.Identity.Length<=256 && hand.Axis0Type==(int)EVRControllerAxisType.k_eControllerAxis_Joystick && Finite(hand.X) && Finite(hand.Y) && Math.Abs(hand.X)<=1 && Math.Abs(hand.Y)<=1;}
         bool Valid(LegacyPairSample pair)
@@ -99,7 +111,7 @@ namespace Ugevr
                    unchecked(current.Right.Packet-previous.Right.Packet)>0x7fffffffu;
         }
         bool Neutral(LegacyPairSample input)
-        {return (!analog || input.Right.Trigger<=TriggerNeutral) && input.Left.Pressed==0 && input.Right.Pressed==0 && Math.Sqrt(input.Left.X*input.Left.X+input.Left.Y*input.Left.Y)<=deadzone && Math.Sqrt(input.Right.X*input.Right.X+input.Right.Y*input.Right.Y)<=deadzone;}
+        {return (!analog || input.Right.Trigger<=TriggerNeutral) && input.Left.Pressed==0 && input.Right.Pressed==0 && Math.Sqrt(input.Left.X*input.Left.X+input.Left.Y*input.Left.Y)<=deadzone && Math.Sqrt(input.Right.X*input.Right.X+input.Right.Y*input.Right.Y)<=lookDeadzone;}
         // A modified pull owns both hands until release. A preceding gameplay
         // action or camera gesture cannot turn into Confirm midway through.
         bool ConsumeMenuGesture(LegacyPairSample input,double now,out bool south,out bool pause)
@@ -155,10 +167,10 @@ namespace Ugevr
                 return null;
             resumeConsumed=true;
             // Keep the original deadline and identity, but no queued values or device references.
-            return new OpenVrDualGamepadDiagnostic(factory,duration,deadzone,preferOwned?"prefer-owned":"refuse",triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
+            return new OpenVrDualGamepadDiagnostic(factory,duration,deadzone,lookDeadzone,preferOwned?"prefer-owned":"refuse",triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
                 {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
-        void Map(double inputX,double inputY,out double x,out double y)
+        static void Map(double inputX,double inputY,double deadzone,out double x,out double y)
         {double magnitude=Math.Sqrt(inputX*inputX+inputY*inputY);x=y=0;if(magnitude<=deadzone) return;double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x=inputX*scale;y=inputY*scale;}
         public void Tick(bool enabled,bool focused,ulong runtimeGeneration,LegacyPairSample input,double now)
         {
@@ -231,7 +243,9 @@ namespace Ugevr
             {
                 var current=pad.ReadDual();if(!current.Pad.Added || !current.Pad.Enabled || !current.Pad.Current) {End("owned_device_or_current_changed",now,true);return;}
                 if(Queues>0 && current.Pad.ButtonDown==lastButton && current.SouthDown==lastSouth && current.EastDown==lastEast && current.StartDown==lastPause && Math.Abs(current.RightTrigger-lastTrigger)<.001 && Math.Abs(current.Pad.X-lastMoveX)<.001 && Math.Abs(current.Pad.Y-lastMoveY)<.001 && Math.Abs(current.LookX-lastLookX)<.001 && Math.Abs(current.LookY-lastLookY)<.001) ++AppliedSamples;
-                double moveX,moveY,lookX,lookY;Map(input.Left.X,input.Left.Y,out moveX,out moveY);Map(input.Right.X,input.Right.Y,out lookX,out lookY);
+                double moveX,moveY,lookX,lookY;
+                Map(input.Left.X,input.Left.Y,deadzone,out moveX,out moveY);
+                Map(input.Right.X,input.Right.Y,lookDeadzone,out lookX,out lookY);
                 bool button=(input.Right.Pressed&(1UL<<(int)EVRButtonId.k_EButton_A))!=0;
                 bool east=triggerCancel && (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_Axis1))!=0;
                 double trigger=analog && input.Right.Trigger>TriggerNeutral ? input.Right.Trigger : 0;

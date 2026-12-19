@@ -40,7 +40,7 @@ For a private software fixture, send the exact PR head, job ID, submission path,
 
 Build packages from a clean checkout. Windows line endings in an edited worktree can differ from a fresh checkout even when Git reports no changes. If a required artifact check fails, stop before launch. Preserve the original result and resolve the packaging difference before seeking fresh approval. Leave the checkout and index checks enabled. The [scaled-depth run](../software-status.md#openxr-on-mono) records how a clean rebuild resolved a line-ending mismatch.
 
-The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
+The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. Simulated SteamVR clients are [eligible for individual admission](../software-status.md#headset-coverage). Boot-only authorization ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
 
 ## V3 canary result and rollout boundary
 

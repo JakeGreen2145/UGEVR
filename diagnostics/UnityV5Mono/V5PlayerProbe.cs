@@ -11,7 +11,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
 {
     public GameObject chart;
     public int gridScaleMilli;
-    public bool opticsScene;
+    public bool opticsScene, uprightScene;
     Camera desktop, decoy;
     Matrix4x4 desktopView, desktopProjection, desktopCulling;
     Behaviour injector;
@@ -20,6 +20,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
     string failure;
     float deadline;
     bool done;
+    bool desktopWinding;
     bool resize, targetLoss, sessionReset, requested, posted, rejected, msaa, recovery;
     int boundary;
     ulong deviceEpoch;
@@ -41,15 +42,17 @@ public sealed class V5PlayerProbe : MonoBehaviour
                   IntPtr.Size == 8 && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
                   Application.unityVersion == "2019.4.31f1" && GraphicsSettings.renderPipelineAsset == null, "player");
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
-            bool optics = false;
+            bool optics = false, upright = false;
             int grid = 0;
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
                     arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x" &&
                     arg != "-v5FixtureMSAA4xRecovery" && arg != "-v5FixtureGrid75" &&
-                    arg != "-v5FixtureGrid125" && arg != "-v5FixtureOptics") continue;
+                    arg != "-v5FixtureGrid125" && arg != "-v5FixtureOptics" &&
+                    arg != "-v5FixtureUpright") continue;
                 Check(boundary == 0 && !msaa && !optics, "mixed fixture profiles");
+                if (arg == "-v5FixtureUpright") { optics = upright = true; continue; }
                 if (arg == "-v5FixtureOptics") { optics = true; continue; }
                 if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
                 recovery = arg == "-v5FixtureMSAA4xRecovery";
@@ -60,7 +63,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 sessionReset = recovery || arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
-            Check(optics == opticsScene, "optics scene profile");
+            Check(optics == opticsScene && upright == uprightScene, "optics scene profile");
             Check(grid == gridScaleMilli, "grid scene profile");
             Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
                   (msaa ? "Hidden/UGEVR/Resolve4x" : "Unlit/Color"), "shader profile");
@@ -81,6 +84,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             desktopView = desktop.worldToCameraMatrix;
             desktopProjection = desktop.projectionMatrix;
             desktopCulling = desktop.cullingMatrix;
+            desktopWinding = GL.invertCulling;
             Camera.onPreRender += Observe;
             deadline = Time.realtimeSinceStartup + 20;
         }
@@ -97,7 +101,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         return Vector3.Distance(camera.transform.position, new Vector3(side * half, 0, 0)) <= .0001f &&
             Vector3.Distance(camera.transform.forward, direction) <= .0001f &&
             Vector3.Distance(camera.transform.up, Vector3.up) <= .0001f &&
-            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 - (eye == 0 ? 2 : 64f / 31)) <= .0001f &&
+            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 + (eye == 0 ? 2 : 64f / 31)) <= .0001f &&
             Mathf.Abs(m.m02 - (eye == 0 ? -.03125f : .015625f)) <= .0001f &&
             Mathf.Abs(m.m12) <= .0001f;
     }
@@ -108,7 +112,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         float x = head + (eye == 0 ? -.03125f : .03125f);
         var m = camera.projectionMatrix;
         return Vector3.Distance(camera.transform.position, new Vector3(x, 0, 0)) <= .0001f &&
-            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 - 2) <= .0001f &&
+            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 + 2) <= .0001f &&
             Mathf.Abs(m.m02 - (eye == 0 ? -.0625f : .0625f)) <= .0001f && Mathf.Abs(m.m12) <= .0001f;
     }
 
@@ -122,6 +126,11 @@ public sealed class V5PlayerProbe : MonoBehaviour
         if (draws / 2 != pairs || !target || !target.IsCreated() || target.width != width || target.height != width / 2 ||
             !(opticsScene ? OpticsCamera(camera, eye) : BaselineCamera(camera, eye)))
         { failure = "camera oracle"; return; }
+        var gpu = GL.GetGPUProjectionMatrix(camera.projectionMatrix, true);
+        float vertical = opticsScene && eye == 1 ? 64f / 31 : 2;
+        if (GL.invertCulling == desktopWinding || !(Mathf.Abs(gpu.m11 - vertical) <= .0001f &&
+            Mathf.Abs(gpu.m12) <= .0001f))
+        { failure = "render target orientation"; return; }
         if (!ValidView(target) || (gridScaleMilli != 0 && !(Mathf.Abs(camera.aspect - 2) <= .0001f)) ||
              (msaa && (!camera.allowMSAA || camera.actualRenderingPath != RenderingPath.Forward)))
         { failure = "eye view"; return; }
@@ -201,7 +210,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         Check(desktop && desktop.enabled && !desktop.targetTexture && desktop.transform.position == Vector3.zero &&
               desktop.transform.rotation == Quaternion.identity && desktop.worldToCameraMatrix.Equals(desktopView) &&
               desktop.projectionMatrix.Equals(desktopProjection) && desktop.cullingMatrix.Equals(desktopCulling) &&
-              !desktop.allowMSAA && Camera.main == desktop, "restoration");
+              !desktop.allowMSAA && Camera.main == desktop && GL.invertCulling == desktopWinding, "restoration");
     }
 
     bool RequestReset(object identity)
@@ -306,7 +315,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             {
                 CheckRetiredEyes(transport);
                 receipt = " 128x64 serial=" + pairs + " optics=" + ((pairs - 1) % 4) +
-                    " poses=2 frusta=2 owner=1";
+                    " poses=2 frusta=2 owner=1" + (uprightScene ? " chart=upper-right gpuY=positive winding=restored" : "");
             }
             if (msaa)
             {

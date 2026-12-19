@@ -122,6 +122,30 @@ A [profile pose budget](profiles.md#saved-pose-completion-wait) takes precedence
 
 This option can stall the game thread. Capture JSON reports the configured budget, cumulative wait attempts and completions during those waits, and total measured game-thread milliseconds including the flush. Requests already complete at the first check do not count as waits. The counters span disable and resume within the same injector instance.
 
+### Optional OpenVR frame pacing
+
+Set a positive pose completion wait (1–15 ms, for example 12) and add
+`-ugevrRuntimePacing` once at startup. Without the switch the injector
+does not touch the desktop cap or VSync. OpenXR, repeated switches and a
+zero wait are refused. The first valid OpenVR pose saves the current
+settings, sets `Application.targetFrameRate` to −1 and then sets
+`QualitySettings.vSyncCount` to zero. This removes two desktop limits
+while retaining the existing bounded pose wait. It can increase load or
+cause tearing and does not guarantee a particular frame rate.
+
+Tracking interruption or eye-target replacement restores the limits until a valid pose returns.
+Disable, failure and shutdown restore changed fields still at their owned
+values. If the game changes either setting, the next observation preserves
+the edit, releases the other override and stops overriding until VR is
+disabled and enabled again. Identical writes and changes reversed between
+observations cannot be distinguished. The injector never adjusts time scale
+or physics steps for this option.
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls`
+for the simulated 90 Hz pose source, 30 Hz desktop and half-speed game
+clock. Both schedules must advance 0.5 game seconds and 25 physics steps
+per simulated second. This does not measure actual player cadence.
+
 ### Shared rendering and culling settings
 
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.

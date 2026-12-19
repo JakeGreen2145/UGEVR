@@ -32,3 +32,27 @@ The [simulator runs](simulated-openvr-regression.md) also used `UI.FlushDesktopL
 With `CopyPanelOnly` and a canted runtime eye, the injector projects a convex panel and copies whole pixels inside all four edges. It merges adjacent columns with identical limits and reuses the run buffers. The number of texture copies can grow to the eye width. All roots must agree on pixel coverage before and after UI rendering. A folded panel, a corner behind the eye or a changed footprint fails the pass. With `CaptureBeforeUi` and `CaptureUncroppedUi`, the capture stores `panelCopyRegionsBottomLeft` for canted panels and retains `panelCopyXYWHBottomLeft` for ordinary rectangular copies.
 
 With `CopyPanelOnly` and parallel eyes, an edge skew over 0.25 pixels makes the rectangular copy unsafe. On this specific failure the injector unwinds camera and overlay state, checks restoration, skips submission of both eyes and requests a fresh pose on the next cycle. Look for `UI_PANEL_SKEW` in the injector log. A fourth consecutive skew disables rendering. A completed render resets the count. Invalid coordinates, panels behind the camera, mismatched rectangles and restoration failures still fail immediately.
+
+## Overlay placement and opacity
+
+The ordinary Built-in captured screen-overlay route supports explicit
+`[UI] OverlayFollow = HeadFollow|Fixed` and `OverlayOpacity = 0–1`.
+HeadFollow and 1 are the defaults. Fixed uses the tracked head pose from the
+first accepted captured frame for the current camera and render generation.
+The game camera anchor and current calibration still map that pose into each
+eye's world. A new camera or generation, or a frame without a captured root,
+retires the fixed pose.
+
+Opacity multiplies the existing alpha of each borrowed screen-overlay root's
+active CanvasGroup. Nondefault opacity requires exactly one active group at
+each root and refuses descendant groups that bypass inherited opacity. The
+adapter never adds a group or changes interactable or raycast settings.
+Both eyes use the same multiplication, then the scope restores the original
+alpha. A foreign edit to the borrowed value is preserved and prevents
+submission. Separate world-space UI stays outside this borrow.
+
+These overrides require regular Built-in overlay capture. Depth slices,
+panel-only copies and panel clipping are outside this settings route. Run
+`dotnet run --project tests/ManagedBoundary -c Release -- --overlay-presentation`
+for authored motion, opacity, refusal, and restoration checks with managed
+stand-ins. Native alpha blending and headset appearance need separate evidence.

@@ -108,6 +108,23 @@ namespace Ugevr
             internal int? LastUnityFrame;
             internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
+            internal bool SamplingOpenXR;
+            internal double MoveDeadzone { get; private set; }
+            internal double LookDeadzone { get; private set; }
+            bool selectedDeadzones;
+
+            internal void MapStickDeadzones(IOpenXRLocalPlayer player, float move, float look)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || DeviceId != 0 || SamplingOpenXR || Admitted || selectedDeadzones)
+                    throw new InvalidOperationException("Select stick radii once before the first paired sample");
+                if (!(move >= .1f && move <= .8f)) throw new ArgumentOutOfRangeException("move");
+                if (!(look >= .1f && look <= .8f)) throw new ArgumentOutOfRangeException("look");
+                MoveDeadzone = move;
+                LookDeadzone = look;
+                selectedDeadzones = true;
+            }
+
             internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
             enum TriggerState { Ready, Pressed, Releasing }
             TriggerState trigger;
@@ -115,6 +132,36 @@ namespace Ugevr
             double triggerPress = .8, triggerRelease = .6;
             bool reserveWest, waitForUp;
             long westSince;
+
+            long idleSince;
+            int? idleFrame;
+
+            // Observe the mapped axes before a modifier can suppress them. Silence
+            // (no submitted samples) is not evidence of idle controls.
+            internal void TrackIdle(OpenXRLocalEvent input)
+            {
+                if (DeviceId != 0) return;
+                long now = input.DisplayTime;
+                if (now <= 0 || input.West || input.South || input.East || input.Start ||
+                    input.Trigger != 0 || input.MoveX != 0 || input.MoveY != 0 ||
+                    input.LookX != 0 || input.LookY != 0) {
+                    idleSince = 0;
+                } else if (idleSince == 0 || input.Generation != Last.Generation ||
+                           input.Profile != Last.Profile || input.Epoch != Last.Epoch ||
+                           input.Frame <= Last.Frame || now <= Last.DisplayTime ||
+                           now - Last.DisplayTime > 200000000L) {
+                    idleSince = now;
+                }
+                idleFrame = LastUnityFrame;
+            }
+
+            internal bool CanHandBack(IOpenXRLocalPlayer player, int unityFrame)
+            {
+                if (!ReferenceEquals(Player, player) || !(player is IOpenXRLocalGamepad))
+                    throw new InvalidOperationException("Expected the selected cooperating player");
+                return Bound && DeviceId == 0 && idleFrame == unityFrame && idleSince > 0 &&
+                       Last.DisplayTime - idleSince >= 1000000000L;
+            }
 
             internal void MapPauseSelect(IOpenXRLocalPlayer player)
             {
@@ -293,6 +340,7 @@ namespace Ugevr
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
             {
                 Owner = owner; Player = player; Eligible = eligible;
+                MoveDeadzone = LookDeadzone = .2;
             }
 
             public void Dispose()
@@ -337,6 +385,9 @@ namespace Ugevr
 
         static bool Axis(double value) { return value >= -1 && value <= 1; }
 
+        internal double MoveDeadzone { get { return current.MoveDeadzone; } }
+        internal double LookDeadzone { get { return current.LookDeadzone; } }
+
         // Called once after stereo submission. A failed gamepad read never falls
         // through to the OpenXR mapper. Switching back also skips the selection frame.
         internal bool UseOpenXR(ActionPair pair, ulong epoch, int unityFrame)
@@ -345,7 +396,10 @@ namespace Ugevr
             var binding = current;
             if (binding.LastUnityFrame.HasValue && unityFrame <= binding.LastUnityFrame.Value) return false;
             binding.LastUnityFrame = unityFrame;
-            if (binding.DeviceId == 0) return true;
+            if (binding.DeviceId == 0) {
+                binding.SamplingOpenXR = true;
+                return true;
+            }
             LocalGamepadSample sample;
             bool available;
             dispatching = true;
@@ -394,6 +448,7 @@ namespace Ugevr
                 ConfirmSource = binding.ConfirmSource, Confirm = binding.Confirm(pad),
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
+            binding.TrackIdle(input);
             binding.ApplyDpad(ref input);
             binding.ApplyPauseSelect(ref input);
             binding.Last = input;

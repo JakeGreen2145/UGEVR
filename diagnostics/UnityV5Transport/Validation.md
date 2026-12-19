@@ -134,6 +134,22 @@ pair and successful drain. These checks exercise the transport and managed
 camera owner with a simulated Unity camera surface. Actual Unity rendering,
 physical headset IPD adjustment and compositor presentation remain untested.
 
+### R09 four-sample orientation on CPU WARP
+
+Run `python -B -m unittest diagnostics.UnityV5Mono.test_observe.Package`
+from the repository root. The Mono harness renders the asymmetric chart
+into two typeless four-sample eyes. It checks the Forward camera and
+multisample bindings, then counts submissions with both original resources
+in eye order and in `RESOLVE_SOURCE`. Both the normal chart and the opposite
+one-row eye biases must resolve 48 pairs and cancel frame 49 before submission.
+
+The independent readback must reject two reflected eyes on pair 1 and a
+reflected right eye on pair 3, with one and three resolve submissions
+respectively. Both cases must restore the camera and drain. The chart fills
+all samples of each span alike, so the separate mixed-sample shader check
+still tests numerical averaging. This models Unity's texture orientation
+offline. The #507 player observation covered single-sample eyes only.
+
 ## One authorized observation
 
 Only the exclusive validator after separate authorization and lease claim may run

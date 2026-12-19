@@ -94,7 +94,8 @@ namespace Ugevr
             profile = copied.Profile;
             if (state != 1 || (local != null && !local.UseOpenXR(copied, epoch, UnityEngine.Time.frameCount))) return;
             deliveredTime = copied.DisplayTime * 1e-9;
-            gameplay.Consume(copied);
+            if (local == null) gameplay.Consume(copied);
+            else gameplay.Consume(copied, local.MoveDeadzone, local.LookDeadzone);
             if (gameplay.Refusal != null) throw new InvalidOperationException(gameplay.Refusal);
             var p = gameplay.Current;
             if (!p.HasValue) throw new InvalidOperationException("Unconsumed action pair");

@@ -180,8 +180,17 @@ namespace Ugevr
                         var p = poses[i].Position;
                         var q = poses[i].Rotation;
                         var b = pair[i].Frustum(near, far);
-                        var projection = Matrix4x4.Frustum((float)b.Left, (float)b.Right, (float)b.Bottom,
-                            (float)b.Top, near, far);
+                        // D3D12 Mono captures Unity's raw RenderTexture, without
+                        // the Y compensation normally applied when sampling it.
+                        // Swap the full vertical bounds (including off-axis bias)
+                        // only on the hidden camera. OpenXR keeps the original FOV.
+#if UGEVR_V5_MONO
+                        var projection = Matrix4x4.Frustum((float)b.Left, (float)b.Right,
+                            (float)b.Top, (float)b.Bottom, near, far);
+#else
+                        var projection = Matrix4x4.Frustum((float)b.Left, (float)b.Right,
+                            (float)b.Bottom, (float)b.Top, near, far);
+#endif
                         for (int j = 0; j < 16; ++j)
                             if (Single.IsNaN(projection[j]) || Single.IsInfinity(projection[j]))
                                 throw new InvalidOperationException("Nonfinite camera projection");
@@ -195,8 +204,12 @@ namespace Ugevr
                         eye.ResetCullingMatrix();
                         var view = eye.worldToCameraMatrix;
                         int count = 0;
+#if UGEVR_V5_MONO
+                        bool priorWinding = GL.invertCulling;
+#endif
                         Camera.CameraCallback observe = delegate(Camera camera) {
 #if UGEVR_V5_MONO
+                            if (camera == eye && GL.invertCulling == priorWinding) return;
                             if (resolve4x && camera == eye && (!camera.allowMSAA ||
                                 camera.actualRenderingPath != RenderingPath.Forward)) return;
 #endif
@@ -206,8 +219,24 @@ namespace Ugevr
                         };
                         current.MarkRender(eye);
                         Camera.onPreRender += observe;
-                        try { eye.Render(); }
-                        finally { Camera.onPreRender -= observe; }
+                        try
+                        {
+#if UGEVR_V5_MONO
+                            GL.invertCulling = !priorWinding;
+#endif
+                            eye.Render();
+#if UGEVR_V5_MONO
+                            if (GL.invertCulling == priorWinding)
+                                throw new InvalidOperationException("Eye winding changed during render");
+#endif
+                        }
+                        finally
+                        {
+                            Camera.onPreRender -= observe;
+#if UGEVR_V5_MONO
+                            GL.invertCulling = priorWinding;
+#endif
+                        }
                         CheckLease();
 #if UGEVR_V5_MONO
                         if (resolve4x && (!eye || !eye.allowMSAA || eye.actualRenderingPath != RenderingPath.Forward))

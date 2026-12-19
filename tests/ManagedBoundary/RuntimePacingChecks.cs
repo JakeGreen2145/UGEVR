@@ -1,0 +1,109 @@
+using System;
+using Ugevr;
+
+static class RuntimePacingChecks
+{
+    public static void Run(Action<bool,string> check)
+    {
+        const string flag="-ugevrRuntimePacing";
+        check(!RuntimePacing.Requested(new[]{"game"}) && RuntimePacing.Requested(new[]{"game",flag}),
+              "Only an explicit runtime pacing request opts in");
+        foreach(var args in new[]{new[]{"game",flag,flag},new[]{"game",flag+"=false"},
+                                  new[]{"game",flag,"-ugevrOpenXR"},new[]{"game","-ugevrOpenXRV5",flag}})
+        {
+            bool refused=false;
+            try { RuntimePacing.Requested(args); }
+            catch(ArgumentException) { refused=true; }
+            catch(NotSupportedException) { refused=true; }
+            check(refused,"Reject ambiguous pacing requests and OpenXR");
+        }
+
+        int cap=30, sync=2, writes=0;
+        bool fault=false, refuseRestore=false;
+        RuntimePacing Create(int budget) => new RuntimePacing(budget,
+            ()=>cap, value=>{writes++; cap=value;},
+            ()=>sync, value=>{
+                writes++;
+                if(refuseRestore && value!=0) return;
+                sync=value;
+                if(fault && value==0) throw new InvalidOperationException();
+            });
+        foreach(int budget in new[]{-1,0,16})
+        {
+            bool refused=false;
+            try { Create(budget); } catch(ArgumentException) { refused=true; }
+            check(refused && writes==0,"Require an explicit bounded pose wait before changing pacing");
+        }
+        var pacing=Create(12);
+        check(writes==0 && !pacing.Observe(),"No writes before valid tracking");
+
+        // One second at 1,800 ticks/s. A simulated 90 Hz pose source sets
+        // the minimum interval. VSync takes precedence over the fallback cap.
+        (int frames,int scaledTicks,int physicsSteps) Simulate()
+        {
+            int frames=0, scaled=0, steps=0, accumulator=0;
+            for(int time=0; time<1800;)
+            {
+                int desktop=sync>0 ? sync*30 : cap>0 ? 1800/cap : 0;
+                int elapsed=Math.Max(20,desktop);
+                time+=elapsed;
+                frames++;
+                scaled+=elapsed/2;
+                accumulator+=elapsed/2;
+                while(accumulator>=36) { steps++; accumulator-=36; }
+            }
+            return (frames,scaled,steps);
+        }
+        check(Simulate()==(30,900,25),"Desktop baseline at half game speed");
+        pacing.OnValidPose();
+        pacing.OnValidPose();
+        check(writes==2 && cap==-1 && sync==0 && Simulate()==(90,900,25),
+              "Pose cadence without advancing the simulated clock or physics faster");
+        pacing.Suspend();
+        check(cap==30 && sync==2 && Simulate()==(30,900,25),"Tracking loss returns desktop pacing");
+        cap=45; sync=0;
+        pacing.OnValidPose();
+        pacing.Disable();
+        pacing.Disable();
+        check(cap==45 && sync==0 && writes==6 && Simulate()==(45,900,25),
+              "Reacquire new desktop values and restore only changed fields once");
+        sync=1;
+        fault=true;
+        bool failed=false;
+        try { pacing.OnValidPose(); } catch(InvalidOperationException) { failed=true; }
+        check(failed && cap==45 && sync==1,"Rollback both fields when the second setter throws after writing");
+        fault=false;
+        foreach(int edits in new[]{1,2,3})
+        {
+            cap=45; sync=1;
+            pacing.OnValidPose();
+            if((edits&1)!=0) cap=72;
+            if((edits&2)!=0) sync=3;
+            check(pacing.Observe(),"Detect game edit");
+            int before=writes;
+            pacing.Suspend();
+            pacing.OnValidPose();
+            pacing.Disable();
+            check(writes==before && cap==((edits&1)!=0 ? 72 : 45) && sync==((edits&2)!=0 ? 3 : 1),
+                  "Yield until explicit disable, preserving edits and restoring the untouched field");
+        }
+        cap=-1; sync=0;
+        int previous=writes;
+        pacing.OnValidPose();
+        pacing.Disable();
+        check(writes==previous,"Never claim already unrestricted game values");
+        cap=60; sync=1;
+        pacing.OnValidPose();
+        sync=2;
+        pacing.Disable();
+        check(cap==60 && sync==2,"Failure teardown preserves an edit before the next observation");
+        pacing.OnValidPose();
+        refuseRestore=true;
+        failed=false;
+        try { pacing.Disable(); } catch(InvalidOperationException) { failed=true; }
+        check(failed && cap==60 && sync==0,"Report a refused VSync restore and still restore the cap");
+        refuseRestore=false;
+        pacing.Disable();
+        check(sync==2 && cap==60,"Keep the original until a later lifecycle cleanup succeeds");
+    }
+}

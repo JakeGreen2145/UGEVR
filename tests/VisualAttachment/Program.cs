@@ -149,6 +149,8 @@ Console.WriteLine("Visual attachment checks passed");
 ReattachmentChecks.Run();
 NearbyAttachmentChecks.Run();
 VisualAttachmentResetChecks.Run();
-if (args.Length == 2 && args[0] == "--profile-host") ProfileHmdAttachmentChecks.Run(args[1]);
+if (args.Length == 2 && args[0] is "--profile-startup" or "--profile-startup-relaunch")
+    ProfileHmdAttachmentChecks.Run(args[1], args[0]);
+else if (args.Length == 2 && args[0] == "--profile-host") ProfileHmdAttachmentChecks.Run(args[1]);
 else ProfileHmdAttachmentChecks.Run();
 if (args.Length == 1) StoredAttachmentChecks.Run(args[0]);

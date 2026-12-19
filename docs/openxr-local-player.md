@@ -94,6 +94,29 @@ This maps input for a cooperative recipient. The game decides how to handle
 the commands. The `-ConfirmOnly` tests use synthetic Touch and Index pairs,
 without a running game.
 
+## Choose independent OpenXR stick deadzones
+
+Immediately after binding the selected player, before the first paired
+sample, choose one radius for Move and one for Look.
+
+~~~csharp
+input.MapStickDeadzones(this, move: 0.125f, look: 0.5f);
+~~~
+
+Both radii must be finite and between 0.1 and 0.8 inclusive. Each applies
+to the length of its logical stick after hand selection. At or inside the
+radius the stick is neutral. Outside, the remaining range scales linearly
+to unit length while preserving direction. The same radii govern all
+three neutral admission samples. A held stick above either radius interrupts
+admission. Configure before sampling so a new radius cannot reclassify
+earlier drift.
+
+Each new binding defaults to 0.2 on both sticks. A peer, a second selection
+or a cached gamepad binding cannot change the radii. Cached gamepad values
+are already normalized by their owner. The recording route keeps its
+existing defaults. Synthetic checks cover each boundary and new ownership.
+Live game response remains unverified.
+
 ## Map a digital Confirm action
 
 After binding and selecting the input source, the selected component can
@@ -159,8 +182,8 @@ stick and modifier are suppressed, including in the existing observed
 controls. Other controls keep their values. The SDK has no new direction
 field. South cannot serve as both Confirm and the modifier.
 
-The gate uses the already mapped axes. The paired mapper applies its 0.2
-radial deadzone once. Cached gamepad values are already normalized. A
+The gate uses the already mapped axes. The paired mapper applies the
+selected radius once. Cached gamepad values are already normalized. A
 cardinal requires at least 0.8 on one axis and at most 0.25 on the other.
 Diagonals produce no direction. Holding requires at least 0.6 in the same
 direction with the same cross-axis limit. After a release or reversal,
@@ -261,6 +284,29 @@ display time, profile and epoch identify the scheduling OpenXR pair.
 `DeviceId` and `GamepadSequence` identify the selected gamepad sample and are
 zero for OpenXR. Cancellation retains the last delivered identity. The
 component ignores the pad's `Current` flag and never reads a global device.
+
+### Opt-in idle handback
+
+A player that wants automatic handback can call
+`input.TryHandBackToGamepad(this, pairedDeviceId)` on the main thread after
+the pump each frame while its own paired gamepad is available. The call
+returns true only when it switches. Configure the new binding before the
+next pump. Without this call, selection stays manual.
+
+One second of continuous neutral OpenXR samples qualifies. The interval uses
+predicted display time, starting at neutral admission or the first rest
+sample after activity. Every mapped axis must be exactly zero and every
+button up, including controls reserved by modifiers. A gap over 200 ms,
+non-increasing time or frame, or changed generation, profile or epoch resets
+the interval. A frame without a fresh submission cannot trigger a switch.
+The method never samples the prospective gamepad.
+
+Use `SelectOpenXR(this)` on a deliberate return request. Both directions
+cancel the previous binding and require fresh neutral admission. Missing
+gamepad input revokes the binding. It never triggers an automatic return.
+The offline Touch and Index contracts cover idle timing, interrupted rest,
+held takeover and loss. Actual game input and Unity callback timing remain
+unverified.
 
 ## Menu capture
 
@@ -431,6 +477,22 @@ the read-only SDK observer nor the normal recording path opens a host.
 Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -FeedbackOnly`
 for the managed contract with a manual clock and fake outputs. This entry
 does not build native code or create an XR session.
+
+### Paired button-to-rumble trace
+
+Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -ConfirmOnly`
+for the [cooperative player fixture](../tests/OpenXRLocalConfirmContract.cs).
+It maps synthetic Touch and Index primary buttons through gameplay before
+the player answers rising South and West edges with low and high motor
+commands. These reactions belong to the fixture alone.
+
+The software clock is independent of display time. The left pulse committed
+at 10 ms and consumed at 35 ms expires at 110 ms. A right pulse at 120 ms
+stops at 160 ms when only South rises. Both hands restart together at
+200 ms and stop on ownership loss at 260 ms. The trace checks held inputs,
+duplicate stereo delivery, a wrong source and both hand outputs before and
+after cancellation. No Unity device commands, game rumble interception,
+OpenVR origins or physical feedback are exercised.
 
 ## Controlled component delivery
 

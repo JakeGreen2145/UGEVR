@@ -73,6 +73,100 @@ static class LocalConfirmContract
         if (!ok) throw new Exception(label);
     }
 
+    // A cooperative fixture responds to game-side button edges, not raw hands.
+    // Each command replaces both motor levels. A held button never renews one.
+    sealed class RumblePlayer : IOpenXRLocalPlayer
+    {
+        internal OpenXRLocalFeedback Recorder;
+        internal OpenXRLocalFeedback.SoftwareHost Host;
+        internal int Calls, Cancellations;
+        bool south, west;
+
+        public bool AcceptOpenXR(OpenXRLocalEvent e)
+        {
+            ++Calls;
+            if (e.Phase == Phase.Cancelled) {
+                ++Cancellations;
+                Check(Host.Closed && Host.Left.Intensity==0 && Host.Right.Intensity==0,
+                      "hand output survived cancellation");
+                return true;
+            }
+            bool low = e.South && !south, high = e.West && !west;
+            south = e.South;
+            west = e.West;
+            if (!low && !high) return true;
+            Check(Recorder.StageRumble(this, e, OpenXRLocalSource.Gamepad, 42, 1, 1) ==
+                  OpenXRLocalRumbleResult.WrongSource, "accepted another slot");
+            Check(Recorder.StageRumble(this, e, OpenXRLocalSource.OpenXR, 0, low ? .25f : 0, high ? .75f : 0) ==
+                  OpenXRLocalRumbleResult.Staged && !Host.TryConsume(), "feedback before player acceptance");
+            return true;
+        }
+    }
+
+    static void RumbleTrace(uint profile)
+    {
+        long clock = 0;
+        int frame = 0;
+        var slot = new OpenXRLocalDelivery();
+        var player = new RumblePlayer();
+        var link = slot.Bind(player, () => true);
+        player.Recorder = link.RecordAddressedFeedback(player, OpenXRLocalSource.OpenXR, 0, () => clock);
+        var host = player.Host = player.Recorder.OpenSoftwareHost(player, OpenXRLocalHands.Both);
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        Action<int,uint,uint> submit = (ms, left, right) => {
+            clock = ms;
+            ++frame;
+            var pair = new ActionPair {
+                Generation=7, Number=(ulong)frame, DisplayTime=frame*11000000L, Profile=profile,
+                Left=new ActionHand { Primary=left }, Right=new ActionHand { Primary=right }
+            };
+            Check(slot.UseOpenXR(pair, 1, frame) && !slot.UseOpenXR(pair, 1, frame), "second eye rumble");
+            mapper.Consume(pair);
+            Check(mapper.Refusal==null, "rumble mapper refused");
+            if (pad.HasOwnedDevice) slot.Publish(pair, 1, pad.ReadDual());
+            Check(player.Calls==Math.Max(0,frame-2), "rumble admission or duplicate");
+        };
+        Action<int,bool,float,float> observe = (ms, consume, left, right) => {
+            clock = ms;
+            Check(host.TryConsume()==consume && !host.TryConsume(), "duplicate or missing motor command");
+            var l = host.Left;
+            var r = host.Right;
+            Check(!host.ActuatorAvailable && l.FrequencyHz==80 && r.FrequencyHz==160 &&
+                  l.Intensity==left && r.Intensity==right, "wrong hand or deadline at " + ms);
+            Console.WriteLine("software rumble profile={0} ms={1} left80={2} right160={3} consumed={4} closed={5}",
+                              profile, ms, l.Intensity, r.Intensity, consume, host.Closed);
+        };
+        submit(1,0,0); submit(2,0,0); submit(3,0,0);
+        observe(3,false,0,0);
+        submit(10,1,0);
+        observe(35,true,.25f,0); // Late consumption cannot extend the commit deadline.
+        submit(60,1,0);
+        submit(109,0,0);
+        observe(109,false,.25f,0);
+        observe(110,false,0,0);
+        submit(120,0,1);
+        observe(120,true,0,.75f);
+        submit(155,0,1);
+        observe(155,false,0,.75f);
+        submit(160,1,1); // Only South rose. Stop the right hand before consumption.
+        Check(host.Left.Intensity==0 && host.Right.Intensity==0 && host.Right.Stops==1, "late silent-channel stop");
+        Console.WriteLine("software rumble profile={0} ms={1} rightStops={2} before consumption",
+                          profile, clock, host.Right.Stops);
+        observe(170,true,.25f,0);
+        submit(190,0,0);
+        submit(200,1,1);
+        observe(200,true,.25f,.75f);
+        observe(260,false,.25f,.75f);
+        slot.Revoke();
+        observe(260,false,0,0);
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed && player.Cancellations==1 &&
+              player.Recorder.Accepted==4 && host.Left.Pulses==3 && host.Right.Pulses==2 &&
+              host.Left.Stops==1 && host.Right.Stops==2, "pulse, expiry or stop accounting");
+        Console.WriteLine("PASS paired game edges to independent software hands profile={0}", profile);
+    }
+
     static void MenuAndVector()
     {
         var slot = new OpenXRLocalDelivery();
@@ -263,6 +357,139 @@ static class LocalConfirmContract
         Reject(() => late.MapTriggerConfirm(player, .625, .375));
         slot.Close();
         Console.WriteLine("PASS threshold validation, exclusive selection and restored defaults");
+    }
+
+    static void StickRadii(uint profile, float move, float look)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        Reject(() => link.MapStickDeadzones(new Player(), move, look));
+        foreach (float invalid in new[] { .099f, .801f, float.NaN, float.PositiveInfinity, float.NegativeInfinity }) {
+            foreach (bool first in new[] { true, false }) {
+                try { link.MapStickDeadzones(player, first ? invalid : move, first ? look : invalid); }
+                catch (ArgumentOutOfRangeException) { continue; }
+                throw new Exception("invalid radius accepted");
+            }
+        }
+        link.MapStickDeadzones(player, move, look);
+        Reject(() => link.MapStickDeadzones(player, .2f, .2f));
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        int frame = 0;
+        Action<float,float,double,double> send = (x,y,expectedX,expectedY) => {
+            ++frame;
+            var pair = new ActionPair {
+                Generation=1, Number=(ulong)frame, DisplayTime=frame*11000000L, Profile=profile,
+                Left=new ActionHand { X=x }, Right=new ActionHand { Y=-y }
+            };
+            Check(slot.UseOpenXR(pair, 0, frame) && !slot.UseOpenXR(pair, 0, frame), "duplicate radius sample");
+            mapper.Consume(pair, slot.MoveDeadzone, slot.LookDeadzone);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "radius mapper");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0,frame-6), "neutral admission used wrong radius");
+            if (frame < 7) return;
+            var e = player.Last;
+            Check(Math.Abs(e.MoveX-expectedX)<.000001 && Math.Abs(e.LookY+expectedY)<.000001 &&
+                  e.LookX==0 && e.MoveY==0 && e.Frame==(ulong)frame, "individual radial response at " + frame);
+        };
+        const float delta = 1f/1024;
+        send(move+delta,0,0,0);
+        send(move,look,0,0);
+        send(0,0,0,0);
+        send(0,look+delta,0,0);
+        for (int i=0;i<3;++i) send(move,look,0,0);
+        send(move-delta,look-delta,0,0);
+        send(move,look,0,0);
+        send(move+delta,look,delta/(1.0-move),0);
+        send(move,look+delta,0,delta/(1.0-look));
+        send((1+move)/2,(1+look)/2,.5,.5);
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed && player.Cancellations==1, "radius cancellation");
+        var fresh = slot.Bind(player, () => true);
+        Check(slot.MoveDeadzone==.2 && slot.LookDeadzone==.2, "inherited stick radii");
+        Check(slot.UseOpenXR(new ActionPair(),0,frame+1), "fresh selection");
+        Reject(() => fresh.MapStickDeadzones(player, move, look));
+        slot.Close();
+        Console.WriteLine("PASS profile={0} Move={1} Look={2} below/at/above and neutral admission", profile, move, look);
+    }
+
+    static void IdleHandoff(uint profile)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        link.MapPauseSelect(player);
+        var pair = new ActionPair { Generation=1, Profile=profile };
+        int frame = 0;
+        Action<long,OwnedDualPadState,bool> submit = (delta, pad, idle) => {
+            ++frame;
+            ++pair.Number;
+            pair.DisplayTime += delta;
+            Check(slot.UseOpenXR(pair, 1, frame) && !slot.UseOpenXR(pair, 1, frame), "duplicate idle frame");
+            slot.Publish(pair, 1, pad);
+            Check(link.CanHandBack(player, frame)==idle && !link.CanHandBack(player, frame+1),
+                  "stale or premature idle decision " + frame);
+        };
+        var rest = new OwnedDualPadState();
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(200000000, new OwnedDualPadState { Pad=new OwnedPadState { ButtonDown=true } }, false);
+        Check(!player.Last.West, "reserved button leaked");
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(200000001, rest, false); // Silence is not inactivity.
+        for (int i=0;i<4;i++) submit(200000000, rest, false);
+        submit(200000000, new OwnedDualPadState { LookY=.0001 }, false);
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        ++pair.Generation;
+        for (int i=0;i<5;i++) submit(200000000, rest, false);
+        submit(199999999, rest, false);
+        submit(1, rest, true);
+        Reject(() => link.CanHandBack(new Player(), frame));
+        link.Dispose();
+        Check(!link.CanHandBack(player, frame) && player.Cancellations==1, "stale owner");
+
+        var gamepad = slot.Bind(player, () => true);
+        gamepad.DeviceId = 42;
+        gamepad.LastUnityFrame = frame;
+        gamepad.MapConfirm(player, Mapping.SouthButton);
+        int calls = player.Calls;
+        for (int i=0;i<=5;i++) {
+            player.Cached = new LocalGamepadSample {
+                DeviceId=42, UnityFrame=frame+i, Sequence=(ulong)i+1,
+                State=new OwnedDualPadState { Pad=new OwnedPadState { Added=true, Enabled=true }, SouthDown=i==1 || i==5 }
+            };
+            ++pair.Number;
+            pair.DisplayTime += 11000000;
+            Check(!slot.UseOpenXR(pair, 1, frame+i) && !slot.UseOpenXR(pair, 1, frame+i) &&
+                  player.Calls==calls+Math.Max(0,i-3), "handback admission or duplicate");
+        }
+        Check(player.Presses==1 && player.Last.Source==OpenXRLocalSource.Gamepad, "pad did not own press");
+        gamepad.Dispose(); // Deliberate OpenXR takeover while held.
+        frame += 5;
+        var renewed = slot.Bind(player, () => true);
+        renewed.LastUnityFrame = frame;
+        renewed.MapConfirm(player, Mapping.RightTrigger);
+        var device = new Pad();
+        var mapper = new OpenXRGameplay(() => device, false);
+        calls = player.Calls;
+        Check(!slot.UseOpenXR(pair, 1, frame), "selection frame reused");
+        for (int i=1;i<=5;i++) {
+            ++pair.Number;
+            pair.DisplayTime += 11000000;
+            pair.Right.Trigger = i==1 || i==5 ? 1 : 0;
+            Check(slot.UseOpenXR(pair, 1, frame+i) && !slot.UseOpenXR(pair, 1, frame+i), "duplicate takeover");
+            mapper.Consume(pair);
+            if (device.HasOwnedDevice) slot.Publish(pair, 1, device.ReadDual());
+            Check(player.Calls==calls+Math.Max(0,i-3), "takeover admission");
+        }
+        Check(player.Last.Source==OpenXRLocalSource.OpenXR && player.Last.Confirm, "renewed press missing");
+        slot.Revoke();
+        slot.Close();
+        mapper.Cancel();
+        Check(mapper.Drain(10) && device.CleanupConfirmed && player.Presses==2 && player.Releases==0 &&
+              player.Cancellations==3 && !player.Last.Confirm, "idle handoff stuck or released");
+        Console.WriteLine("PASS idle handback, deliberate takeover and loss profile={0} presses=2 releases=0 cancellations=3", profile);
     }
 
     static void Limited()
@@ -555,14 +782,20 @@ static class LocalConfirmContract
 
     static void Main()
     {
+        RumbleTrace(1);
+        RumbleTrace(2);
         Analog(1);
         Analog(2);
         Analog(1, true);
         Analog(2, true);
         ThresholdSelection();
+        StickRadii(1, .125f, .5f);
+        StickRadii(2, .8f, .1f);
         PauseSelect(1);
         PauseSelect(2);
         MenuAndVector();
+        IdleHandoff(1);
+        IdleHandoff(2);
         Limited();
         ShiftedPairs(1);
         ShiftedPairs(2);

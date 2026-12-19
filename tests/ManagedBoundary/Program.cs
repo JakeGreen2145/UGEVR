@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--overlay-presentation")
+        {
+            OverlayPresentationChecks.Run(Assert);
+            Console.WriteLine("Overlay presentation checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);
@@ -129,6 +135,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        OverlayPresentationChecks.Run(Assert);
         TaaHistoryChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
         SessionFilesChecks.Run(Assert);
@@ -206,9 +213,11 @@ class Program
     }
     static void ProjectionChecks()
     {
+        RuntimePacingChecks.Run(Assert);
         DelayedStereoChecks.Run(Assert);
         BinocularGridChecks.Run(Assert);
         EyeFarClipChecks.Run(Assert);
+        SingleViewChecks.Run(Assert);
         EyeShadowChecks.Run(Assert);
         EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};

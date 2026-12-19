@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require twenty-nine receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require thirty-one receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -136,6 +136,15 @@ The package test compares the omitted scale with explicit `1` through
 the same WARP resize. Both must allocate exactly the recommended sizes
 and produce identical stereo receipts through shutdown. No default
 player run is needed for this software control.
+
+The WARP-only `scale-odd` control uses 0.75 with opposite eyes limiting
+width and height. Require 129×65 recommended to allocate 97×49 for 60
+pairs, then 134×70 to allocate 101×53 for three pairs. Both half-pixel
+extent ties round up. The camera harness projects and clips strips to the
+allocated viewport. The loader checks every pixel center and reports white
+area and both boundary columns per eye. An independent integer world-space
+calculation checks the receipt, including the two session retirements.
+This adds no player launch option or Unity evidence.
 
 ### Controlled paired result
 
@@ -385,6 +394,73 @@ The offline package test projects corners from simulated camera matrices
 and draws rectangles on CPU WARP. Only this harness cancels frame 49.
 It cannot establish Unity rasterization or headset presentation. A player
 observation remains separately gated by the limits and cleanup below.
+
+### Vertical orientation profile
+
+Use `-Upright` alone at preparation for a new `v5-mono-upright` observation.
+Both editor and player must receive `-v5FixtureUpright`. This retains the
+four poses and five markers above and moves only the positive-Y marker
+0.1875 m to the right. The negative-Y marker stays centered horizontally
+in world space. Row zero must face positive Y in each submitted array
+slice. A reversed image fails even if both eyes have the same inversion.
+The observer does not correct or select an orientation after capture.
+
+The original attempt at `2032260` failed on the first pair. Both eyes
+matched 8,128 of 8,192 forward pixels and all 8,192 reflected pixels
+(`reverseDiff=0,0`). The loader refused the projection before counting a
+pair. The editor exited 0, player and observer exited 1, and the loader
+closed with `CCLSI`. There was no timeout or replay.
+
+The single-sample producer, swapchain transfer and readback preserve rows.
+The Mono correction reverses the hidden camera's vertical frustum bounds
+for Unity's render target and reverses winding only around each render.
+The player checks the negative camera Y scale, positive GPU Y scale via
+`GL.GetGPUProjectionMatrix` for a texture, and restored culling state.
+The submitted OpenXR views and the native pixel oracle remain unchanged.
+
+Each retired managed row adds `chart=upper-right gpuY=positive winding=restored`. Each native row adds
+`reverseDiff=L,R`, the number of pixels in each eye that disagree with
+the vertically reflected reference. Require all 8,192 direct matches and
+the exact nonzero reflected difference per eye. Replay calculates these
+counts from the projected white mask and its reflection. The original
+`-Optics` profile and its #491 receipts remain symmetric and cannot
+establish row orientation.
+
+The offline WARP harness models Unity's render-target Y reversal. Flipping
+both eyes must reproduce the original first-pair refusal and close cleanly.
+An additional WARP-only FOV bias moves every marker down exactly one row
+on the left and up one on the right without changing its area. This checks
+the off-axis projection term as well as the vertical scale.
+Winding interference and a render exception must cancel before staging and
+restore the original culling state. The harness also flips only the right eye's rendered spans
+on pair three. Require two accepted pairs, full direct agreement on the
+left, full reflected agreement on the right, rejection of pair three,
+camera restoration and `close CCLSI`. This negative control is confined
+to WARP. A player run requires separate authorization, the usual 48-pair
+proof and the cleanup requirements below.
+
+### Retained upright result (#507)
+
+On 19 December 2026, `v5-mono-upright-262cb15` attempt 1 passed on
+`262cb1578e7632d74a3578909cde10b581ab5c87` against frozen base
+`f6381cc514a7abf0363667ab7c0ef0cdea28cb42`. The private Unity 2019.4.31f1
+Win64 Mono D3D12 player completed 48 single-sample `-Upright` pairs
+across four poses (96 draws). Every pair reported
+`chart=upper-right gpuY=positive winding=restored`. Both 128×64 eyes
+matched all 8,192 pixels directly on every pair, with `reverseDiff=64,64`.
+Independent replay confirmed `rowZero=positiveY`, restoration, target
+release and ordered drain (`CCLSI`).
+
+Editor, player, observer and replay exited zero. Two cleanup snapshots
+found no remaining owned processes. The earlier `2032260` attempt remains
+failed. This observation covers only the private scripted upright profile.
+Default rendering, 4× MSAA and external compositor output were outside it.
+
+| Retained evidence | SHA-256 |
+|---|---|
+| Preflight | `db6cb40e7f9fa9e694d8cab9f21ac62bdc44bec0e785a78a99592e0eaf4d03a0` |
+| Run | `179b60fc5a5441131bd3332f2ce6a05872bba25cd037e11afd8f46f6da0d2cb8` |
+| Individual record digest | `cf331d53d6a280a37ee2552b71e7f3fa0596b02fcc989fb81c2e742c65e1323a` |
 
 ## Exclusive validator after separate authorization and lease claim
 

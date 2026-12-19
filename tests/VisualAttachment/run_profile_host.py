@@ -45,7 +45,8 @@ def main():
             "\n".join([str(deployment), str(store), probe.GAME, build] +
                       [f"{digest} {name}" for name, digest in hashes.items()]) + "\n", encoding="utf-8",
         )
-        subprocess.run(["dotnet", fixture, "--profile-host", work], check=True, timeout=90)
+        for mode in ("--profile-startup", "--profile-startup-relaunch", "--profile-host"):
+            subprocess.run(["dotnet", fixture, mode, work], check=True, timeout=90)
         verify_deployment(deployment, hashes)
 
 
