@@ -6,7 +6,7 @@ auto depth = reinterpret_cast<XrSwapchain>(uintptr_t{5});
 struct Fixture {
     Warp warp;
     ComPtr<Texture> colors[2], buffers[2], colorImage, depthImages[2];
-    bool useDepth = false, reverse = true;
+    bool useDepth = false, reverse = true, reclip = false;
     int waits = 0;
     std::string mode;
     ULONG colorRefs = 0, depthRefs = 0;
@@ -87,6 +87,12 @@ XrResult WaitPair(XrSwapchain chain, const XrSwapchainImageWaitInfo* info) {
     return XR_SUCCESS;
 }
 
+// The scripted loader knows the target distances in meters from its own
+// timeline. Never derive the reference from the submitted layer or camera.
+bool MovedPlane() { return test->reclip && predicted > timeBase + 1; }
+float NearMeters() { return MovedPlane() ? .5f : .25f; }
+float FarMeters() { return MovedPlane() ? 8.f : 12.f; }
+
 void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
     auto& warp = test->warp;
     D3D11_TEXTURE2D_DESC desc{};
@@ -108,11 +114,11 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
             double u = (x + .5) / 13, v = (y + .5) / 7;
             double dx = (1 - u) * std::tan(fov.angleLeft) + u * std::tan(fov.angleRight);
             double dy = (1 - v) * std::tan(fov.angleUp) + v * std::tan(fov.angleDown);
-            double meters = (2 - views[eye].pose.position.x * .25) / (1 + dx * .25 + dy * .125);
+            double meters = ((MovedPlane() ? 1.5 : 2) - views[eye].pose.position.x * .25) / (1 + dx * .25 + dy * .125);
             if (isDepth) {
                 double raw = (row[x] & 0xffffff) / 16777215.0;
                 double forward = test->reverse ? 1 - raw : raw;
-                double distance = 1 / ((1 - forward) / .25 + forward / 12);
+                double distance = 1 / ((1 - forward) / NearMeters() + forward / FarMeters());
                 Check(std::abs(distance - meters) < .0001, "depth eye, geometry, orientation and scale");
             } else {
                 Check(row[x] == (0xff000000u | (eye << 20) | (y << 12) | (x << 8) |
@@ -125,7 +131,7 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
 
 XrResult ReleasePair(XrSwapchain chain, const XrSwapchainImageReleaseInfo* info) {
     Check(chain == color || chain == depth, "release identity");
-    if (test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
+    if (test->reclip || test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
         if (test->mode.find("float") == 0) {
             UINT count = 1;
             D3D11_VIEWPORT vp{};
@@ -153,8 +159,8 @@ XrResult EndPair(XrSession s, const XrFrameEndInfo* info) {
             Check(z && z->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR && !z->next &&
                 z->subImage.swapchain == depth && z->subImage.imageArrayIndex == eye &&
                 !memcmp(&sub.imageRect, &z->subImage.imageRect, sizeof(XrRect2Di)) &&
-                z->minDepth == 0 && z->maxDepth == 1 && z->nearZ == (test->reverse ? 12.f : .25f) &&
-                z->farZ == (test->reverse ? .25f : 12.f), "composition depth mapping");
+                z->minDepth == 0 && z->maxDepth == 1 && z->nearZ == (test->reverse ? FarMeters() : NearMeters()) &&
+                z->farZ == (test->reverse ? NearMeters() : FarMeters()), "composition depth mapping");
         }
     }
     auto result = Project(s, info);
@@ -198,7 +204,8 @@ extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     test = new Fixture;
     test->mode = mode;
     test->useDepth = test->mode != "default" && test->mode != "unavailable" && test->mode != "format";
-    test->reverse = test->mode != "forward" && test->mode != "float-typed";
+    test->reclip = test->mode == "reclip" || test->mode == "reclip-forward";
+    test->reverse = test->mode != "forward" && test->mode != "float-typed" && test->mode != "reclip-forward";
     offered = {expectedFormat};
     if (test->mode != "format") offered.push_back(DXGI_FORMAT_D24_UNORM_S8_UINT);
     test->colorImage = test->warp.Make(Color(2), 10);

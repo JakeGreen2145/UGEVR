@@ -39,6 +39,11 @@ static class DepthContract
     // using the actual camera positions and off-axis clip bounds supplied by the owner.
     static void Rasterize(Camera camera)
     {
+        Rasterize(camera, 4, 2);
+    }
+
+    static void Rasterize(Camera camera, double planeUnits, double unitsPerMeter)
+    {
         int index = RenderTexture.allocated.IndexOf(camera.targetTexture) - 1;
         var p = camera.projectionMatrix;
         var pixels = new uint[13 * 7];
@@ -48,17 +53,73 @@ static class DepthContract
         {
             double left = p.l + (p.r - p.l) * (x + .5) / 13;
             double top = p.t + (p.b - p.t) * (y + .5) / 7;
-            double distance = (8 - .5 * camera.transform.position.x) * p.n / (2 * p.n + left * .5 + top * .25);
+            double distance = (planeUnits - .25 * camera.transform.position.x) * p.n / (p.n + left * .25 + top * .125);
             double z = p.f / (p.f - p.n) * (1 - p.n / distance);
             if (SystemInfo.usesReversedZBuffer) z = 1 - z;
             depth[13 * y + x] = (uint)Math.Round(z * 16777215);
-            pixels[13 * y + x] = 0xff000000u | (uint)(index << 20 | y << 12 | x << 8) | (uint)Math.Round(distance * 16);
+            pixels[13 * y + x] = 0xff000000u | (uint)(index << 20 | y << 12 | x << 8) | (uint)Math.Round(distance * 32 / unitsPerMeter);
         }
         DrawEye(index, pixels, depth);
     }
 
+    // Same owner, texture lease and prediction stream. Move the plane and
+    // change both clip distances, with one rejected prediction in between.
+    static void Reclip(bool reverse)
+    {
+        SetupDepth(reverse ? "reclip" : "reclip-forward");
+        SystemInfo.usesReversedZBuffer = reverse;
+        RenderTexture.allocated.Clear();
+        var source = new GameObject("desktop").AddComponent<Camera>();
+        const double scale = .5;
+        source.nearClipPlane = .125f;
+        source.farClipPlane = 6;
+        var owner = new OpenXRBuiltInOwner(Loader, () => true, scale, true);
+        Check(owner.Pump(source) == Pass.Tick, "initial calibration tick");
+        Camera.during = eye => Rasterize(eye, 1, scale);
+        Check(owner.Pump(source) == Pass.Submitted, "first calibrated pair");
+        var first = owner.LastScheduled;
+        source.nearClipPlane = .25f;
+        source.farClipPlane = 4;
+        int draws = 0;
+        Camera.during = eye => {
+            ++draws;
+            // A third, deliberately distinct surface makes leaked writes from
+            // this abandoned draw distinguishable from either accepted pair.
+            Rasterize(eye, 1.25, scale);
+            // Leave the explicit matrix and attachment pointers intact.
+            if (reverse) eye.nearClipPlane = .125f;
+        };
+        Camera.afterPreRender = eye => {
+            if (reverse) eye.nearClipPlane = .25f; // transient left-eye mismatch
+            else if (draws == 2) eye.farClipPlane = 6; // late right-eye mismatch
+        };
+        try
+        {
+            Check(owner.Pump(source) == Pass.Skipped && draws == (reverse ? 1 : 2),
+                "discard the whole prediction on private eye clip drift");
+        }
+        finally { Camera.afterPreRender = null; }
+        Check(owner.LastScheduled.Equals(first) && owner.Skipped == 1 && owner.Submitted == 1 &&
+            source.nearClipPlane == .25f && source.farClipPlane == 4 && Camera.onPreRender == null,
+            "source and observer cleanup after clip refusal");
+        Camera.during = eye => {
+            Check(eye.nearClipPlane == .25f && eye.farClipPlane == 4, "fresh private clips");
+            Rasterize(eye, .75, scale);
+        };
+        Check(owner.Pump(source) == Pass.Submitted && RenderTexture.allocated.Count == 3 &&
+            owner.LastScheduled.Generation == first.Generation && owner.LastScheduled.Number > first.Number &&
+            owner.LastScheduled.DisplayTime > first.DisplayTime && owner.Submitted == 2,
+            "fresh pair reuses both targets");
+        Check(!owner.TryDrain() && owner.TryDrain() && RenderTexture.allocated.TrueForAll(t => !t.IsCreated()),
+            "recalibrated pair drained");
+        VerifyDepth("CDPPWLAwadrREPWLsPWLAwadrREPWLsZABSI", 0);
+        FinishDepth();
+        Console.WriteLine("Recalibrated stereo after rejected private clips, reversed=" + reverse);
+    }
+
     static void Run(string mode, string expected, Host.Outcome outcome, bool failed = false,
-        string refusal = null, float near = .5f, float far = 24, double units = 2, bool replace = false)
+        string refusal = null, float near = .5f, float far = 24, double units = 2, bool replace = false,
+        bool changeClips = false)
     {
         Console.WriteLine(mode);
         SetupDepth(mode);
@@ -72,9 +133,15 @@ static class DepthContract
         Check(owner.Pump(source) == Pass.Tick, "initial tick");
         if (refusal != null)
         {
+            if (replace || changeClips)
+                Check(owner.Pump(source) == Pass.Submitted, "first lease");
+            if (changeClips)
+            {
+                source.nearClipPlane = near = 1;
+                source.farClipPlane = far = 16;
+            }
             if (replace)
             {
-                Check(owner.Pump(source) == Pass.Submitted, "first lease");
                 var l = RenderTexture.allocated[1];
                 var r = RenderTexture.allocated[2];
                 IntPtr old = l.depthPointer;
@@ -218,6 +285,8 @@ static class DepthContract
         Run("flip", skipped, Host.Outcome.Skipped);
         Run("reverse", "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,
             refusal:"generation changed", replace:true);
+        Run("reverse", "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,
+            refusal:"depth mismatch", changeClips:true);
         foreach (var mode in new[] {"unavailable", "format"})
             Run(mode, "CPPWLsPWLsABSI", Host.Outcome.Skipped, refusal:"check unavailable");
         Console.WriteLine("Metric depth correspondence passed.");
@@ -243,6 +312,8 @@ static class DepthContract
             return;
         }
         QueueChecks();
+        Reclip(true);
+        Reclip(false);
         Run("unavailable", "CPPWLAwREPWLsABSI", Host.Outcome.Submitted);
         Run("format", "CPPWLAwREPWLsABSI", Host.Outcome.Submitted);
         Run("reverse", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);

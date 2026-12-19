@@ -148,7 +148,7 @@ namespace Ugevr
         bool depthActive, depthBound, reversed;
         Frame depthFrame;
         IntPtr depthLeft, depthRight, colorLeft, colorRight;
-        float nearMeters, farMeters;
+        float nearMeters, farMeters, nearUnits, farUnits;
 
         void BeginDepth(Prediction prediction)
         {
@@ -178,7 +178,17 @@ namespace Ugevr
                 throw new InvalidOperationException("Missing or aliased OpenXR depth attachments.");
             if (host.DepthCheck != null)
                 host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colorLeft, colorRight, depthLeft, depthRight);
+            nearUnits = near;
+            farUnits = far;
             depthBound = true;
+        }
+
+        // An explicit projection can remain identical while callbacks change
+        // the camera's scalar clip planes. Compare the original Unity floats
+        // directly, without rounding the composition metadata back to units.
+        internal bool DepthClipsMatch(Camera camera)
+        {
+            return !depthActive || (depthBound && camera.nearClipPlane == nearUnits && camera.farClipPlane == farUnits);
         }
 
         internal void CheckDepth(RenderTexture l, RenderTexture r)
