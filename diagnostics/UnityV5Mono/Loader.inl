@@ -19,7 +19,56 @@ UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
 UINT gridWidth, white[2];
 UINT sessionWidth, sessionHeight;
+bool optics;
+struct Marker { UINT first, count; };
+Marker markers[2][5];
+
+XrResult XRAPI_CALL LocateMarkers(XrSession s, const XrViewLocateInfo* info, XrViewState* state,
+                                  uint32_t capacity, uint32_t* count, XrView* out) {
+    const auto result = Locate(s, info, state, capacity, count, out);
+    if (result != XR_SUCCESS || !optics) return result;
+    for (UINT i = 0; i < 2; ++i) {
+        const float side = i ? 1.f : -1.f;
+        const float half = tag.number % 2 ? .036f : .027f;
+        const float angle = tag.number % 4 < 2 ? 0.f : -.5f * atanf(side * .04f);
+        out[i].pose = {{0, side * sinf(angle), 0, side * cosf(angle)}, {side * half, 0, 0}};
+        const float shift = i ? .015625f : -.03125f;
+        const float top = i ? .484375f : .5f;
+        out[i].fov = {atanf(shift - 1), atanf(shift + 1), atanf(top), -atanf(top)};
+        views[i] = out[i]; // End compares the submitted views to this snapshot.
+    }
+    return XR_SUCCESS;
+}
+
+bool MatchMarker(const BYTE* pixel, UINT x, UINT y, UINT eye) {
+    // Unproject the sample center through the raw OpenXR frustum. Rotate
+    // its ray into LOCAL (-Z forward) and intersect both chart planes.
+    const auto& v = views[eye];
+    const double l = tan(v.fov.angleLeft), r = tan(v.fov.angleRight);
+    const double t = tan(v.fov.angleUp), b = tan(v.fov.angleDown);
+    const double u = l + (r - l) * (x + .5) / width;
+    const double h = t + (b - t) * (y + .5) / height;
+    const auto& q = v.pose.orientation;
+    const double c = 1. - 2. * q.y * q.y, s = 2. * q.y * q.w;
+    const double depth = c + u * s;
+    if (!(depth > 0)) return false;
+    const double dx = (u * c - s) / depth, dy = h / depth;
+    constexpr double chart[][3] = {{0,0,.5}, {-.8125,0,1}, {.8125,0,1}, {0,-.4375,1}, {0,.4375,1}};
+    for (UINT k = 0; k < 5; ++k) {
+        const double z = chart[k][2];
+        if (fabs(v.pose.position.x + dx * z - chart[k][0]) >= z / 32 ||
+            fabs(dy * z - chart[k][1]) >= z / 32) continue;
+        if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 || pixel[3] != 255) return false;
+        auto& marker = markers[eye][k];
+        if (!marker.count) marker.first = y * width + x;
+        ++marker.count;
+        return true;
+    }
+    return !pixel[0] && !pixel[1] && !pixel[2] && pixel[3] == 255;
+}
+
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
+    if (optics) return MatchMarker(pixel, x, y, eye);
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
     if (gridWidth) {
         // Inverse map each output pixel into the reference 128 x 64 view.
@@ -72,6 +121,7 @@ unsigned created;
 XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
     const auto result = Create(i, info, out);
     if (result != XR_SUCCESS) return result;
+    optics = Requested(L"-v5FixtureOptics");
     recovery = Requested(L"-v5FixtureMSAA4xRecovery");
     sampleProof = recovery || Requested(L"-v5FixtureMSAA4x");
     // Views can change the recommendation before the old session closes.
@@ -129,7 +179,17 @@ XrResult RecordPair() {
     if (sampleProof && (width != 128 * scale || height != 64 * scale ||
                         resolved[0] != mixed || resolved[1] != mixed))
         return XR_ERROR_VALIDATION_FAILURE;
+    if (optics) {
+        if (width != 128 || height != 64 || sampleProof || gridWidth) return XR_ERROR_VALIDATION_FAILURE;
+        for (const auto& eye : markers)
+            for (auto marker : eye) if (!marker.count) return XR_ERROR_VALIDATION_FAILURE;
+    }
     fprintf(proof, "pair %llu %lld %u %u", ++tag.number, display, pixels[0], pixels[1]);
+    if (optics) {
+        fprintf(proof, " optics=%u", static_cast<unsigned>((tag.number - 1) % 4));
+        for (const auto& eye : markers)
+            for (auto marker : eye) fprintf(proof, " %u:%u", marker.first, marker.count);
+    }
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
     if (gridWidth) fprintf(proof, " grid=%ux%u white=%u,%u", width, height, white[0], white[1]);
     fputc('\n', proof);
@@ -181,6 +241,7 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     pixels[0] = pixels[1] = 0;
     resolved[0] = resolved[1] = 0;
     white[0] = white[1] = 0;
+    if (optics) std::memset(markers, 0, sizeof(markers));
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
     if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0) &&
@@ -241,7 +302,7 @@ extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrGetInstanceProcAddr(
     else if (key == "xrWaitFrame") set(Wait);
     else if (key == "xrBeginFrame") set(Begin);
     else if (key == "xrEndFrame") set(Project);
-    else if (key == "xrLocateViews") set(Locate);
+    else if (key == "xrLocateViews") set(LocateMarkers);
     else if (key == "xrAcquireSwapchainImage") set(Acquire);
     else if (key == "xrWaitSwapchainImage") set(WaitImage);
     else if (key == "xrReleaseSwapchainImage") set(Release);

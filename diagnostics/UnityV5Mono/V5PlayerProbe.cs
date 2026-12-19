@@ -11,6 +11,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
 {
     public GameObject chart;
     public int gridScaleMilli;
+    public bool opticsScene;
     Camera desktop, decoy;
     Matrix4x4 desktopView, desktopProjection, desktopCulling;
     Behaviour injector;
@@ -40,14 +41,16 @@ public sealed class V5PlayerProbe : MonoBehaviour
                   IntPtr.Size == 8 && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
                   Application.unityVersion == "2019.4.31f1" && GraphicsSettings.renderPipelineAsset == null, "player");
             Check(chart && chart.GetComponent<Renderer>().sharedMaterial.shader.isSupported, "chart");
+            bool optics = false;
             int grid = 0;
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
                     arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x" &&
                     arg != "-v5FixtureMSAA4xRecovery" && arg != "-v5FixtureGrid75" &&
-                    arg != "-v5FixtureGrid125") continue;
-                Check(boundary == 0 && !msaa, "mixed fixture profiles");
+                    arg != "-v5FixtureGrid125" && arg != "-v5FixtureOptics") continue;
+                Check(boundary == 0 && !msaa && !optics, "mixed fixture profiles");
+                if (arg == "-v5FixtureOptics") { optics = true; continue; }
                 if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
                 recovery = arg == "-v5FixtureMSAA4xRecovery";
                 msaa = recovery;
@@ -57,6 +60,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 sessionReset = recovery || arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
+            Check(optics == opticsScene, "optics scene profile");
             Check(grid == gridScaleMilli, "grid scene profile");
             Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
                   (msaa ? "Hidden/UGEVR/Resolve4x" : "Unlit/Color"), "shader profile");
@@ -83,27 +87,45 @@ public sealed class V5PlayerProbe : MonoBehaviour
         catch (Exception error) { End(error.Message); }
     }
 
-    // Independent chart geometry: focal length 64 px, depth 1, half-IPD
-    // 2 px, opposite lens shifts of 4 px, head motion 0, +8, -8 px.
+    bool OpticsCamera(Camera camera, int eye)
+    {
+        float side = eye == 0 ? -1 : 1;
+        float half = pairs % 2 == 0 ? .027f : .036f;
+        float slope = pairs % 4 < 2 ? 0 : side * .04f;
+        var direction = new Vector3(slope, 0, 1).normalized;
+        var m = camera.projectionMatrix;
+        return Vector3.Distance(camera.transform.position, new Vector3(side * half, 0, 0)) <= .0001f &&
+            Vector3.Distance(camera.transform.forward, direction) <= .0001f &&
+            Vector3.Distance(camera.transform.up, Vector3.up) <= .0001f &&
+            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 - (eye == 0 ? 2 : 64f / 31)) <= .0001f &&
+            Mathf.Abs(m.m02 - (eye == 0 ? -.03125f : .015625f)) <= .0001f &&
+            Mathf.Abs(m.m12) <= .0001f;
+    }
+
+    bool BaselineCamera(Camera camera, int eye)
+    {
+        float head = pairs % 3 == 0 ? 0 : pairs % 3 == 1 ? .125f : -.125f;
+        float x = head + (eye == 0 ? -.03125f : .03125f);
+        var m = camera.projectionMatrix;
+        return Vector3.Distance(camera.transform.position, new Vector3(x, 0, 0)) <= .0001f &&
+            Mathf.Abs(m.m00 - 1) <= .0001f && Mathf.Abs(m.m11 - 2) <= .0001f &&
+            Mathf.Abs(m.m02 - (eye == 0 ? -.0625f : .0625f)) <= .0001f && Mathf.Abs(m.m12) <= .0001f;
+    }
+
     void Observe(Camera camera)
     {
         if (camera == desktop || camera == decoy) return;
         int eye = draws % 2;
-        float head = pairs % 3 == 0 ? 0 : pairs % 3 == 1 ? .125f : -.125f;
-        float x = head + (eye == 0 ? -.03125f : .03125f);
-        var matrix = camera.projectionMatrix;
         int scale = resize && pairs >= 60 ? 2 : 1;
         int width = (gridScaleMilli == 750 ? 96 : gridScaleMilli == 1250 ? 160 : 128) * scale;
         var target = camera.targetTexture;
         if (draws / 2 != pairs || !target || !target.IsCreated() || target.width != width || target.height != width / 2 ||
-            !(Vector3.Distance(camera.transform.position, new Vector3(x, 0, 0)) <= .0001f) ||
-            !(Mathf.Abs(matrix.m00 - 1) <= .0001f) || !(Mathf.Abs(matrix.m11 - 2) <= .0001f) ||
-            !(Mathf.Abs(matrix.m02 - (eye == 0 ? -.0625f : .0625f)) <= .0001f) ||
-            !(Mathf.Abs(matrix.m12) <= .0001f)) { failure = "camera oracle"; return; }
+            !(opticsScene ? OpticsCamera(camera, eye) : BaselineCamera(camera, eye)))
+        { failure = "camera oracle"; return; }
         if (!ValidView(target) || (gridScaleMilli != 0 && !(Mathf.Abs(camera.aspect - 2) <= .0001f)) ||
              (msaa && (!camera.allowMSAA || camera.actualRenderingPath != RenderingPath.Forward)))
         { failure = "eye view"; return; }
-        if (boundary != 0 || msaa)
+        if (boundary != 0 || msaa || opticsScene)
         {
             if (pairs == 0 || pairs == boundary)
             {
@@ -244,7 +266,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             Check(completed == (ulong)pairs && draws == pairs * 2, "pair order");
             object id = Field(transport, "current");
             object frame = Field(id, "Frame");
-            if (recovery || gridScaleMilli != 0)
+            if (recovery || gridScaleMilli != 0 || opticsScene)
             {
                 ulong generation = pairs <= 60 ? 1UL : pairs <= 63 ? 2UL : 3UL;
                 if (pairs == 1) deviceEpoch = (ulong)Field(id, "Epoch");
@@ -280,6 +302,12 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 receipt += " recommended=" + rw + "x" + rh + " allocated=" + w + "x" + h +
                     " scaleMilli=" + milli + " aspect=2 frustum=1 owner=1";
             }
+            if (opticsScene)
+            {
+                CheckRetiredEyes(transport);
+                receipt = " 128x64 serial=" + pairs + " optics=" + ((pairs - 1) % 4) +
+                    " poses=2 frusta=2 owner=1";
+            }
             if (msaa)
             {
                 CheckRetiredEyes(transport);
@@ -307,7 +335,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 injector.GetType().GetField("retainedV5", BindingFlags.Static | BindingFlags.NonPublic)
                     .GetValue(null) == null, "shutdown");
             Restored();
-            if (boundary != 0 || msaa)
+            if (boundary != 0 || msaa || opticsScene)
                 foreach (var target in targets) Check(!target || !target.IsCreated(), "target retained");
             End(null);
         }
@@ -320,7 +348,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         Camera.onPreRender -= Observe;
         if (why == null) Debug.Log("UGEVR_MONO pass draws=" + draws + " restored=1 closed=1" +
             (boundary != 0 ? " stalePosted=" + oldSerial + " staleRejected=1 released=1" : "") +
-            (sessionReset ? " oldReset=refused" : "") + (msaa && !recovery ? " released=1" : ""));
+            (sessionReset ? " oldReset=refused" : "") + ((opticsScene || msaa && !recovery) ? " released=1" : ""));
         else Debug.LogError("UGEVR_MONO refused=" + why);
         Application.Quit(why == null ? 0 : 1);
     }

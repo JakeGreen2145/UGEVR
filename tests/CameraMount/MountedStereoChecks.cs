@@ -52,15 +52,58 @@ static class MountedStereoChecks
         RigidPose head, RigidPose left, RigidPose right, TrackingOrigin origin)
     {
         var render = new RenderCamera();
-        var baseline = render.Pose;
-        int draws = 0;
-        Check(mount.TryRenderStereo(roots, render.Browser, render.Roots, render.Handle, 1, 1, true,
-              head, left, right, origin, 2, true, (camera, eye) =>
-              {
-                  Check(ReferenceEquals(camera, render.Camera) && eye == draws++, "exact camera, left then right");
-                  CheckPosition(camera, eye == 0 ? new(10.05f, 22.4f, 36.4f) : new(9.55f, 22.4f, 36.4f));
-                  CheckForward(camera, eye == 0 ? Position3.UnitY : -Position3.UnitZ);
-              }) && draws == 2 && render.Pose == baseline, "bone pair restores the original local pose and flag");
+        var camera = render.Camera;
+        var transform = camera.transform;
+        var chasePosition = new Position3(8.8f, 14.4f, 33.4f);
+        void SetChaseShake(float vertical)
+        {
+            // The ordinary camera route owns shake. Mounted frames take the approved
+            // bone and tracking sample, then return the camera to this exact pose.
+            transform.localPosition = new(chasePosition.X, chasePosition.Y + vertical, chasePosition.Z);
+        }
+
+        bool Render(long frame, long trackingFrame, RigidPose sample, Action<Camera, int> draw) =>
+            mount.TryRenderStereo(roots, render.Browser, render.Roots, render.Handle, frame, trackingFrame, true,
+                                  sample, left, right, origin, 2, true, draw);
+
+        void CheckPair(long frame, RigidPose sample, float trackedWorldX)
+        {
+            var baseline = render.Pose;
+            int draws = 0;
+            Check(Render(frame, frame, sample, (approved, eye) =>
+            {
+                Check(ReferenceEquals(approved, camera) && eye == draws++, "exact camera, left then right");
+                CheckPosition(approved, new((eye == 0 ? 10.05f : 9.55f) + trackedWorldX, 22.4f, 36.4f));
+                CheckForward(approved, eye == 0 ? Position3.UnitY : -Position3.UnitZ);
+            }) && draws == 2 && render.Pose == baseline, "mounted pair restores the shaken chase pose and flag");
+        }
+
+        SetChaseShake(.75f);
+        CheckPosition(camera, new(9.8f, 17.15f, 36.4f));
+        CheckPair(1, head, 0);
+
+        SetChaseShake(-.5f);
+        CheckPosition(camera, new(9.8f, 15.9f, 36.4f));
+        CheckPair(2, head, 0);
+
+        // The calibrated bone maps local +X to world -X at two units per meter.
+        var movedHead = new RigidPose(head.Position + new Position(.25, 0, 0), head.Rotation);
+        CheckPair(3, movedHead, -.5f);
+
+        Action<Camera, int> forbidden = (_, _) => throw new Exception("unexpected mounted draw");
+        var shakenPose = render.Pose;
+        Check(!Render(3, 3, movedHead, forbidden) && !Render(4, 3, movedHead, forbidden) &&
+              render.Pose == shakenPose, "duplicate and stale head samples refuse without moving chase camera");
+
+        var fault = new ApplicationException("mounted chase draw failed");
+        try
+        {
+            Render(4, 4, movedHead, (_, eye) => { Check(eye == 0, "stop before the second eye"); throw fault; });
+            throw new InvalidOperationException("mounted chase draw fault lost");
+        }
+        catch (ApplicationException error) when (ReferenceEquals(error, fault)) { }
+        Check(render.Pose == shakenPose && !Render(5, 5, movedHead, forbidden),
+            "fault restores shaken chase camera and requires renewed approval");
     }
 
     public static void CheckObject(CameraMount mount, GameObject[] roots,
