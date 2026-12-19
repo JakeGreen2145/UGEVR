@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Ugevr;
 using UnityEngine;
 
@@ -130,6 +131,96 @@ internal static class TaaHistoryChecks
         {
             Series.Check(assert, "Release retired eye history once on " + reason, 0, 2,
                          eye => pair[eye].Disables == 1 && pair[eye].m_HistoryTexture == null);
+        }
+
+        // Resolve synthetic pixels by the texture selected by the real adapter.
+        // Object motion is two pixels per frame, stereo disparity is two pixels.
+        int[,] Resolve(int width, int frame, int eye, int[,] prior)
+        {
+            var pixels = new int[2,width*8];
+            int start = 3 + 2*frame + 2*eye;
+            for (int y = 2; y < 6; y++)
+                for (int x = start; x < start+6; x++)
+                    pixels[eye,y*width+x] = 128;
+            if (prior != null)
+                for (int c = 0; c < 2; c++)
+                    for (int i = 0; i < width*8; i++)
+                        pixels[c,i] = (pixels[c,i]+prior[c,i])/2;
+            return pixels;
+        }
+
+        // Analytic coverage and closed-form weights, independent of texture selection.
+        (int foreign, int foreignExposed, int mismatch, int exposed, int trails)
+            Score(int[,] pixels, int width, int frame, int eye, int first)
+        {
+            int foreign=0, foreignExposed=0, mismatch=0, exposed=0, trails=0;
+            for (int i = 0; i < width*8; i++)
+            {
+                int x = i%width - (eye == 0 ? 3 : 5), y = i/width;
+                bool Covered(int t) => y >= 2 && y <= 5 && x >= t*2 && x <= t*2+5;
+                int expected = 0;
+                for (int t = first; t <= frame; t++)
+                    if (Covered(t)) expected += 128 >> (frame-t+(t == first ? 0 : 1));
+                if (pixels[eye,i] != expected) mismatch++;
+                bool wrong = pixels[1-eye,i] != 0;
+                if (wrong) foreign++;
+                if (frame > 0 && Covered(frame-1) && !Covered(frame))
+                {
+                    exposed++;
+                    if (wrong) foreignExposed++;
+                    if (pixels[eye,i] != 0) trails++;
+                }
+            }
+            return (foreign,foreignExposed,mismatch,exposed,trails);
+        }
+
+        using (var chart = new StereoTaaHistory(typeof(Behaviour)))
+        {
+            var images = new Dictionary<RenderTexture,int[,]>();
+            var lastTexture = new RenderTexture[2];
+            int exposed=0, trails=0, totalForeign=0;
+            // Explicit first valid sample after generation, resize and right-eye loss.
+            int[] first = {0,0,0,3,3,5,5,7,7};
+            for (int frame = 0; frame < first.Length; frame++)
+            {
+                int width = frame < 5 ? 32 : 36;
+                if (frame == 7) lastTexture[1].created = false;
+                var previous = (RenderTexture[])lastTexture.Clone();
+                assert(chart.BeginPair(owner,camera,frame < 3 ? 1UL : 2UL,width,8), "Moving chart opens pair");
+                for (int eye = 0; eye < 2; eye++)
+                {
+                    var stable = Projection(eye == 0 ? -.125f : .125f);
+                    using (chart.BeginEye(eye,stable))
+                    {
+                        var selected = owner.m_Taa.m_HistoryTexture;
+                        var pixels = Resolve(width,frame,eye,selected == null ? null : images[selected]);
+                        var score = Score(pixels,width,frame,eye,first[frame]);
+                        assert(score.foreign == 0 && score.foreignExposed == 0 && score.mismatch == 0,
+                               $"Moving chart frame {frame} eye {eye} score {score}");
+                        exposed += score.exposed;
+                        trails += score.trails;
+                        totalForeign += score.foreign;
+                        if (frame == 1 && eye == 1)
+                        {
+                            var swap = Score(Resolve(width,frame,eye,images[previous[0]]),width,frame,eye,0);
+                            assert(swap.foreign == 24 && swap.foreignExposed == 8, "Detect swapped history across exposed strip");
+                        }
+                        if (frame == 3)
+                        {
+                            var stale = Score(Resolve(width,frame,eye,images[previous[eye]]),width,frame,eye,3);
+                            assert(stale.trails == 8 && stale.mismatch > 0, "Detect same-eye trails across generation reset");
+                        }
+                        Render(owner,stable,offset,width,8);
+                        chart.VerifyEye();
+                        lastTexture[eye] = owner.m_Taa.m_HistoryTexture;
+                        images.Add(lastTexture[eye],pixels);
+                    }
+                    Restored(owner,game);
+                }
+                chart.CommitPair();
+            }
+            assert(exposed == 128 && trails == 80, "Only continuous pairs retain same-eye trails on the exposed strips");
+            Console.WriteLine($"Moving TAA chart: exposed={exposed} sameEyeTrails={trails} foreign={totalForeign}");
         }
 
         var replacement = new Behaviour();

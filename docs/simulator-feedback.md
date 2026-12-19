@@ -359,6 +359,20 @@ Deployment restoration, three save hashes, simulator stop and copy removal
 passed. Postflight replay took 2.026 s. This verifies profile application
 on the diagnostic HMD only. The wait remains opt-in.
 
+### Measure history isolation offline
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --taa-history`.
+The Built-in adapter selects the history texture for a synthetic half-weight
+filter. A six-by-four rectangle moves two pixels per frame with two pixels of
+stereo disparity. Each eye has its own color channel. Across nine pairs the
+independent coverage calculation expects 128 newly exposed pixels, 80 with
+same-eye trails and 48 clean after generation change, resize or right texture
+loss. No opposite-eye signal is allowed anywhere. Substituting left history
+into the second right frame must contaminate 24 pixels including eight newly
+exposed ones. Reusing stale same-eye history must also fail the reset check.
+This measures the adapter's history selection with stand-in textures. Game
+shader behavior and visible ghosting remain unmeasured.
+
 ### Observe Outer Wilds anti-aliasing
 
 Add `-ObserveOuterAA` to the Outer Wilds smoke command to opt into the build-specific adapter and capture its effect selection. This writes only the staged injector configuration. It never changes the game's anti-aliasing preference. The game's `AntiAliasType` values are NONE, FXAA and SMAA (0, 1 and 2). The inspected post-processing library uses Fxaa, Smaa and Taa (0, 1 and 2). In particular a saved option of 2 cannot establish TAA use.
