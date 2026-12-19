@@ -1,0 +1,48 @@
+# Authored local aim and movement consumer
+
+The adapter uses the [movement reference conversion](../../docs/movement-reference.md) at the local recipient. Apply it after the upstream input owner has delivered filtered, exclusively paired input and resolved the actual recipient. Bind on the Unity thread to the stable recipient and paired source identities plus the current admission generation. A second binding to the same recipient is refused while the first is active. Pass the consumer's current tick independently of the sampled tick. Supply game muzzle and body heading from that recipient and tracked poses sampled for the same tick in common Unity world coordinates. Pass null for lost tracking. Retire this binding before a caller can deliver input from a revoked admission. A replacement binding needs fresh upstream admission for the new generation.
+
+Game-relative movement and game muzzle aim are defaults. Select movement reference and aim independently. Head and selected hand aim use their tracked forward direction. Two-hand aim points from the designated primary hand toward the support hand and requires at least .05 world units of separation. An invalid, coincident or missing support pose falls back to the current primary hand. Loss of the primary hand or selected single pose uses the current game ray. The gameplay muzzle stays the ray origin in every mode. A missing selected movement heading neutralizes movement independently. Refusal yields no adaptation intent. The game owns normal menu input and any behavior outside the authored local binding.
+
+The adapter resolves intent synchronously and leaves execution to the actual consumer. The fixture's recipient casts the delivered gameplay ray into a known physics scene, transforms the delivered stick using its body rotation, and calls `CharacterController.Move`. This is neither a visual weapon orientation nor a camera override. In the first case the same owner performs its separate [roomscale phase](../UnityRoomscale/Validation.md) after the ordinary movement call. The oracle checks the independently observed gameplay displacement before the roomscale sweep and the roomscale displacement separately.
+
+Turning remains with the game in this slice. A controlled turn consumer needs a host-owned transaction that applies one yaw through the existing motor, exposes the accepted pivot compensation and updates the tracking anchor, then rebases roomscale on the same owning phase. The release gate for snap must observe neutral within the accepted admission, including after tracking loss or reassignment. This fixture does not write a second yaw to simulate that authority.
+
+## Offline verification
+
+Run `dotnet run --project tests/LocalGameplay -c Release` at the source root. It compiles the authored adapter, fixture and build method against installed Unity 2019.4.31f1 references and executes the engine-independent acceptance and intent checks. Set `-p:UnityEditorDir=<Editor path>` if needed. The Unity physics, actual recipients, and collision/query behavior require the controlled run below.
+
+## Exclusive headless fixture
+
+Run only at the reviewed exact source with separate authorization and the exclusive validation lease. Budget 120 seconds on the primary Windows desktop with Unity 2019.4.31f1 and Python 3. Use Built-in Windows x64 Mono with `-batchmode -nographics` for both editor and player. This fixture uses authored synthetic tracking and input. No SteamVR, OpenXR, graphical, physical-device or commercial game run is part of the request.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if (git status --porcelain) { throw 'Expected a clean reviewed checkout.' }
+$unity = 'C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor/Unity.exe'
+$run = Join-Path $env:TEMP ('ugevr-local-gameplay-' + [guid]::NewGuid().ToString('N'))
+$project = Join-Path $run 'Project'
+$assets = Join-Path $project 'Assets'
+$editor = Join-Path $assets 'Editor'
+New-Item -ItemType Directory -Path $editor | Out-Null
+Copy-Item sdk/gameplay/LocalGameplayInput.cs,sdk/roomscale/*.cs,src/MovementConversion.cs,src/TrackingMath.cs,src/CameraOffset.cs,diagnostics/UnityLocalGameplay/LocalGameplayScenario.cs -Destination $assets
+Copy-Item diagnostics/UnityLocalGameplay/BuildLocalGameplay.cs -Destination $editor
+git rev-parse HEAD | Set-Content (Join-Path $run 'source-commit.txt')
+$buildLog = Join-Path $run 'build.log'
+$build = Start-Process -FilePath $unity -ArgumentList "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildLocalGameplay.Build -logFile `"$buildLog`"" -WindowStyle Hidden -PassThru
+if (!$build.WaitForExit(95000)) { throw "Build timed out. Record the refusal and recover owned PID $($build.Id)." }
+if ($build.ExitCode -ne 0) { throw "Build failed. See $buildLog." }
+$player = Join-Path $project 'Player/LocalGameplay.exe'
+$assembly = Join-Path $project 'Player/LocalGameplay_Data/Managed/Assembly-CSharp.dll'
+Get-FileHash -LiteralPath $player,$assembly | Format-List | Out-File (Join-Path $run 'player-hashes.txt')
+$receipt = Join-Path $run 'gameplay.jsonl'
+$playerLog = Join-Path $run 'player.log'
+$process = Start-Process -FilePath $player -ArgumentList "-batchmode -nographics -ugevr-local-gameplay-receipt `"$receipt`" -logFile `"$playerLog`"" -WindowStyle Hidden -PassThru
+if (!$process.WaitForExit(15000)) { throw "Player timed out. Record the refusal and recover owned PID $($process.Id)." }
+if ($process.ExitCode -ne 0) { throw "Player failed. See $playerLog." }
+python -B diagnostics/UnityLocalGameplay/verify.py $receipt
+if ($LASTEXITCODE -ne 0) { throw "Receipt replay failed. Evidence is in $run." }
+Write-Output $run
+```
+
+Pass requires successful editor and player exits, 20 independent recipient observations, invariant remote recipient, and matching authoritative request, accepted body movement, muzzle origin and hit on the known targets. Rejected inputs must cause zero gameplay calls. Retain the source and binary identities, tool versions, logs, raw receipt, replay verdict and owned process cleanup. This run covers the authored synthetic consumer. It does not establish any shipped game's receiver or an automatic profile route.
