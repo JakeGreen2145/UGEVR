@@ -6,6 +6,7 @@ namespace Ugevr
     // A value snapshot. Cancellation carries the last offered source identity
     // and zero controls; it is never an ordinary release edge.
     public enum OpenXRLocalPhase { Admitted, Sample, Cancelled }
+    public enum OpenXRLocalMenuAction { None, Select, Pause }
     public enum OpenXRLocalSource { OpenXR, Gamepad }
     public enum OpenXRLocalConfirmSource { None, RightTrigger, SouthButton, StickDirection }
     public enum OpenXRLocalStick { None, Move, Look }
@@ -26,6 +27,7 @@ namespace Ugevr
         public uint Profile;
         public double MoveX, MoveY, LookX, LookY, Trigger;
         public bool West, South, East, Start;
+        public OpenXRLocalMenuAction MenuAction;
         public OpenXRLocalConfirmSource ConfirmSource;
         public bool Confirm;
         public OpenXRLocalDirection Dpad;
@@ -109,6 +111,42 @@ namespace Ugevr
             internal OpenXRLocalConfirmSource ConfirmSource { get; private set; }
             enum TriggerState { Ready, Pressed, Releasing }
             TriggerState trigger;
+            bool reserveWest, waitForUp;
+            long westSince;
+
+            internal void MapPauseSelect(IOpenXRLocalPlayer player)
+            {
+                Owner.RequireSelection(this);
+                if (!ReferenceEquals(player, Player) || Admitted || reserveWest || dpadModifier == OpenXRLocalModifier.West)
+                    throw new InvalidOperationException("Reserve an unused West button before local admission");
+                reserveWest = true;
+            }
+
+            internal void ApplyPauseSelect(ref OpenXRLocalEvent input)
+            {
+                if (!reserveWest || input.Phase != OpenXRLocalPhase.Sample) return;
+                bool down = input.West;
+                input.West = false;
+                long now = input.DisplayTime;
+                // A discontinuity cannot prove either a held button or a clean release.
+                if (Last.DisplayTime <= 0 || now <= Last.DisplayTime || now - Last.DisplayTime > 200000000L ||
+                    input.Generation != Last.Generation || input.Epoch != Last.Epoch || input.Profile != Last.Profile) {
+                    westSince = 0;
+                    waitForUp = down;
+                } else if (waitForUp) {
+                    waitForUp = down;
+                } else if (westSince == 0) {
+                    if (down) westSince = now;
+                } else if (now - westSince >= 1000000000L) {
+                    input.MenuAction = OpenXRLocalMenuAction.Pause;
+                    westSince = 0;
+                    waitForUp = down;
+                } else if (!down) {
+                    input.MenuAction = OpenXRLocalMenuAction.Select;
+                    westSince = 0;
+                }
+            }
+
             OpenXRLocalStick dpadStick;
             OpenXRLocalModifier dpadModifier;
             OpenXRLocalDirection direction;
@@ -131,6 +169,7 @@ namespace Ugevr
                 if (!ReferenceEquals(player, Player) || Admitted || dpadStick != OpenXRLocalStick.None ||
                     (stick != OpenXRLocalStick.Move && stick != OpenXRLocalStick.Look) ||
                     (modifier != OpenXRLocalModifier.West && modifier != OpenXRLocalModifier.South) ||
+                    (modifier == OpenXRLocalModifier.West && reserveWest) ||
                     (modifier == OpenXRLocalModifier.South && ConfirmSource == OpenXRLocalConfirmSource.SouthButton))
                     throw new InvalidOperationException("Select one local stick and an unused modifier before admission");
                 dpadStick = stick;
@@ -343,6 +382,7 @@ namespace Ugevr
                 West = pad.Pad.ButtonDown, South = pad.SouthDown, East = pad.EastDown, Start = pad.StartDown
             };
             binding.ApplyDpad(ref input);
+            binding.ApplyPauseSelect(ref input);
             binding.Last = input;
             binding.Admitted = true;
             dispatching = true;

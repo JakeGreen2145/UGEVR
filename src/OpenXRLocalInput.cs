@@ -28,6 +28,12 @@ namespace Ugevr
 
         public bool Bound { get { return binding != null && binding.Bound; } }
 
+        public void MapPauseSelect(MonoBehaviour player)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            binding.MapPauseSelect(player as IOpenXRLocalPlayer);
+        }
+
         // Select once per binding before admission. No automatic fallback
         // when a pressure axis is absent or a source is replaced.
         public void MapConfirm(MonoBehaviour player, OpenXRLocalConfirmSource source)

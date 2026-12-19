@@ -1,6 +1,7 @@
 using System;
 using Ugevr;
 using Mapping = Ugevr.OpenXRLocalConfirmSource;
+using Menu = Ugevr.OpenXRLocalMenuAction;
 using Phase = Ugevr.OpenXRLocalPhase;
 using Direction = Ugevr.OpenXRLocalDirection;
 using Stick = Ugevr.OpenXRLocalStick;
@@ -27,7 +28,7 @@ static class LocalConfirmContract
         {
             ++Calls;
             if (input.Phase == Phase.Cancelled) {
-                Check(!input.Confirm && input.Trigger == 0 && !input.South && !input.DpadShifted &&
+                Check(input.MenuAction == Menu.None && !input.Confirm && input.Trigger == 0 && !input.South && !input.DpadShifted &&
                       input.Dpad == Direction.None && input.MoveX == 0 && input.MoveY == 0 &&
                       input.LookX == 0 && input.LookY == 0, "non-neutral cancellation");
                 ++Cancellations;
@@ -70,6 +71,115 @@ static class LocalConfirmContract
     static void Check(bool ok, string label)
     {
         if (!ok) throw new Exception(label);
+    }
+
+    static void MenuAndVector()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        link.MapVector(player, Stick.Move, Modifier.West, Direction.Right, Output.Confirm);
+        Reject(() => link.MapPauseSelect(player));
+        long time = 0;
+        Action<bool,bool,double,Menu,bool,bool> sample = (west, south, x, menu, confirm, shifted) => {
+            time += 100000000;
+            slot.Publish(new ActionPair { Generation=1, Number=(ulong)(time/100000000), DisplayTime=time, Profile=1 },
+                         0, new OwnedDualPadState { Pad=new OwnedPadState { ButtonDown=west, X=x }, SouthDown=south });
+            var e = player.Last;
+            Check(e.MenuAction == menu && e.Confirm == confirm && e.DpadShifted == shifted &&
+                  e.Dpad == Direction.None && !e.West && !e.South && e.MoveX == (shifted ? 0 : x),
+                  "West and vector ownership at " + time);
+        };
+        sample(false,false,0,Menu.None,false,false);
+        sample(true,false,1,Menu.None,true,true);
+        sample(false,false,1,Menu.None,false,true);
+        sample(false,false,0,Menu.None,false,true);
+        slot.Revoke();
+
+        var next = slot.Bind(player, () => true);
+        next.MapPauseSelect(player);
+        Reject(() => next.MapVector(player, Stick.Move, Modifier.West, Direction.Right, Output.Confirm));
+        // A refused association must leave both the shift and Confirm available.
+        next.MapVector(player, Stick.Move, Modifier.South, Direction.Right, Output.Confirm);
+        sample(false,false,0,Menu.None,false,false);
+        sample(true,true,1,Menu.None,true,true);
+        sample(false,true,1,Menu.Select,true,true);
+        sample(false,false,1,Menu.None,false,true);
+        sample(false,false,0,Menu.None,false,true);
+        sample(true,false,.5,Menu.None,false,false);
+        for (int i=0;i<9;++i) sample(true,true,1,Menu.None,false,true);
+        sample(true,true,0,Menu.Pause,false,true);
+        sample(true,true,1,Menu.None,true,true);
+        slot.Revoke();
+        Check(player.Cancellations==2 && player.Presses==3 && player.Releases==2,
+              "shared cancellation emitted an extra edge");
+        Console.WriteLine("PASS West reservation both orders, independent South shift, Select/Pause and cancellation");
+    }
+
+    static void PauseSelect(uint profile)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        Reject(() => link.MapPauseSelect(new Player()));
+        link.MapPauseSelect(player);
+        Reject(() => link.MapPauseSelect(player));
+        Reject(() => link.MapDpad(player, Stick.Move, Modifier.West));
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        int frame = 0;
+        long time = 0;
+        Action<long,bool,Menu> send = (delta, down, expected) => {
+            time += delta;
+            ++frame;
+            var pair = new ActionPair {
+                Generation=1, Number=(ulong)frame, DisplayTime=time, Profile=profile,
+                Left=new ActionHand { X=frame>3 ? .6f : 0 },
+                Right=new ActionHand { Primary=down ? 1u : 0u }
+            };
+            Check(slot.UseOpenXR(pair, 0, frame) && !slot.UseOpenXR(pair, 0, frame), "duplicate menu sample");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "menu mapper");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0, frame-2), "menu admission or duplicate");
+            if (frame <= 3) return;
+            var e = player.Last;
+            Check(e.MenuAction == expected && !e.West && !e.Start && !e.Confirm &&
+                  Math.Abs(e.MoveX-.5) < .00001, "menu action or reserved button leaked at " + frame);
+        };
+        for (int i=0;i<3;++i) send(11000000,false,Menu.None);
+        // Release just below one second, exactly at threshold, then hold beyond it.
+        for (int attempt=0;attempt<3;++attempt) {
+            send(11000000,true,Menu.None);
+            for (int i=0;i<4;++i) send(200000000,true,Menu.None);
+            send(attempt==0 ? 199999999 : 200000000,attempt==2,attempt==0 ? Menu.Select : Menu.Pause);
+        }
+        send(100000000,true,Menu.None);
+        send(11000000,false,Menu.None);
+        send(11000000,true,Menu.None);
+        send(200000001,true,Menu.None);
+        send(11000000,true,Menu.None);
+        send(11000000,false,Menu.None);
+        send(11000000,true,Menu.None);
+        send(11000000,false,Menu.Select);
+        send(11000000,true,Menu.None);
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(5) && pad.CleanupConfirmed && player.Cancellations==1 &&
+              player.Last.Phase==Phase.Cancelled, "interrupted West hold");
+
+        var shifted = slot.Bind(player, () => true);
+        shifted.MapDpad(player, Stick.Look, Modifier.West);
+        Reject(() => shifted.MapPauseSelect(player));
+        shifted.Dispose();
+        var fresh = slot.Bind(player, () => true);
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        Reject(() => fresh.MapPauseSelect(player));
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { Pad=new OwnedPadState { ButtonDown=true } });
+        Check(player.Last.West && player.Last.MenuAction==Menu.None, "inherited West reservation");
+        slot.Close();
+        Console.WriteLine("PASS {0} West Select/Pause threshold, one-shot, interruption and cancellation",
+                          profile==1 ? "Touch" : "Index");
     }
 
     static void Analog(uint profile)
@@ -346,6 +456,9 @@ static class LocalConfirmContract
     {
         Analog(1);
         Analog(2);
+        PauseSelect(1);
+        PauseSelect(2);
+        MenuAndVector();
         Limited();
         ShiftedPairs(1);
         ShiftedPairs(2);

@@ -70,6 +70,30 @@ and defers cancellation until that callback returns. A refusal or exception
 stops delivery. Failed cancellation blocks reuse of that host. A successor
 needs an explicit new connection and fresh neutral admission.
 
+## Split West into Select and Pause
+
+The bound player can call `input.MapPauseSelect(this)` once before neutral
+admission. This reserves the mapped West button (normally right primary on
+Touch and Index) without requesting a system button. Both `MapDpad` and
+`MapVector` reject sharing West with this gesture in either configuration
+order. A South shift can run independently while West is held. Without
+this call, the existing West mapping remains unchanged.
+
+Read `next.MenuAction` once per accepted sample. Releasing before one
+second emits `OpenXRLocalMenuAction.Select`. The first sample at or after
+one second emits `Pause`, including a release at the threshold. Holding
+longer or releasing afterward emits nothing more. Both are single-sample
+commands. West is suppressed, Start is unchanged and no SDK button is
+synthesized.
+
+Timing uses predicted display timestamps in nanoseconds. A gap over 200 ms,
+invalid or non-increasing time, or a changed generation, epoch or profile
+discards the pending gesture. A held button must come up before a new press.
+Cancellation emits neither command. Explicitly opt in again on a new binding.
+This maps input for a cooperative recipient. The game decides how to handle
+the commands. The `-ConfirmOnly` tests use synthetic Touch and Index pairs,
+without a running game.
+
 ## Map a digital Confirm action
 
 After binding and selecting the input source, the selected component can
