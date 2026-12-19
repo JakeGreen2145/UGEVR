@@ -116,6 +116,8 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 ### OpenXR on Mono
 
+**Validation order.** Finish sleep and wake recovery for [the frame lifecycle](https://github.com/JakeGreen2145/UGEVR/issues/43) first. Then verify [input delivery](https://github.com/JakeGreen2145/UGEVR/issues/45) through a Unity Input System fixture and Steam Input. Player checks still need to cover CLI-edited bindings, public aim and grip components, and West and Confirm behavior near their thresholds. External compositor validation follows these checks. The Unity 6 D3D12 queue work and IL2CPP admission work proceed independently.
+
 The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. The [scripted D3D11 player](openxr-scaled-depth-probe.md) at `051ca901` exercised 1.25 with a private scripted loader and WARP device. The camera kept its 0.05 and 10 metre clips and 64 mm eye spacing across eight stereo pairs. The color markers stayed aligned. The observer checked 7,056 reversed D24 samples against the expected 0.49375 metres for a surface 0.395 metres away.
 
 The [offline loader check](../tests/native/OpenXRProbeContract.cpp) drained the first host before creating its replacement. A synthetic forward-depth chart with clips at 0.1 and 8 metres produced scaled endpoints of 0.125 and 10 metres. The replacement rejected the old generation even when frame number and display time matched. This test used CPU WARP. The Unity player used reversed depth.
@@ -246,6 +248,8 @@ The [legacy trackpad diagnostic](legacy-controller-profiles.md) requires an expl
 The [two-stick trace](openxr-local-player.md#two-stick-receiver-trace) exercised both handedness settings for synthetic Touch and Index inputs. The cooperative receiver saw signed extrema and simultaneous diagonals. Each stick clipped independently and could return to neutral while the other stayed held. The test used the default 0.2 deadzone.
 
 A cooperative host can [choose separate Move and Look deadzones](openxr-local-player.md#choose-independent-openxr-stick-deadzones) before the first sample. Offline tests exercised custom radii and neutral admission. The private Mono D3D11 player used the defaults. Replay confirmed eight stereo pairs, 14 action markers, neutral cancellation and shutdown at tick 10. The first archive check failed an invalid near-clip acknowledgment assertion. An isolated diagnostic and the full unmodified verifier passed on the same archive. The original cause remains unknown.
+
+[Cooperative OpenXR button mapping](openxr-local-buttons.md) accepts up to six distinct primary, trigger or grip inputs before the first sample. Trigger and grip levels press at 0.8 and release below 0.6. Offline Touch and Index traces exercised all eight output choices, including logical stick clicks and shoulders. Reconnecting while held required a fresh neutral sample. Player delivery of custom maps remains unverified.
 
 A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
 
