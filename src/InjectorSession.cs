@@ -212,7 +212,7 @@ namespace Ugevr
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
                 if (panelPlacement!=null)
                 {
-                    if (!active || command.NeedsPose)
+                    if (!active || command.NeedsPose || units!=null || tilt!=null)
                         throw new FormatException("Panel placement requires an enabled placement-only command.");
                     command.PanelPlacement=PanelPlacementSettings.ParseDefault(panelPlacement);
                 }

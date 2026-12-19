@@ -704,6 +704,26 @@ class Program
             "enabled=true\npanel_placement=head-follow\npanel_placement=fixed" })
             Assert(Poll(1,invalid)==null && session.AcknowledgedRevision==0 &&
                 session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,"invalid placement cannot change session");
+        string oldUnits = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
+        string oldTilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+        try
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS","1");
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT","false");
+            double units = 1;
+            bool tilt = false;
+            Assert(session.ApplyStartupTracking(ref units,ref tilt),"profiled placement test");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS",oldUnits);
+            Environment.SetEnvironmentVariable("UGEVR_TRACKING_TILT",oldTilt);
+        }
+        foreach (var tracking in new[] { "units_per_meter=1.25", "retain_game_tilt=true" })
+            Assert(Poll(1,"enabled=true\npanel_placement=head-follow\n"+tracking)==null &&
+                session.LastError.Contains("placement-only") && session.AcknowledgedRevision==0 &&
+                session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,
+                "placement rejects raw tracking field "+tracking);
         var command = Poll(1,"enabled=true\npanel_placement=head-follow");
         Assert(command!=null && !command.NeedsPose && command.PanelPlacement==ControlledPanelPlacement.HeadFollow &&
             session.AppliedPanelPlacement==ControlledPanelPlacement.Fixed,"parse stages typed placement until acknowledgment");
