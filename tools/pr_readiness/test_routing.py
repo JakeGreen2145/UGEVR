@@ -106,7 +106,7 @@ class Routing(unittest.TestCase):
             self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
 
     def test_mono_player_inputs_and_offline_tests_have_separate_requirements(self):
-        for name in ("BuildV5Player.cs", "Prepare.ps1", "V5PlayerProbe.cs", "observe.py",
+        for name in ("BuildV5Player.cs", "Prepare.ps1", "Resolve4x.shader", "V5PlayerProbe.cs", "observe.py",
                      "Check.ps1", "Loader.inl", "XRSettings.cs", "test_observe.py", "Validation.md"):
             with self.subTest(name=name):
                 change = subject("diagnostics/UnityV5Mono/" + name)
