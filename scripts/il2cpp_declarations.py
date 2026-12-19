@@ -8,8 +8,11 @@ IMAGE = Struct("<10i")
 TYPE = Struct("<17i8H2I")
 METHOD = Struct("<5iI4H")
 FIELD = Struct("<iiI")
+NESTED = Struct("<i")
 PARAMETER = Struct("<iIi")
 CORE = "UnityEngine.CoreModule.dll"
+CALLBACK = "UnityEngine.Camera/CameraCallback"
+INVOKE = f"System.Void {CALLBACK}::Invoke(UnityEngine.Camera)"
 ACCESS = ("private_scope", "private", "family_and_assembly", "assembly", "family",
           "family_or_assembly", "public")
 STATIC = {"get_main", "op_Equality", "FireOnPreRender", "ExecuteCommandBuffer",
@@ -56,17 +59,22 @@ def inventory(raw, signatures):
     methods = table(5, METHOD, 500000)
     parameters = table(10, PARAMETER, 1000000)
     fields = table(11, FIELD, 500000)
+    nested = table(15, NESTED, 100000)
     types = table(19, TYPE, 100000)
     images = table(20, IMAGE, 1024)
     owners, by_value, seen = {}, {}, set()
     resolved = set()
     occupied = set()
+    core_types = range(0)
     wanted = {signature.split(" ", 1)[1].split("::")[0] for signature in signatures}
     for image in IMAGE.iter_unpack(images):
         module = name(image[0])
         check(module and module not in seen)
         seen.add(module)
-        for i in indices(image[2], image[3], len(types) // TYPE.size):
+        image_types = indices(image[2], image[3], len(types) // TYPE.size)
+        if module == CORE:
+            core_types = image_types
+        for i in image_types:
             check(i not in occupied)
             occupied.add(i)
             row = TYPE.unpack_from(types, i * TYPE.size)
@@ -125,11 +133,30 @@ def inventory(raw, signatures):
         return dict(state="ambiguous" if candidates else "not_observed")
 
     field = "owner_not_observed"
+    field_type = "unknown"
     if "UnityEngine.Camera" in owners:
         _, camera = owners["UnityEngine.Camera"]
-        check(camera[19] <= 4096)
-        hits = sum(name(FIELD.unpack_from(fields, i * FIELD.size)[0]) == "onPreRender"
-                   for i in indices(camera[9], camera[19], len(fields) // FIELD.size))
-        field = "name_observed" if hits == 1 else "ambiguous" if hits else "not_observed"
+        check(camera[19] <= 4096 and camera[21] <= 4096)
+        hits = []
+        for i in indices(camera[9], camera[19], len(fields) // FIELD.size):
+            label, ref, _ = FIELD.unpack_from(fields, i * FIELD.size)
+            if name(label) == "onPreRender":
+                check(ref >= 0)
+                hits.append(ref)
+        field = "name_observed" if len(hits) == 1 else "ambiguous" if hits else "not_observed"
+
+        # Nested entries point to type definitions. The reverse owner and
+        # field references are TypeIndex values, never definition row numbers.
+        for i in indices(camera[13], camera[21], len(nested) // NESTED.size):
+            child, = NESTED.unpack_from(nested, i * NESTED.size)
+            check(child in core_types)
+            row = TYPE.unpack_from(types, child * TYPE.size)
+            check(row[4] == camera[2])
+            if name(row[0]) == "CameraCallback":
+                check(CALLBACK not in owners and name(row[1]) == "" and row[7] == -1)
+                owners[CALLBACK] = (child, row)
+                if hits == [row[2]]:
+                    field_type = "callback_by_value"
     return dict(core_image=CORE in seen, on_pre_render_field=field,
+                camera_callback=dict(invoke=describe(INVOKE), field_type=field_type),
                 methods=[dict(signature=s, **describe(s)) for s in signatures])

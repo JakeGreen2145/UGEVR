@@ -291,6 +291,16 @@ def declarations(report, exe):
         observed = inventory(raw, [row["signature"] for row in facts["interop_methods"]])
     except ValueError:
         return dict(result, state="malformed_or_unsupported")
+    # Keep wrapper and generated dispatcher observations independent of the
+    # nested Invoke declaration. None establishes that delivery occurred.
+    rows = {row["signature"]: row for row in facts["interop_methods"]}
+    callback = "UnityEngine.Camera/CameraCallback"
+    getter = rows.get(f"{callback} UnityEngine.Camera::get_onPreRender()", {})
+    setter = rows.get(f"System.Void UnityEngine.Camera::set_onPreRender({callback})", {})
+    fire = rows.get("System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)", {})
+    observed["camera_callback"].update(
+        getter_wrapper=getter.get("body", "unknown"), setter_wrapper=setter.get("body", "unknown"),
+        generated_dispatch=fire.get("generated_cpp", "unknown"))
     return dict(result, state="inspected", **observed)
 
 

@@ -23,6 +23,8 @@ namespace UnityEngine {
         public void Render() { throw new System.NotSupportedException("unstripping failed"); }
         public void CopyFrom(object other) {}
         public static Camera main { get { return null; } }
+        public delegate void CameraCallback(Camera camera);
+        public static CameraCallback onPreRender { get { throw new System.NotSupportedException(); } }
         public static void FireOnPreRender(Camera cam) {
             if (cam == null) throw new System.ArgumentNullException();
         }
@@ -150,7 +152,9 @@ class Manifests(unittest.TestCase):
         self.assertEqual(audit.shipped_manifests(self.exe)["startup"], {"state": "refused"})
 
 
-def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False):
+def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False,
+                     callback_owner=101, child=3, field_type=999, invoke_arg=101, invoke_flags=6,
+                     field_count=1, nested_count=1):
     # Independent byte layout. The type indices deliberately differ from row numbers.
     strings = bytearray(b"\0")
 
@@ -159,9 +163,9 @@ def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False):
         strings.extend(value.encode() + b"\0")
         return index
 
-    def typedef(ns, name, index, start, count, fields=0):
-        return struct.pack("<17i8H2I", label(name), label(ns), index, index+1, -1, -1, -1, -1,
-                           1, 0, start, 0, 0, 0, 0, 0, 0, count, 0, fields, 0, 0, 0, 0, 0, 0, 0)
+    def typedef(ns, name, index, start, count, fields=0, nested=0, parent=-1):
+        return struct.pack("<17i8H2I", label(name), label(ns), index, index+1, parent, -1, -1, -1,
+                           1, 0, start, 0, 0, 0, 0, 0, 0, count, 0, fields, 0, nested, 0, 0, 0, 0, 0)
 
     def method(name, result, flags, n, first=0, parent=1):
         return struct.pack("<5iI4H", label(name), parent, result, first, -1, 0, flags, 0, 0, n)
@@ -169,13 +173,17 @@ def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False):
     tables = [b""] * 32
     tables[5] = (method("get_main", 101, 22, 0) + method("CopyFrom", 51, 22 if static else 6, 1, parent=owner)
                  + method("FireOnPreRender", 51, 17, 1) + method("Render", 51, 6, 0) * (1 + repeat)
-                 + method("add_sceneUnloaded", 51, 22, 1, 1, 2))
-    tables[10] = struct.pack("<6i", 0, 0, copy_type, 0, 0, 777)
-    tables[11] = struct.pack("<3i", label("onPreRender"), 999, 0)
-    tables[19] = (typedef("System", "Void", 51, 0, 0) + typedef("UnityEngine", "Camera", 101, 0, 4+repeat, 1)
-                  + typedef("UnityEngine.SceneManagement", "SceneManager", 151, 4+repeat, 1))
+                 + method("add_sceneUnloaded", 51, 22, 1, 1, 2)
+                 + method("Invoke", 51, invoke_flags, 1, 2, 3))
+    tables[10] = struct.pack("<9i", 0, 0, copy_type, 0, 0, 777, 0, 0, invoke_arg)
+    tables[11] = struct.pack("<3i", label("onPreRender"), field_type, 0) * field_count
+    tables[15] = struct.pack("<i", child) * nested_count
+    tables[19] = (typedef("System", "Void", 51, 0, 0)
+                  + typedef("UnityEngine", "Camera", 101, 0, 4+repeat, field_count, nested_count)
+                  + typedef("UnityEngine.SceneManagement", "SceneManager", 151, 4+repeat, 1)
+                  + typedef("", "CameraCallback", 201, 5+repeat, 1, parent=callback_owner))
     tables[20] = (struct.pack("<10i", label("mscorlib.dll"), 0, 0, 1, 0, 0, 0, 0, 0, 0)
-                  + struct.pack("<10i", label("UnityEngine.CoreModule.dll"), 1, 1, 2, 0, 0, 0, 0, 0, 0))
+                  + struct.pack("<10i", label("UnityEngine.CoreModule.dll"), 1, 1, 3, 0, 0, 0, 0, 0, 0))
     tables[2] = strings
     raw = bytearray(264)
     struct.pack_into("<II", raw, 0, 0xfab11baf, 24)
@@ -186,6 +194,26 @@ def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False):
 
 
 class Declarations(unittest.TestCase):
+    def test_camera_callback_identity(self):
+        def observed(**kwargs):
+            return declarations.inventory(metadata_fixture(**kwargs),
+                                          ["UnityEngine.Camera UnityEngine.Camera::get_main()"])["camera_callback"]
+
+        self.assertEqual(observed(field_type=201), dict(field_type="callback_by_value",
+                         invoke=dict(state="declaration_match", visibility="public", static=False)))
+        for field in (3, 101, 999):
+            self.assertEqual(observed(field_type=field)["field_type"], "unknown")
+        for count in (0, 2):
+            self.assertEqual(observed(field_count=count, field_type=201)["field_type"], "unknown")
+        self.assertEqual(observed(nested_count=0)["invoke"]["state"], "owner_not_observed")
+        self.assertEqual(observed(invoke_arg=51)["invoke"]["state"], "not_observed")
+        self.assertEqual(observed(invoke_arg=999)["invoke"]["state"], "shape_only")
+        self.assertEqual(observed(invoke_flags=22)["invoke"]["state"], "not_observed")
+        for case in (dict(child=0), dict(child=201), dict(callback_owner=1),
+                     dict(nested_count=2), dict(field_type=-1)):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                observed(**case)
+
     def test_method_shapes_and_ranges(self):
         signatures = ["System.Void UnityEngine.Camera::CopyFrom(UnityEngine.Camera)",
                       "System.Void UnityEngine.Camera::Render()"]
@@ -271,7 +299,10 @@ class Admission(unittest.TestCase):
             write(core, wrapper.read_bytes())
             cpp = (original / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput"
                    / "UnityEngine.CoreModule.cpp")
-            write(cpp, definition("UnityEngine.Camera::Render()", "Camera_Render_mFA", "  return;").encode())
+            write(cpp, (definition("UnityEngine.Camera::Render()", "Camera_Render_mFA", "  return;") +
+                        definition("UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)",
+                                   "Camera_FireOnPreRender_mAB",
+                                   "  ptr->get_onPreRender_1();\n  CameraCallback_Invoke_mAA();")).encode())
 
             def run(*args, ok=True):
                 result = subprocess.run([sys.executable, "-I", ROOT / "scripts/inspect_il2cpp.py",
@@ -299,6 +330,15 @@ class Admission(unittest.TestCase):
             self.assertEqual(detailed, without)
             self.assertEqual(inventory["state"], "inspected")
             self.assertEqual(inventory["on_pre_render_field"], "name_observed")
+            callback = inventory["camera_callback"]
+            self.assertEqual(callback["invoke"]["state"], "declaration_match")
+            self.assertEqual(callback["field_type"], "unknown")
+            self.assertEqual(callback["getter_wrapper"], "throwing_stub")
+            self.assertEqual(callback["setter_wrapper"], "not_observed")
+            self.assertEqual(callback["generated_dispatch"], "not_supplied")
+            retained = run("--player", original, "--declarations")["declarations"]
+            self.assertEqual(retained["camera_callback"], dict(callback, generated_dispatch="callback_dispatch_marker"))
+            self.assertEqual(retained["callback_delivery"], "unknown")
             self.assertEqual(inventory["stripping"], "unknown")
             self.assertEqual(len(inventory["methods"]), 21)
             rows = {m["signature"].split("::")[1].split("(")[0]: m for m in inventory["methods"]}
@@ -317,7 +357,8 @@ class Admission(unittest.TestCase):
             core.unlink()
             try:
                 no_wrapper = run("--declarations")
-                self.assertEqual(no_wrapper["declarations"], inventory)
+                self.assertEqual(no_wrapper["declarations"], dict(inventory, camera_callback=dict(
+                    callback, getter_wrapper="unknown", setter_wrapper="unknown")))
                 self.assertTrue(all(m["body"] == "unknown" for m in no_wrapper["interop_methods"]))
             finally:
                 write(core, wrapper.read_bytes())
