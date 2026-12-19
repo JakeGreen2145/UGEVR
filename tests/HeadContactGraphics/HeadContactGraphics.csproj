@@ -1,16 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Assembly-CSharp</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <LangVersion>7.3</LangVersion>
     <DefineConstants>$(DefineConstants);UNITY_5_3_OR_NEWER;UNITY_2019_4_OR_NEWER</DefineConstants>
     <UnityEditorDir Condition="'$(UnityEditorDir)' == ''">C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor</UnityEditorDir>
     <UnityManaged>$(UnityEditorDir)/Data/Managed</UnityManaged>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../sdk/roomscale/*.cs;../../diagnostics/UnityHeadContactGraphics/*.cs" />
+    <Compile Include="../../sdk/roomscale/*.cs;../../diagnostics/UnityHeadContactGraphics/HeadContactGraphicsScenario.cs" />
     <Compile Include="../../src/TrackingMath.cs;../../src/CameraOffset.cs;../../src/EyeProjection.cs;../../src/EyeCameraProjection.cs;../../src/CameraFieldOfViewScope.cs;../../src/OverlayPanelGeometry.cs;../../src/StereoOptics.cs;../../vendor/openvr_api.cs" />
     <Compile Include="../../src/RecenterPanel.cs;../../src/RecenterPanelTexture.cs;../../src/RecenterPanelStereo.cs;../../src/PoseCommands.cs;../../src/InjectorSession.cs;../../src/SessionTimeline.cs;../../src/EngineCallbacks.cs;../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs" />
-    <Reference Include="UnityEditor" HintPath="$(UnityManaged)/UnityEditor.dll" Private="false" />
     <Reference Include="UnityEngine" HintPath="$(UnityManaged)/UnityEngine.dll" Private="false" />
   </ItemGroup>
 </Project>

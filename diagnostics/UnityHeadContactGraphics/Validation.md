@@ -8,10 +8,10 @@ The independent replay checks both world colors, per-channel fade across every p
 
 ## Offline
 
-From a source checkout, run the following commands. The reference build uses the installed 2019.4.31f1 editor assemblies without starting Unity. To override the installation path, pass `-p:UnityEditorDir=<Editor directory>` to the reference build.
+From a source checkout, run the following commands. The reference build compiles the Unity runtime and editor sources into separate assemblies against the installed 2019.4.31f1 references. It does not start Unity. To override the installation path, pass `-p:UnityEditorDir=<Editor directory>` to the reference build.
 
 ```powershell
-dotnet build tests/HeadContactGraphics -c Release
+dotnet build tests/HeadContactGraphics/Editor -c Release
 python -B diagnostics/UnityHeadContactGraphics/test_verify.py
 dotnet run --project tests/RecenterPanelStereo -c Release
 ```

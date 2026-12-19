@@ -83,7 +83,7 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
         UnityEngine.XR.XRSettings.enabled || UnityEngine.XR.XRSettings.isDeviceActive
         || Array.IndexOf(args, "-vrmode") >= 0;
 
-    internal static void CheckModules()
+    public static void CheckModules()
     {
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
         {
@@ -154,7 +154,7 @@ public sealed class HeadContactGraphicsScenario : MonoBehaviour
         Input("loss-no-late-release", 18, .48, 4, 18, false);
     }
 
-    internal void ValidateShaders()
+    public void ValidateShaders()
     {
         RequirePass(PanelShader, "Unlit/Texture");
         RequirePass(WorldShader, "Unlit/Color");
