@@ -41,12 +41,15 @@ static class Program
         var trace=new List<string>();
         using var pointer=new SyntheticUguiPointer(events,caster);
         Action onUp=null;
+        var neighbor=new GraphicRaycaster();
+        string reparentAt=null;
         ExecuteEvents.Record=(target,data,kind) => {
             Require(data.pointerId==-49001);
             if (kind=="down") Require(data.position==new Vector2(240,180) && data.pointerPressRaycast.module==caster);
             if (kind=="drag") Require(data.pressPosition==new Vector2(240,180) && data.position==new Vector2(560,180));
             if (kind=="scroll") Require(data.scrollDelta==new Vector2(1,-2));
             trace.Add(target.Name+kind);
+            if (kind==reparentAt) a.transform.parent=neighbor.Root.transform;
             if (kind=="up") onUp?.Invoke();
         };
         void Sample(bool pressed,bool moved=false,bool scroll=false)
@@ -77,12 +80,36 @@ static class Program
             Sample(true); Sample(false); pointer.Cancel();
             Check("Aenter Adown Ainit Aexit Benter Abegin Adrag Aup Aend Bexit Aenter Aexit");
         }
+        foreach (string phase in new[]{"down","init","after-press","begin","drag","after-drag"})
+        {
+            reparentAt=phase;
+            Sample(false); Sample(true);
+            if (phase=="after-press") a.transform.parent=neighbor.Root.transform;
+            if (phase!="down" && phase!="init") Sample(true,true,phase!="after-drag");
+            if (phase=="after-drag")
+            {
+                a.transform.parent=neighbor.Root.transform;
+                Sample(true,false,true);
+            }
+            Check(phase switch {
+                "down" => "Aenter Adown Aup Aexit",
+                "init" or "after-press" => "Aenter Adown Ainit Aup Aexit",
+                "begin" => "Aenter Adown Ainit Aexit Benter Abegin Aup Aend Bexit",
+                _ => "Aenter Adown Ainit Aexit Benter Abegin Adrag Aup Aend Bexit"
+            });
+            reparentAt=null;
+            a.transform.parent=caster.Root.transform;
+            Sample(true); Sample(false);
+            Check("Aenter");
+            Sample(true); Sample(false); pointer.Cancel();
+            Check("Adown Ainit Aup Aclick Aexit");
+        }
         foreach (Action interrupt in new Action[]{ ()=>caster.Leaf=b, pointer.Cancel })
         {
             onUp=interrupt;
             Sample(false); Sample(true); Sample(false); pointer.Cancel();
             Check("Aenter Adown Ainit Aup Aexit");
         }
-        Console.WriteLine("PASS 252000 pixel centres, fractional crop, click, captured drag, scroll, loss and release interruption");
+        Console.WriteLine("PASS 252000 pixel centres, fractional crop, click, captured drag, scroll, loss, reparenting, neutral rearm and release interruption");
     }
 }

@@ -18,6 +18,7 @@ namespace Ugevr
         readonly PointerEventData data;
         readonly List<RaycastResult> hits = new List<RaycastResult>();
         readonly List<GameObject> path = new List<GameObject>();
+        GameObject capturedLeaf, capturedPress, capturedDrag;
         bool armed, held, positioned, disposed, dispatching, cancelled;
         const int PointerId = -49001;
 
@@ -44,12 +45,21 @@ namespace Ugevr
 
         bool Current()
         {
-            return !disposed && !cancelled && Supported() && system.isFocused && camera.pixelRect.Equals(viewport);
+            return !disposed && !cancelled && Supported() && system.isFocused && camera.pixelRect.Equals(viewport) &&
+                Owned(capturedLeaf) && Owned(capturedPress) && Owned(capturedDrag) &&
+                data.rawPointerPress == capturedLeaf && data.pointerPress == capturedPress && data.pointerDrag == capturedDrag;
+        }
+
+        bool Owned(GameObject target)
+        {
+            // A missing optional handler is fine. A destroyed Unity object is not.
+            return ReferenceEquals(target, null) ||
+                (target && target.activeInHierarchy && target.GetComponentInParent<Canvas>() == canvas);
         }
 
         GameObject Handler<T>(GameObject leaf) where T : IEventSystemHandler
         {
-            if (!leaf || !leaf.transform.IsChildOf(canvas.transform)) return null;
+            if (!leaf || !Owned(leaf)) return null;
             for (Transform t = leaf ? leaf.transform : null; t; t = t.parent)
             {
                 if (ExecuteEvents.CanHandleEvent<T>(t.gameObject)) return t.gameObject;
@@ -64,7 +74,7 @@ namespace Ugevr
             caster.Raycast(data, hits);
             if (hits.Count == 0) return new RaycastResult();
             var first = hits[0];
-            if (first.module != caster || !first.gameObject || !first.gameObject.transform.IsChildOf(canvas.transform))
+            if (first.module != caster || !first.gameObject || !Owned(first.gameObject))
                 throw new InvalidOperationException("Unexpected raycast owner.");
             return first;
         }
@@ -89,6 +99,7 @@ namespace Ugevr
             data.pointerEnter = leaf;
             for (int i = 0; i < add && Current(); i++)
             {
+                if (!Owned(path[i])) { cancelled = true; return; }
                 old.Insert(i, path[i]);
                 ExecuteEvents.Execute(path[i], data, ExecuteEvents.pointerEnterHandler);
             }
@@ -102,10 +113,10 @@ namespace Ugevr
             data.useDragThreshold = true;
             data.clickCount = 1;
             data.clickTime = Time.unscaledTime;
-            data.rawPointerPress = leaf;
+            data.rawPointerPress = capturedLeaf = leaf;
             var down = Handler<IPointerDownHandler>(leaf);
-            data.pointerPress = down ? down : Handler<IPointerClickHandler>(leaf);
-            data.pointerDrag = Handler<IDragHandler>(leaf);
+            data.pointerPress = capturedPress = down ? down : Handler<IPointerClickHandler>(leaf);
+            data.pointerDrag = capturedDrag = Handler<IDragHandler>(leaf);
             if (down) ExecuteEvents.Execute(down, data, ExecuteEvents.pointerDownHandler);
             if (Current() && data.pointerDrag)
                 ExecuteEvents.Execute(data.pointerDrag, data, ExecuteEvents.initializePotentialDrag);
@@ -113,8 +124,8 @@ namespace Ugevr
 
         void Move()
         {
-            var drag = data.pointerDrag;
-            if (!drag || data.delta.sqrMagnitude == 0) return;
+            var drag = capturedDrag;
+            if (!Current() || !drag || data.delta.sqrMagnitude == 0) return;
             float threshold = system.pixelDragThreshold;
             if (!data.dragging && (!data.useDragThreshold ||
                 (data.position - data.pressPosition).sqrMagnitude >= threshold * threshold))
@@ -128,15 +139,17 @@ namespace Ugevr
 
         void Release(bool allowClick)
         {
-            var press = data.pointerPress;
-            var drag = data.pointerDrag;
+            var press = capturedPress;
+            var drag = capturedDrag;
             if (!allowClick) data.eligibleForClick = false;
             if (press) ExecuteEvents.Execute(press, data, ExecuteEvents.pointerUpHandler);
             if (allowClick && Current() && press && !data.dragging && data.eligibleForClick &&
                 data.rawPointerPress && data.rawPointerPress == data.pointerCurrentRaycast.gameObject &&
-                Pick().gameObject == data.rawPointerPress && Handler<IPointerClickHandler>(data.rawPointerPress) == press)
+                Pick().gameObject == data.rawPointerPress && Current() && Handler<IPointerClickHandler>(data.rawPointerPress) == press)
                 ExecuteEvents.Execute(press, data, ExecuteEvents.pointerClickHandler);
             if (data.dragging && drag) ExecuteEvents.Execute(drag, data, ExecuteEvents.endDragHandler);
+            if (!Current()) cancelled = true;
+            capturedLeaf = capturedPress = capturedDrag = null;
             data.dragging = data.eligibleForClick = false;
             data.pointerPress = data.rawPointerPress = data.pointerDrag = null;
             data.pointerPressRaycast = new RaycastResult();
@@ -178,7 +191,7 @@ namespace Ugevr
                 if (!Current()) return;
                 if (pressed && !held && armed)
                 {
-                    if (Pick().gameObject != leaf) { cancelled = true; return; }
+                    if (Pick().gameObject != leaf || !Current()) { cancelled = true; return; }
                     Press(leaf);
                 }
                 else if (held && armed && pressed) Move();

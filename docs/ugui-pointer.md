@@ -33,8 +33,11 @@ after restoration. Pass the current selection each time. Forward a neutral
 sample first. On failed capture pass a null map or call `Cancel()` immediately.
 The host must signal loss even if no more samples arrive. Dispose on teardown.
 Recreate the pointer after replacing the canvas, camera or viewport.
-Cancellation sends up and any owed end-drag to surviving handlers and exits
-hover. A new neutral sample is required to rearm. Scroll follows hover while
+The pointer rechecks that the captured leaf, press and drag handlers still
+belong to the selected canvas across callbacks. Reparenting to another canvas
+cancels capture. Only owed up, end-drag and hover exit cleanup can reach
+the surviving original handlers after that move. A new neutral sample is
+required to rearm. Scroll follows hover while
 drag and release stay with the original handlers. A click requires the same
 leaf and click handler through the up callback. This conservative rule can
 suppress clicks across two children of the same button. Handlers themselves

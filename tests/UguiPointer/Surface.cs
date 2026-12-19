@@ -10,6 +10,14 @@ namespace UnityEngine
     public sealed class GameObject : Object
     {
         public Transform transform;
+        public bool activeInHierarchy=true;
+        public Canvas Owner;
+        public T GetComponentInParent<T>() where T : class
+        {
+            for (var t=transform; t; t=t.parent)
+                if (t.gameObject.Owner is T value) return value;
+            return null;
+        }
         public bool Handles;
         public string Name;
         public GameObject(string name, GameObject parent = null)
@@ -38,6 +46,7 @@ namespace UnityEngine
         public RenderMode renderMode=RenderMode.ScreenSpaceCamera;
         public Camera worldCamera=new();
         public Transform transform=new GameObject("root").transform;
+        public Canvas() { transform.gameObject.Owner=this; }
     }
     public sealed class Camera : Object
     {
