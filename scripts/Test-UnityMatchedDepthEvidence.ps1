@@ -1,0 +1,43 @@
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\Read-UnityMatchedDepthEvidence.ps1"
+
+$engine = 'Initialize engine version: 2019.4.31f1 (bd5abf232a62)'
+$warp = 'MATCHED_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver'
+$pass = 'MATCHED_DEPTH_PASS pairs=3 resize=1 stale=3 failureRetry=1 effects=7'
+$log = New-TemporaryFile
+
+function Assert-Refusal([string]$Expected, [scriptblock]$Read) {
+    try { $null = & $Read }
+    catch {
+        if ($_.Exception.Message -notlike "*$Expected*") { throw }
+        return
+    }
+    throw "Expected refusal containing $Expected"
+}
+
+try {
+    @($engine, $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    $result = Read-MatchedDepthPlayerEvidence $log.FullName
+    if ($result.engine.version -cne '2019.4.31f1' -or $result.engine.revision -cne 'bd5abf232a62' -or
+        $result.device.api -cne 'Direct3D11' -or $result.device.vendorId -cne '1414' -or
+        $result.device.deviceId -cne '008c' -or $result.device.renderer -cne 'Microsoft Basic Render Driver') {
+        throw 'Selected engine or device identity was lost'
+    }
+    @($engine.Replace('31f1', '30f1'), $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'engine record' { Read-MatchedDepthUnityIdentity $log.FullName }
+    @($engine.Replace('bd5abf232a62', 'aaaaaaaaaaaa'), $warp, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'engine record' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    $hardware = 'MATCHED_DEPTH_DEVICE api=Direct3D11 vendor=10de device=2206 renderer=NVIDIA GeForce RTX 3080'
+    @($engine, 'Adapter enumerated: Microsoft Basic Render Driver', $hardware, $pass) |
+        Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'device record' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    @($engine, $warp.Replace('Direct3D11', 'Direct3D12'), $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'device record' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    @($engine, $warp, $hardware, $pass) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'device record' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    @($engine, $pass, $warp) | Set-Content -LiteralPath $log.FullName -Encoding ascii
+    Assert-Refusal 'fixture result' { Read-MatchedDepthPlayerEvidence $log.FullName }
+    'Matched depth evidence controls passed.'
+} finally {
+    Remove-Item -LiteralPath $log.FullName
+}
