@@ -1,9 +1,29 @@
 # Controlled scaled-depth player fixture
 
-This separate R16 experiment is for the packaged Built-in D3D11 Mono
-injector and a private scripted OpenXR loader. It has offline controls only.
-The [original matched-depth observation](openxr-d3d11-depth.md) used identity
-scale. Its evidence cannot establish the result of this experiment.
+The packaged Built-in D3D11 Mono player passed the R16 check at
+`-ugevrDepthScale=1.25` with a private scripted OpenXR loader. The
+[earlier matched-depth run](openxr-d3d11-depth.md#scoped-result-and-replay-for-258)
+used identity scale.
+
+## Controlled result for #453
+
+On 19 December 2026, the probe and package from `051ca901` ran with
+Unity 2019.4.31f1 (`bd5abf232a62`). The D3D11 editor used an RTX 3080.
+The player used Microsoft WARP `1414:008c`. Both reported one supported
+`Unlit/Color` pass. This result applies to that frozen package only.
+
+| Observation | Recorded result |
+| --- | --- |
+| Camera and color | Eight ordered pairs on passes 3–10. All 16 eye draws retained the 0.05 m and 10 m clips, 64 mm IPD and expected marker positions. |
+| Depth | Both eyes supplied DXGI 19 with no write refusal. The loader checked 7,056 reversed D24 samples with submitted endpoints of 12.5 m at device zero and 0.0625 m at one. |
+| Last sample | Replay decoded raw D24 `2050062` as 0.39500006 m with the camera clips and 0.49375008 m with the submitted range. |
+| Stale calibration | Changing the near clip to 0.1 m triggered the expected mismatch before another eye draw. Two frames ended empty. Tick 11 drained as `Skipped` with zero destruction errors. |
+
+The replay agreed with the player result. It calculated a shift of
+4.14785 pixels for a synthetic 16 mm translation. No compositor image
+was measured. This run did not test a game, external runtime or headset.
+Editor, player, runner and wrapper exited zero. Cleanup removed the
+temporary project and found no remaining owned processes.
 
 ## Offline checks
 
@@ -22,9 +42,9 @@ wrong identity endpoints, a wrongly scaled raster and missing rejection.
 The receipt controls vary the clip, generation, IPD, sample, refusal order,
 empty ends, draw count and cleanup independently.
 
-## Exclusive observation proposal
+## Exclusive observation procedure
 
-A separate review, authorization and exclusive validator are required.
+Each new run requires separate review, authorization and an exclusive validator.
 Use an isolated exact checkout, a matching pinned distribution containing
 the scale control, the pinned Unity 2019.4.31f1 graphical D3D11 editor
 and only the private scripted loader with the 1414:008c WARP player.
