@@ -115,6 +115,16 @@ internal static partial class ProfilePackages
         return data;
     }
 
+    static bool SelectionMatches(string? saved, Dictionary<string, string>? record, Dictionary<string, string> expected)
+    {
+        if (record != null && record.TryGetValue("selection_revision", out var revision))
+        {
+            if (!Guid.TryParseExact(revision, "N", out _)) return false;
+            expected = new(expected) { ["selection_revision"] = revision };
+        }
+        return saved == FlatYaml.Encode(expected);
+    }
+
     public static void RunComponents(ProfileStore store, string action, Options options, Dictionary<string, string> output)
     {
         var archive = ArchivePath(options.Required("archive"), checkFilesystem: action != "revoke-component");
@@ -134,7 +144,7 @@ internal static partial class ProfilePackages
                 output[entry.Kind + "_plan_sha256"] = data["plan_sha256"];
                 bool revoked = savedRecord?.GetValueOrDefault("selection") == "revoked";
                 output[entry.Kind + "_selection"] = saved == null || revoked
-                    ? "unselected" : saved == FlatYaml.Encode(data) ? "selected" : "stale";
+                    ? "unselected" : SelectionMatches(saved, savedRecord, data) ? "selected" : "stale";
                 if (revoked) output[entry.Kind + "_selection_reason"] = "revoked";
             }
             return;
@@ -166,12 +176,17 @@ internal static partial class ProfilePackages
         var component = reviewed.Components?.SingleOrDefault(entry => entry.Kind == kind)
             ?? throw new FormatException("Requested component is absent. Inspect the package again.");
         var savedSelection = ReadSelection(record);
-        var generation = SelectionGeneration(savedSelection == null ? null : FlatYaml.Parse(savedSelection));
+        var priorRecord = savedSelection == null ? null : FlatYaml.Parse(savedSelection);
+        var generation = SelectionGeneration(priorRecord);
         var selection = Selection(store, reviewed, archive, component, generation);
         if (expected != selection["plan_sha256"])
             throw new FormatException("Component review changed. Inspect the package again.");
-        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
-        FlatYaml.Write(record, selection);
+        if (!SelectionMatches(savedSelection, priorRecord, selection))
+        {
+            selection["selection_revision"] = Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+            FlatYaml.Write(record, selection);
+        }
         Describe(reviewed, targetBuild, output);
         output["selection"] = "selected";
         output["plan_sha256"] = expected;
