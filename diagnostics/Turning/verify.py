@@ -8,6 +8,7 @@ from pathlib import Path
 STEPS = (
     ("game-default", "GameOwned"),
     ("smooth-neutral", "Idle"),
+    ("roomscale-seed", "Idle"),
     ("clear", "Applied"),
     ("duplicate", "Duplicate"),
     ("stale", "Unavailable"),
@@ -29,7 +30,8 @@ STEPS = (
 ZERO, FORWARD, RIGHT = (0, 0, 0), (0, 0, 1), (1, 0, 0)
 HEAD = (1, 1.6, 0)
 VECTORS = ("before", "after", "headBefore", "headAfter", "forwardBefore", "forwardAfter",
-           "remoteBefore", "remoteAfter", "remoteForwardBefore", "remoteForwardAfter")
+           "remoteBefore", "remoteAfter", "remoteForwardBefore", "remoteForwardAfter",
+           "viewBefore", "viewAfter", "anchorBefore", "anchorAfter")
 
 
 def require(condition, message):
@@ -63,11 +65,15 @@ def verify(rows):
         if step in ("game-default", "smooth-neutral", "snap-neutral"):
             writes = 0
             near(p["before"], ZERO, f"{step}: start body")
-            near(p["headBefore"], HEAD, f"{step}: start head")
+            near(p["headBefore"], (.75, 1.6, 0) if step == "smooth-neutral" else HEAD,
+                 f"{step}: start head")
+            near(p["viewBefore"], ZERO, f"{step}: start roomscale correction")
+            near(p["anchorBefore"], ZERO, f"{step}: start anchor correction")
             near(p["forwardBefore"], FORWARD, f"{step}: start heading")
         else:
             for before, after in (("before", "after"), ("headBefore", "headAfter"),
-                                  ("forwardBefore", "forwardAfter")):
+                                  ("forwardBefore", "forwardAfter"), ("viewBefore", "viewAfter"),
+                                  ("anchorBefore", "anchorAfter")):
                 near(p[before], previous[after], f"{step}: discontinuity in {before}")
         previous = p
         if status == "Applied":
@@ -79,12 +85,22 @@ def verify(rows):
             near(p["after"], ZERO, "default body translated")
             near(p["forwardAfter"], RIGHT, "default game did not turn")
             near(p["headAfter"], (0, 1.6, -1), "default game head did not follow body")
+        elif step == "roomscale-seed":
+            near(p["after"], (.25, 0, 0), "roomscale seed sweep did not move the capsule")
+            near(p["headAfter"], HEAD, "roomscale seed double-counted the accepted sweep")
+            near(p["forwardAfter"], FORWARD, "roomscale seed changed heading")
+            near(p["viewAfter"], (-.25, 0, 0), "roomscale seed correction")
+            near(p["anchorAfter"], ZERO, "roomscale seed moved turning anchor")
         else:
             near(p["after"], p["before"], f"{step}: unexpected body movement")
             near(p["headAfter"], p["headBefore"], f"{step}: unexpected head movement")
             near(p["forwardAfter"], p["forwardBefore"], f"{step}: unexpected yaw")
         if step == "clear":
-            near(p["after"], (1, 0, 1), "clear pivot displacement")
+            near(p["after"], (1.25, 0, 1), "clear pivot displacement")
+            near(p["viewBefore"], (-.25, 0, 0), "clear pivot pre-rebase correction")
+            near(p["viewAfter"], (0, 0, .25), "clear pivot post-rebase correction")
+            delta = tuple(a - b for a, b in zip(p["anchorAfter"], p["anchorBefore"]))
+            near(delta, (-.25, 0, -.25), "clear pivot anchor delta after roomscale rebase")
         if step == "blocked":
             # Wall front at z=.60, capsule radius .25 and skin width .01.
             x, y, z = p["after"]
@@ -103,6 +119,7 @@ def verify(rows):
         require(row["invalidated"] == ("Unavailable" if status == "Applied" else ""),
                 f"{step}: cached contact survived rebase")
         phase = ("Baseline" if status == "Applied" or step in ("smooth-neutral", "snap-neutral")
+                 else "Swept" if step == "roomscale-seed"
                  else "Stationary" if step == "wall-open-held" else "")
         require(row["roomscale"] == phase, f"{step}: incorrect roomscale phase")
 

@@ -14,6 +14,7 @@ public sealed class TurningScenario : MonoBehaviour
         public string step, status, contactBefore, contactAfter, invalidated, roomscale, unity, graphics;
         public Vector3 before, after, headBefore, headAfter, forwardBefore, forwardAfter;
         public Vector3 remoteBefore, remoteAfter, remoteForwardBefore, remoteForwardAfter;
+        public Vector3 viewBefore, viewAfter, anchorBefore, anchorAfter;
         public int gameYawWrites, yawWrites, pivotWrites, anchorWrites, rebases;
         public bool batch;
     }
@@ -29,6 +30,9 @@ public sealed class TurningScenario : MonoBehaviour
         public string Invalidated, Roomscale;
         public float YawFraction = 1;
         public bool InvalidHead;
+        public float TrackedX = 1;
+        public Vector3 AnchorCorrection => anchorCorrection;
+        public Vector3 RoomscaleCorrection => roomscaleCorrection;
 
         public Motor(CharacterController body)
         {
@@ -43,7 +47,7 @@ public sealed class TurningScenario : MonoBehaviour
 
         public Vector3 ComposeHead()
         {
-            Head.position = Body.transform.TransformPoint(new Vector3(1, 1.6f, 0))
+            Head.position = Body.transform.TransformPoint(new Vector3(TrackedX, 1.6f, 0))
                 + anchorCorrection + roomscaleCorrection;
             return Head.position;
         }
@@ -77,7 +81,7 @@ public sealed class TurningScenario : MonoBehaviour
 
         public void UpdateRoomscale(ulong tick, Transition transition)
         {
-            var result = roomscale.Step(tick, new Position(1, 1.6, 0),
+            var result = roomscale.Step(tick, new Position(TrackedX, 1.6, 0),
                 Orientation.Yaw(BodyYawRadians), 1, transition);
             Roomscale = result.Status.ToString();
             roomscaleCorrection = ToVector(result.ViewCorrection);
@@ -131,17 +135,19 @@ public sealed class TurningScenario : MonoBehaviour
         {
             var binding = new TurnBinding(motor.Body, new object(), 1);
             var turning = new LocalTurning();
+            motor.TrackedX = .75f;
             Record("smooth-neutral", motor, turning, binding, 1, 0, roomscale: true);
-            Record("clear", motor, turning, binding, 2, 1);
-            Record("duplicate", motor, turning, binding, 2, 0);
-            Record("stale", motor, turning, binding, 3, 1, sampleTick: 2);
-            Record("held-after-stale", motor, turning, binding, 4, 1);
-            Record("remote", motor, turning, new TurnBinding(remote, new object(), 1), 5, 1, local: false);
+            Record("roomscale-seed", motor, turning, binding, 2, 0, roomscale: true, trackedX: 1);
+            Record("clear", motor, turning, binding, 3, 1);
+            Record("duplicate", motor, turning, binding, 3, 0);
+            Record("stale", motor, turning, binding, 4, 1, sampleTick: 3);
+            Record("held-after-stale", motor, turning, binding, 5, 1);
+            Record("remote", motor, turning, new TurnBinding(remote, new object(), 1), 6, 1, local: false);
             motor.InvalidHead = true;
-            Record("invalid-neutral", motor, turning, binding, 6, 0);
-            Record("invalid-head", motor, turning, binding, 7, 1);
+            Record("invalid-neutral", motor, turning, binding, 7, 0);
+            Record("invalid-head", motor, turning, binding, 8, 1);
             motor.InvalidHead = false;
-            Record("held-after-invalid", motor, turning, binding, 8, 1);
+            Record("held-after-invalid", motor, turning, binding, 9, 1);
         }
 
         var wall = Box("Pivot collision wall", new Vector3(0, 0, .7f), new Vector3(20, 10, .2f), 0);
@@ -169,7 +175,7 @@ public sealed class TurningScenario : MonoBehaviour
 
     void Record(string step, Motor motor, LocalTurning turning, TurnBinding binding, ulong tick, double axis,
         bool selected = true, bool local = true, bool tracked = true, bool roomscale = false,
-        ulong? sampleTick = null, TurnBinding? sampleBinding = null)
+        ulong? sampleTick = null, TurnBinding? sampleBinding = null, float? trackedX = null)
     {
         Physics.SyncTransforms();
         motor.Invalidated = "";
@@ -181,9 +187,11 @@ public sealed class TurningScenario : MonoBehaviour
             step = step, before = body.position, forwardBefore = body.forward,
             headBefore = motor.ComposeHead(), remoteBefore = remote.transform.position,
             remoteForwardBefore = remote.transform.forward, unity = Application.unityVersion,
-            graphics = SystemInfo.graphicsDeviceType.ToString(), batch = Application.isBatchMode
+            graphics = SystemInfo.graphicsDeviceType.ToString(), batch = Application.isBatchMode,
+            viewBefore = motor.RoomscaleCorrection, anchorBefore = motor.AnchorCorrection
         };
         row.contactBefore = motor.Contact.Sample(tick, scene, row.headBefore).Status.ToString();
+        if (trackedX.HasValue) motor.TrackedX = trackedX.Value;
         if (local && !LocalTurning.OwnsTurn(selected, local, binding))
         {
             gameYawWrites++;
@@ -196,6 +204,8 @@ public sealed class TurningScenario : MonoBehaviour
         row.after = body.position;
         row.forwardAfter = body.forward;
         row.headAfter = motor.ComposeHead();
+        row.viewAfter = motor.RoomscaleCorrection;
+        row.anchorAfter = motor.AnchorCorrection;
         row.remoteAfter = remote.transform.position;
         row.remoteForwardAfter = remote.transform.forward;
         row.contactAfter = motor.Contact.Sample(tick, scene, row.headAfter).Status.ToString();

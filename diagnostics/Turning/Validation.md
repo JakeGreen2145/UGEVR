@@ -27,6 +27,8 @@ python -B tests/Turning/test_verify.py
 
 The receipt captures before/after transforms for the local body, composed HMD and remote body. Replay checks them against independent geometry. The clear 90-degree turn moves the capsule by (1, 0, 1). The blocked snap requests 180 degrees and the authored motor accepts 90. Its capsule must stop near the wall front at Z=.60 less the capsule radius of .25. The composed HMD must remain in place through both turns. A marker independently exercises head contact across invalidation and resampling. After removing the wall and marker, the held sample must produce no additional pivot and the actual roomscale adapter must report a stationary phase. The trace also checks game-default authority, remote refusal, duplicate and stale ticks, tracking and identity loss, invalid initial geometry and a fresh reverse snap.
 
+Before the clear turn, the roomscale adapter accepts a .25-unit sweep along world X. Replay requires its view correction to change from (-.25, 0, 0) to (0, 0, .25) when rebased to the turned basis, then checks that the anchor moves by (-.25, 0, -.25) while the HMD stays fixed. Reconciling against the pre-rebase correction would produce a zero anchor delta and fail replay.
+
 Run only after independent review of the exact fixture commit and separate authorization from the exclusive validation queue. Use the primary desktop and allow 120 seconds for editor build plus 15 seconds for the player.
 
 ```powershell
