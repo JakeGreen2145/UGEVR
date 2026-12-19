@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Ugevr;
 using Mapping = Ugevr.OpenXRLocalConfirmSource;
 using Menu = Ugevr.OpenXRLocalMenuAction;
@@ -7,6 +8,8 @@ using Direction = Ugevr.OpenXRLocalDirection;
 using Stick = Ugevr.OpenXRLocalStick;
 using Modifier = Ugevr.OpenXRLocalModifier;
 using Output = Ugevr.OpenXRLocalVectorOutput;
+using Button = Ugevr.OpenXRLocalGameButton;
+using ButtonSource = Ugevr.OpenXRLocalButtonSource;
 
 // Independent game-side edge counter. Cancellation never completes a release.
 static class LocalConfirmContract
@@ -571,6 +574,172 @@ static class LocalConfirmContract
         throw new Exception("invalid association accepted");
     }
 
+    static void RejectButtonMap(Action change)
+    {
+        try { change(); } catch (ArgumentException) { return; }
+        throw new Exception("unsupported or duplicate button association accepted");
+    }
+
+    static void ButtonMapLimits()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        var link = slot.Bind(player, () => true);
+        var valid = new OpenXRLocalButtonMap(ButtonSource.LeftGrip, Button.North);
+        Reject(() => link.MapButtons(new Player(), new[] { valid }));
+        Reject(() => link.MapButtons(player, new OpenXRLocalButtonMap[0]));
+        RejectButtonMap(() => link.MapButtons(player, new[] { new OpenXRLocalButtonMap((ButtonSource)6, Button.South) }));
+        RejectButtonMap(() => link.MapButtons(player, new[] { new OpenXRLocalButtonMap(ButtonSource.LeftGrip, Button.None) }));
+        RejectButtonMap(() => link.MapButtons(player, new[] { new OpenXRLocalButtonMap(ButtonSource.LeftGrip, Button.North | Button.East) }));
+        RejectButtonMap(() => link.MapButtons(player, new[] { new OpenXRLocalButtonMap(ButtonSource.LeftGrip, (Button)256) }));
+        RejectButtonMap(() => link.MapButtons(player, new[] { valid, new OpenXRLocalButtonMap(ButtonSource.LeftGrip, Button.West) }));
+        RejectButtonMap(() => link.MapButtons(player, new[] { valid, new OpenXRLocalButtonMap(ButtonSource.RightPrimary, Button.North) }));
+        link.DeviceId = 9;
+        Reject(() => link.MapButtons(player, new[] { valid }));
+        link.DeviceId = 0;
+        var original = new[] { valid, new OpenXRLocalButtonMap(ButtonSource.RightPrimary, Button.South) };
+        link.MapButtons(player, original);
+        original[0] = new OpenXRLocalButtonMap(ButtonSource.LeftGrip, Button.East);
+        link.MapConfirm(player, Mapping.SouthButton);
+        Reject(() => link.MapButtons(player, new[] { valid }));
+        var neutral = new OwnedDualPadState();
+        var pair = new ActionPair { Generation=1, Number=1, Profile=1, DisplayTime=11000000L };
+        Check(slot.UseOpenXR(pair, 1, 1), "map rejected neutral pair");
+        slot.Publish(pair, 1, neutral);
+        pair.Left.Squeeze = .8f;
+        pair.Right.Primary = 1;
+        pair.Number++;
+        pair.DisplayTime += 11000000;
+        Check(slot.UseOpenXR(pair, 1, 2), "map rejected valid controls");
+        slot.Publish(pair, 1, neutral);
+        Check(player.Last.GameButtons == (Button.North | Button.South) && player.Last.South && player.Last.Confirm,
+            "button map was mutable or did not drive the mapped South alias");
+        pair.Left.Squeeze = float.NaN;
+        pair.Number++;
+        pair.DisplayTime += 11000000;
+        Check(!slot.UseOpenXR(pair, 1, 3) && !link.Bound && player.Cancellations == 1 &&
+            player.Last.GameButtons == Button.None, "invalid capability data leaked held buttons");
+        var late = slot.Bind(player, () => true);
+        pair.Left.Squeeze = 0;
+        Check(slot.UseOpenXR(pair, 1, 3), "unmapped replacement unavailable");
+        Reject(() => late.MapButtons(player, new[] { valid }));
+        late.Dispose();
+        var unknown = slot.Bind(player, () => true);
+        unknown.MapButtons(player, new[] { valid });
+        pair.Profile = 3;
+        Check(!slot.UseOpenXR(pair, 1, 4) && !unknown.Bound && player.Cancellations == 1,
+            "unsupported profile invented a remap or a pre-admission cancellation");
+        Console.WriteLine("PASS explicit button map validation, ownership, immutable selection and refusal");
+    }
+
+    sealed class ButtonTracePlayer : IOpenXRLocalPlayer
+    {
+        internal readonly List<string> Trace = new List<string>();
+        internal Button Held;
+        internal int Calls;
+        readonly Button expected;
+        internal ButtonTracePlayer(Button expected) { this.expected = expected; }
+
+        public bool AcceptOpenXR(OpenXRLocalEvent input)
+        {
+            ++Calls;
+            Check(input.Source == OpenXRLocalSource.OpenXR && input.DeviceId == 0 && !input.Start &&
+                (input.GameButtons == Button.None || input.GameButtons == expected) &&
+                input.South == ((input.GameButtons & Button.South) != 0) &&
+                input.East == ((input.GameButtons & Button.East) != 0) &&
+                input.West == ((input.GameButtons & Button.West) != 0), "unexpected game button receipt");
+            if (input.Phase == Phase.Admitted) {
+                Check(Held == Button.None && input.GameButtons == Button.None, "non-neutral button admission");
+                Trace.Add("admit");
+            } else if (input.Phase == Phase.Cancelled) {
+                Check(input.GameButtons == Button.None, "button loss was not neutral");
+                Trace.Add(Held == expected ? "cancel" : "close");
+            } else if (Held != input.GameButtons) {
+                Trace.Add(input.GameButtons == Button.None ? "release" : "press");
+            }
+            Held = input.GameButtons;
+            return true;
+        }
+    }
+
+    static void ButtonTrace(uint profile, ButtonSource source, Button output)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new ButtonTracePlayer(output);
+        var peer = new ButtonTracePlayer(output);
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        var maps = new[] { new OpenXRLocalButtonMap(source, output) };
+        var link = slot.Bind(player, () => true);
+        link.MapButtons(player, maps);
+        Reject(() => slot.Bind(peer, () => true));
+        int frame = 0;
+        ulong generation = 1;
+        bool digital = source == ButtonSource.LeftPrimary || source == ButtonSource.RightPrimary;
+        Action<float> submit = level => {
+            var pair = new ActionPair { Generation=generation, Number=(ulong)++frame, Profile=profile,
+                DisplayTime=frame*11000000L };
+            switch (source) {
+                case ButtonSource.LeftPrimary: pair.Left.Primary=(uint)level; break;
+                case ButtonSource.RightPrimary: pair.Right.Primary=(uint)level; break;
+                case ButtonSource.LeftTriggerClick: pair.Left.Trigger=level; break;
+                case ButtonSource.RightTriggerClick: pair.Right.Trigger=level; break;
+                case ButtonSource.LeftGrip: pair.Left.Squeeze=level; break;
+                case ButtonSource.RightGrip: pair.Right.Squeeze=level; break;
+                default: throw new Exception("uncovered source");
+            }
+            Check(slot.UseOpenXR(pair, generation, frame) && !slot.UseOpenXR(pair, generation, frame),
+                "button delivered more than once per frame");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null, "button mapper refused");
+            if (pad.HasOwnedDevice) slot.Publish(pair, generation, pad.ReadDual());
+        };
+
+        submit(1);
+        Check(player.Calls == 0, "held input opened first binding");
+        submit(0); submit(0); submit(0);
+        if (!digital) {
+            submit(.79f);
+            Check(player.Held == Button.None, "button pressed below the threshold");
+        }
+        submit(digital ? 1 : .8f);
+        Check(player.Held == output, "button did not press at the threshold");
+        submit(digital ? 1 : .6f);
+        Check(player.Held == output, "button released inside the hold band");
+        submit(digital ? 0 : .59f);
+        Check(player.Held == Button.None, "button did not clear below the release threshold");
+        submit(1); submit(1);
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed, "button release drain failed");
+        ++generation;
+        slot.Bind(player, () => true).MapButtons(player, maps);
+        int before = player.Calls;
+        submit(1); submit(0); submit(0);
+        Check(player.Calls == before, "reconnect replayed a held button");
+        submit(0); submit(1); submit(1); submit(0);
+        Check(string.Join(",", player.Trace.ToArray()) == "admit,press,release,press,cancel,admit,press,release" &&
+            peer.Calls == 0, "wrong game button transition trace");
+        Console.WriteLine("button profile={0} source={1} output={2} transitions={3}", profile, source, output,
+            string.Join(",", player.Trace.ToArray()));
+        slot.Close();
+        mapper.Cancel();
+        Check(mapper.Drain(2) && pad.CleanupConfirmed && player.Trace[player.Trace.Count-1] == "close",
+            "button trace leaked resources or a held state at closure");
+    }
+
+    static void ButtonTraces()
+    {
+        var outputs = new[] { Button.South, Button.East, Button.West, Button.North,
+            Button.LeftStickClick, Button.RightStickClick, Button.LeftShoulder, Button.RightShoulder };
+        var sources = new[] { ButtonSource.RightPrimary, ButtonSource.LeftPrimary, ButtonSource.RightTriggerClick,
+            ButtonSource.LeftTriggerClick, ButtonSource.LeftPrimary, ButtonSource.RightPrimary,
+            ButtonSource.LeftGrip, ButtonSource.RightGrip };
+        for (uint profile=1; profile<=2; ++profile)
+            for (int index=0; index<outputs.Length; ++index)
+                ButtonTrace(profile, sources[index], outputs[index]);
+    }
+
     static void Association(uint profile)
     {
         var player = new Player();
@@ -807,6 +976,8 @@ static class LocalConfirmContract
         StickTrace(1, true);
         StickTrace(2, false);
         StickTrace(2, true);
+        ButtonMapLimits();
+        ButtonTraces();
         var unsupported = new OpenXRGameplay(() => { throw new Exception("unexpected admission"); }, false);
         unsupported.Consume(new ActionPair { Generation=1, Number=1, DisplayTime=1, Profile=3 });
         Check(unsupported.Refusal == "unsupported_profile", "invented XR fallback");
