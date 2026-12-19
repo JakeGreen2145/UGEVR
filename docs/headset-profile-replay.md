@@ -26,8 +26,9 @@ client's path and PID between the admission and final client checkpoints.
 Probe UTC time must fall within that process's lifetime. Replay converts the
 server's local connection time using the Windows time zone recorded at
 admission. It refuses unknown zones and ambiguous or nonexistent DST times.
-The connection must be between the process start, rounded down to the log's
-millisecond precision, and the snapshot sample. The ordinary shutdown
+The first tick of the logged connection millisecond must be at or after
+the exact process start and at or before the snapshot sample. Replay refuses
+the connection if its millisecond began before process start. The ordinary shutdown
 probe runs after the client checkpoint and cannot satisfy this test. The
 final log must show a graceful exit following a quit request by the admitted
 monitor. Each result binds three binary hashes, the snapshot and its successful

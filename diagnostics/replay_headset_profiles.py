@@ -1,6 +1,6 @@
 """Verify a retained, isolated diagnostic headset matrix without starting clients."""
 import argparse
-from datetime import datetime, timedelta
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -70,10 +70,12 @@ def replay_inventory(folder, profile, expected, connection_local):
     return decode(result.stdout)
 
 
-def utc(text):
-    value = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    require(value.utcoffset() == timedelta(0), "Expected a UTC probe timestamp")
-    return value
+def utc_ticks(text):
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)", text)
+    require(match, "Expected a UTC probe timestamp with up to seven fractional digits")
+    value = datetime.fromisoformat(match[1])
+    seconds = (value.toordinal() - 1) * 86400 + value.hour * 3600 + value.minute * 60 + value.second
+    return seconds * 10_000_000 + int((match[2] or "").ljust(7, "0"))
 
 
 def process_identity(identity, name, pid):
@@ -143,7 +145,7 @@ def replay_run(root, run, build, rows, fingerprint):
     pid = client["pid"]
     require(type(pid) is int and 0 < pid <= 2147483647, "Invalid accepted probe PID")
     snapshot = decode(raw["receipt"])
-    started, sampled, exited = (utc(text) for text in
+    started, sampled, exited = (utc_ticks(text) for text in
                                 (client["startedUtc"], snapshot["timestamp"], client["exitedUtc"]))
     require(started <= sampled <= exited and exited > started,
             "Raw sample falls outside the accepted probe lifetime")
@@ -162,10 +164,10 @@ def replay_run(root, run, build, rows, fingerprint):
     connection_local = check_connection(log, before["bytes"], after["bytes"], executable, pid)
     audit = replay_inventory(folder, profile, proof_hash, connection_local)
     require(audit["driverIsolation"] == isolation, "Unrelated isolated server proof")
-    connected = utc(audit["connectionUtc"])
-    # SteamVR writes milliseconds. An event in the start millisecond may have
-    # occurred after process creation even if the printed value is earlier.
-    require(started.replace(microsecond=started.microsecond // 1000 * 1000) <= connected <= sampled,
+    connected = utc_ticks(audit["connectionUtc"])
+    # SteamVR writes milliseconds. Refuse if the first tick of that millisecond
+    # predates the probe, since the record could identify a previous process.
+    require(started <= connected <= sampled,
             "Probe connection falls outside the process-to-sample interval")
     monitor = before["identity"]["monitor_pid"]
     server_identity = process_identity(before["identity"], "vrserver", isolation["server_pid"])
@@ -196,8 +198,8 @@ def replay_matrix(root, runs, files):
             require(profile not in results, f"Duplicate headset profile {profile}")
             for key in ("probeSha256", "inventorySha256", "serverLogSha256", "server", "monitor"):
                 require(all(previous[key] != record[key] for previous in results.values()), f"Reused {key}")
-            require(all((r["probePid"], utc(r["probeStartedUtc"])) !=
-                        (record["probePid"], utc(record["probeStartedUtc"])) for r in results.values()),
+            require(all((r["probePid"], utc_ticks(r["probeStartedUtc"])) !=
+                        (record["probePid"], utc_ticks(record["probeStartedUtc"])) for r in results.values()),
                     "Reused accepted probe process")
             results[profile] = record
         except (KeyError, OSError, TypeError, ValueError, AttributeError, RecursionError, subprocess.SubprocessError) as exc:

@@ -173,7 +173,13 @@ class HeadsetReplay(unittest.TestCase):
                 self.seal(f, client_log=self.connect(f.pid, timestamp))
                 with self.assertRaisesRegex(ValueError, "outside the process-to-sample interval"):
                     self.one(f)
-        f.client["startedUtc"] = "2026-12-19T03:09:48.2009000Z"
+        for late_start in ("2026-12-19T03:09:48.2009000Z", "2026-12-19T03:09:48.2000001Z"):
+            with self.subTest(started=late_start):
+                f.client["startedUtc"] = late_start
+                self.seal(f)
+                with self.assertRaisesRegex(ValueError, "outside the process-to-sample interval"):
+                    self.one(f)
+        f.client["startedUtc"] = "2026-12-19T03:09:48.2000000Z"
         self.seal(f)
         self.assertEqual(self.one(f)["connectionUtc"], "2026-12-19T03:09:48.2000000Z")
 
