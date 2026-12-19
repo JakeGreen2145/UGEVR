@@ -104,7 +104,7 @@ function Read-BootLog($Boot) {
     $content = [Text.UTF8Encoding]::new($false,$true).GetString($bytes)
     if (!$content.EndsWith([char]10) -or $content -match '\x00|\r(?!\n)') { throw 'Incomplete server log.' }
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { @{Text=$content; Hash=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')} }
+    try { @{Text=$content; ByteCount=$bytes.Length; Hash=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')} }
     finally { $sha.Dispose() }
 }
 
@@ -296,6 +296,7 @@ function Write-BootOwnership($Boot,[string]$Reason) {
         registrySha256=$Boot.Policy.PathsHash; bootstrapSha256=$Boot.Policy.BootstrapHash
         driverSha256=$Boot.Policy.DriverHash; images=$Boot.Hashes; before=$Boot.Before
         observed=$Boot.Observed; logSha256=$Boot.ObservedLogHash
+        cleanupSnapshots=$Boot.CleanupSnapshots; preQuitLog=$Boot.PreQuitLog
         quitRequested=[bool]$Boot.QuitRequested; refusal=$Reason
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Depth 6))
@@ -307,6 +308,8 @@ function Write-BootOwnership($Boot,[string]$Reason) {
 }
 
 function Get-BootSnapshot($Boot) {
+    $record = [ordered]@{capturedUtc=[DateTime]::UtcNow.ToString('o'); processes=$null; logSha256=$null; logByteCount=$null}
+    $Boot.CleanupSnapshots += $record
     if ([DateTime]::UtcNow.Ticks -gt ($Boot.Earliest + 1200000000L) -or
         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $Boot.Sid -or
         [Diagnostics.Process]::GetCurrentProcess().SessionId -ne $Boot.Session) { throw 'Expired or foreign boot.' }
@@ -316,13 +319,60 @@ function Get-BootSnapshot($Boot) {
     }
     $processes = @(Get-BootProcesses | Sort-Object Id)
     $Boot.Observed = $processes
+    $record.processes = $processes
     $Boot.ObservedLogHash = $null
     $log = Read-BootLog $Boot
     $Boot.ObservedLogHash = $log.Hash
+    $record.logSha256 = $log.Hash
+    $record.logByteCount = $log.ByteCount
     $connected = @{}
     $aliases = @{}
     $serverId = Assert-BootClients $Boot $processes $log.Text $connected -Aliases $aliases
     @{Processes=$processes; ServerId=$serverId; Log=$log; Connected=$connected; Aliases=$aliases}
+}
+
+function Assert-BootLogContinuity($Before,$After,$Snapshot) {
+    if ($Before.Hash -ceq $After.Hash) { return }
+    if ($After.Text.Length -le $Before.Text.Length -or !$Before.Text.EndsWith("`n") -or
+        !$After.Text.EndsWith("`n") -or !$After.Text.StartsWith($Before.Text,[StringComparison]::Ordinal)) {
+        throw 'Changed boot client log prefix.'
+    }
+    # Read-BootLog only accepts strict UTF-8, so ordinal prefix equality
+    # also preserves the original bytes (including line endings).
+    # Each observed Steam info record may be immediately followed by one
+    # same-timestamp limit error. Any other appended record blocks quit.
+    $steam = @($Snapshot.Processes | Where-Object Name -eq 'steam')
+    if ($steam.Count -ne 1 -or $Snapshot.Connected[$steam[0].Id] -cne 'steam.client') {
+        throw 'Unattributed binding load.'
+    }
+    $stamp = '^(?<stamp>[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d\d:\d\d:\d\d\.\d{3}) '
+    $binding = $stamp + "\[Info\] - Excessive binding loads from $($steam[0].Id): steam: crc=3404615660 lc=3 Reload=F res=1$"
+    $limit = $stamp + '\[Error\] - Too many binding loads\. Aborting and failing request\.$'
+    $lastLineStart = if ($Before.Text.Length -gt 1) { $Before.Text.LastIndexOf([char]10,$Before.Text.Length-2) + 1 } else { 0 }
+    $lines = $After.Text.Substring($lastLineStart) -split '\r?\n'
+    $bindingStamp = $null
+    if ($lines[0] -cmatch $binding) { $bindingStamp = $Matches.stamp }
+    $observed = [DateTime]::UtcNow.Ticks
+    $previous = 0L
+    if ($lines[0] -cmatch $stamp) { $previous = Get-BootRecordTicks $Matches.stamp 0L $observed }
+    for ($i = 1; $i -lt $lines.Count-1; $i++) {
+        if ($lines[$i] -cmatch $binding) {
+            $bindingStamp = $Matches.stamp
+            $previous = Get-BootRecordTicks $bindingStamp $previous $observed
+        } elseif ($lines[$i] -cmatch $limit -and $Matches.stamp -ceq $bindingStamp) {
+            $bindingStamp = $null
+        } else { throw 'Unexpected append to boot client log.' }
+    }
+}
+
+function Confirm-BootQuitLog($Boot,$Snapshot) {
+    $record = [ordered]@{capturedUtc=[DateTime]::UtcNow.ToString('o'); logSha256=$null; logByteCount=$null}
+    $Boot.PreQuitLog = $record
+    $latest = Read-BootLog $Boot
+    $record.logSha256 = $latest.Hash
+    $record.logByteCount = $latest.ByteCount
+    Assert-BootLogContinuity $Snapshot.Log $latest $Snapshot
+    $Snapshot.Log = $latest
 }
 
 function Request-BootQuit($Boot,$Snapshot) {
@@ -341,9 +391,11 @@ function Request-BootQuit($Boot,$Snapshot) {
         $remaining = @(Get-Process | Where-Object ProcessName -In 'vrmonitor','vrserver','vrcompositor','vrwebhelper','Unity','Firewatch','OuterWilds','VRProbe','PanelValidation','steam','steamwebhelper','vrdashboard','vrstartup','vrscene')
         if ((@($remaining.Id | Sort-Object) -join ',') -ne
             ($Snapshot.Processes.Id -join ',') -or
-            (Read-BootLog $Boot).Hash -ne $Snapshot.Log.Hash -or ($handles | Where-Object HasExited)) {
+            ($handles | Where-Object HasExited)) {
             throw 'Boot changed immediately before quit.'
         }
+        Confirm-BootQuitLog $Boot $Snapshot
+        if ($handles | Where-Object HasExited) { throw 'Boot changed immediately before quit.' }
         $Boot.QuitRequested = $true
         Start-Process -FilePath $Boot.Images.vrmonitor -ArgumentList 'vrmonitor://quit' -WindowStyle Hidden
         if (!$server.WaitForExit(110000) -or !$monitor.WaitForExit(5000)) { throw 'Unconfirmed runtime exit.' }
@@ -401,12 +453,14 @@ function Assert-BootExit($Boot,$Connected,$Tail,$Aliases=@{}) {
 }
 
 function Invoke-BootShutdown($Boot) {
+    $Boot.CleanupSnapshots = @()
+    $Boot.PreQuitLog = $null
     $first = Get-BootSnapshot $Boot
     $second = Get-BootSnapshot $Boot
-    if ($first.Log.Hash -ne $second.Log.Hash -or
-        ($first.Processes | ConvertTo-Json -Compress) -cne ($second.Processes | ConvertTo-Json -Compress)) {
-        throw 'Changed boot identities or client log.'
+    if (($first.Processes | ConvertTo-Json -Compress) -cne ($second.Processes | ConvertTo-Json -Compress)) {
+        throw 'Changed boot identities.'
     }
+    Assert-BootLogContinuity $first.Log $second.Log $second
     Request-BootQuit $Boot $second
     $final = Read-BootLog $Boot
     if (!$final.Text.StartsWith($second.Log.Text,[StringComparison]::Ordinal)) { throw 'Replaced server log.' }

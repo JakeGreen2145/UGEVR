@@ -12,6 +12,11 @@ try {
     $body+='function Invoke-BootShutdown($Boot) {
         $Boot.Observed=@(@{Name="steamwebhelper";Id=33;ParentId=22;Ticks=600000000000000001L})
         $Boot.ObservedLogHash="log-hash"
+        $Boot.CleanupSnapshots=@(
+            @{processes=@(@{Id=33;Ticks=600000000000000001L});logSha256="first";logByteCount=10}
+            @{processes=$Boot.Observed;logSha256="log-hash";logByteCount=20}
+        )
+        $Boot.PreQuitLog=@{capturedUtc="observed";logSha256="third";logByteCount=30}
         throw "Unverified helper"
     }'
     [IO.File]::WriteAllText("$scripts\RefusedHeadset.ps1",$body)
@@ -31,7 +36,12 @@ try {
         $json.Contains($token.Key) -or $json.Contains('must-be-omitted') -or $refusal.quitRequested -or
         $refusal.before[0].Id -ne 22 -or $refusal.observed[0].ParentId -ne 22 -or
         $refusal.observed[0].Ticks -ne 600000000000000001L -or $refusal.logSha256 -ne 'log-hash' -or
-        $refusal.registrySha256 -ne 'registry' -or $refusal.refusal -ne 'Unverified helper') {
+        $refusal.registrySha256 -ne 'registry' -or $refusal.refusal -ne 'Unverified helper' -or
+        $refusal.cleanupSnapshots.Count -ne 2 -or $refusal.cleanupSnapshots[0].logSha256 -ne 'first' -or
+        $refusal.cleanupSnapshots[0].logByteCount -ne 10 -or $refusal.cleanupSnapshots[0].processes[0].Id -ne 33 -or
+        $refusal.cleanupSnapshots[1].logSha256 -ne 'log-hash' -or $refusal.cleanupSnapshots[1].logByteCount -ne 20 -or
+        $refusal.preQuitLog.logSha256 -ne 'third' -or $refusal.preQuitLog.logByteCount -ne 30 -or
+        $refusal.preQuitLog.capturedUtc -ne 'observed') {
         throw 'Incomplete or unsafe ownership receipt'
     }
     [AppDomain]::CurrentDomain.SetData($token.Key,$owned)
