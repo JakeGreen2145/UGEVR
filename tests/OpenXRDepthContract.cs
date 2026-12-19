@@ -248,11 +248,68 @@ static class DepthContract
         FinishDepth();
     }
 
+    // Keep the camera and startup check across retirement. Its new game-unit
+    // clips describe the original metric range only with the new tracking units.
+    static void RecoverScaledDepth(bool reverse)
+    {
+        var source = new GameObject("desktop").AddComponent<Camera>();
+        source.nearClipPlane = .5f;
+        source.farClipPlane = 24;
+        SystemInfo.usesReversedZBuffer = reverse;
+        ulong retiredGeneration = 0;
+        for (int cycle = 0; cycle < 2; ++cycle)
+        {
+            bool fresh = cycle == 1;
+            double units = fresh ? 4 : 2;
+            SetupDepth((fresh ? "recovered-" : "original-") + (reverse ? "reversed" : "forward"));
+            RenderTexture.allocated.Clear();
+            var owner = new OpenXRBuiltInOwner(Loader, () => true, units, true);
+            int draws = 0;
+            Camera.during = eye => {
+                Check(Math.Abs(eye.transform.position.x / units - (draws == 0 ? -.03 : .03)) < 1e-6 &&
+                    eye.nearClipPlane == units * .25 && eye.farClipPlane == units * 12 &&
+                    eye.projectionMatrix.n == eye.nearClipPlane && eye.projectionMatrix.f == eye.farClipPlane,
+                    "unchanged physical IPD and camera projection");
+                ++draws;
+                Rasterize(eye, fresh ? 6 : 4, units);
+            };
+            Check(owner.Pump(source) == Pass.Tick && owner.Pump(source) == Pass.Submitted &&
+                draws == 2 && owner.Submitted == 1, "one scaled pair per owner");
+            var accepted = owner.LastScheduled;
+            Check(accepted.Generation > retiredGeneration, "fresh host generation after retirement");
+            retiredGeneration = accepted.Generation;
+            if (!fresh)
+            {
+                source.nearClipPlane = 1;
+                source.farClipPlane = 48;
+                try { owner.Pump(source); throw new Exception("stale metric range accepted"); }
+                catch (InvalidOperationException ex) {
+                    Check(ex.Message.Contains("depth mismatch") && ex.Message.Contains("observed 0.5/24 m"),
+                        ex.Message);
+                }
+                Check(owner.Stopping && owner.LastScheduled.Equals(accepted) && owner.Submitted == 1 &&
+                    draws == 2 && Camera.onPreRender == null, "stale pair rejected before draw");
+            }
+            Check(!owner.TryDrain() && owner.TryDrain() && owner.Drained &&
+                RenderTexture.allocated.TrueForAll(t => !t.IsCreated()) &&
+                source.nearClipPlane == 1 && source.farClipPlane == 48,
+                "retire targets without changing the game calibration");
+            VerifyDepth(fresh ? "CDPPWLAwadrREPWLsZABSI" : "CDPPWLAwadrREPWLsPWLsZABSI", 0);
+            FinishDepth();
+        }
+        Console.WriteLine("1.25 depth recovered after metric calibration change, " + (reverse ? "reversed" : "forward"));
+    }
+
     static void MetricChecks(string[] args)
     {
         const string option = "-ugevrDepthCheck=0.25,12,reversed";
         if (args.Length == 3)
         {
+            if (args[2] == "-ugevrDepthScale=1.25")
+            {
+                RecoverScaledDepth(args[1].EndsWith(",reversed"));
+                return;
+            }
             string mode = args[1].EndsWith(",forward") ? "half-forward" : "double-reverse";
             Run(mode, "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
             Run(mode, "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,

@@ -33,6 +33,12 @@ try {
         $scale = if ($mapping -eq 'forward') { '0.5' } else { '2' }
         & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping" "-ugevrDepthScale=$scale"
         if ($LASTEXITCODE) { throw "Depth scale contract failed for $mapping." }
+        $recovery = & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping" "-ugevrDepthScale=1.25"
+        $exitCode = $LASTEXITCODE
+        $recovery
+        if ($exitCode -or $recovery -cnotcontains "1.25 depth recovered after metric calibration change, $mapping") {
+            throw "Depth calibration recovery failed for $mapping."
+        }
     }
     foreach ($fault in 'cascade','color-fault','session-fault') {
         & .\Depth.exe -ugevrDepth $fault
