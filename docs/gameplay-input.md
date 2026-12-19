@@ -121,3 +121,11 @@ If Firewatch reports `failureCategory=source_refresh_expired`, a callback arrive
 To recover automatically once per VR activation, also set `RecoverRewiredExpiryOnce = true` under `[Input]`. This option defaults to false. It requires the paired Rewired gameplay profile and `ResumeGameplayInput = true`. After a confirmed timeout and clean removal, release the controls. The injector waits for stable rendering and three fresh neutral reads from the same pair in the same runtime generation. It does not replay held input. A second timeout leaves input off until you explicitly disable and re-enable VR.
 
 Repeated admission is off by default. With it off, `ResumeDualGamepadOnce = true` for Outer Wilds or `ResumeRewiredPairOnce = true` for Firewatch permits one replacement per launch. With all resume options off, the first disable ends input for the launch. Return the gameplay profile to `none` to use timed diagnostics again.
+
+## OpenVR pulse output under development
+
+The [owned haptics work](https://github.com/JakeGreen2145/UGEVR/issues/46) includes a legacy OpenVR output adapter. It is inactive by default and has no gameplay call site yet. Keep one serialized output instance for the runtime so device cooldowns survive gamepad replacement. The caller supplies the admitted pair and must check current session, focus, gameplay context and gamepad ownership before and after the adapter reads both controllers. A different serial, index, role, axis layout, lost pose, missing hand or unavailable runtime input blocks the command.
+
+Each accepted call requests one axis-zero pulse of 1 to 3,999 microseconds. A device must wait at least 5 ms after the preceding call. The adapter queues nothing and never resets another controller. Stopping new requests leaves only the last bounded pulse, which the legacy API cannot retract. It cannot set frequency or amplitude independently. The SDK call returns no actuator acknowledgement, so `Requested` records a command only. Runtime queries are sequential and the controller can change after the final check.
+
+Run `dotnet run --project tests/ManagedBoundary -- --gamepad` to exercise the OpenVR function table with synthetic roles, serials, pose state and pulse recording. The fixture does not initialize SteamVR or drive a device.

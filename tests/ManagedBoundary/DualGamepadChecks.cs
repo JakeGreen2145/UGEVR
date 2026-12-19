@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using PulseResult=Ugevr.OpenVrPulseOutput.Result;
 using Ugevr;
 using Valve.VR;
 using Hub=UnityEngine.InputSystem.InputSystem;
@@ -59,8 +60,52 @@ static class DualGamepadChecks
     {return new LegacyPairSample {Available=true,Left=new LegacyHandSample {Available=true,Index=1,Role=ETrackedControllerRole.LeftHand,Identity="left",Axis0Type=2,Packet=17},Right=new LegacyHandSample {Available=true,Index=2,Role=ETrackedControllerRole.RightHand,Identity="right",Axis0Type=2,Packet=17}};}
     static OpenVrDualGamepadDiagnostic Policy(double deadzone=.2) {return new OpenVrDualGamepadDiagnostic(()=>Backend(),5,deadzone,"refuse");}
     static void Admit(OpenVrDualGamepadDiagnostic d,LegacyPairSample p) {d.Tick(true,true,1,p,0);d.Tick(true,true,1,p,.1);d.Tick(true,true,1,p,.2);}
+    static void PulseChecks(Action<bool,string> check)
+    {
+        var runtime = new Runtime();
+        var table = runtime.Table();
+        string trace = "";
+        bool input = true;
+        long now = 0;
+        table.IsInputAvailable = () => input;
+        table.TriggerHapticPulse = (index, axis, width) => trace += $"{index}/{axis}/{width} ";
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(IVRSystem)));
+        try
+        {
+            Marshal.StructureToPtr(table, pointer, false);
+            var system = new CVRSystem(pointer);
+            var pair = OpenVrLegacyPairReader.ReadSafely(system);
+            var output = new OpenVrPulseOutput(system, () => now);
+            const ETrackedControllerRole left = ETrackedControllerRole.LeftHand, right = ETrackedControllerRole.RightHand;
+            PulseResult Send(ETrackedControllerRole hand, int width) => output.Pulse(pair, hand, width, () => true);
+            check(Send(left, 1) == PulseResult.Requested && Send(right, 3999) == PulseResult.Requested &&
+                trace == "1/0/1 2/0/3999 ", "OpenVR pulse selects exact hand, axis and width");
+            now = OpenVrPulseOutput.Interval - 1;
+            check(Send(left, 20) == PulseResult.CoolingDown, "5 ms per-controller cooldown");
+            ++now;
+            check(Send(left, 20) == PulseResult.Requested, "cooldown boundary");
+            now *= 2;
+            check(Send(right, 0) == PulseResult.InvalidPulse && Send(left, 4000) == PulseResult.InvalidPulse &&
+                Send(ETrackedControllerRole.Invalid, 50) == PulseResult.InvalidPulse, "invalid pulses refused");
+            input = false;
+            check(Send(right, 11) == PulseResult.InputUnavailable, "runtime input unavailable");
+            input = true;
+            int reads = 0;
+            check(output.Pulse(pair, right, 11, () => ++reads == 1) == PulseResult.Inactive,
+                "owner lost during runtime read");
+            runtime.Fault = "disconnected";
+            check(Send(left, 11) == PulseResult.PairChanged, "opposite hand disconnected");
+            runtime.Fault = "";
+            pair.Left.Identity = "replaced";
+            check(Send(right, 11) == PulseResult.PairChanged && trace == "1/0/1 2/0/3999 1/0/20 ",
+                "wrong serial and all refused commands leave output unchanged");
+        }
+        finally { GC.KeepAlive(table); Marshal.FreeHGlobal(pointer); }
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        PulseChecks(check);
         Hub.Reset();
         OpenVrDualGamepadDiagnostic SessionPad() => new OpenVrDualGamepadDiagnostic(()=>Backend(),5,.2,"prefer-owned",true,true);
         var retry=SessionPad();Hub.ThrowBeforeAdd=true;
