@@ -235,7 +235,7 @@ function Assert-FeedbackCoverage([string[]]$Lines) {
 function Build-ActionContract([string]$Entry) {
     $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
         'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
-        'OpenXRLocalInput','OpenXRLocalFeedback','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
+        'OpenXRLocalInput','OpenXRLocalFeedback','OpenXRActionSelection','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
     $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
     $managed += "$repo\tests\OpenXRLocalConfirmContract.cs"
     $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
@@ -285,6 +285,18 @@ try {
         if ($LASTEXITCODE) { throw 'Scripted host failed' }
         $lines | Set-Content trace.log
         & $oracle -Log trace.log
+        $selection = @(& dotnet run --project "$repo/tests/OpenXRBindings" -c Release -p:NuGetAudit=false -- --host-selection |
+            Where-Object { $_ -clike '-ugevrActionBindings*' })
+        if ($LASTEXITCODE -or $selection.Count -ne 1 -or $selection[0] -cne '-ugevrActionBindings=v1/steam:1001/5/a') {
+            throw 'Controller did not resolve the expected global and personal bindings'
+        }
+        $bound = @(& .\Contract.exe bindings -ugevrPairedActions $selection[0])
+        if ($LASTEXITCODE) { throw 'Custom binding suggestions failed' }
+        $bound | Set-Content bindings.log
+        & $oracle -Log bindings.log
+        & .\Contract.exe revoke-bindings -ugevrPairedActions $selection[0] | Out-Null
+        if ($LASTEXITCODE) { throw 'Held binding revocation failed' }
+        Write-Output 'PASS game-bound action suggestions and sticky cancellation'
         $unity = @($lines | Where-Object { $_ -cmatch '^OPENXR_ACTION ' } | ForEach-Object { $_ + ' ' })
         $unity | Set-Content trace.log
         & $oracle -Log trace.log | Out-Null

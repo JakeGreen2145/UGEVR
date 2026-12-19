@@ -65,16 +65,27 @@ public partial class Injector : UnityEngine.Behaviour
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
     partial void ClosePairedActions(bool replacing);
     bool stopXR = false, pumpingXR = false;
-    readonly OpenXRBuiltInOwner openXR;
+    OpenXRBuiltInOwner openXR;
     bool OwnsOpenXR() { return !stopXR; }
     static class Config
     {
         internal static bool Local;
         internal static string Profile = "none";
-        internal class Entry<T> { internal T Value; }
+        internal static readonly Entry<string> Game = new Entry<string> { Value = "steam:1001" };
+        internal class Entry<T>
+        {
+            internal T Value;
+            internal event EventHandler SettingChanged;
+            internal void Change(T next)
+            {
+                Value = next;
+                if (SettingChanged != null) SettingChanged(this, EventArgs.Empty);
+            }
+        }
         internal static Entry<T> Bind<T>(string group, string key, T value, string description)
         {
             if (key == "GameplayInputProfile") value = (T)(object)Profile;
+            if (key == "OpenXRBindingGameId") return (Entry<T>)(object)Game;
             if (key == "EnableOpenXRLocalPlayer" && Local) value = (T)(object)true;
             return new Entry<T> { Value = value };
         }
@@ -97,6 +108,35 @@ public partial class Injector : UnityEngine.Behaviour
         return openXR.ActionRoute;
     }
     internal void CheckOwner() { CheckLocalActionOwner(); }
+    internal OpenXRActionRoute StartRecording()
+    {
+        Select(false, "none");
+        StartPairedActions();
+        return openXR.ActionRoute;
+    }
+    internal void CloseForReplacement() { ClosePairedActions(true); }
+    internal OpenXRActionRoute StartReplacement(Host next)
+    {
+        openXR = new OpenXRBuiltInOwner { scheduler = new OpenXRD3D11Scheduler { host = next } };
+        StartPairedActions();
+        return openXR.ActionRoute;
+    }
+    internal void RevokeBinding()
+    {
+        Config.Game.Change("steam:1002");
+        Config.Game.Change("steam:1001");
+        try { CheckLocalActionOwner(); }
+        catch (InvalidOperationException) {
+            ClosePairedActions(true);
+            try { StartPairedActions(); }
+            catch (InvalidOperationException error) {
+                if (!error.Message.StartsWith("OpenXR binding identity revoked")) throw;
+                ClosePairedActions(false);
+                return;
+            }
+        }
+        throw new Exception("Binding revocation did not survive restore and replacement");
+    }
     internal void Pass(OpenXRD3D11Scheduler.Pass pass, OpenXRD3D11Handoff.Frame frame)
     {
         openXR.LastScheduled = frame;

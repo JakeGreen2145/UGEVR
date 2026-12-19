@@ -4,6 +4,7 @@ constexpr auto setId = uintptr_t{100};
 unsigned actions, suggestions, spaces, attached, syncs, poses, removed, closed;
 uint64_t lastSync;
 bool refuseDestroy, refuseSync;
+bool expectCustom;
 const XrPath left = 11, right = 12, touch = 13, index = 14;
 bool Right(XrPath path) { return path == right; }
 bool Held() { return syncs == 4 || syncs == 8; }
@@ -23,7 +24,7 @@ XrResult XRAPI_CALL xrStringToPath(XrInstance i, const char* text, XrPath* out) 
         const bool lhs = !strncmp(text, prefix, strlen(prefix));
         if (!lhs) prefix = "/user/hand/right/input/";
         if (strncmp(text, prefix, strlen(prefix))) return Fail(Configuration);
-        const char* parts[] = {"thumbstick","trigger/value","squeeze/value","a/click","aim/pose","grip/pose","x/click"};
+        const char* parts[] = {"thumbstick","trigger/value","squeeze/value","a/click","aim/pose","grip/pose","x/click","y/click","b/click"};
         for (unsigned k = 0; k < _countof(parts); ++k) {
             if (!strcmp(text + strlen(prefix), parts[k])) {
                 *out = (lhs ? 20u : 30u) + k;
@@ -50,10 +51,18 @@ XrResult XRAPI_CALL xrCreateAction(XrActionSet set, const XrActionCreateInfo* in
 XrResult XRAPI_CALL xrSuggestInteractionProfileBindings(XrInstance i, const XrInteractionProfileSuggestedBinding* info) {
     if (i != instance || actions != 6 || info->interactionProfile != (suggestions ? index : touch) ||
         info->countSuggestedBindings != 12) return Fail(Configuration);
+    // Independent path IDs for Touch left Y + scalar swap, Index right B + scalar swap.
+    constexpr XrPath custom[2][12] = {
+        {20,22,21,27,24,25,30,31,32,33,34,35},
+        {20,21,22,23,24,25,30,32,31,38,34,35}
+    };
+    if (suggestions >= 2) return Fail(Configuration);
     for (unsigned k=0; k<12; ++k) {
         const auto& b = info->suggestedBindings[k];
+        const XrPath expected = expectCustom ? custom[suggestions][k] :
+            (k == 3 && !suggestions ? 26 : (k < 6 ? 20 : 30) + k%6);
         if (b.action != reinterpret_cast<XrAction>(setId + 1 + k%6) ||
-            b.binding != (k == 3 && !suggestions ? 26 : (k < 6 ? 20 : 30) + k%6)) return Fail(Configuration);
+            b.binding != expected) return Fail(Configuration);
     }
     ++suggestions;
     return XR_SUCCESS;
@@ -138,6 +147,7 @@ XrResult Poll(XrEventDataBuffer* out) {
 }
 }
 EXPORT void __cdecl ProbeFailActionSync() { script::refuseSync = true; }
+EXPORT void __cdecl ProbeExpectCustomBindings() { script::expectCustom = true; }
 EXPORT void __cdecl ProbeFailActionCleanup() { script::refuseDestroy = true; }
 EXPORT int __cdecl ProbeReadActions(unsigned* count, unsigned* locations, unsigned* released) {
     *count = script::syncs;

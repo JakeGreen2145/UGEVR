@@ -18,15 +18,52 @@ class ActionHostContract
     static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
     [DllImport("openxr_loader")] static extern void ProbeFailActionCleanup();
     [DllImport("openxr_loader")] static extern void ProbeFailActionSync();
+    [DllImport("openxr_loader")] static extern void ProbeExpectCustomBindings();
+    static void CheckSelection()
+    {
+        const string option = "-ugevrActionBindings=v1/";
+        const string good = option + "steam:1001/5/a";
+        Check(OpenXRActionSelection.Parse(new string[0], true, () => { throw new Exception("default read"); }) == null,
+            "implicit binding");
+        const string assigned = "assigned:00000000-0000-0000-0000-000000000abc";
+        var plan = OpenXRActionSelection.Parse(new[] { option + assigned + "/f/0" }, true, () => assigned);
+        Check(plan.Touch == 15 && plan.Index == 0 && plan.GameId == assigned, "assigned game");
+        foreach (var invalid in new[] {
+            new[] { good, good }, new[] { good.ToUpperInvariant() }, new[] { good + "/" },
+            new[] { "-ugevrActionBindings" }, new[] { good.Replace("v1", "v2") },
+            new[] { good.Replace("/5/", "/05/") }, new[] { good.Replace("/a", "/A") },
+            new[] { good.Replace("/a", "/g") }, new[] { good.Replace("1001", "1002") }
+        }) {
+            try { OpenXRActionSelection.Parse(invalid, true, () => "steam:1001"); }
+            catch (InvalidOperationException) { continue; }
+            throw new Exception("accepted invalid selection " + invalid[0]);
+        }
+        foreach (var id in new[] { "steam:0", "steam:01001", "steam:4294967296", "assigned:" + Guid.Empty,
+            assigned.ToUpperInvariant(), "game", "" }) {
+            try { OpenXRActionSelection.Parse(new[] { option + id + "/0/0" }, true, () => id); }
+            catch (InvalidOperationException) { continue; }
+            throw new Exception("accepted invalid identity " + id);
+        }
+        try { OpenXRActionSelection.Parse(new[] { good }, false, () => "steam:1001"); }
+        catch (InvalidOperationException) { return; }
+        throw new Exception("bindings without paired opt-in");
+    }
     static void Main(string[] args)
     {
+        bool revoke = args.Length > 0 && args[0] == "revoke-bindings";
+        bool bound = revoke || (args.Length > 0 && args[0] == "bindings");
+        if (bound) CheckSelection();
         var seed = EyeAt(124);
         var refused = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ActionDevice.dll"), seed, 28);
-        var inactive = new OpenXRActionRoute(refused.ActionToken);
+        // Exercise both halves of the replacement handoff with a fresh native token.
+        // This deliberately unmarked loader is a refusal fixture, not a session-loss signal.
+        var previous = bound ? new Injector(refused) : null;
+        var inactive = bound ? previous.StartRecording() : new OpenXRActionRoute(refused.ActionToken);
         Host.Status rejection;
         Check(refused.Tick(Issue) && refused.Read(out rejection) && rejection.State == Host.Phase.Failed &&
             Marshal.PtrToStringAnsi(rejection.FailedCall) == "scripted action loader", "unmarked loader");
-        inactive.Close();
+        if (bound) previous.CloseForReplacement();
+        else inactive.Close();
         Check(refused.Stop(Issue) && refused.Release(), "refusal cleanup");
         Check(ProbeBind(seed) == 1, "bind");
         var host = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll"), seed, 28);
@@ -35,16 +72,24 @@ class ActionHostContract
         bool local = args.Length > 0 && (refusedSwitch || args[0] == "local" || args[0] == "disable" ||
             args[0] == "pad" || args[0] == "dpad" || args[0] == "switch" || args[0] == "return" || args[0].StartsWith("menu-"));
         var recipient = local ? new LocalPlayerContract(host, args[0]) : null;
-        var injector = args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
-        var route = injector != null ? injector.Enable() : local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
-        var observe = injector != null ? LocalActionObserver.Attach(injector) : null;
+        var injector = bound ? previous : args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
+        if (bound) {
+            Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 16, 0) == 0 &&
+                OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 256) == 0, "reserved bits");
+            ProbeExpectCustomBindings();
+        }
+        var route = bound ? injector.StartReplacement(host) : injector != null ? injector.Enable() :
+            local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
+        if (bound) Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 0) == 0, "duplicate enable");
+        var observe = !bound && injector != null ? LocalActionObserver.Attach(injector) : null;
         var leftTarget = new UnityEngine.RenderTexture();
         var rightTarget = new UnityEngine.RenderTexture();
         Host.Status status;
         Check(host.Tick(Issue) && host.Tick(Issue), "tick");
+        if (bound) Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 0) == 0, "late enable");
         bool syncFault = args.Length > 0 && args[0] == "sync";
         if (syncFault) ProbeFailActionSync();
-        int count = syncFault || refusedSwitch ? 4 : 8;
+        int count = syncFault || refusedSwitch || revoke ? 4 : 8;
         for (int i = 0; i < count; ++i)
         {
             OpenXRD3D11Handoff.Prediction prediction;
@@ -86,6 +131,7 @@ class ActionHostContract
                 }
                 observe((ulong)i + 1, id.Generation, id.Number, (ulong)id.DisplayTime, leftTarget, rightTarget);
             }
+            else if (bound) injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, id);
             else if (local) recipient.Submit(id);
             else route.Commit(id);
             if (local) recipient.CheckFrame(i + 1);
@@ -95,7 +141,13 @@ class ActionHostContract
             Check(host.Read(out status) && status.State == Host.Phase.Failed && status.Failure == -2 &&
                 !host.Take(out stale), "failed sync published a frame");
         }
-        bool fault = args.Length > 0 && !syncFault && !local && observe == null;
+        if (revoke) {
+            injector.RevokeBinding();
+            var lines = route.Receipts;
+            Check(lines.Length == 9 && lines[6].StartsWith("cancel recipient=1 ") &&
+                lines[7] == "removed recipient=1" && lines[8] == "closed recipients=1", "held binding cancellation");
+        }
+        bool fault = args.Length > 0 && !syncFault && !local && !bound && observe == null;
         if (fault) {
             OpenXRD3D11Handoff.Prediction last;
             Check(host.Take(out last) && host.Skip(Issue,last.Id), "skip last prediction");
