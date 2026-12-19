@@ -269,8 +269,10 @@ For a host with several live owners, call
 owners and display the returned target selectors. The preview accepts at
 most 32 distinct, attached targets on the calling Unity thread. Confirm
 the displayed preview once with `Confirm()`. If any included owner is
-busy or its exact approval has changed, none are detached. Discard the
-preview to cancel. Successful confirmation clears the included live
+busy or its exact approval has changed, none are detached. Use `Cancel()`
+on the Unity thread to invalidate the pending preview while leaving all
+attachments active. A newer valid preview that shares any owner supersedes
+the entire older preview. Successful confirmation clears the included live
 approvals and session adjustments without writing transforms or saved
 records. Unrelated owners keep rendering.
 

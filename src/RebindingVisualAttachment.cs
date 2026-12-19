@@ -26,6 +26,7 @@ namespace Ugevr
         AuthoringHandle offered, attached;
         RigidPose? sessionOffset;
         VisualAttachmentReset pendingReset;
+        object pendingDetach;
         bool busy;
 
         public RebindingVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
@@ -97,6 +98,7 @@ namespace Ugevr
             readonly ReadOnlyCollection<AuthoringHandle> targets;
             readonly RebindingVisualAttachment[] owners;
             readonly Thread thread;
+            internal readonly object Identity = new object();
             bool consumed;
 
             internal DetachPreview(Thread thread, RebindingVisualAttachment[] owners, AuthoringHandle[] targets)
@@ -108,16 +110,35 @@ namespace Ugevr
 
             public AuthoringStatus Confirm()
             {
+                var status = Consume();
+                if (status != AuthoringStatus.Complete) return status;
+                foreach (var owner in owners) owner.ClearApproval();
+                return AuthoringStatus.Complete;
+            }
+
+            public AuthoringStatus Cancel()
+            {
+                return Consume();
+            }
+
+            AuthoringStatus Consume()
+            {
                 if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
                 if (consumed) return AuthoringStatus.Stale;
                 consumed = true;
+                var status = AuthoringStatus.Complete;
                 for (int i = 0; i < owners.Length; i++)
                 {
-                    if (owners[i].busy) return AuthoringStatus.Disabled;
-                    if (!ReferenceEquals(owners[i].attached, Targets[i])) return AuthoringStatus.Stale;
+                    var owner = owners[i];
+                    bool current = ReferenceEquals(owner.pendingDetach, Identity);
+                    if (status == AuthoringStatus.Complete)
+                    {
+                        if (!current || !ReferenceEquals(owner.attached, Targets[i])) status = AuthoringStatus.Stale;
+                        else if (owner.busy) status = AuthoringStatus.Disabled;
+                    }
+                    if (current) owner.pendingDetach = null;
                 }
-                foreach (var owner in owners) owner.ClearApproval();
-                return AuthoringStatus.Complete;
+                return status;
             }
         }
 
@@ -141,6 +162,7 @@ namespace Ugevr
                 targets[i] = target;
             }
             preview = new DetachPreview(thread, scope, targets);
+            foreach (var owner in scope) owner.pendingDetach = preview.Identity;
             return AuthoringStatus.Complete;
         }
 
@@ -284,6 +306,7 @@ namespace Ugevr
             attached = null;
             sessionOffset = null;
             pendingReset = null;
+            pendingDetach = null;
         }
     }
 }

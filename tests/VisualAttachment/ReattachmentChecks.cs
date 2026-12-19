@@ -184,6 +184,17 @@ static class ReattachmentChecks
               first.TryRender(roots, 1, Sample(1), () => { }, out _), "stale approval leaves other owners attached");
 
         int before = reads;
+        Check(RebindingVisualAttachment.PreviewDetach(scope, out var superseded) == AuthoringStatus.Complete,
+            "preview scope before overlap");
+        Check(RebindingVisualAttachment.PreviewDetach(new[] { second, unrelated }, out var newer) ==
+              AuthoringStatus.Complete && superseded.Confirm() == AuthoringStatus.Stale &&
+              Task.Run(newer.Cancel).GetAwaiter().GetResult() == AuthoringStatus.WrongThread &&
+              newer.Cancel() == AuthoringStatus.Complete && newer.Confirm() == AuthoringStatus.Stale &&
+              reads == before, "overlap retires old confirmation and cancellation consumes only the new preview");
+        Check(first.TryRender(roots, 2, Sample(2), () => { }, out _) &&
+              second.TryRender(roots, 2, Sample(2), () => { }, out _) &&
+              unrelated.TryRender(roots, 2, Sample(2), () => { }, out _), "cancellation leaves every owner attached");
+        before = reads;
         Check(RebindingVisualAttachment.PreviewDetach(scope, out var confirmed) == AuthoringStatus.Complete &&
               confirmed.Targets.Count == 2 && confirmed.Targets[0].Selector.Path[1] == "First" &&
               confirmed.Targets[1].Selector.Path[1] == "Second", "inspect exact displayed scope");
@@ -192,12 +203,12 @@ static class ReattachmentChecks
               confirmed.Confirm() == AuthoringStatus.Complete && confirmed.Confirm() == AuthoringStatus.Stale &&
               reads == before, "one-shot confirmation uses copied scope and avoids storage");
         Action forbidden = () => throw new InvalidOperationException("detached target drew");
-        Check(!first.TryRender(roots, 2, Sample(2), forbidden, out var firstStatus) &&
+        Check(!first.TryRender(roots, 3, Sample(3), forbidden, out var firstStatus) &&
               firstStatus == AuthoringStatus.Disabled &&
-              !second.TryRender(roots, 2, Sample(2), forbidden, out var secondStatus) &&
+              !second.TryRender(roots, 3, Sample(3), forbidden, out var secondStatus) &&
               secondStatus == AuthoringStatus.Disabled &&
-              unrelated.TryRender(roots, 2, Sample(2), () => { }, out _), "only approved scope stops rendering");
+              unrelated.TryRender(roots, 3, Sample(3), () => { }, out _), "only approved scope stops rendering");
         Renew(first);
-        Check(first.TryRender(roots, 2, Sample(2), () => { }, out _), "saved state remains available after detach");
+        Check(first.TryRender(roots, 3, Sample(3), () => { }, out _), "saved state remains available after detach");
     }
 }
