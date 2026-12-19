@@ -1,5 +1,8 @@
 # Desktop pose SDK v1
 
+For authored Unity components, see [head and paired grip subscriptions](tracking/README.md).
+The cooperating frame owner supplies both grips alongside the v1 head callback.
+
 For opt-in gameplay control snapshots, see the separate [action SDK and
 private host example](examples/actions/README.md). A cooperating player can
 [mirror accepted OpenXR events](local/README.md). Pose v1 is unchanged.

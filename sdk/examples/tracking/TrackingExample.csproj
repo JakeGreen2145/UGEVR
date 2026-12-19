@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net35;net10.0</TargetFrameworks>
+    <PlatformTarget>x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../managed/UGEVR.Pose.csproj" />
+    <Compile Include="../../tracking/AuthoredRig.cs;../../../src/CameraOffset.cs;../../../src/TrackingMath.cs" />
+  </ItemGroup>
+</Project>
