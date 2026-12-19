@@ -185,6 +185,26 @@ For horizon or rotation calibration, face forward in the pose you want to treat 
 
 ## Disable HDR for scene eyes
 
+Use the desktop controller to inspect the startup option and preview the player
+argument before launching. These commands only print a flat YAML description.
+
+```text
+UGEVR eye-hdr-controls
+UGEVR eye-hdr-controls --route openvr --pipeline builtin --disable-eye-hdr true
+UGEVR eye-hdr-controls --route openvr --pipeline builtin --disable-eye-hdr false
+```
+
+Only the true preview returns `player_argument: "-ugevrDisableEyeHDR"`. False
+means omit the flag and preserve the game's setting. Neither preview modifies
+a profile, launches a player or changes a running session. The route and
+pipeline are declarations. The controller does not inspect the active camera
+or verify adapter compatibility. Check the listed exclusions before use.
+
+An explicit OpenVR route with an omitted or unknown pipeline, URP, HDRP,
+standalone OpenXR D3D11, OpenXR V5 and hosted IL2CPP report
+`disable_eye_hdr_apply: "unavailable"` with a reason. Requesting a preview
+on any of those combinations returns exit code 2 without a launch argument.
+
 If the Built-in OpenVR eye image has problems with HDR-dependent effects, add
 `-ugevrDisableEyeHDR` once to the **player** launch arguments. Remove the
 flag and restart to return to the default. The injector normally leaves the
