@@ -54,7 +54,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | Extension SDK | The [opt-in OpenVR pose host](sdk/README.md#opt-in-openvr-publication) delivered four synthetic callbacks through the shipping DLL in a [Unity Mono player](diagnostics/UnityPoseHost/README.md). | Verify game delivery and extend the SDK beyond head poses. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
-OpenXR and D3D12 are outside the default game path. The [D3D12 plugin](docs/unity-d3d12-plugin.md) passed scripted OpenVR submission. Live activation remains blocked on queue ownership and compositor release. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.
+OpenXR and D3D12 are outside the default game path. The [D3D12 plugin](docs/unity-d3d12-plugin.md) passed scripted OpenVR and OpenXR submission with CPU WARP. Live activation requires verified Unity queue access and texture states. OpenVR also requires proof of compositor release. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.
 
 ## Development and validation
 

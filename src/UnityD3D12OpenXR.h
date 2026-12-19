@@ -1,0 +1,43 @@
+#pragma once
+#include "UnityD3D12Plugin.h"
+#include "OpenXRD3D12Instance.h"
+
+namespace ugevr::d3d12 {
+
+enum class XRStep { Start, Predict, Finish, Fence, Stop };
+enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed };
+
+// The host owns dispatch and attests exclusive queue access and the exact
+// producer resources/states in the configured Unity event. No reentry.
+struct XROwner {
+    PFN_xrGetInstanceProcAddr get;
+    PFN_xrDestroyInstance destroy;
+    void* context;
+    bool (*access)(void*, ID3D12CommandQueue*, const openxr::Frame&, const Texture* eyes);
+    bool (*joined)(void*, void* lastToken);
+};
+
+struct XRViewData { XrPosef pose; XrFovf fov; };
+struct XRStatus {
+    openxr::Frame frame;
+    XRViewData views[2];
+    uint32_t width, height;
+    XRPhase phase;
+    openxr::Outcome outcome;
+    Result transfer;
+    int32_t release, end, destroyColor, destroySpace, destroySession, destroyInstance;
+    int32_t failure;
+};
+
+}
+
+#ifdef UGEVR_BUILD_UNITY_PLUGIN
+#define UGEVR_XR extern "C" UNITY_INTERFACE_EXPORT
+#else
+#define UGEVR_XR extern "C"
+#endif
+UGEVR_XR ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(
+    uint64_t generation, ugevr::d3d12::XRStep step, const ugevr::openxr::Frame* frame,
+    const ugevr::d3d12::Texture* eyes, const ugevr::d3d12::XROwner* host);
+UGEVR_XR ugevr::d3d12::XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus();
+#undef UGEVR_XR

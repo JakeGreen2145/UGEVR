@@ -1,6 +1,6 @@
 #define UGEVR_BUILD_UNITY_PLUGIN
 #include "UnityD3D12Plugin.h"
-#include "UnityD3D12Adapter.h"
+#include "UnityD3D12OpenXRState.h"
 #include <mutex>
 #include <wrl/client.h>
 
@@ -16,6 +16,8 @@ std::optional<UnityAdapter> adapter;
 PluginStatus status{0, -1, Result::InvalidBinding};
 uint64_t lastGeneration;
 uintptr_t lastToken;
+uint64_t xrGeneration;
+std::optional<XRState> xr;
 OpenVRLease runtimeLease;
 std::optional<OpenVRSubmission> submission;
 OpenVROwner owner{};
@@ -30,7 +32,8 @@ struct Ticket {
 std::optional<Ticket> ticket;
 
 void Invalidate(Result reason) {
-    if (status.ownerPending && !runtimeLease.Held() &&
+    if (xr) xr->Close();
+    else if (status.ownerPending && !runtimeLease.Held() &&
         (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
         outcome.transfer != Result::DeviceLost)
         outcome.transfer = reason;
@@ -80,6 +83,15 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
     if (id != status.eventId || !status.callbackOutstanding ||
         reinterpret_cast<uintptr_t>(data) != lastToken) return;
     status.callbackOutstanding = false;
+    if (xr) {
+        xr->Render(adapter ? &*adapter : nullptr, id, ticket ? ticket->pair : Stereo{}, xrGeneration);
+        const auto result = xr->report.transfer;
+        if (status.generation == xr->generation &&
+            (result == Result::WrongQueue || result == Result::WrongDevice || result == Result::InvalidBinding ||
+             result == Result::DeviceLost || result == Result::SignalFailed)) Invalidate(result);
+        ticket.reset();
+        return;
+    }
     if (stopped || !ticket || ticket->generation != status.generation) return;
 
     const auto result = status.ownerPending ? RenderOpenVR(id) :
@@ -112,7 +124,7 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
 RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame* frame = nullptr,
                       const OpenVROwner* host = nullptr) {
     std::lock_guard lock(mutex);
-    if (stopped || !generation || generation != status.generation || status.callbackOutstanding ||
+    if (xr || stopped || !generation || generation != status.generation || status.callbackOutstanding ||
         status.retirementRequired || status.inFlight != (pair == nullptr) || lastToken == UINTPTR_MAX)
         return {};
     if (pair && status.ownerPending) return {};
@@ -136,6 +148,35 @@ RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame
     status.callbackOutstanding = true;
     return {Render, status.eventId, reinterpret_cast<void*>(++lastToken)};
 }
+}
+
+XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
+    std::lock_guard lock(mutex);
+    return xr ? xr->report : XRStatus{};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
+    const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host) {
+    std::lock_guard lock(mutex);
+    if (status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
+        status.retirementRequired || lastToken == UINTPTR_MAX) return {};
+    if (step == XRStep::Start) {
+        if (stopped || !generation || generation != status.generation || status.ownerPending ||
+            !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
+        xr.emplace(generation, *host);
+        status.ownerPending = true;
+    }
+    if (!xr || xr->generation != generation || !xr->Prepare(step, frame, eyes)) return {};
+    auto& next = ticket.emplace();
+    next.generation = generation;
+    if (step == XRStep::Finish) {
+        next.pair.left = eyes[0];
+        next.pair.right = eyes[1];
+        next.resources[0] = eyes[0].resource;
+        next.resources[1] = eyes[1].resource;
+    }
+    status.callbackOutstanding = true;
+    return {Render, status.eventId, reinterpret_cast<void*>(++lastToken)};
 }
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, const Stereo* pair,
@@ -164,6 +205,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12Poll(uint64_t generation) {
 bool UNITY_INTERFACE_API UgevrD3D12Cancel(void* token) {
     std::lock_guard lock(mutex);
     if (!status.callbackOutstanding || reinterpret_cast<uintptr_t>(token) != lastToken) return false;
+    if (xr) xr->Close();
     ticket.reset();
     status.callbackOutstanding = false;
     return true;
@@ -177,7 +219,12 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     }
     status.retirementRequired = Transfer::Collect() != 0;
     if (status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
-    if (status.ownerPending) {
+    if (xr) {
+        if (xr->report.phase != XRPhase::Closed ||
+            !xr->host.joined(xr->host.context, reinterpret_cast<void*>(lastToken))) return false;
+        xr.reset();
+        status.ownerPending = false;
+    } else if (status.ownerPending) {
         if (!owner.joined(owner.context, reinterpret_cast<void*>(lastToken))) return false;
         if (runtimeLease.Held() && (!owner.retired(owner.context, outcome.frame) ||
                                     !runtimeLease.Retire(outcome.frame))) return false;

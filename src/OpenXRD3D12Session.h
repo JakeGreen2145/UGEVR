@@ -47,6 +47,9 @@ public:
                               uint32_t height, DXGI_FORMAT);
     // Advance pending retirement, then consume at most one event. False also while draining.
     [[nodiscard]] bool Poll();
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
+    [[nodiscard]] d3d12::Result Fence() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
     // False while GPU work is unaccounted for. Retry on a later owner tick.
     [[nodiscard]] bool Stop() noexcept;
@@ -55,6 +58,7 @@ public:
     const D3D12SessionStatus& Status() const noexcept { return status; }
 
 private:
+    D3D12StereoReport Observe(D3D12StereoReport) noexcept;
     void Transition(XrSessionState);
     bool Drain() noexcept;
     bool Retire(D3D12Stage, std::optional<XrResult> = {}, D3D12Restart = D3D12Restart::Session) noexcept;
