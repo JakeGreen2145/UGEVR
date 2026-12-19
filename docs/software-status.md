@@ -124,6 +124,8 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
+The [offline optics test](../diagnostics/UnityV5Transport/Validation.md#r09-offline-ipd-and-eye-orientation) varies eye spacing, outward eye rotation and head yaw over 48 stereo pairs. The host projects three markers per eye. CPU WARP draws the markers, and a separate table predicts their positions. The test compares all 8,192 pixels per eye and catches both missing eye rotation and swapped images. The camera surface is simulated. Unity rendering still needs a separate check.
+
 Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
 
 | Eye scale | First 60 pairs | Last 3 pairs | White pixels per eye before and after resize |
@@ -200,6 +202,8 @@ Offline tests covered [switching one player between OpenXR and cached gamepad in
 The [software feedback host](openxr-local-player.md#consume-feedback-with-a-software-host) consumes the latest accepted reply once and keeps its original 100 ms deadline. The host reports unassigned hands and stops output on menu capture or ownership loss. For devices that share a component, [address each command](openxr-local-player.md#filter-commands-addressed-to-a-source) with its originating source and device ID. Offline tests switched gamepad slots from 42 to 43 and back. A mismatched command left the current offer available. Tests used simulated outputs only.
 
 ### Panel interaction
+
+An opt-in host can [navigate the placement editor](recenter-panel.md#navigate-the-placement-editor) with directional input. Moving focus leaves the applied placement unchanged. Submit previews Fixed or Follow, Apply commits the preview, and Back discards it. Offline tests check that holding a direction cannot repeatedly move focus and a pointer press cancels navigation. The host must reserve the controls before gameplay.
 
 The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
 
