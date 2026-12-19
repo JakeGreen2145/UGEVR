@@ -42,7 +42,7 @@ These software observations cannot prove physical actuation or stopping.
 
 ## Replay a diagnostic pulse pattern
 
-Use `-SimulateHands -RecordHandHaptics` with `scripts/Use-IsolatedTestHeadset.ps1` in a dedicated shell. The setup and driver reject named headset profiles because their fingerprints cover the original bindings. The recorder does not generate any stimulus.
+Use `-SimulateHands -RecordHandHaptics` with `scripts/Use-IsolatedTestHeadset.ps1` in a dedicated shell. The setup and driver reject named headset profiles because their fingerprints cover the original bindings. The [isolated pulse probe](../HandPulseProbe/README.md) provides a separate stimulus.
 
 For the independent sequence left 1,000 microseconds, right 3,000 microseconds, left 2,000 microseconds, run `python -m diagnostics.hand_trace PATH_TO_VRSERVER_LOG` from the repository after driver cleanup. The verifier requires exactly one complete trace with two distinct hands, matching handles, ordered events, pulse durations within half a microsecond, and no reported drops or binding failures. It reports the observed amplitude, frequency and receipt times. It cannot infer sender identity, prove timing at the actuator or rule out upstream losses.
 
