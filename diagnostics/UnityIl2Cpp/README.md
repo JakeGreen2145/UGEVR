@@ -70,6 +70,17 @@ batch mode, no graphics and a 60-second timeout. Retain the following together.
   compiler error and retain partial logs. A timeout or missing cleanup is
   inconclusive for teardown.
 
+## Offline replay
+
+Run `python -B diagnostics/UnityIl2Cpp/replay.py <absolute-run-directory>` with
+the original project and player retained in place. This checks the pre-launch
+manifest fingerprint, toolchain records, player inventory, exit and logs, then
+reconstructs all eight observed camera identities, positions along X, generations
+and destruction flags. The in-player checks also compare Y, Z and rotation.
+Both valid destruction timings must match the complete preceding or next state.
+Use the [pinned editor preflight](../../docs/windows-aot-toolchain.md) before
+building with the private editor via `--editor`.
+
 ## Reading the result
 
 The persistent BeforeSceneLoad owner samples Camera.main in LateUpdate on
