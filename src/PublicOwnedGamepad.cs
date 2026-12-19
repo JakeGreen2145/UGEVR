@@ -6,8 +6,9 @@ namespace Ugevr
 {
     // Outer 1.4.1 compatibility is deliberately separate from the generic state policy.
     // The prefix is the inspected game's public-device-name compatibility rule, not hardware identity.
-    public sealed class PublicOwnedGamepad : IOwnedDualCancelGamepad
+    public sealed partial class PublicOwnedGamepad : IOwnedDualCancelGamepad
     {
+        partial void EndFeedback();
         readonly string unavailable;
         readonly Type padType,stateType,descriptionType,vectorType;
         readonly PropertyInfo current,added,enabled,layout,description,serial,devices,selectedButton,stick,pressed;
@@ -256,6 +257,9 @@ namespace Ugevr
             try
             {
                 object value=d;
+                if(owned!=null && Object.ReferenceEquals(value,owned) &&
+                    (change.ToString()=="Removed" || change.ToString()=="Disconnected" || change.ToString()=="Disabled"))
+                    EndFeedback();
                 if(adding && change.ToString()=="Added" && value!=null && padType.IsInstanceOfType(value) &&
                     (string)layout.GetValue(value,null)==layoutName && (string)serial.GetValue(description.GetValue(value,null),null)==identity)
                 {
@@ -268,7 +272,7 @@ namespace Ugevr
         }
         void LayoutChanged<TChange>(string name,TChange change)
         {
-            if(name==layoutName && change.ToString()!="Added") layoutConflict=true;
+            if(name==layoutName && change.ToString()!="Added") {layoutConflict=true;EndFeedback();}
         }
         void SetDescription(object value,string name,string text)
         {
@@ -387,6 +391,7 @@ namespace Ugevr
         }
         public void Remove()
         {
+            EndFeedback();
             try
             {
                 bool wasCurrent=owned!=null && Object.ReferenceEquals(Current(),owned);
