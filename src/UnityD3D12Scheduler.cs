@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 namespace Ugevr
 {
     // One serialized producer for the lifetime of the loaded x64 plugin.
-    internal static class UnityD3D12Scheduler
+    internal static partial class UnityD3D12Scheduler
     {
         internal enum Result
         {
@@ -101,7 +101,7 @@ namespace Ugevr
         static IDisposable lease;
         static ulong ownerGeneration;
         static IntPtr token;
-        static bool busy, stopping;
+        static bool busy, stopping, xrActive;
 
         static void Enter()
         {
@@ -129,6 +129,7 @@ namespace Ugevr
         {
             token = IntPtr.Zero;
             ownerGeneration = 0;
+            xrActive = false;
             var previous = lease;
             lease = null;
             if (previous != null) previous.Dispose();
@@ -220,7 +221,7 @@ namespace Ugevr
             Enter();
             try
             {
-                if (stopping || lease == null) return false;
+                if (stopping || xrActive || lease == null) return false;
                 Bind();
                 using (var commands = new CommandBuffer())
                 {

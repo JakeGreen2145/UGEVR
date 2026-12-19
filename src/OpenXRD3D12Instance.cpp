@@ -68,6 +68,22 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
 
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }
 
+Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+    if (!state->session) return {{generation, number, 0}};
+    auto report = state->session->Predict(generation, number, views);
+    return report;
+}
+
+D3D12StereoReport D3D12Instance::Finish(const Frame& frame, D3D12StereoSource* source) noexcept {
+    if (!state->session) return {{frame}, {}, {}};
+    auto report = state->session->Finish(frame, source);
+    return report;
+}
+
+d3d12::Result D3D12Instance::Fence() noexcept {
+    return state->session ? state->session->Fence() : d3d12::Result::InvalidBinding;
+}
+
 D3D12StereoReport D3D12Instance::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
     if (state->session) return state->session->Run(generation, number, source);
     return {{{generation, number, 0}}, {}, {}};
