@@ -37,11 +37,23 @@ def preflight(root, expected):
     return files[PLUGIN]
 
 
+HOST = ("V7_HOST version=6000.0.64f1 editor=False api=Direct3D12 graphicsMultiThreaded=True "
+        "renderingThreadingMode=MultiThreaded pointerBytes=8 receiptBytes=64 accepted=True")
+
+
+def check_build(text):
+    require([s.strip() for s in text.splitlines() if s.strip().startswith("V7_BUILD")] ==
+            ["V7_BUILD graphicsJobs=False MTRendering=True"], "Unexpected threading settings")
+
+
 def player(root, plugin):
     base = root / "Project/Player"
     files = inventory(base)
     for path in ("V7Queue.exe", "UnityPlayer.dll", "V7Queue_Data/Managed/Assembly-CSharp.dll"):
         require(path in files and (base / path).stat().st_size > 0, "Missing " + path)
+    boot = (base / "V7Queue_Data/boot.config").read_text(encoding="utf-8-sig")
+    require(not re.search(r"(?m)^gfx-enable-(?:native-)?gfx-jobs=1|^gfx-threading-mode=6$", boot),
+            "Graphics Jobs enabled")
     expected = "V7Queue_Data/Plugins/x86_64/" + DLL
     candidates = [p for p in files if Path(p).name.lower() == DLL.lower() or "/plugins/" in p.lower()]
     require(candidates == [expected] and files[expected] == plugin, "Unexpected plugin")
@@ -68,6 +80,9 @@ def verify(text):
             "Player error")
     events = [s for s in rows if s.startswith("V7_QUEUE")]
     require(len(events) == 1, "Expected one queue receipt")
+    require([s for s in rows if s.startswith("V7_HOST")] == [HOST] and
+            rows.index(HOST) < rows.index(events[0]) and
+            not any("kGfxThreadingModeSplitJobs" in s for s in rows), "Unexpected host")
     match = re.fullmatch(r"V7_QUEUE state=2 issuer=(\d+) boot=(\d+) bind=(\d+) submit=(\d+) marker=(\d+) "
                          r"first=(\d+) events=3 resets=0 luid=([0-9a-f]{16}) device=([0-9a-f]{16}) "
                          r"queue=([0-9a-f]{16}) pixels=91,91", events[0])
@@ -77,7 +92,7 @@ def verify(text):
     require(0 < issuer < 2**32 and 0 < boot == marker < 2**32 and 0 < bind == submit < 2**32 and
             issuer not in {boot, submit} and 0 < first < 2**31-1, "Event identity")
     require(all(int(k, 16) for k in (luid, device, queue)) and device != queue, "Binding identity")
-    return dict(issuer=issuer, renderer=boot, submission=submit, events=[first, first+1],
+    return dict(host=HOST, issuer=issuer, renderer=boot, submission=submit, events=[first, first+1],
                 luid=luid, device=device, queue=queue, pixels=[91, 91])
 
 
@@ -86,6 +101,7 @@ def observe(root, expected):
     args = commands(root)
     project = root / "Project"
     run_once(root, "editor", args["editor"], project, 240)
+    check_build((root / "editor.log").read_text(encoding="utf-8-sig"))
     key = save(root / "build.json", dict(preflight=expected, editor=digest(root / "editor-exit.json"),
                                         files=player(root, plugin)))
     run_once(root, "player", args["player"], project / "Player", 60)
@@ -105,6 +121,8 @@ def replay(root, expected):
         require(load(root / (name + "-request.json"), receipt["request"]) == args + ["-logFile", str(path)],
                 "Unexpected argv")
         log = read_bound(path, receipt["log"])
+        if name == "editor":
+            check_build(log.decode("utf-8-sig"))
     return verify(log.decode("utf-8-sig"))
 
 

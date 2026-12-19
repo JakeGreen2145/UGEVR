@@ -8,11 +8,28 @@ from diagnostics.UnityV7Queue import observe as o
 
 LOG = """Initialize engine version: 6000.0.64f1 (abcdef123456)
 Version: Direct3D 12 [level 12.1]
+V7_HOST version=6000.0.64f1 editor=False api=Direct3D12 graphicsMultiThreaded=True renderingThreadingMode=MultiThreaded pointerBytes=8 receiptBytes=64 accepted=True
 V7_QUEUE state=2 issuer=10 boot=11 bind=12 submit=12 marker=11 first=71 events=3 resets=0 luid=0000000000000001 device=0000000000000002 queue=0000000000000003 pixels=91,91
 """
 
 
 class Checks(unittest.TestCase):
+    def test_host(self):
+        for old, new in (("version=6000", "version=5000"), ("editor=False", "editor=True"),
+                         ("Direct3D12", "Direct3D11"), ("graphicsMultiThreaded=True", "graphicsMultiThreaded=False"),
+                         ("Mode=MultiThreaded", "Mode=NativeGraphicsJobsSplitThreading"),
+                         ("pointerBytes=8", "pointerBytes=4"), ("receiptBytes=64", "receiptBytes=60"),
+                         ("accepted=True", "accepted=False"), (o.HOST, "")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                o.verify(LOG.replace(old, new))
+        for bad in (LOG + o.HOST, LOG.replace(o.HOST, "") + o.HOST, LOG + "GfxDevice: kGfxThreadingModeSplitJobs",
+                    LOG.split(o.HOST)[0] + "V7_QUEUE incompatible host"):
+            with self.assertRaises(ValueError):
+                o.verify(bad)
+        for bad in ("", "V7_BUILD graphicsJobs=True MTRendering=True", "V7_BUILD graphicsJobs=False MTRendering=False"):
+            with self.assertRaises(ValueError):
+                o.check_build(bad)
+
     def test_receipt(self):
         self.assertEqual(o.verify(LOG)["events"], [71, 72])
         for old, new in (("6000.0", "6000.1"), ("Direct3D 12", "Direct3D 11"),
@@ -34,13 +51,18 @@ class Checks(unittest.TestCase):
             for path in ("V7Queue.exe", "UnityPlayer.dll", "V7Queue_Data/Managed/Assembly-CSharp.dll", plugin):
                 (base / path).parent.mkdir(parents=True, exist_ok=True)
                 (base / path).write_bytes(b"fixture")
+            boot = base / "V7Queue_Data/boot.config"
+            boot.write_text("gfx-enable-gfx-jobs=1\ngfx-threading-mode=6\n")
+            with self.assertRaisesRegex(ValueError, "Graphics Jobs enabled"):
+                o.player(root, o.digest(base / plugin))
+            boot.write_text("gfx-enable-gfx-jobs=0\n")
             files = {name: o.digest(base / plugin) for name in o.FILES}
             for src in o.SOURCES:
                 files[src] = o.digest(o.HERE / Path(src).name)
             pin = o.save(root / "preflight.json", dict(editor=str(o.EDITOR), editorHash="a"*64, inputs=files))
             for name, argv in o.commands(root).items():
                 log = root / (name + ".log")
-                log.write_text(LOG)
+                log.write_text(LOG if name == "player" else "V7_BUILD graphicsJobs=False MTRendering=True")
                 request = o.save(root / (name + "-request.json"), argv + ["-logFile", str(log)])
                 key = o.save(root / (name + "-exit.json"), dict(exit=0, request=request, log=o.digest(log)))
                 if name == "editor":

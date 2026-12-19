@@ -7,6 +7,26 @@ PluginAPI declares both v7 and v8. Only the v7 GUID
 not prove player registration or exclusive access. The 2019.4 player
 [registry result](../UnityD3D12/README.md) remains scoped to that player.
 
+## Host admission
+
+The original #593 attempt at `f3ca34d` failed before `V7Next`. The editor
+exited 0 and the player and observer exited 1. There was no replay or retry.
+The x64 player reported 6000.0.64f1, Direct3D 12 and SplitJobs. The retained
+boot configuration enabled Graphics Jobs with threading mode 6. The generic
+refusal did not record which managed predicate failed. In particular, neither
+the multithreading boolean nor the marshaled size can be recovered from it.
+
+Only the disposable project's Windows build disables Graphics Jobs and enables
+multithreaded rendering. Require exactly one
+`V7_BUILD graphicsJobs=False MTRendering=True` and reject the previous
+SplitJobs boot configuration before starting the player. Before any event,
+require exactly one `V7_HOST` row reporting 6000.0.64f1, editor False,
+Direct3D12, graphicsMultiThreaded True, renderingThreadingMode MultiThreaded,
+8-byte pointers, a 64-byte receipt and acceptance. On refusal the player
+prints all seven observed values and exits 1. The offline x64 guard check
+measures the same sequential layout and rejects eight incompatible cases.
+It cannot establish the actual Unity Mono values or qualify Graphics Jobs.
+
 ## Boundary
 
 The DLL pins itself and stores the registry at load. An unconfigured GL

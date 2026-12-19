@@ -1,12 +1,13 @@
 using System;
 using System.Runtime.InteropServices;
+#if !V7_HOST_CHECK
 using UnityEngine;
-using UnityEngine.Rendering;
+#endif
 
-public sealed class QueueProbe : MonoBehaviour
+internal static class QueueHost
 {
     [StructLayout(LayoutKind.Sequential)]
-    struct Receipt
+    internal struct Receipt
     {
         public uint issuer, boot, bind, submit, marker, events, left, right;
         public int first;
@@ -14,23 +15,44 @@ public sealed class QueueProbe : MonoBehaviour
         public ulong luid, device, queue;
     }
 
+    internal static bool Accept(string version, bool editor, string api, bool threaded,
+                                string mode, int pointer, int receipt, out string row)
+    {
+        bool accepted = version == "6000.0.64f1" && !editor && api == "Direct3D12" &&
+            threaded && mode == "MultiThreaded" && pointer == 8 && receipt == 64;
+        row = "V7_HOST version=" + version + " editor=" + editor + " api=" + api +
+            " graphicsMultiThreaded=" + threaded + " renderingThreadingMode=" + mode +
+            " pointerBytes=" + pointer + " receiptBytes=" + receipt + " accepted=" + accepted;
+        return accepted;
+    }
+}
+
+#if !V7_HOST_CHECK
+public sealed class QueueProbe : MonoBehaviour
+{
     [DllImport("UgevrV7Queue", CallingConvention = CallingConvention.Cdecl)]
-    static extern int V7Next(out IntPtr callback, out int id, out Receipt report);
+    static extern int V7Next(out IntPtr callback, out int id, out QueueHost.Receipt report);
 
     float deadline;
     bool halted;
 
     void Start()
     {
+        halted = true;
         deadline = Time.realtimeSinceStartup + 20;
-        if (Application.unityVersion != "6000.0.64f1" || Application.isEditor ||
-            SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 ||
-            !SystemInfo.graphicsMultiThreaded || IntPtr.Size != 8 || Marshal.SizeOf(typeof(Receipt)) != 64)
+        string row;
+        bool accepted = QueueHost.Accept(Application.unityVersion, Application.isEditor,
+            SystemInfo.graphicsDeviceType.ToString(), SystemInfo.graphicsMultiThreaded,
+            SystemInfo.renderingThreadingMode.ToString(), IntPtr.Size,
+            Marshal.SizeOf(typeof(QueueHost.Receipt)), out row);
+        if (!accepted)
         {
-            halted = true;
-            Debug.LogError("V7_QUEUE incompatible host");
+            Debug.LogError(row);
             Application.Quit(1);
+            return;
         }
+        Debug.Log(row);
+        halted = false;
     }
 
     void Update()
@@ -41,7 +63,7 @@ public sealed class QueueProbe : MonoBehaviour
             if (Time.realtimeSinceStartup >= deadline) throw new TimeoutException();
             IntPtr callback;
             int id;
-            Receipt r;
+            QueueHost.Receipt r;
             int state = V7Next(out callback, out id, out r);
             if (state == 0) return;
             if (state == 1 && callback != IntPtr.Zero)
@@ -71,3 +93,4 @@ public sealed class QueueProbe : MonoBehaviour
         }
     }
 }
+#endif

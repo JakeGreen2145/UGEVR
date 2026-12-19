@@ -18,7 +18,7 @@ MODES = ("pass", "old", "missing", "type", "swap", "stale", "reset", "foreign",
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(test_observe)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun < 2:
+    if not result.wasSuccessful() or result.skipped or result.testsRun < 3:
         raise RuntimeError("Missing receipt coverage")
     print("PASS V7Queue receipt controls", flush=True)
     with tempfile.TemporaryDirectory(prefix="v7-") as work:
@@ -35,6 +35,10 @@ def main():
         if [line for line in lines if line.startswith("PASS V7Queue ")] != [
                 f"PASS V7Queue {mode} drained" for mode in MODES]:
             raise RuntimeError("Unexpected WARP coverage")
+        hosts = [s for s in lines if s.startswith("V7_HOST")]
+        if len(hosts) != 9 or hosts[0] != observe.HOST or not all(
+                s.endswith(" accepted=False") for s in hosts[1:]):
+            raise RuntimeError("Missing host controls")
         pin = observe.digest(stage / "preflight.json")
         if lines[-1] != "Prepared V7Queue offline " + pin.upper():
             raise RuntimeError("Wrong stage digest")

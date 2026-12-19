@@ -16,6 +16,13 @@ public static class BuildQueue
         PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
         PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
         PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.Direct3D12 });
+        // Only the disposable Win64 project. Do not inherit Split Jobs defaults.
+        PlayerSettings.graphicsJobs = false;
+        PlayerSettings.MTRendering = true;
+        bool jobs = PlayerSettings.graphicsJobs;
+        bool threaded = PlayerSettings.MTRendering;
+        Debug.Log("V7_BUILD graphicsJobs=" + jobs + " MTRendering=" + threaded);
+        if (jobs || !threaded) throw new Exception("Unexpected player threading settings");
         var plugin = (PluginImporter)AssetImporter.GetAtPath("Assets/Plugins/x86_64/UgevrV7Queue.dll");
         plugin.SetCompatibleWithAnyPlatform(false);
         plugin.SetCompatibleWithEditor(false);

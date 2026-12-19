@@ -45,6 +45,41 @@ try {
         ForEach-Object { "/r:$_" }
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /noconfig /nostdlib+ /warnaserror /target:library /out:References.dll @refs "$project\Assets\QueueProbe.cs" "$project\Assets\Editor\BuildQueue.cs"
     if ($LASTEXITCODE) { throw 'Reference compilation failed' }
+    # Execute the actual guard and sequential receipt layout without Unity assemblies.
+    @'
+using System;
+using System.Runtime.InteropServices;
+
+static class CheckHost
+{
+    static void Check(bool expected, string version = "6000.0.64f1", bool editor = false,
+                      string api = "Direct3D12", bool threaded = true, string mode = "MultiThreaded",
+                      int pointer = 8, int receipt = 64)
+    {
+        string row;
+        if (QueueHost.Accept(version, editor, api, threaded, mode, pointer, receipt, out row) != expected ||
+            !row.EndsWith(" accepted=" + expected)) throw new Exception(row);
+        Console.WriteLine(row);
+    }
+
+    static void Main()
+    {
+        Check(true, pointer: IntPtr.Size, receipt: Marshal.SizeOf(typeof(QueueHost.Receipt)));
+        Check(false, version: "6000.0.63f1");
+        Check(false, editor: true);
+        Check(false, api: "Direct3D11");
+        Check(false, threaded: false);
+        Check(false, mode: "NativeGraphicsJobsSplitThreading");
+        Check(false, mode: "SingleThreaded");
+        Check(false, pointer: 4);
+        Check(false, receipt: 60);
+    }
+}
+'@ | Set-Content -Encoding ascii CheckHost.cs
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /define:V7_HOST_CHECK /out:CheckHost.exe CheckHost.cs "$project\Assets\QueueProbe.cs"
+    if ($LASTEXITCODE) { throw 'Guard compilation failed' }
+    & .\CheckHost.exe
+    if ($LASTEXITCODE) { throw 'Guard controls failed' }
     Copy-Item -LiteralPath .\UgevrV7Queue.dll -Destination $plugin
     $inputs = [ordered]@{}
     foreach ($file in (Get-ChildItem $project -File -Recurse)) {
