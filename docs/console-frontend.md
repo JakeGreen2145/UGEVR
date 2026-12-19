@@ -2,6 +2,10 @@
 
 This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
 
+## Review a shared package
+
+Run `UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip` with absolute paths. Review the destination, profile, build and shared setting changes. Enter the displayed confirmation to publish. Any other input cancels. Keep the rollback ID when replacing a file. See [package review](profile-packages.md#review-before-import).
+
 ## Read-only views
 
 In an extracted development package use `controller/UGEVR.Frontend.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.

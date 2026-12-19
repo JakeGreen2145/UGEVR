@@ -143,19 +143,52 @@ internal static class ProfilePackages
         output["rollback_id"] = id;
     }
 
-    static void Install(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output)
+    static string? Previous(ProfileStore store, Package package, string build, string directory)
+    {
+        var current = store.SharedMetadata(build);
+        if (current["shared_profile"] == "absent") return null;
+        RequireBuild(current);
+        if (current["shared_profile"] != package.Metadata["profile_id"])
+            throw new FormatException("Installed shared profile ID differs from package.");
+        var previous = ProfileStore.ReadRawText(Path.Combine(directory, Config));
+        _ = ProfileModel.Parse(previous);
+        return previous;
+    }
+
+    static string Plan(string directory, Package package, string? previous) =>
+        Hash(System.Text.Json.JsonSerializer.Serialize(new[] { "shared-import-v1", directory,
+            FlatYaml.Encode(package.Metadata), package.Digest, previous == null ? "absent" : Hash(previous) }));
+
+    static void Inspect(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output)
+    {
+        var previous = Previous(store, package, build, directory);
+        output["change"] = previous == null ? "install" : previous == package.Settings ? "unchanged" : "replace";
+        output["plan_sha256"] = Plan(directory, package, previous);
+        output["previous_sha256"] = previous == null ? "absent" : Hash(previous);
+        var current = previous == null ? null : ProfileModel.Parse(previous).Values;
+        var incoming = ProfileModel.Parse(package.Settings).Values;
+        foreach (var setting in ProfileModel.Settings.Values)
+        {
+            var before = current?.GetValueOrDefault(setting.Name) ?? "unset";
+            var after = incoming.GetValueOrDefault(setting.Name, "unset");
+            if (before == after) continue;
+            var field = setting.Name.Replace('.', '_');
+            output["current_" + field] = before;
+            output["incoming_" + field] = after;
+            output[field + "_apply"] = setting.Apply.ToString().ToLowerInvariant();
+        }
+    }
+
+    static void Install(ProfileStore store, Package package, string build, string directory, Dictionary<string, string> output, string? expected)
     {
         Directory.CreateDirectory(store.GameDirectory);
         using var lease = LockShared(store);
-        var current = store.SharedMetadata(build);
-        if (current["shared_profile"] != "absent")
+        var previous = Previous(store, package, build, directory);
+        if (expected != null && expected != Plan(directory, package, previous))
+            throw new FormatException("Package or shared destination changed. Inspect again.");
+        if (previous != null)
         {
-            RequireBuild(current);
-            if (current["shared_profile"] != package.Metadata["profile_id"])
-                throw new FormatException("Installed shared profile ID differs from package.");
             var file = Path.Combine(directory, Config);
-            var previous = ProfileStore.ReadRawText(file);
-            _ = ProfileModel.Parse(previous);
             if (previous == package.Settings) return;
 
             var id = RollbackId(package, previous);
@@ -192,7 +225,7 @@ internal static class ProfilePackages
         }
     }
 
-    public static void Run(ProfileStore store, string action, string archive, string build, Dictionary<string, string> output)
+    public static void Run(ProfileStore store, string action, string archive, string build, Dictionary<string, string> output, string? expected)
     {
         var path = Path.GetFullPath(archive);
         ProfileStore.CheckPath(path);
@@ -215,7 +248,8 @@ internal static class ProfilePackages
         {
             try { package = Load(store, path, build); }
             catch (InvalidDataException error) { throw new FormatException("Invalid settings ZIP.", error); }
-            Install(store, package, build, directory, output);
+            if (action == "inspect-package") Inspect(store, package, build, directory, output);
+            else Install(store, package, build, directory, output, expected);
         }
         output["shared_profile"] = package.Metadata["profile_id"];
         output["build_sha256"] = build;

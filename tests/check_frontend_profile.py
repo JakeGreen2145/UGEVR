@@ -22,6 +22,29 @@ class ProfileReview(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
 
+    def test_review_import(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory(prefix="UGEVR import ") as root:
+            game = "steam:123"
+            shared = Path(root) / "games" / hashlib.sha256(game.encode()).hexdigest() / "shared"
+            shared.mkdir(parents=True)
+            identity = dict(schema_version="1", profile_id="f683aa26-63e1-42ee-bc27-d6c3b41bc61d",
+                            game_id=game, build_sha256="a" * 64)
+            (shared / "profile.yaml").write_text("".join(k + ": " + json.dumps(v) + "\n" for k, v in identity.items()))
+            config = shared / "config.txt"
+            config.write_text("[Tracking]\nUnitsPerMeter=3\n")
+            selection = ["--storage-root", root, "--game-id", game, "--build-sha256", "a" * 64,
+                         "--archive", Path(root) / "settings.zip"]
+            self.call(CLI, "profile", "export", *selection)
+            config.write_text("[Tracking]\nUnitsPerMeter=2\n")
+            view = self.call(UI, "import-profile", *selection, reply="IMPORT steam:999\n")
+            self.assertIn("2 -> 3", view)
+            self.assertIn("UnitsPerMeter=2", config.read_text())
+            self.assertIn("Rollback ID", self.call(UI, "import-profile", *selection, reply="IMPORT steam:123\n"))
+            self.assertIn("UnitsPerMeter=3", config.read_text())
+            self.assertIn("unchanged", self.call(UI, "import-profile", *selection))
+
     def test_offline_edit(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR edit ") as root:
             store = Path(root) / "profiles"

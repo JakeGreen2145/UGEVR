@@ -41,7 +41,7 @@ Use a clean test copy of a game you own. **A copied game can still write to your
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.
 
-For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) transfer build-specific settings while preserving personal calibration. [Support bundles](docs/support-bundle.md) let you preview diagnostic summaries before exporting a local ZIP.
+For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) let you review build-specific settings before import and preserve personal calibration. [Support bundles](docs/support-bundle.md) let you preview diagnostic summaries before exporting a local ZIP.
 
 ## Experimental work
 

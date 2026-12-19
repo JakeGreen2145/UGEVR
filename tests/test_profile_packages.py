@@ -34,6 +34,34 @@ class Packages(unittest.TestCase):
     def package(self, action="import", **kwargs):
         return self.cli(action, "--archive", self.archive, "--build-sha256", self.build, **kwargs)
 
+    def test_review_binds_snapshot_and_incoming_settings(self):
+        def apply(plan, success=False):
+            return self.cli("import", "--archive", self.archive, "--build-sha256", self.build,
+                            "--expected-plan", plan["plan_sha256"], success=success)
+
+        self.config.write_text("[Tracking]\nCameraSlot=1\n")
+        plan = self.package("inspect-package")
+        self.assertEqual(plan["incoming_Tracking_CameraSlot"], "unset")
+        self.assertEqual(plan["incoming_Tracking_UnitsPerMeter"], "3")
+        self.config.write_bytes(self.config.read_bytes() + b"# comment")
+        before = self.config.read_bytes()
+        apply(plan)
+        fresh = self.package("inspect-package")
+        self.archive.unlink()
+        self.package("export")
+        apply(fresh)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse((self.game_dir / "rollback").exists())
+        self.archive.write_bytes(self.original)
+        self.assertIn("rollback_id", apply(fresh, True))
+        self.assertEqual(self.package("inspect-package")["change"], "unchanged")
+
+    def test_inspection_creates_nothing(self):
+        self.game_dir.rename(self.root / "author")
+        plan = self.package("inspect-package")
+        self.assertEqual(plan["change"], "install")
+        self.assertFalse(self.game_dir.exists())
+
     def test_export_and_first_install_then_update(self):
         self.assertIn("personal", self.receipt["omitted"])
         self.assertNotIn(b"private-note", self.original)

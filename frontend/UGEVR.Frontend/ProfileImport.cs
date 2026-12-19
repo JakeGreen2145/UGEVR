@@ -1,0 +1,52 @@
+using UGEVR.Controller;
+
+namespace UGEVR.Frontend;
+
+internal static partial class Program
+{
+    static async Task<int> ImportProfile(string[] arguments)
+    {
+        var options = new Options(arguments);
+        options.Allow("archive", "game-id", "storage-root", "build-sha256");
+        foreach (var key in new[] { "archive", "storage-root" })
+            if (!Path.IsPathFullyQualified(options.Required(key)))
+                throw new ArgumentException($"Use an absolute path for --{key}.");
+
+        var (code, text) = await Query(["profile", "inspect-package", .. arguments]);
+        var plan = FlatYaml.Parse(text);
+        if (code != 0) throw new IOException(plan.GetValueOrDefault("error", "Inspection failed."));
+        if (plan["schema_version"] != "1" || plan["executable_components"] != "none" ||
+            plan["change"] is not ("replace" or "install" or "unchanged"))
+            throw new FormatException("Unsupported package plan.");
+        preferences.Field("Destination", Display(options.Required("storage-root")));
+        preferences.Field("Game", Display(plan["game_id"]));
+        preferences.Field("Build", plan["build_sha256"]);
+        preferences.Field("Shared profile", Display(plan["shared_profile"]));
+        preferences.Field("Operation", plan["change"]);
+        if (plan["change"] == "unchanged") return 0;
+
+        Console.WriteLine("Shared settings only. Personal overrides remain in effect. No running session changes.");
+        var fields = plan.Keys.Where(k => k.StartsWith("incoming_", StringComparison.Ordinal)).Order().ToArray();
+        foreach (var key in fields)
+        {
+            var name = key["incoming_".Length..];
+            preferences.Field(name.Replace('_', '.'), Display($"{plan["current_" + name]} -> {plan[key]} ({plan[name + "_apply"]})"));
+        }
+        if (fields.Length == 0) Console.WriteLine("No setting values differ. The shared file or its formatting will change.");
+        var confirmation = "IMPORT " + plan["game_id"];
+        Console.WriteLine($"Type {confirmation} to continue.");
+        if (Console.ReadLine() != confirmation)
+        {
+            Console.WriteLine("Import cancelled.");
+            return 0;
+        }
+        var (exit, result) = await Query(["profile", "import", .. arguments, "--expected-plan", plan["plan_sha256"]]);
+        var receipt = FlatYaml.Parse(result);
+        if (exit != 0) throw new IOException(receipt.GetValueOrDefault("error", "Import failed."));
+        if (receipt["config_sha256"] != plan["config_sha256"] || receipt["shared_profile"] != plan["shared_profile"])
+            throw new IOException("Unexpected import receipt. Inspect shared settings before retrying.");
+        Console.WriteLine("Shared settings imported.");
+        if (receipt.TryGetValue("rollback_id", out var id)) preferences.Field("Rollback ID", id);
+        return 0;
+    }
+}
