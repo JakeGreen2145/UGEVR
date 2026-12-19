@@ -73,6 +73,100 @@ static class LocalConfirmContract
         if (!ok) throw new Exception(label);
     }
 
+    // A cooperative fixture responds to game-side button edges, not raw hands.
+    // Each command replaces both motor levels. A held button never renews one.
+    sealed class RumblePlayer : IOpenXRLocalPlayer
+    {
+        internal OpenXRLocalFeedback Recorder;
+        internal OpenXRLocalFeedback.SoftwareHost Host;
+        internal int Calls, Cancellations;
+        bool south, west;
+
+        public bool AcceptOpenXR(OpenXRLocalEvent e)
+        {
+            ++Calls;
+            if (e.Phase == Phase.Cancelled) {
+                ++Cancellations;
+                Check(Host.Closed && Host.Left.Intensity==0 && Host.Right.Intensity==0,
+                      "hand output survived cancellation");
+                return true;
+            }
+            bool low = e.South && !south, high = e.West && !west;
+            south = e.South;
+            west = e.West;
+            if (!low && !high) return true;
+            Check(Recorder.StageRumble(this, e, OpenXRLocalSource.Gamepad, 42, 1, 1) ==
+                  OpenXRLocalRumbleResult.WrongSource, "accepted another slot");
+            Check(Recorder.StageRumble(this, e, OpenXRLocalSource.OpenXR, 0, low ? .25f : 0, high ? .75f : 0) ==
+                  OpenXRLocalRumbleResult.Staged && !Host.TryConsume(), "feedback before player acceptance");
+            return true;
+        }
+    }
+
+    static void RumbleTrace(uint profile)
+    {
+        long clock = 0;
+        int frame = 0;
+        var slot = new OpenXRLocalDelivery();
+        var player = new RumblePlayer();
+        var link = slot.Bind(player, () => true);
+        player.Recorder = link.RecordAddressedFeedback(player, OpenXRLocalSource.OpenXR, 0, () => clock);
+        var host = player.Host = player.Recorder.OpenSoftwareHost(player, OpenXRLocalHands.Both);
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        Action<int,uint,uint> submit = (ms, left, right) => {
+            clock = ms;
+            ++frame;
+            var pair = new ActionPair {
+                Generation=7, Number=(ulong)frame, DisplayTime=frame*11000000L, Profile=profile,
+                Left=new ActionHand { Primary=left }, Right=new ActionHand { Primary=right }
+            };
+            Check(slot.UseOpenXR(pair, 1, frame) && !slot.UseOpenXR(pair, 1, frame), "second eye rumble");
+            mapper.Consume(pair);
+            Check(mapper.Refusal==null, "rumble mapper refused");
+            if (pad.HasOwnedDevice) slot.Publish(pair, 1, pad.ReadDual());
+            Check(player.Calls==Math.Max(0,frame-2), "rumble admission or duplicate");
+        };
+        Action<int,bool,float,float> observe = (ms, consume, left, right) => {
+            clock = ms;
+            Check(host.TryConsume()==consume && !host.TryConsume(), "duplicate or missing motor command");
+            var l = host.Left;
+            var r = host.Right;
+            Check(!host.ActuatorAvailable && l.FrequencyHz==80 && r.FrequencyHz==160 &&
+                  l.Intensity==left && r.Intensity==right, "wrong hand or deadline at " + ms);
+            Console.WriteLine("software rumble profile={0} ms={1} left80={2} right160={3} consumed={4} closed={5}",
+                              profile, ms, l.Intensity, r.Intensity, consume, host.Closed);
+        };
+        submit(1,0,0); submit(2,0,0); submit(3,0,0);
+        observe(3,false,0,0);
+        submit(10,1,0);
+        observe(35,true,.25f,0); // Late consumption cannot extend the commit deadline.
+        submit(60,1,0);
+        submit(109,0,0);
+        observe(109,false,.25f,0);
+        observe(110,false,0,0);
+        submit(120,0,1);
+        observe(120,true,0,.75f);
+        submit(155,0,1);
+        observe(155,false,0,.75f);
+        submit(160,1,1); // Only South rose. Stop the right hand before consumption.
+        Check(host.Left.Intensity==0 && host.Right.Intensity==0 && host.Right.Stops==1, "late silent-channel stop");
+        Console.WriteLine("software rumble profile={0} ms={1} rightStops={2} before consumption",
+                          profile, clock, host.Right.Stops);
+        observe(170,true,.25f,0);
+        submit(190,0,0);
+        submit(200,1,1);
+        observe(200,true,.25f,.75f);
+        observe(260,false,.25f,.75f);
+        slot.Revoke();
+        observe(260,false,0,0);
+        mapper.Cancel();
+        Check(mapper.Drain(1) && pad.CleanupConfirmed && player.Cancellations==1 &&
+              player.Recorder.Accepted==4 && host.Left.Pulses==3 && host.Right.Pulses==2 &&
+              host.Left.Stops==1 && host.Right.Stops==2, "pulse, expiry or stop accounting");
+        Console.WriteLine("PASS paired game edges to independent software hands profile={0}", profile);
+    }
+
     static void MenuAndVector()
     {
         var slot = new OpenXRLocalDelivery();
@@ -688,6 +782,8 @@ static class LocalConfirmContract
 
     static void Main()
     {
+        RumbleTrace(1);
+        RumbleTrace(2);
         Analog(1);
         Analog(2);
         Analog(1, true);
