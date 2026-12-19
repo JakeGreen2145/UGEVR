@@ -201,7 +201,16 @@ class Routing(unittest.TestCase):
                          ["python", "-I", "-S", "-B", fixture + "check_offline.py"])
         for path in paths:
             with self.subTest(path=path):
-                self.assertIn("v5-external-offline", r.plan(subject(path))["tests"])
+                # The private Mono player cannot load the external scene or shader.
+                route = r.plan(subject(path))
+                self.assertIn("v5-external-offline", route["tests"])
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["exclusive"], [])
+        for path in ("src/V5MonoHost.inl", "src/V5RenderTransport.cpp", GPU):
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertIn("v5-mono-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["v5-mono"])
         native = ["scripts/Test-OpenXRD3D12Session.ps1", "tests/native/OpenXRD3D12SessionContract.cpp",
                   "src/OpenXRD3D12Session.cpp", "src/OpenXRD3D12Session.h"]
         for path in native:
@@ -512,6 +521,13 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertEqual(commands[3][-2:], ["-IncludeScheduler", "-IncludePoseSdk"])
             self.assertEqual(len(commands), 6)
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
+
+    def test_package_layouts_use_release_controller(self):
+        path = "tests/test_profile_packages.py"
+        route = r.plan(subject(path))
+        self.assertEqual(route["route"], "repo")
+        self.assertLess(route["tests"].index("profile-build"), route["tests"].index("profile-packages"))
+        self.assertEqual(r.CATALOG["tests"]["profile-packages"]["argv"], ["python", "-B", path])
 
     def test_shipped_interop_builds_release_controller_before_inspection(self):
         catalog = r.CATALOG["tests"]
