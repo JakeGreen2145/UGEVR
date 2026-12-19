@@ -55,4 +55,9 @@ These overrides require regular Built-in overlay capture. Depth slices,
 panel-only copies and panel clipping are outside this settings route. Run
 `dotnet run --project tests/ManagedBoundary -c Release -- --overlay-presentation`
 for authored motion, opacity, refusal, and restoration checks with managed
-stand-ins. Native alpha blending and headset appearance need separate evidence.
+stand-ins. The [controlled overlay presentation fixture](../diagnostics/UnityPanelNavigation/Validation.md#overlay-extraction-and-presentation-extension)
+has separate paired-pixel controls for the captured HUD, ordinary
+screen-camera and world-space UI, and exclusion of a desktop IMGUI repaint.
+It awaits a separately authorized player run for native blending evidence.
+Screen-camera, world-space and IMGUI extraction remain outside this
+screen-overlay adapter.

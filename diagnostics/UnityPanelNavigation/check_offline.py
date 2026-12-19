@@ -49,11 +49,11 @@ def check_unity_modules(stage, runtime_project):
     manifest = json.loads(
         (stage / "Project/Packages/manifest.json").read_text(encoding="utf-8-sig")
     )
-    if manifest.get("dependencies") != {"com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}:
-        raise RuntimeError("Expected only the built-in Unity UI and VR modules in the staged manifest.")
+    if manifest.get("dependencies") != {"com.unity.modules.imgui": "1.0.0", "com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}:
+        raise RuntimeError("Expected only the built-in Unity IMGUI, UI and VR modules in the staged manifest.")
 
     project = ElementTree.parse(runtime_project)
-    for name in ("UnityEngine.UIModule", "UnityEngine.VRModule"):
+    for name in ("UnityEngine.IMGUIModule", "UnityEngine.UIModule", "UnityEngine.VRModule"):
         matches = project.findall(f"./ItemGroup/Reference[@Include='{name}']")
         if len(matches) != 1 or matches[0].get("HintPath") != f"$(UnityManaged)/UnityEngine/{name}.dll":
             raise RuntimeError(f"Reference compile must explicitly bind staged {name}.")

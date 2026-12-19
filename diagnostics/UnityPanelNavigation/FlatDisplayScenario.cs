@@ -13,25 +13,30 @@ internal sealed class FlatDisplayScenario
     readonly RigidPose desktop = new RigidPose(new Position(0,0,0),Orientation.Identity);
     readonly RigidPose opening = new RigidPose(new Position(.09,0,0),Orientation.Yaw(.04));
     readonly Matrix4x4 projection = Matrix4x4.Perspective(60,4f/3,.05f,50);
-    readonly Shader shader;
+    readonly Shader shader,hudBlendShader;
     readonly string directory;
     Camera camera;
     Canvas hud,world,unrelated;
     RectTransform hudRoot;
     Texture2D readback;
 
-    FlatDisplayScenario(RenderTexture[] eyes,Shader shader,string directory)
+    FlatDisplayScenario(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,string directory)
     {
         this.eyes=eyes;
         this.shader=shader;
+        this.hudBlendShader=hudBlendShader;
         this.directory=directory;
         origin.Recenter("true",opening);
     }
 
-    internal static Action Run(RenderTexture[] eyes,Shader shader,string output)
+    internal static Action Run(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,string output,Func<int> imguiPaints)
     {
-        var scenario=new FlatDisplayScenario(eyes,shader,Path.Combine(output,"display-transitions"));
-        try {scenario.Capture();}
+        var scenario=new FlatDisplayScenario(eyes,shader,hudBlendShader,Path.Combine(output,"display-transitions"));
+        try
+        {
+            scenario.Capture();
+            scenario.CaptureHudPresentation(imguiPaints);
+        }
         finally
         {
             foreach (var value in scenario.owned)
@@ -65,7 +70,7 @@ internal sealed class FlatDisplayScenario
         return canvas;
     }
 
-    void Marker(Canvas canvas,string name,Color color,Vector2 anchor,float halfSize)
+    void Marker(Canvas canvas,string name,Color color,Vector2 anchor,float halfSize,Shader markerShader=null)
     {
         var child=Own(new GameObject(name,typeof(RectTransform),typeof(CanvasRenderer)));
         var rect=(RectTransform)child.transform;
@@ -78,13 +83,14 @@ internal sealed class FlatDisplayScenario
             new Vector3(-halfSize,-halfSize,0),new Vector3(-halfSize,halfSize,0),
             new Vector3(halfSize,halfSize,0),new Vector3(halfSize,-halfSize,0)
         };
+        mesh.colors=new[]{Color.white,Color.white,Color.white,Color.white};
         mesh.uv=new[]{Vector2.zero,Vector2.up,Vector2.one,Vector2.right};
         mesh.triangles=new[]{0,1,2,0,2,3};
         mesh.RecalculateBounds();
         var texture=Own(new Texture2D(1,1,TextureFormat.RGBA32,false));
         texture.SetPixel(0,0,color);
         texture.Apply(false,false);
-        var material=Own(new Material(shader));
+        var material=Own(new Material(markerShader ?? shader));
         material.mainTexture=texture;
         var renderer=child.GetComponent<CanvasRenderer>();
         renderer.materialCount=1;
@@ -180,6 +186,58 @@ internal sealed class FlatDisplayScenario
             "stereo\nhud-hidden\nunsupported-refused\nancestor-refused\nforeign-camera-refused\nflat\nstereo-moved\nflat-moved\nreturned\nrestored\n");
     }
 
+    void CaptureHudPresentation(Func<int> imguiPaints)
+    {
+        int desktopPaints=imguiPaints();
+        if (desktopPaints==0) throw new InvalidOperationException("Desktop IMGUI repaint control did not run.");
+        if (!hudBlendShader || !hudBlendShader.isSupported)
+            throw new InvalidOperationException("Expected the authored alpha-blending HUD shader.");
+        hudRoot.GetChild(0).gameObject.SetActive(false);
+        var group=hud.gameObject.AddComponent<CanvasGroup>();
+        group.alpha=1;
+        world.transform.position=new Vector3(-1.3f,-.12f,2.1f);
+        var cameraCanvas=CreateCanvas("Unborrowed camera HUD",RenderMode.ScreenSpaceCamera,0);
+        cameraCanvas.worldCamera=camera;
+        cameraCanvas.planeDistance=3;
+        Marker(cameraCanvas,"Camera magenta HUD",Color.magenta,new Vector2(.8f,.8f),28);
+        Canvas.ForceUpdateCanvases();
+        Marker(hud,"Alpha green HUD",Color.green,new Vector2(.5f,.5f),hudRoot.rect.width/12,hudBlendShader);
+        origin.Recenter("true",desktop);
+
+        var right=new RigidPose(new Position(.30,0,0),Orientation.Identity);
+        var fixedPanel=new OverlayPanelPlacement(OverlayPanelFollow.Fixed);
+        var followPanel=new OverlayPanelPlacement(OverlayPanelFollow.HeadFollow);
+        Action verifyUnborrowed=() =>
+        {
+            if (cameraCanvas.renderMode!=RenderMode.ScreenSpaceCamera || cameraCanvas.worldCamera!=camera ||
+                cameraCanvas.planeDistance!=3 || cameraCanvas.targetDisplay!=0 || !cameraCanvas.isActiveAndEnabled ||
+                world.renderMode!=RenderMode.WorldSpace || world.worldCamera!=null ||
+                world.transform.position!=new Vector3(-1.3f,-.12f,2.1f))
+                throw new InvalidOperationException("Non-overlay canvas entered the screen-overlay borrow.");
+        };
+        string overlayDirectory=Path.Combine(directory,"hud-presentation");
+        Directory.CreateDirectory(overlayDirectory);
+        void Pair(string name,RigidPose head,bool capture,RigidPose? anchor=null,float opacity=1)
+        {
+            Stereo(head,capture,anchor,opacity,verifyUnborrowed);
+            if (group.alpha!=1 || hud.renderMode!=RenderMode.ScreenSpaceOverlay || hud.worldCamera!=null)
+                throw new InvalidOperationException("Captured HUD presentation state was not restored.");
+            for (int eye=0;eye<2;eye++) Save(eyes[eye],Path.Combine("hud-presentation",name+"-"+eye+".rgb"));
+        }
+        Pair("ordinary-open",desktop,false);
+        Pair("ordinary-moved",right,false);
+        Pair("fixed-open",desktop,true,fixedPanel.Select(1,1,desktop));
+        Pair("fixed-moved",right,true,fixedPanel.Select(1,1,right));
+        Pair("follow-open",desktop,true,followPanel.Select(1,1,desktop));
+        Pair("follow-moved",right,true,followPanel.Select(1,1,right));
+        Pair("follow-half",right,true,followPanel.Select(1,1,right),.5f);
+        Pair("follow-zero",right,true,followPanel.Select(1,1,right),0);
+        if (imguiPaints()!=desktopPaints)
+            throw new InvalidOperationException("Manual HUD eye renders invoked the desktop IMGUI control.");
+        File.WriteAllText(Path.Combine(overlayDirectory,"route-trace.txt"),
+            "root-screen-overlay-borrowed\nscreen-camera-unborrowed\nworld-space-unborrowed\nimgui-desktop-repaint-only\nalpha-and-canvas-restored\n");
+    }
+
     OverlayCanvasScope BorrowHud(bool visible)
     {
         if (!visible) return null;
@@ -192,7 +250,7 @@ internal sealed class FlatDisplayScenario
         return scope;
     }
 
-    void Stereo(RigidPose head,bool captureHud)
+    void Stereo(RigidPose head,bool captureHud,RigidPose? panelHead=null,float opacity=1,Action verifyUnborrowed=null)
     {
         var hudScope=BorrowHud(captureHud);
         var active=RenderTexture.active;
@@ -204,7 +262,8 @@ internal sealed class FlatDisplayScenario
             {
                 if (hudScope!=null)
                 {
-                    hudScope.SetCommonHead(TrackingMath.ComposeEye(desktop,head,desktop,origin,1,false));
+                    hudScope.SetCommonHead(TrackingMath.ComposeEye(desktop,panelHead ?? head,desktop,origin,1,false));
+                    hudScope.UseOpacity(opacity);
                     hudScope.PrepareForPair();
                 }
                 for (int i=0;i<2;i++)
@@ -217,7 +276,10 @@ internal sealed class FlatDisplayScenario
                     camera.targetTexture=eyes[i];
                     camera.projectionMatrix=EyeCameraProjection.Projection(eye,.05f,50);
                     if (hudScope!=null) hudScope.ApplyEye(i);
+                    verifyUnborrowed?.Invoke();
                     camera.Render();
+                    hudScope?.ValidateInactiveCanvases("fixture after eye render");
+                    verifyUnborrowed?.Invoke();
                 }
             }
         }

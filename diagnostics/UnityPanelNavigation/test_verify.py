@@ -2,7 +2,7 @@ import unittest
 
 from verify import (
     ACCENT, BACKGROUNDS, CYAN, GREEN, HEIGHT, OWNED_TRACE, WHITE, WIDTH, YELLOW,
-    check_display_frames, check_owned_trace, inspect_eye,
+    check_display_frames, check_hud_presentation, check_owned_trace, inspect_eye,
 )
 
 
@@ -48,6 +48,48 @@ class OracleChecks(unittest.TestCase):
         images["flat-0.rgb"] = images["flat-moved-0.rgb"] = images["flat-1.rgb"]
         with self.assertRaisesRegex(ValueError, "Wrong flat marker projection|escaped horizontal"):
             check_display_frames(images.__getitem__)
+
+    def test_hud_presentation_distinguishes_borrow_blend_and_world(self):
+        magenta = bytes((255, 0, 255))
+
+        def rectangle(image, x, y, width, height, color):
+            result = bytearray(image)
+            for row in range(y, y + height):
+                offset = (row * WIDTH + x) * 3
+                result[offset:offset + 3 * width] = color * width
+            return bytes(result)
+
+        images = {}
+        black = bytes(WIDTH * HEIGHT * 3)
+        for eye, center in ((0, 489), (1, 311)):
+            scene = rectangle(black, 700, 475, 35, 30, magenta)
+            opening = rectangle(scene, 80 + eye, 220, 40, 35, CYAN)
+            moved = rectangle(scene, 25 + eye, 220, 40, 35, CYAN)
+            green = rectangle(opening, center - 26, 280, 53, 40, GREEN)
+            overlay = rectangle(moved, center - 26, 280, 53, 40, GREEN)
+            half = rectangle(moved, center - 26, 280, 53, 40, bytes((0, 128, 0)))
+            for label, image in {
+                "ordinary-open": opening, "ordinary-moved": moved,
+                "fixed-open": green, "fixed-moved": rectangle(moved, center - 106, 280, 53, 40, GREEN),
+                "follow-open": green, "follow-moved": overlay, "follow-half": half, "follow-zero": moved,
+            }.items():
+                images[f"{label}-{eye}.rgb"] = image
+        check_hud_presentation(images.__getitem__)
+        for name, image, failure in (
+            ("ordinary-moved-0.rgb", rectangle(images["ordinary-moved-0.rgb"], 12, 12, 5, 5,
+                                                bytes((0, 0, 255))), "IMGUI marker leaked"),
+            ("ordinary-open-0.rgb", images["follow-open-0.rgb"], "leaked"),
+            ("fixed-moved-0.rgb", images["follow-moved-0.rgb"], "eye geometry"),
+            ("follow-moved-1.rgb", images["follow-moved-0.rgb"], "eye geometry"),
+            ("follow-half-1.rgb", images["follow-moved-1.rgb"], "half-opacity"),
+            ("follow-zero-0.rgb", images["follow-half-0.rgb"], "Zero-opacity"),
+            ("follow-moved-1.rgb", rectangle(images["follow-moved-1.rgb"], 35, 230, 1, 1, bytes(3)),
+             "world UI changed"),
+            ("fixed-open-0.rgb", rectangle(images["fixed-open-0.rgb"], 710, 480, 1, 1, bytes(3)),
+             "Camera or world UI changed"),
+        ):
+            with self.subTest(name=name, failure=failure), self.assertRaisesRegex(ValueError, failure):
+                check_hud_presentation(dict(images, **{name: image}).__getitem__)
 
     def test_owned_trace_requires_session_commit_and_gameplay_isolation(self):
         status = "panel_placement: 'head-follow'\n"
