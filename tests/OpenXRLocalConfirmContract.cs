@@ -497,6 +497,62 @@ static class LocalConfirmContract
         Console.WriteLine("PASS four cardinal boundaries, modifier conflict and fresh binding");
     }
 
+    static void StickTrace(uint profile, bool swapped)
+    {
+        var slot = new OpenXRLocalDelivery();
+        var player = new Player();
+        slot.Bind(player, () => true);
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, swapped);
+        int frame = 0;
+        Action<float,float,float,float,double,double,double,double> send =
+            (lx,ly,rx,ry,expectedLX,expectedLY,expectedRX,expectedRY) => {
+            ++frame;
+            var pair = new ActionPair {
+                Generation=7, Number=(ulong)frame, DisplayTime=frame*11000000L, Profile=profile,
+                Left=new ActionHand { X=lx, Y=ly }, Right=new ActionHand { X=rx, Y=ry }
+            };
+            Check(slot.UseOpenXR(pair, 0, frame) && !slot.UseOpenXR(pair, 0, frame), "second eye repeated sticks");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "two-stick source refusal");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0,frame-2), "two-stick delivery count");
+            if (frame < 3) return;
+            var e = player.Last;
+            Check(e.Phase == (frame==3 ? Phase.Admitted : Phase.Sample) && e.Source==OpenXRLocalSource.OpenXR &&
+                  e.Frame==pair.Number && e.Profile==profile && e.DisplayTime==pair.DisplayTime && e.Generation==7 &&
+                  !e.West && !e.South && !e.East && !e.Start && !e.Confirm && e.Trigger==0 &&
+                  !e.DpadShifted && e.Dpad==Direction.None && e.MenuAction==Menu.None, "stick identity or extra action");
+            Check(Math.Abs(e.MoveX-(swapped ? expectedRX : expectedLX))<.000001 &&
+                  Math.Abs(e.MoveY-(swapped ? expectedRY : expectedLY))<.000001 &&
+                  Math.Abs(e.LookX-(swapped ? expectedLX : expectedRX))<.000001 &&
+                  Math.Abs(e.LookY-(swapped ? expectedLY : expectedRY))<.000001, "two-stick response at " + frame);
+            Console.WriteLine("sticks profile={0} swapped={1} frame={2} move={3:F5},{4:F5} look={5:F5},{6:F5}",
+                              profile, swapped, frame, e.MoveX, e.MoveY, e.LookX, e.LookY);
+        };
+        for (int i=0;i<3;++i) send(0,0,0,0, 0,0,0,0);
+        send( 1,0, 0,-1,  1,0, 0,-1);
+        send(-1,0, 0, 1, -1,0, 0, 1);
+        send(0, 1,-1,0, 0, 1,-1,0);
+        send(0,-1, 1,0, 0,-1, 1,0);
+        // Fixed reference vectors. The 3:4 diagonal has length 0.5 before
+        // the default deadzone and 0.375 after it. The other stick clips.
+        send(.3f,.4f, -1,.75f, .225,.3, -.8,.6);
+        send(1,-1, 1,1, .70710678,-.70710678, .70710678,.70710678);
+        send(1,-1, 1,1, .70710678,-.70710678, .70710678,.70710678);
+        send(-.75f,-1, 0,0, -.6,-.8, 0,0);
+        send(0,0, -.4f,.3f, 0,0, -.3,.225);
+        send(0,0,0,0, 0,0,0,0);
+        Check(player.Last.MoveX==0 && player.Last.MoveY==0 && player.Last.LookX==0 && player.Last.LookY==0,
+              "residual movement at rest");
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && mapper.Refusal==null && pad.CleanupConfirmed && player.Cancellations==1,
+              "two-stick cleanup");
+        Console.WriteLine("PASS two-stick extrema, simultaneous diagonals, clipping and neutral profile={0} swapped={1}",
+                          profile, swapped);
+    }
+
     static void Main()
     {
         Analog(1);
@@ -514,6 +570,10 @@ static class LocalConfirmContract
         Association(2);
         VectorOutputs();
         CardinalLimits();
+        StickTrace(1, false);
+        StickTrace(1, true);
+        StickTrace(2, false);
+        StickTrace(2, true);
         var unsupported = new OpenXRGameplay(() => { throw new Exception("unexpected admission"); }, false);
         unsupported.Consume(new ActionPair { Generation=1, Number=1, DisplayTime=1, Profile=3 });
         Check(unsupported.Refusal == "unsupported_profile", "invented XR fallback");
