@@ -1,5 +1,8 @@
 # Desktop pose SDK v1
 
+An [embedded Windows PowerShell example](examples/powershell/README.md)
+subscribes to a cooperating owner's existing pose session and detaches.
+
 For authored Unity components, see [head and paired grip subscriptions](tracking/README.md).
 The cooperating frame owner supplies both grips alongside the v1 head callback.
 
