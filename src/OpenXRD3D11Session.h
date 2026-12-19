@@ -30,6 +30,7 @@ struct SessionStatus {
     Restart restart = Restart::None;
     Stage reason = Stage::None;
     std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
+    const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
 };
 
 // Serialized, non-reentrant owner of one session on a dedicated borrowed instance.
