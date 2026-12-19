@@ -59,6 +59,42 @@ var status = LuaActions.TriggerTrusted(input, player, origin,
   without refusing the player's accepted input. Only trusted host reporting
   code sees the finite numeric result.
 
+## Replace an active script
+
+Call `ReloadTrusted` on the idle owner with a strictly newer binding ID,
+a trusted host operation that prepares a fresh OpenXR binding for the same
+player, and the replacement's independently approved bytes and selection guard.
+The registration keeps its original host, profile, file label and report sink.
+Keep the old registration available during cancellation. Use a separate output
+variable for the candidate.
+
+```csharp
+LuaActions next;
+string reason;
+var status = active.ReloadTrusted(nextBindingId, PrepareLocalBinding,
+    reviewedBytes, approvedActionSha256, runIfCurrent, out next, out reason);
+if (status == ActionStatus.Ok) active = next;
+```
+
+The [controlled replacement checks](../examples/lua-actions/ReloadChecks.cs)
+explicitly unbind and bind their own synthetic player in `Rebind`. Only use
+this approach when the player owner permits that change. The preparation runs
+under the new selection guard and must not reenter package operations. An
+already admitted binding cannot be reused. No script can initiate a rebind.
+
+- Wrong thread, reentry, a retired registration or an invalid binding ID
+  refuses the request before changing the current subscription.
+- After those checks the old script stops first. Only an approved old
+  registration can process its final cancellation. A failed cancellation or
+  unconfirmed host stop blocks the candidate. Retain the old handle and retry
+  `Disable()` if cleanup was refused.
+- A digest mismatch, withdrawn approval, failed binding or Lua load error
+  leaves the old script stopped. Keep any non-null failed candidate for
+  `Disable()` as well. No rollback or automatic retry occurs.
+- Successful replacement starts with a new Lua state and neutral admission
+  even for identical bytes. Saved guard operations expire on return. A stale
+  handle cannot reload or stop its successor.
+
 ## Lua contract
 
 Return one function taking a reader. Use `read("event")` to distinguish
