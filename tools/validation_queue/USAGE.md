@@ -5,8 +5,10 @@ this tool. On Windows, every worker under the desktop account uses
 `%LOCALAPPDATA%\UGEVR\validation-queue\queue.json` by default. On other
 platforms the fallback is `~/.local/state/UGEVR/validation-queue/queue.json`.
 Use `--queue <absolute-path>` before the command for an isolated test queue
-or a single coordinator-designated desktop path. All participants must use
-the same path for shared runtime ownership.
+or a single coordinator-designated desktop path. Use the default registry
+for production unless the coordinator designates a replacement shared
+path. Locks are scoped to a registry, so an alternate path has its own
+lease. Runtime ownership depends on all participants sharing one registry.
 
 The file is a versioned JSON registry with `requests`, `gates` and a single
 `lease`. A persistent sidecar file holds a short OS lock for each CLI
@@ -14,8 +16,11 @@ transaction. Under the lock, writes flush a temporary file on the same
 volume and replace the registry atomically. A CLI crash releases the OS
 lock. A recorded runtime lease survives both crashes and restarts. Keep the
 registry and its sidecar on local disk, and use the CLI for mutations.
-Protect the account-local registry and claim output because they contain
-active lease tokens. List and inspect omit the token.
+Limit registry write access to the trusted desktop account. The CLI
+assumes trusted coordinator and worker roles under that account and does
+not authenticate the actor behind an attestation. Protect registry and
+claim output because they contain active lease tokens. List and inspect
+omit the token.
 
 ## Coordinator setup
 
@@ -26,6 +31,7 @@ $q = 'tools/validation_queue/validation_queue.py'
 $s = 'tools/validation_queue/seeds'
 python $q init
 python $q import-history "$s/hosted-il2cpp-history.json"
+python $q import-history "$s/d3d12-v5-failed-history.json"
 python $q enqueue "$s/d3d12-v5-blocked.json"
 python $q list
 ```
@@ -35,10 +41,14 @@ the same request ID and payload returns `created: false`. Reusing that ID
 with different content fails. Use a fresh ID for a new reviewed SHA and
 `retire OLD_ID --reason "Superseded by NEW_ID"` for the queued request it
 replaces. Old requests and attempt history remain visible. The hosted seed
-is a historical import with zero claims and the original artifact references.
-Historical imports preserve archived Windows paths and evidence-note URLs
-even when the archive volume is unavailable. `recorded_at` is the import
-timestamp. The D3D12 seed remains blocked pending both exact-SHA gates.
+is a historical pass with zero claims and the original artifact references.
+History payloads declare an `outcome` of `passed` or `failed`. The original
+hosted IL2CPP seed remains accepted without that field. Historical imports
+preserve archived Windows paths and evidence-note URLs even when the
+archive volume is unavailable. `recorded_at` is the import timestamp. The
+failed D3D12 observation remains failed and cannot satisfy dependencies.
+Historical failures are immutable. Enqueue a fresh ID for a new trial.
+The separate D3D12 request seed remains blocked pending both exact-SHA gates.
 
 Use the D3D12 seed as a request example. The [JSON Schema](schema.json)
 describes enqueue, historical import and result payloads. The CLI checks
@@ -68,6 +78,8 @@ before attesting.
    `claim --id ID --repo CHECKOUT --worker NAME`. Without `--id`, claim
    selects the highest-priority eligible request for that checkout. The
    CLI checks actual Git HEAD and refuses staged or tracked modifications.
+   Use fresh build inputs. The Git check cannot detect untracked, ignored
+   or transient inputs.
    Store the returned token. A zero exit can also return `claimed: false`
    with machine-readable block reasons. The worker may start the reviewed
    run only after receiving `claimed: true`. One lease covers all validation
@@ -85,11 +97,29 @@ before attesting.
 Each gameplay pass also requires a `profiles` object keyed by `quest3`,
 `quest2`, `quest3s`, `index` and `frame`. Each entry gives a distinct
 `run_id`, `status: "passed"`, `save_isolation_verified: true` and a distinct
-absolute `replay_receipt` path. The exact-SHA `save-isolation` gate comes
-before claim. Use pinned disposable saves, stop on isolation or restoration
-failure, and verify the five replay receipts against the same game, package,
-settings, route and headset manifest before submitting the result. Each
-receipt must demonstrate save restoration for its own run.
+absolute `replay_receipt` path. The exact-SHA `save-isolation` gate comes before
+claim. Use pinned disposable saves and stop on isolation or restoration
+failure.
+
+Before accepting a gameplay pass, the coordinator verifies that the
+distribution and all five replay receipts match the request commit, game,
+settings, route and headset manifest. Each receipt must demonstrate save
+restoration for its own run. Retain the output from the existing
+`diagnostics.replay_smoke` matrix replay as a local JSON file. The
+coordinator records the attestation using the original request payload,
+worker result payload and absolute matrix path.
+
+```powershell
+python $q attest-gameplay REQUEST.json --result RESULT.json --matrix ABSOLUTE_MATRIX.json
+```
+
+The CLI matches the matrix's profile/run mapping and verifies that the
+matrix reports successful replay and isolation for every profile. It binds
+the exact request, matrix and individual receipts by recording their
+identities and artifact SHA-256 digests. It refuses empty, changed or reused
+evidence. Completion and historical gameplay pass import both require the
+matching attestation and recheck the artifact digests. The verified proof
+is retained in the admitted result.
 
 ## Interrupted work
 

@@ -1,4 +1,5 @@
 {
+  "outcome": "passed",
   "request": {
     "id": "hosted-il2cpp-camera-2e913cd",
     "title": "Hosted IL2CPP camera access after player build",

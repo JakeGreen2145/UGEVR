@@ -75,12 +75,33 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(recorded["item"]["attempts"], [])
         self.assertEqual(recorded["item"]["result"]["source"], "historical_import")
         self.assertFalse(self.cli("import-history", seed)["created"])
+        legacy = json.loads(seed.read_text())
+        legacy.pop("outcome")
+        self.assertFalse(self.cli("import-history", self.save(legacy))["created"])
         item = self.cli("enqueue", ROOT / "seeds" / "d3d12-v5-blocked.json")["item"]
         self.assertEqual([reason["code"] for reason in item["block_reasons"]],
                          ["gate_unverified", "gate_unverified"])
         self.assertIsNone(self.cli("next")["item"])
         self.cli("retire", item["request"]["id"], "--reason", "Review moved to a new SHA")
         self.assertEqual(self.cli("inspect", item["request"]["id"])["item"]["status"], "retired")
+
+    def test_failed_history_persists_and_never_unlocks_dependents(self):
+        seed = ROOT / "seeds" / "d3d12-v5-failed-history.json"
+        archived = self.cli("import-history", seed)["item"]
+        spec = archived["request"]
+        self.assertEqual(archived["status"], "failed")
+        self.assertEqual(archived["attempts"], [])
+        self.assertIn("Zero submissions", archived["result"]["summary"])
+        self.assertFalse(self.cli("import-history", seed)["created"])
+        self.cli("retry", spec["id"], "--reason", "new trial", code=1)
+        prerequisite = {"type": "request", "id": spec["id"], "commit": spec["commit"],
+                        "description": "requires a passing player run"}
+        dependent = self.enqueue("dependent", prerequisites=[prerequisite])["item"]
+        self.assertEqual(dependent["block_reasons"][0]["code"], "dependency_not_passed")
+        self.assertIsNone(self.cli("next")["item"])
+        self.assertEqual(self.cli("inspect", spec["id"])["item"], archived)
+        missing_outcome = {"request": self.spec("unknown-history"), "result": self.passed()}
+        self.cli("import-history", self.save(missing_outcome), code=1)
 
     def test_priority_identity_and_exact_prerequisites(self):
         gate = {"type": "gate", "id": "review", "commit": self.head, "description": "SHA review"}
@@ -153,32 +174,86 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(stale["claimed"])
         self.assertEqual(stale["block_reasons"][0]["code"], "stale_commit")
 
-    def test_gameplay_requires_five_distinct_isolated_replays(self):
-        self.cli("enqueue", self.save(self.spec("gameplay", kind="gameplay")), code=1)
+    def gameplay_fixture(self, identifier):
         gate = {"type": "gate", "id": "save-isolation", "commit": self.head, "description": "Isolated saves"}
-        self.enqueue("gameplay", kind="gameplay", prerequisites=[gate])
-        self.cli("verify-gate", "save-isolation", "--commit", self.head, "--evidence", self.evidence)
-        token = self.claim("gameplay")["token"]
-        payload = self.passed()
-        self.cli("complete", "gameplay", "--token", token, "--result", self.save(payload), code=1)
+        spec = self.spec(identifier, kind="gameplay", prerequisites=[gate])
+        request_file = self.payload.with_name(f"{identifier}-request.json")
+        request_file.write_text(json.dumps(spec), encoding="utf-8")
+        matrix = self.payload.with_name(f"{identifier}-matrix.json")
         profiles = {}
         for name in ("quest3", "quest2", "quest3s", "index", "frame"):
-            receipt = self.evidence.with_name(f"{name}.json")
-            receipt.touch()
-            profiles[name] = {"run_id": name, "status": "passed", "save_isolation_verified": True,
+            receipt = self.evidence.with_name(f"{identifier}-{name}.json")
+            run = f"{identifier}-{name}"
+            receipt.write_text(json.dumps({"run": run}), encoding="utf-8")
+            profiles[name] = {"run_id": run, "status": "passed", "save_isolation_verified": True,
                               "replay_receipt": str(receipt)}
-        payload["profiles"] = profiles
+        matrix.write_text(json.dumps({"scope": "simulated_gameplay_matrix", "replayPassed": True,
+                                      "runs": {name: entry["run_id"] for name, entry in profiles.items()},
+                                      "saveIsolationVerified": dict.fromkeys(profiles, True)}),
+                          encoding="utf-8")
+        return spec, request_file, matrix, {**self.passed(), "profiles": profiles}
+
+    def test_gameplay_requires_digest_bound_coordinator_attestation(self):
+        self.cli("enqueue", self.save(self.spec("gameplay", kind="gameplay")), code=1)
+        _, request_file, matrix, payload = self.gameplay_fixture("gameplay")
+        self.cli("enqueue", request_file)
+        self.cli("verify-gate", "save-isolation", "--commit", self.head, "--evidence", self.evidence)
+        token = self.claim("gameplay")["token"]
+        complete = ("complete", "gameplay", "--token", token, "--result", self.payload)
+        attest = ("attest-gameplay", request_file, "--result", self.payload, "--matrix", matrix)
+        self.save(payload)
+        self.cli(*complete, code=1)
+        profiles = payload["profiles"]
+        index = Path(profiles["index"]["replay_receipt"])
+        frame = Path(profiles["frame"]["replay_receipt"])
+        original = index.read_bytes()
+        index.write_bytes(b"")
+        self.cli(*attest, code=1)
+        index.write_bytes(frame.read_bytes())
+        self.cli(*attest, code=1)
+        index.write_bytes(original)
         profiles["index"]["save_isolation_verified"] = False
-        self.cli("complete", "gameplay", "--token", token, "--result", self.save(payload), code=1)
+        self.save(payload)
+        self.cli(*attest, code=1)
         profiles["index"]["save_isolation_verified"] = True
-        profiles["index"]["run_id"] = "frame"
-        self.cli("complete", "gameplay", "--token", token, "--result", self.save(payload), code=1)
-        profiles["index"]["run_id"] = "index"
-        profiles["index"]["replay_receipt"] = profiles["frame"]["replay_receipt"]
-        self.cli("complete", "gameplay", "--token", token, "--result", self.save(payload), code=1)
-        profiles["index"]["replay_receipt"] = str(self.evidence.with_name("index.json"))
-        item = self.cli("complete", "gameplay", "--token", token, "--result", self.save(payload))["item"]
+        run_id = profiles["index"]["run_id"]
+        profiles["index"]["run_id"] = "unrelated-run"
+        self.save(payload)
+        self.cli(*attest, code=1)
+        profiles["index"]["run_id"] = run_id
+        self.save(payload)
+        self.assertTrue(self.cli(*attest)["created"])
+        self.assertFalse(self.cli(*attest)["created"])
+        index.write_bytes(original + b" ")
+        self.cli(*complete, code=1)
+        index.write_bytes(original)
+        matrix_bytes = matrix.read_bytes()
+        matrix.write_bytes(matrix_bytes + b" ")
+        self.cli(*complete, code=1)
+        matrix.write_bytes(matrix_bytes)
+        item = self.cli(*complete)["item"]
         self.assertEqual(item["status"], "passed")
+        self.assertEqual(item["result"]["gameplay_proof"]["request"]["commit"], self.head)
+        other_request = request_file.with_name("other-sha.json")
+        different_spec = json.loads(request_file.read_text())
+        different_spec["commit"] = "a" * 40
+        different_spec["id"] = "other-sha"
+        other_request.write_text(json.dumps(different_spec), encoding="utf-8")
+        self.cli("attest-gameplay", other_request, "--result", self.payload, "--matrix", matrix, code=1)
+
+    def test_historical_gameplay_requires_same_proof(self):
+        spec, request_file, matrix, payload = self.gameplay_fixture("archived-gameplay")
+        history = {"request": spec, "outcome": "passed", "result": payload}
+        self.cli("import-history", self.save(history), code=1)
+        self.cli("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix)
+        other_commit = "a" * 40
+        wrong_spec = {**spec, "commit": other_commit,
+                      "prerequisites": [{**gate, "commit": other_commit} for gate in spec["prerequisites"]]}
+        self.cli("import-history", self.save({**history, "request": wrong_spec}), code=1)
+        item = self.cli("import-history", self.save(history))["item"]
+        self.assertEqual(item["status"], "passed")
+        self.assertEqual(item["attempts"], [])
+        self.assertEqual(item["result"]["gameplay_proof"]["request"], spec)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -107,13 +108,82 @@ def result(value, kind, *, passed, historical=False):
             fields(profile, ("run_id", "status", "save_isolation_verified", "replay_receipt"))
             require(nonempty(profile["run_id"]) and profile["status"] == "passed" and
                     profile["save_isolation_verified"] is True, "each profile must pass with verified save isolation")
-            evidence([profile["replay_receipt"]], historical=historical)
+            evidence([profile["replay_receipt"]])
             run_ids.append(profile["run_id"])
             receipts.append(str(Path(profile["replay_receipt"]).resolve()))
         require(len(set(run_ids)) == len(set(receipts)) == 5,
                 "gameplay requires five distinct runs and replay receipts")
     else:
         require("profiles" not in value, "profiles are only accepted for a gameplay pass")
+
+
+def artifact(path, *, matrix=False):
+    path = Path(path)
+    require(path.is_absolute() and path.is_file(), f"expected an absolute artifact file: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        first = stream.read(1024 * 1024)
+        require(first.strip(), f"empty artifact: {path}")
+        digest.update(first)
+        if matrix:
+            require(not stream.read(1), "matrix receipt exceeds 1 MiB")
+        else:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    record = {"path": str(path.resolve()), "sha256": digest.hexdigest()}
+    return (record, json.loads(first)) if matrix else record
+
+
+def profile_artifacts(payload):
+    profiles = {name: {"run_id": profile["run_id"], **artifact(profile["replay_receipt"])}
+                for name, profile in payload["profiles"].items()}
+    require(len({profile["sha256"] for profile in profiles.values()}) == len(PROFILES),
+            "reused replay receipt content")
+    return profiles
+
+
+def attest_gameplay(state, spec, payload, matrix_path, now):
+    request(spec)
+    require(spec["kind"] == "gameplay", "attest-gameplay requires a gameplay request")
+    result(payload, spec["kind"], passed=True, historical=True)
+    registry = state.setdefault("gameplay_proofs", {})
+    proofs = registry.setdefault(spec["id"], [])
+    existing = state["requests"].get(spec["id"])
+    require(not existing or existing["request"] == spec, "attestation request differs from queued request")
+    matrix, receipt = artifact(matrix_path, matrix=True)
+    profiles = profile_artifacts(payload)
+    require(isinstance(receipt, dict) and receipt.get("scope") == "simulated_gameplay_matrix" and
+            receipt.get("replayPassed") is True and
+            receipt.get("runs") == {name: profile["run_id"] for name, profile in profiles.items()} and
+            isinstance(receipt.get("saveIsolationVerified"), dict) and
+            receipt["saveIsolationVerified"].keys() == PROFILES and
+            all(value is True for value in receipt["saveIsolationVerified"].values()),
+            "matrix receipt must match all five runs and verify save restoration")
+    for proof in proofs:
+        if (proof["request"] == spec and proof["matrix"] == matrix and
+                proof["profiles"] == profiles):
+            return {"created": False, "proof": proof}
+    run_ids = {profile["run_id"] for profile in profiles.values()}
+    digests = {matrix["sha256"], *(profile["sha256"] for profile in profiles.values())}
+    require(len(digests) == len(PROFILES) + 1, "reused matrix or replay receipt content")
+    for records in registry.values():
+        for proof in records:
+            require(proof["matrix"]["sha256"] not in digests and all(
+                profile["run_id"] not in run_ids and profile["sha256"] not in digests
+                for profile in proof["profiles"].values()), "reused gameplay proof evidence")
+    proof = {"request": spec, "profiles": profiles, "matrix": matrix, "verified_at": now}
+    proofs.append(proof)
+    return {"created": True, "proof": proof}
+
+
+def gameplay_proof(state, spec, payload):
+    profiles = profile_artifacts(payload)
+    for proof in state.get("gameplay_proofs", {}).get(spec["id"], []):
+        if proof["request"] == spec and proof["profiles"] == profiles:
+            require(artifact(proof["matrix"]["path"]) == proof["matrix"],
+                    "attested matrix receipt changed")
+            return proof
+    raise ValueError("matching coordinator gameplay attestation required")
 
 
 def default_queue():
@@ -185,7 +255,9 @@ def blockers(state, row, *, repository=None):
         else:
             dependency = state["requests"].get(item["id"])
             if (not dependency or dependency["status"] != "passed" or
-                    dependency["request"]["commit"] != item["commit"]):
+                    dependency["request"]["commit"] != item["commit"] or
+                    (dependency["request"]["kind"] == "gameplay" and
+                     not (dependency["result"] or {}).get("gameplay_proof"))):
                 reasons.append({"code": "dependency_not_passed", "prerequisite": item})
     return reasons
 
@@ -210,21 +282,29 @@ def git(repository):
 
 def add(state, spec, now, historical=None):
     request(spec)
-    if historical is not None:
-        fields(historical, ("result",))
-        require(spec["kind"] != "physical", "physical validation is deferred")
-        result(historical["result"], spec["kind"], passed=True, historical=True)
     existing = state["requests"].get(spec["id"])
     if existing:
-        require(existing["request"] == spec and existing.get("historical") == historical,
+        prior = existing.get("historical")
+        if prior is not None:
+            prior = {"outcome": "passed", **prior}
+        require(existing["request"] == spec and prior == historical,
                 "request id already exists with different content")
+        if historical and historical["outcome"] == "passed" and spec["kind"] == "gameplay":
+            require((existing["result"] or {}).get("gameplay_proof"),
+                    "legacy gameplay import has no coordinator attestation; use a new request id")
         return {"created": False, "item": view(state, existing)}
     row = {"request": spec, "created_at": now, "updated_at": now,
            "status": "queued", "attempts": [], "result": None}
     if historical is not None:
-        row.update(status="passed", historical=historical, result={
-            **historical["result"], "status": "passed", "source": "historical_import",
-            "recorded_at": now})
+        require(spec["kind"] != "physical", "physical validation is deferred")
+        status = historical["outcome"]
+        payload = historical["result"]
+        result(payload, spec["kind"], passed=status == "passed", historical=True)
+        proof = gameplay_proof(state, spec, payload) if status == "passed" and spec["kind"] == "gameplay" else None
+        report = {**payload, "status": status, "source": "historical_import", "recorded_at": now}
+        if proof is not None:
+            report["gameplay_proof"] = proof
+        row.update(status=status, historical=historical, result=report)
     state["requests"][spec["id"]] = row
     return {"created": True, "item": view(state, row)}
 
@@ -238,8 +318,17 @@ def execute(state, args):
         return add(state, read(args.file), now)
     if command == "import-history":
         historical = read(args.file)
-        fields(historical, ("request", "result"))
-        return add(state, historical["request"], now, {"result": historical["result"]})
+        fields(historical, ("request", "result"), ("outcome",))
+        spec = historical.pop("request")
+        if "outcome" not in historical:
+            require(isinstance(spec, dict) and spec.get("id") == "hosted-il2cpp-camera-2e913cd" and
+                    spec.get("commit") == "2e913cda57bc390e1d00a2323e03388015c13e70" and
+                    spec.get("kind") == "controlled", "historical outcome is required")
+            historical["outcome"] = "passed"
+        require(historical["outcome"] in ("passed", "failed"), "invalid historical outcome")
+        return add(state, spec, now, historical)
+    if command == "attest-gameplay":
+        return attest_gameplay(state, read(args.request), read(args.result), args.matrix, now)
     if command in ("verify-gate", "revoke-gate"):
         sha(args.commit)
         require(nonempty(args.gate), "gate id is required")
@@ -295,10 +384,12 @@ def execute(state, args):
             "status": "retired", "summary": args.reason, "evidence_paths": [], "recorded_at": now})
     elif command == "retry":
         require(row["status"] in ("failed", "interrupted"), "only failed or interrupted requests can be retried")
+        require(row["attempts"], "historical imports are immutable; enqueue a new request to rerun")
         require(nonempty(args.reason), "retry reason is required")
         row.update(status="queued", updated_at=now, result=None)
         row["attempts"][-1]["retry"] = {"reason": args.reason, "recorded_at": now}
     else:
+        proof = None
         lease = state["lease"]
         require(lease and lease["id"] == args.id, "active lease for this request required")
         if command == "recover":
@@ -322,7 +413,11 @@ def execute(state, args):
                 require(not reasons, f"prerequisites changed: {json.dumps(reasons)}")
             payload = read(args.result)
             result(payload, row["request"]["kind"], passed=status == "passed")
+            if status == "passed" and row["request"]["kind"] == "gameplay":
+                proof = gameplay_proof(state, row["request"], payload)
         report = {**payload, "status": status, "source": "claim", "recorded_at": now}
+        if proof is not None:
+            report["gameplay_proof"] = proof
         row["attempts"][-1].update(status=status, finished_at=now, result=report)
         row.update(status=status, updated_at=now, result=report)
         state["lease"] = None
@@ -336,6 +431,10 @@ def parser():
     commands.add_parser("init")
     for name in ("enqueue", "import-history"):
         commands.add_parser(name).add_argument("file", type=Path)
+    attest = commands.add_parser("attest-gameplay")
+    attest.add_argument("request", type=Path)
+    attest.add_argument("--result", type=Path, required=True)
+    attest.add_argument("--matrix", type=Path, required=True)
     for name in ("list", "next"):
         commands.add_parser(name).add_argument("--repo", type=Path)
     claim = commands.add_parser("claim")

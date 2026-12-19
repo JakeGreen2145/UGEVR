@@ -1,0 +1,29 @@
+{
+  "outcome": "failed",
+  "request": {
+    "id": "d3d12-v5-player-a0b56b6-archive",
+    "title": "Controlled Unity D3D12 v5 player thread divergence",
+    "commit": "a0b56b6a60cb9b4fc8af2e78d79ca382c5898fa7",
+    "kind": "controlled",
+    "expected_runtime": {
+      "target": "Windows x64 Unity 2019.4.31f1 standalone player on threaded D3D12",
+      "estimated_seconds": null
+    },
+    "priority": 50,
+    "prerequisites": [],
+    "acceptance_criteria": [
+      "Record one stereo submission, advancement of the original fence and exact eye pixels.",
+      "Record zero player exit and retain both logs and the replay receipt."
+    ]
+  },
+  "result": {
+    "summary": "Editor exited 0. Player exited 1 on Copy refused -5 after the copy callback ran on a different thread. Zero submissions, fence advances or matched pixels. The marker drained and the process exited. No independent native unload receipt or run.json was produced.",
+    "evidence_paths": [
+      "X:\\v5-a0b56b6\\editor.log",
+      "X:\\v5-a0b56b6\\player.log",
+      "X:\\v5-a0b56b6\\build.json",
+      "X:\\v5-a0b56b6\\preflight.json",
+      "https://github.com/JakeGreen2145/UGEVR/blob/027a13116cc69177cc71296f072ec99647685f48/diagnostics/UnityV5Player/Validation.md#controlled-observation-at-a0b56b6"
+    ]
+  }
+}

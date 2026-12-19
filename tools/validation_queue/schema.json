@@ -237,13 +237,43 @@
         },
         "result": {
           "$ref": "#/$defs/result"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
         }
       },
       "required": [
         "request",
         "result"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "not": {
+          "required": [
+            "outcome"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "request": {
+            "properties": {
+              "id": {
+                "const": "hosted-il2cpp-camera-2e913cd"
+              },
+              "commit": {
+                "const": "2e913cda57bc390e1d00a2323e03388015c13e70"
+              },
+              "kind": {
+                "const": "controlled"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
