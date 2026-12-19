@@ -81,3 +81,18 @@ Evidence retained at `X:\local-input-473db55`.
 | build-exit.json | `e110682d106d378c9745059d2256919c8aab5b11cff7faaf0b765511e4a6141d` |
 | cleanup.json | `10c5e2dc3201220a1f4dedc3d6bb8b7c51b8afda8083dbf92e7d58cad4497612` |
 | queue-receipt.json | `acc85e28e750948d54ad14eaf6130c5e213cb34eaa62494ef2519a43ea0e188f` |
+
+## Editor DynamicMethod compilation refusal
+
+The single headless input attempt at `d1206b225f056e6852e4e95a613f8e6e2cd43317` exited 1 after 29.473 seconds. The first compiler error was CS0246 for `DynamicMethod` in `Assets/PublicOwnedGamepadFeedback.cs:116`. Preflight verified the pinned archive and all 1,279 retained files, with the embedded NUnit suite omitted. The player never launched and the separate feedback prerequisite remains unmet.
+
+Postflight confirmed the exact clean checkout and zero remaining owned processes. The retained project and logs accompany the failed queue result. The lease was released.
+
+Evidence retained at `X:\local-input-d1206b2`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build.log | `0aaa6943469be9b4e10356d1612d5b08d8fe094c14418b91dfefad0a8c133cc0` |
+| build-exit.json | `30c18438034e90d8c822bb815145a1378a6203dd4095ea180ba9d556b79a6f54` |
+| cleanup.json | `a88ca15798cf2b09436e4a7cb6ec93d61223f3810757e72e35aaab9534cb365f` |
+| queue-receipt.json | `3aeb5f1dc13c77e4f4e99ed5e7b1037ace94cfbad4e1b5b777e1105ad0a7e5a7` |
