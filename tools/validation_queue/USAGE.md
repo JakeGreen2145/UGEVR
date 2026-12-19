@@ -27,24 +27,39 @@ The queue accepts only reviewed GPU, singleton or shared-resource tests from
 the trusted catalog. For mixed work, submit only the exclusive test. Keep
 unfinished inputs and held scope outside new submissions.
 
-1. Use `validation_queue.py submit <file>` with a JSON object containing
+1. Owners use `validation_queue.py submit <file>` with a JSON object containing
    `request` and `preparation`. Supply the exact SHA, verified prerequisites
-   and immutable artifact pins. An identical, queued request with zero attempts
-   can be enrolled at its existing ID.
-2. The CLI reads authenticated authority from the protected `admission/`
-   directory beside the shared registry. Its `policy.json` pins the trusted
+   and immutable artifact pins. Submission returns an inbox digest and does
+   not create a queue request or lease.
+2. The trusted dispatcher reads the original authenticated assignment, independent
+   review and one-attempt approval in T3, and checks current revocations. Pin
+   each source as `thread_id`, `item_id`, `message_id`, `recipient_thread_id`,
+   `updated_at` and `message_sha256` (exact UTF-8 text). The reviewed admission
+   JSON resides in `admission/` beside the registry. Its `policy.json` pins the trusted
    `base` and `catalog_sha256`. An `<id>.json` record pins `subject`,
    `plan_sha256`, `test_id`, `request_sha256`, `preparation_sha256`,
    `attempt`, `issued_at`, `expires_at`, `author`, `reviewer` and
-   `review_sha256`. The trust producer owns authentication and revocation.
+   `review_sha256`, `assignment_source`, `review_source` and `approval_source`.
+   The file is an untrusted transport. The dispatcher gets the canonical
+   admission digest from the authenticated decision channel, independently
+   rechecks those original sources and current revocations, then uses
+   `admit <id> --submission-sha256 <inbox-digest> --admission-sha256 <trusted-digest> --authority-checked-at <UTC-time>`.
+   An identical queued request with zero attempts can be enrolled at its existing ID.
    The CLI checks the raw Git diff with replacement refs disabled and refuses
    changed symlinks, gitlinks and unsupported file modes.
    Worker submissions cannot choose the authority location or test classification.
-3. After rechecking conflicts and exact inputs, the sole validator uses
-   `claim --id <id> --jit-confirmed --repo <checkout> --worker <name>`.
+3. After rechecking conflicts, exact inputs and current original authority, the
+   sole validator uses `claim --id <id> --jit-confirmed --admission-sha256 <trusted-digest> --authority-checked-at <UTC-time> --repo <checkout> --worker <name>`.
+   Both authority observations must be current within two minutes of the operation.
    The CLI rechecks authority and artifact digests under the shared lock.
    Preserve first divergence, result, replay and cleanup. Keep the token local.
    A submitted ID permits one attempt.
+
+The trusted dispatcher owns the original-source and revocation checks. The
+local CLI cannot authenticate T3 messages or distinguish users on a shared OS
+account. A digest printed by a worker or read from the inbox has no authority.
+Use the separately trusted dispatcher and protected deployment as the execution
+boundary. Without those checks, keep the job unclaimed.
 
 Keep the [SteamVR hold](../../docs/isolated-boot-check.md), title and save
 constraints, and exact exceptions. Finish or recover an active lease under its
