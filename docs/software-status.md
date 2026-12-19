@@ -58,6 +58,10 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 ## Current work
 
+The [OpenVR pacing option](injector-session-protocol.md#optional-openvr-frame-pacing) removes desktop limits only after a valid pose. Tracking interruption restores them. If the game changes a setting, the injector preserves that edit and releases the other override. Simulated schedules tested ownership and game time. Player cadence remains unmeasured.
+
+The [profile attachment host](visual-attachment.md#save-startup-activation-and-smoothing) can remember an opt-in startup preference across launches. A saved rule still requires approval for the current target. In the moving-head regression, smoothing affected the rendered pose while calibration used the raw sample, so filter lag did not become a saved offset.
+
 The [binocular grid test](../tests/ManagedBoundary/BinocularGridChecks.cs) modeled a screen effect that ignores off-center terms. Cropping a symmetric source preserved 1,840 shared cells. Moving the crop one pixel broke all 220 boundary comparisons per eye. The model runs on the CPU and adds no runtime crop setting.
 
 A [moving rectangle test](simulator-feedback.md#measure-history-isolation-offline) distinguishes trails from the same eye from pixels copied across eyes. Of 128 newly exposed pixels, 80 retained same-eye history and 48 were clear after resets. Deliberately feeding the left history into the right eye contaminated 24 pixels, eight of them newly exposed. This used a synthetic filter and stand-in textures. A [separate timing test](retained-timeline.md#moving-target-and-replacement-images) detected stale images even when the replacement reused timestamps and frame numbers.
