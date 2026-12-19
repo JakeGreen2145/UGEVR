@@ -192,6 +192,7 @@ class Program
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
         MaterialScopeChecks.Run();
+        MaterialSetScopeChecks.Run();
         VisibilityProfileChecks.Run(args.Length == 1 ? args[0] : null);
     }
 }

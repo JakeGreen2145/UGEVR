@@ -57,3 +57,23 @@ This boundary stores no asset choice and has no automatic startup hook.
 already-set no-write behavior, shared references, both ownership directions,
 partial setter and draw failures, conflicting slots, changed slot counts,
 and a destroyed original material against a Unity stand-in.
+
+## Borrow slots across a selected renderer set
+
+For one synchronous draw that needs several overrides, construct an
+`AuthoringMaterialBinding` for one reviewed slot on each renderer. Include
+its expected slot count and original material. Pass up to 16 distinct
+bindings to an explicitly enabled `AuthoringMaterialSetScope`, then supply
+the exact approved handles in the same order to `Render`.
+
+The scope checks every handle, obtains each existing renderer lease and
+checks all approved slot baselines before assigning any slot. A duplicate
+renderer, foreign lease, stale selection, or stale slot prevents the
+group draw. The draw runs once with the full set applied. Cleanup restores
+in reverse order using the same ownership checks as the single-slot scope.
+An intervening edit to a borrowed slot is preserved and reported. Other
+slots, renderers and shared Material assets stay outside the override.
+
+The managed authoring fixture exercises successful restoration, refusal
+before any writes, a later setter that fails after assignment, and a draw
+failure with an intervening edit. Canvas conversion is a separate concern.
