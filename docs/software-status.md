@@ -201,6 +201,8 @@ The [software feedback host](openxr-local-player.md#consume-feedback-with-a-soft
 
 ### Panel interaction
 
+The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
+
 A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#opt-in-menu-entry) for the recenter panel or placement editor. Offline checks covered a held button at binding, opening once per press, dismissal and cancellation on loss of context. A new render generation needs a new binding. Long presses and saved open state remain open.
 
 For a [cylindrical capture](ugui-pointer.md#cylindrical-captures), the pointer ray must start inside the cylinder. Switching between flat and curved mapping cancels capture until input returns to neutral. The offline fixture uses the original event camera's pixel rectangle.
@@ -229,7 +231,9 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 
 The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. Player behavior and IL2CPP code retention remain unverified.
 
-[Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated slots, shadow settings and additional passes. Player pixels remain unverified.
+[Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated material slots. The [separate-pass player](../diagnostics/UnityRendererVisibility/README.md) at `e17c7ff` used its own controller build and a disposable profile. Replay checked 17 ordered 160 by 120 RGB frames on Built-in Mono D3D11. Only the selected body disappeared from the two eye images. The sibling stayed visible, and the shadow receiver and additional camera matched their baselines even after a color draw threw. Turning the caster off brightened the shadow region without changing the lit control.
+
+Reload without renewed approval restored ordinary visibility. Removing the rule left a deletion record. The private controller, project and store were removed. This result covers draws where the host can schedule eye color separately from shadow and additional work.
 
 The [profile attachment host](visual-attachment.md#use-a-saved-hmd-rule-with-the-software-pose-feed) starts disabled and invalidates approval when the pose feed changes generation. A disposable store reproduced confirmed headset calibration after simulated relaunch and recenter. The [cooperative rig](../sdk/examples/UnityTrackedRig/README.md) pairs a head callback with two grips supplied by the frame owner. Offline tests on both managed runtimes exercised reset, destruction of one target and replacement. Unity scene ordering remains unverified.
 
@@ -249,7 +253,7 @@ An author can [change camera render order](authoring-operations.md) from an insp
 
 An author can explicitly approve a [camera view reset](authoring-operations.md). The host rechecks the selected camera at execution. Reset discards the custom view matrix without editing the transform or projection. Offline checks covered ambiguity, destroyed targets and recycled object IDs. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
-This opt-in behavior has offline coverage. [Renderer and shadow overrides](renderer-scope.md) apply to one selected mesh during a draw. Offline tests with a Unity stand-in verified restoration after failure and protection against conflicting edits. Player visuals remain unverified. An author can [override one material slot](material-scope.md) during a draw or [reset one session offset](visual-attachment.md#reset-one-live-session-adjustment) after preview and confirmation.
+This opt-in behavior has offline coverage. [Renderer and shadow overrides](renderer-scope.md) apply to one selected mesh during a draw. Offline tests with a Unity stand-in verified restoration after failure and protection against conflicting edits. Independent shadow overrides still need player verification. An author can [override one material slot](material-scope.md) during a draw or [reset one session offset](visual-attachment.md#reset-one-live-session-adjustment) after preview and confirmation.
 
 Offline checks verified restoration, stale preview refusal and preservation of saved calibration. The [stored-rule fixture](../diagnostics/UnityAttachment/README.md) passed offline controller checks. At `7802262` the player exited normally, but replay rejected trailing spaces on four markers.
 
