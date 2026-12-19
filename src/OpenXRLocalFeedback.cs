@@ -7,6 +7,8 @@ namespace Ugevr
     [Flags]
     public enum OpenXRLocalHands { None = 0, Left = 1, Right = 2, Both = Left | Right }
 
+    public enum OpenXRLocalRumbleResult { Refused, WrongSource, Unsupported, Staged }
+
     // Software observations only. Pulse replacement restarts the bounded interval.
     public struct OpenXRLocalHand
     {
@@ -52,6 +54,7 @@ namespace Ugevr
         // Retaining a value snapshot must not keep the player or recorder alive.
         readonly object selection = new object();
         readonly Func<long> now;
+        readonly bool addressed;
         Func<bool> ready;
         SoftwareHost host;
         IOpenXRLocalPlayer player;
@@ -62,9 +65,10 @@ namespace Ugevr
         bool receiving, pending;
         float low, high;
 
-        internal OpenXRLocalFeedback(IOpenXRLocalPlayer selected, Func<long> clock, Func<bool> ready)
+        internal OpenXRLocalFeedback(IOpenXRLocalPlayer selected, Func<long> clock, bool addressed, Func<bool> ready)
         {
             player = selected;
+            this.addressed = addressed;
             this.ready = ready;
             if (clock == null) {
                 var timer = Stopwatch.StartNew();
@@ -85,17 +89,27 @@ namespace Ugevr
         // AcceptOpenXR discards it before either software hand is updated.
         public bool TryRumble(IOpenXRLocalPlayer sender, OpenXRLocalEvent input, float lowMotor, float highMotor)
         {
+            return !addressed && StageRumble(sender, input, input.Source, input.DeviceId, lowMotor, highMotor)
+                == OpenXRLocalRumbleResult.Staged;
+        }
+
+        public OpenXRLocalRumbleResult StageRumble(IOpenXRLocalPlayer sender, OpenXRLocalEvent input,
+            OpenXRLocalSource commandSource, int commandDeviceId, float lowMotor, float highMotor)
+        {
             if (Thread.CurrentThread != thread || !receiving || pending || !ReferenceEquals(player, sender) ||
                 input.FeedbackSelection != selection || input.Offer != offer || input.Phase != OpenXRLocalPhase.Sample ||
                 input.Source != sample.Source || input.DeviceId != sample.DeviceId ||
                 input.GamepadSequence != sample.GamepadSequence || input.Generation != sample.Generation ||
                 input.Epoch != sample.Epoch || input.Frame != sample.Frame || input.DisplayTime != sample.DisplayTime ||
-                input.Profile != sample.Profile || Single.IsNaN(lowMotor) || Single.IsInfinity(lowMotor) ||
-                Single.IsNaN(highMotor) || Single.IsInfinity(highMotor)) return false;
+                input.Profile != sample.Profile) return OpenXRLocalRumbleResult.Refused;
+            if (commandSource != sample.Source || commandDeviceId != sample.DeviceId)
+                return OpenXRLocalRumbleResult.WrongSource;
+            if (Single.IsNaN(lowMotor) || Single.IsInfinity(lowMotor) ||
+                Single.IsNaN(highMotor) || Single.IsInfinity(highMotor)) return OpenXRLocalRumbleResult.Unsupported;
             low = Math.Max(0f, Math.Min(1f, lowMotor));
             high = Math.Max(0f, Math.Min(1f, highMotor));
             pending = true;
-            return true;
+            return OpenXRLocalRumbleResult.Staged;
         }
 
         internal void Commit()

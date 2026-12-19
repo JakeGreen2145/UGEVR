@@ -222,6 +222,14 @@ class SyntheticChild {
     Write-Output 'PASS passive editor/player timeouts, owned natural exits and numeric results'
 }
 
+function Assert-FeedbackCoverage([string[]]$Lines) {
+    foreach ($expected in 'PASS selected software hands, clamp, expiry, refusal and cancellation',
+        'PASS bounded cooperative host, assigned software hands, expiry and output loss',
+        'PASS addressed feedback, slot reuse, independent channels and deadlines') {
+        if (@($Lines -ceq $expected).Count -ne 1) { throw "Missing or duplicate feedback check $expected" }
+    }
+}
+
 function Build-ActionContract([string]$Entry) {
     $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay',
         'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
@@ -238,8 +246,10 @@ try {
         Push-Location $hostDir
         try {
             Build-ActionContract 'LocalPlayerContract'
-            & .\Contract.exe
+            $feedbackLines = @(& .\Contract.exe)
             if ($LASTEXITCODE) { throw 'Managed software feedback contract failed' }
+            Assert-FeedbackCoverage $feedbackLines
+            $feedbackLines
         } finally { Pop-Location }
         return
     }
@@ -295,8 +305,10 @@ try {
         if ($LASTEXITCODE) { throw 'Failed to surface action destruction failure' }
         foreach ($mode in 'local','disable','pad','switch','return','refuse-switch',
             'menu-held','menu-pending','menu-read','menu-resume','menu-fresh','menu-switch','refuse-menu') {
-            & .\Contract.exe $mode -ugevrPairedActions
+            $localLines = @(& .\Contract.exe $mode -ugevrPairedActions)
             if ($LASTEXITCODE) { throw "Local action admission, isolation or cancellation failed in $mode" }
+            if ($mode -eq 'pad') { Assert-FeedbackCoverage $localLines }
+            $localLines
         }
         $component = @(& .\Contract.exe component -ugevrPairedActions)
         if ($LASTEXITCODE) { throw 'Local component delivery failed' }
