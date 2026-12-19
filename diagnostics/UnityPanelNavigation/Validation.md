@@ -15,7 +15,8 @@ pair and before replay. Its player log reported a changed snapshot for the
 display-1 canvas without identifying the field. The original run does not
 establish whether Unity layout or a capture operation caused the change.
 
-The fixture now renders an unborrowed warmup and logs any canvas changes.
+The fixture now renders an unborrowed warmup, requires the original camera
+state to match, and logs any canvas changes before settling their baseline.
 A second unborrowed pass must preserve the resulting baseline before any
 capture. Every later comparison uses that same baseline and reports the
 first failing phase, field, and expected and actual values. An injected

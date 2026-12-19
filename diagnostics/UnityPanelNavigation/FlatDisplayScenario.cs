@@ -130,11 +130,10 @@ internal sealed class FlatDisplayScenario
         // when Unity first renders. Settle the actual camera/eye render path
         // without borrowing any canvas, then require a second clean pass to
         // preserve that baseline before introducing the capture scope.
-        var beforeWarmup=new DesktopSnapshot(camera,hud,world,unrelated);
+        var initial=new DesktopSnapshot(camera,hud,world,unrelated);
         Stereo(opening,false);
         Canvas.ForceUpdateCanvases();
-        beforeWarmup.ReportCanvasChanges("unborrowed warmup");
-        var initial=new DesktopSnapshot(camera,hud,world,unrelated);
+        initial.SettleCanvasBaseline("unborrowed warmup",hud,world,unrelated);
         Stereo(opening,false);
         Canvas.ForceUpdateCanvases();
         initial.Verify("unborrowed baseline stability");
@@ -345,7 +344,7 @@ internal sealed class FlatDisplayScenario
         readonly int mask;
         readonly RenderTexture target;
         readonly Rect rect;
-        readonly CanvasSnapshot[] canvases;
+        CanvasSnapshot[] canvases;
 
         internal DesktopSnapshot(Camera camera,params Canvas[] surfaces)
         {
@@ -358,20 +357,27 @@ internal sealed class FlatDisplayScenario
             canvases=Array.ConvertAll(surfaces,canvas => new CanvasSnapshot(canvas));
         }
 
-        internal void ReportCanvasChanges(string phase)
+        internal void SettleCanvasBaseline(string phase,params Canvas[] surfaces)
         {
+            VerifyCamera(phase);
             foreach (var canvas in canvases)
             {
                 string changes=canvas.Changes();
                 if (changes.Length!=0) Debug.Log("DISPLAY_LAYOUT "+phase+" "+changes);
             }
+            canvases=Array.ConvertAll(surfaces,canvas => new CanvasSnapshot(canvas));
         }
 
-        internal void Verify(string phase)
+        void VerifyCamera(string phase)
         {
             if (camera.targetTexture!=target || !camera.rect.Equals(rect) || camera.cullingMask!=mask ||
                 !camera.projectionMatrix.Equals(projection) || !camera.worldToCameraMatrix.Equals(view))
                 throw new InvalidOperationException("DISPLAY_FIRST_DIVERGENCE "+phase+": desktop camera snapshot changed.");
+        }
+
+        internal void Verify(string phase)
+        {
+            VerifyCamera(phase);
             foreach (var canvas in canvases)
             {
                 string changes=canvas.Changes();
