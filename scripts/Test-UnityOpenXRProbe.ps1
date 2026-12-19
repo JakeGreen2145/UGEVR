@@ -56,10 +56,12 @@ if (!$RunPlayer) {
     $refs = @("$managed\UnityEditor.dll", "$managed\UnityEngine\UnityEngine.CoreModule.dll",
         "$managed\UnityEngine\UnityEngine.PhysicsModule.dll", "$managed\UnityEngine\UnityEngine.dll") |
         ForEach-Object { "/reference:$_" }
-    $out = Join-Path ([IO.Path]::GetTempPath()) "$run.dll"
+    $out = Join-Path ([IO.Path]::GetTempPath()) "$run.exe"
     try {
-        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /warnaserror "/out:$out" @refs "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs"
+        & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror "/out:$out" @refs "$source\OpenXRProbe.cs" "$source\BuildOpenXRProbe.cs" "$repo\tests\OpenXRProbeRefusalContract.cs"
         if ($LASTEXITCODE) { throw 'Probe reference compilation failed' }
+        & $out
+        if ($LASTEXITCODE) { throw 'Probe refusal observation check failed' }
         Write-Output 'Editor and player references compiled. No Unity execution.'
     } finally {
         if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out }

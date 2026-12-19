@@ -375,14 +375,13 @@ public sealed class OpenXRProbe : MonoBehaviour
         if (!injector || !injector.isActiveAndEnabled || !ReferenceEquals(owner, Field(injector, "openXR")) ||
             (bool)Field(injector, "restartedXR") || Field(injector, "system") != null ||
             (bool)Field(injector, "runtimeReady") || GetModuleHandle("openvr_api.dll") != IntPtr.Zero ||
-            GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero ||
-            (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null) != (overlap ? 1UL : 0UL) ||
-            Field(owner, "left") != null || Field(owner, "right") != null)
-            throw new InvalidOperationException("Unexpected work during format refusal");
-        if (!(bool)Field(injector, "stopXR")) return;
-        if (!(bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null))
-            throw new InvalidOperationException("Missing refusal drain");
-        stopping = true;
+            GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
+            throw new InvalidOperationException("Lost isolation during refusal");
+        stopping = OpenXRProbeRefusal.Complete(overlap,
+            (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null),
+            (bool)Field(injector, "stopXR"),
+            (bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null),
+            Field(owner, "left") != null || Field(owner, "right") != null);
     }
 
     void LateUpdate()
@@ -565,5 +564,17 @@ public sealed class OpenXRProbe : MonoBehaviour
         done = true;
         if (failure != null) Debug.LogError("OPENXR_PROBE_FAILED " + failure);
         Application.Quit(failure == null ? 0 : 1);
+    }
+}
+
+internal static class OpenXRProbeRefusal
+{
+    internal static bool Complete(bool overlap, ulong submitted, bool stopped, bool drained, bool eyesLive)
+    {
+        if (submitted != (overlap ? 1UL : 0UL) || (!overlap && eyesLive))
+            throw new InvalidOperationException("Unexpected work during refusal");
+        if (!stopped || !drained) return false;
+        if (eyesLive) throw new InvalidOperationException("Eye lease survived refusal drain");
+        return true;
     }
 }
