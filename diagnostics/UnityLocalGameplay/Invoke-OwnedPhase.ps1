@@ -43,10 +43,20 @@ function Invoke-OwnedPhase {
     $identity = [ordered]@{
         phase = $Phase; executable = $Executable; pid = $owned.Id
         requestedUtc = $requestedUtc.ToString('o'); startedUtc = $owned.StartTime.ToUniversalTime().ToString('o')
-        timeoutMilliseconds = $limit
+        timeoutMilliseconds = $limit; status = 'started'
     }
-    $remaining = [Math]::Max(0, $limit - $timer.ElapsedMilliseconds)
-    $exited = $owned.WaitForExit([int]$remaining)
+    $startLog = Join-Path $RunDirectory "$Phase-start.json"
+    $identity | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath $startLog
+    try {
+        $remaining = [Math]::Max(0, $limit - $timer.ElapsedMilliseconds)
+        $exited = $owned.WaitForExit([int]$remaining)
+    } catch {
+        $identity.status = 'wait_failed'
+        $identity.elapsedSeconds = $timer.Elapsed.TotalSeconds
+        $identity.error = $_.Exception.Message
+        $identity | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath $log
+        throw
+    }
     $elapsed = $timer.Elapsed.TotalSeconds
     $identity.elapsedSeconds = $elapsed
     if (!$exited -or $elapsed * 1000 -ge $limit) {
