@@ -191,6 +191,14 @@ internal static partial class Program
         preferences.Field("Runtime ready", Field("runtime_ready"), "Virtual reality runtime ready");
         preferences.Field("Rendering", Field("rendering_active"), "Stereo rendering active");
         preferences.Field("Pairs so far", Field("submitted_pairs"), "Stereo pairs submitted");
+        if (trusted && view.ContainsKey("eye_projection"))
+        {
+            preferences.Field("Eye projection", Field("eye_projection"), "OpenVR asymmetric frustum per eye");
+            preferences.Field("Near clip limit (m)", Field("eye_near_clip_limit_meters"),
+                "Startup limit. Zero keeps the game plane. A smaller plane can reduce depth precision.");
+            preferences.Field("Near clip control", Field("eye_near_clip_control"), "Restores the owned plane after the eye pair");
+            preferences.Field("Matched depth", Field("matched_depth"), "Standalone OpenXR only");
+        }
         if (trusted && view.ContainsKey("profile_game_id"))
         {
             string Tracking(string field) => Field(view.ContainsKey("tracking_revision") ? "live_" + field : field);

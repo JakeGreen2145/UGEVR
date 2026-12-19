@@ -45,6 +45,7 @@ namespace Ugevr
             PoseCompletionWaitMs = ms;
             return ms;
         }
+        public string EyeNearClipLimitMeters;
         public string AppliedGamePreset = "";
         public string AppliedRenderPreset = "";
         public ulong? CameraShortcutCount;
@@ -293,6 +294,8 @@ namespace Ugevr
                 body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
                     "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
             if (SpectatorMode != null) body+="spectator_mode: "+Scalar(SpectatorMode)+"\n";
+            if (EyeNearClipLimitMeters != null)
+                body+="eye_near_clip_limit_meters: "+Scalar(EyeNearClipLimitMeters)+"\n";
             if (PoseCompletionWaitMs.HasValue)
                 body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
             body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";

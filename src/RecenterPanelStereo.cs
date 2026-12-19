@@ -17,7 +17,8 @@ namespace Ugevr
             }
         }
 
-        public void Draw(RecenterPanel panel, RigidPose head, StereoOptics optics, RenderTexture[] eyes)
+        public void Draw(RecenterPanel panel, RigidPose head, StereoOptics optics, RenderTexture[] eyes,
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
         {
             if (!material)
             {
@@ -25,7 +26,7 @@ namespace Ugevr
                 if (!shader || !shader.isSupported) throw new InvalidOperationException("Panel requires Unlit/Texture.");
                 material = new Material(shader);
             }
-            material.mainTexture = surface.Render(panel.Hover, panel.Pressed);
+            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview);
             var previous = RenderTexture.active;
             bool write = GL.sRGBWrite, invert = GL.invertCulling;
             // Keep scene depth intact and prevent game geometry occluding the controls.

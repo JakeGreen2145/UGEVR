@@ -160,5 +160,6 @@ class Program
         root.scene = new("Map", 1);
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
+        ReferenceChecks.Run();
     }
 }
