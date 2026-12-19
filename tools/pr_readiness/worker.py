@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
+OFFLINE = "tools/pr_readiness/openxr_offline.py"
 if __name__ == "__main__":
     if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         sys.exit("Use python -I -S -B with the reviewed base runner")
@@ -47,6 +48,7 @@ def verify_base(base):
         "worker.py", "routing.py", "policy.py", "replay.py", "catalog.json",
         "single_app.py", "trial_exclusions.json")]
     files.append("tools/validation_queue/publisher/__init__.py")
+    files.append(OFFLINE)
     for name in files:
         source = ROOT / name
         require(source.resolve() == source and source.read_bytes().replace(b"\r\n", b"\n")
@@ -92,7 +94,9 @@ def builtin(command, subject):
         require(git("rev-parse", subject["head"] + ":docs/validation.json").strip()
                 == b"303bec2bafa2ed281a695fa9af1f4fc1c4bd4be3", "historical evidence changed")
         require(replay.retained_exclusions(subject["base"], subject["head"]), "removed trial exclusion")
-        routing.load_catalog(git("show", subject["head"] + ":tools/pr_readiness/catalog.json"))
+        path = "tools/pr_readiness/catalog.json"
+        source = replay.policy_source(subject["base"], subject["head"], path)
+        routing.load_catalog(git("show", source + ":" + path))
     else:
         raise ValueError("unknown builtin")
     return json.dumps([command, digest(subject), "passed"], separators=(",", ":")).encode()
@@ -100,6 +104,8 @@ def builtin(command, subject):
 
 def command_output(argv):
     command = [executable(argv[0]), *argv[1:]]
+    if argv[:5] == ["python", "-I", "-S", "-B", OFFLINE]:
+        command[4] = str(ROOT / OFFLINE)
     unit = argv[:4] == ["python", "-B", "-m", "unittest"]
     if unit:
         # Resolve the test harness before adding candidate imports in this child only.

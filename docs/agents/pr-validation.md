@@ -7,9 +7,9 @@ The merge steward applies the current gates using independent code review and ac
 ## Routine author, review and merge handoffs
 
 1. The author gives the assigned reviewer the repository and PR number, full head SHA, target branch and observed base SHA, pinned dependency PRs or queue requests with exact SHAs, change scope, and focused check results. Name any required runtime scope and link its runbook.
-2. The reviewer checks that exact diff, test coverage and dependencies, and sends findings to the author. The author sends fixes and the new identity to the same reviewer. Once findings and dependencies are resolved, the reviewer sends the merge steward one final READY for the exact SHA with the supporting evidence.
+2. The reviewer checks that exact diff, test coverage and dependencies and sends findings and the final decision directly to the author. The author sends fixes and the replacement identity to the same reviewer.
 3. For repo-only PRs, the implementation worker runs and records all applicable repository checks. Send actual commands and outcomes through the normal review handoff. This route requires no validator, separate validation check or certification, receipt, lease, queue operator or coordinator handoff. A skipped, failed or unavailable applicable check stays visible. Do not substitute a synthetic success.
-4. The merge steward re-reads the PR identity, dependencies, current review, applicable worker results and any required exclusive evidence immediately before merging. If a binding changes, stop and obtain fresh review and evidence for the new binding. A dismissed review, revoked exclusive receipt or gate, or missing evidence blocks readiness. Keep prior evidence for diagnosis. Notify the coordinator after verifying the merged result.
+4. Once all applicable checks and independent review pass, only the implementation owner sends one complete request to the merge steward with `freshContext:true`. Include exact pins, original source activity, production V4 handoff instructions and safeguards. The steward alone publishes and merges after rechecking the current binding. A changed binding needs fresh evidence and review. Retain prior evidence and notify the coordinator after verifying the merge.
 5. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
 ## Agent assignments and check reuse
@@ -27,6 +27,29 @@ Use the trusted policy and test classification for the exact changes and depende
 For mixed PRs, run repository checks in the implementation lane and queue only the exclusive portion. Once review, applicable gates, staging, inputs and the runbook are ready, submit the exact executable job directly through the shared durable CLI. Include the pinned PR identity, exclusive scope, prerequisites and acceptance and cleanup criteria. Keep planning and blocked work with its owner outside the runnable queue. Use durable records for handoff and preserve existing leases and history. Follow the [queue documentation](../../tools/validation_queue/USAGE.md) for the supported CLI and lease procedure. Submission does not grant an exception or authorize a launch.
 
 The sole runtime validator claims authorized exclusive work. Stop on lost prerequisites, unexpected processes or failed save isolation. Retain the lease until shutdown and restoration are verified. The full [SteamVR hold](../isolated-boot-check.md) remains in effect. A separately authorized boot-only exception ends at cleanup. Preserve title, save, deployment and physical holds. Gameplay evidence requires pinned disposable saves, restoration for each run, and independently replayable driver-isolation receipts.
+
+## V3 canary result and rollout boundary
+
+[PR #319](https://github.com/JakeGreen2145/UGEVR/pull/319) reached
+`CANARY_PAIR_VERIFIED_NEVER_MERGE` on successor head
+`7316d1c3464097a85e2b7d9f9d9e4c9664252025` against isolated base
+`c52a02b9762420136e236258085e8a8e4d9353a3`. Readback verified readiness
+check run `155683173349` and independent-review check run `155683194541`
+from the same App, `6294629`. The implementation worker ran `integrity`
+and `links`, and an independent reviewer made a separate decision. The
+repo-only canary used no validator or queue. #319 remains unmerged with
+auto-merge disabled and stays excluded from production.
+
+Keep earlier trial outcomes in the audit history. #288 failed local
+confirmation after a hosted check, #299 still reported `REVIEW_REQUIRED`,
+and #306 received a live 403 and must not be retried. #308 stays frozen.
+The successor result applies only to its exact #319 binding.
+
+A production proof needs a separate eligible PR targeting `main`, current
+worker results and independent review, and explicit approval for the
+provisioned production broker. The steward verifies the current binding and
+reads back the actual issuer and check results before reporting enforcement.
+The isolated canary establishes no production enforcement or runtime qualification.
 
 ## Archived App and shadow design
 

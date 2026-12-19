@@ -13,9 +13,21 @@
     },
     {
       "$ref": "#/$defs/preparation"
+    },
+    {
+      "$ref": "#/$defs/submission"
     }
   ],
   "$defs": {
+    "submission": {
+      "type": "object",
+      "properties": {
+        "request": {"$ref": "#/$defs/request"},
+        "preparation": {"$ref": "#/$defs/preparation"}
+      },
+      "required": ["request", "preparation"],
+      "additionalProperties": false
+    },
     "request": {
       "type": "object",
       "properties": {
