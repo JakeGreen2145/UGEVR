@@ -7,4 +7,12 @@ $owned = [AppDomain]::CurrentDomain.GetData($Boot.Key)
 [AppDomain]::CurrentDomain.SetData($Boot.Key,$null)
 if (!$owned) { throw 'Unknown or spent boot token.' }
 . "$PSScriptRoot/RefusedHeadset.ps1"
-Invoke-BootShutdown $owned
+try {
+    Write-BootOwnership $owned
+    Invoke-BootShutdown $owned
+} catch {
+    $failure = $_
+    try { Write-BootOwnership $owned $failure.Exception.Message }
+    catch { throw "Cleanup failed ($($failure.Exception.Message)). Cannot retain ownership evidence: $($_.Exception.Message)" }
+    throw $failure
+}
