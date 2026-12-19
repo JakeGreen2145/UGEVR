@@ -3,10 +3,13 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../adapters/Il2CppHostedStereo/Completion.cs" />
     <Compile Include="../../../src/OpenXRD3D11Host.cs" />
     <Compile Include="../../../src/OpenXRD3D11Handoff.cs" />
+    <Compile Include="../../../controller/UGEVR.Controller/ChartFiles.cs" />
+    <Compile Include="../../../controller/UGEVR.Controller/ChartReceipt.cs" />
   </ItemGroup>
 </Project>

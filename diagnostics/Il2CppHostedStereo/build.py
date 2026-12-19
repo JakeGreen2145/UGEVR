@@ -50,7 +50,7 @@ def project(name, text):
     return text
 
 
-def compile_plugin(out, cache, interop=None):
+def compile_plugin(out, cache, interop=None, accepted_native=None):
     prepare.dependencies(cache, False)
     out.mkdir(parents=True)
     with ZipFile(cache / "loader.zip") as archive:
@@ -81,7 +81,19 @@ def compile_plugin(out, cache, interop=None):
     compiler = Path(base) / sdk / "Roslyn/bincore/csc.dll"
     plugin = out / "HostedStereo"
     plugin.mkdir()
-    native(out, plugin)
+    if accepted_native:
+        # ca06681's accepted binaries are build-path sensitive. Never silently
+        # substitute a freshly linked host for the controller's exact pins.
+        for name, digest in {
+            "UGEVR.OpenXR.dll": "725a6d4dd8a510a1ad50a4294a12badc87faf7cf94b81f900713d68ef21525cb",
+            "openxr_loader.dll": "3aaa412e000eaff818c6a67fb013c015224408c387bf53473a4a3a25137a143e",
+        }.items():
+            data = (accepted_native / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("Expected accepted ca06681 native binary: " + name)
+            (plugin / name).write_bytes(data)
+    else:
+        native(out, plugin)
     pins = out / "Pins.cs"
     def sha(path):
         return hashlib.sha256(path.read_bytes()).hexdigest().upper()
@@ -96,6 +108,7 @@ internal static class Pins
 """, encoding="ascii")
     sources.append(pins)
     subprocess.run(["dotnet", compiler, "/nologo", "/nostdlib", "/target:library", "/platform:x64",
+                    "/deterministic+", f"/pathmap:{out}=generated,{ROOT}=repo",
                     "/warnaserror", "/out:" + str(plugin / "Ugevr.HostedStereo.dll"),
                     *("/r:" + str(p) for p in refs), *sources], check=True)
     return plugin
@@ -117,6 +130,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "build/hosted-cache")
     parser.add_argument("--interop", type=Path)
+    parser.add_argument("--accepted-native", type=Path)
     args = parser.parse_args()
     out = args.output.resolve()
-    compile_plugin(out, args.cache.resolve(), args.interop)
+    compile_plugin(out, args.cache.resolve(), args.interop, args.accepted_native)
