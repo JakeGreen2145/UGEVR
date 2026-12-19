@@ -130,7 +130,9 @@ The hosted controller rechecks process and session identity while waiting for th
 
 The [offline optics test](../diagnostics/UnityV5Transport/Validation.md#r09-offline-ipd-and-eye-orientation) varies eye spacing, outward eye rotation and head yaw over 48 stereo pairs. The host projects three markers per eye. CPU WARP draws the markers, and a separate table predicts their positions. The test compares all 8,192 pixels per eye and catches both missing eye rotation and swapped images. This test uses a simulated camera surface.
 
-The [Unity optics fixture](../diagnostics/UnityV5Mono/Validation.md#r09-center-and-edge-optics-profile) rendered 48 stereo pairs in 96 draws with the private Mono D3D12 player. It cycled through 54 and 72 mm eye spacing with and without outward cant. Each eye used an asymmetric frustum. The loader checked every pixel against rays from the raw views. Independent replay matched the position and area of all five markers per eye and confirmed desktop restoration, target release and shutdown. The identical top and bottom markers leave vertical inversion untested.
+The [Unity optics fixture](../diagnostics/UnityV5Mono/Validation.md#r09-center-and-edge-optics-profile) rendered 48 stereo pairs in 96 draws with the private Mono D3D12 player. It cycled through 54 and 72 mm eye spacing with and without outward cant. Each eye used an asymmetric frustum. The loader checked every pixel against rays from the raw views. Independent replay matched the position and area of all five markers per eye and confirmed desktop restoration, target release and shutdown. The identical top and bottom markers could not distinguish vertical inversion.
+
+**Upright check failed.** The [follow-up chart at `2032260`](https://github.com/JakeGreen2145/UGEVR/blob/2032260d0a07874a0ff6b0d110e1218c44eb2389/diagnostics/UnityV5Mono/BuildV5Player.cs) moved only the upper marker to the right. On the first pair, each eye matched 8,128 of 8,192 expected pixels. Reflecting the rows matched all 8,192 in both eyes. The private D3D12 loader refused the pair. The player and observer exited with code 1, with no accepted pairs or replay. This establishes a vertical inversion on that scripted path. A correction must match the original positive-Y expectation directly and reject the reflected image.
 
 Two private single-sample D3D12 runs used the same scripted recommendations. The [comparison](https://github.com/JakeGreen2145/UGEVR/pull/451) at `510729f` checked the new 1.25 run against the retained [0.75 run](https://github.com/JakeGreen2145/UGEVR/pull/443). Both used packages prepared from `ab0b866`.
 
@@ -261,6 +263,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 
 ### Object authoring
 
+A host can [preview a group detach](visual-attachment.md) for up to 32 explicitly selected targets. Confirmation stops the entire group only if every approval is still current and no owner is busy. Detaching leaves saved rules intact. Each removal requires a separate revision check and preserves personal calibration. These checks used managed stand-ins.
+
 An author can [save separate selectors](object-authoring.md) for an attachment and a camera mount in the same game and build. Each has its own revision. In a fresh managed process, neither target inherited approval. Replacing or removing one target left the other active. Omitting the role preserves the original selector.
 
 The [headless IL2CPP dial player](../diagnostics/UnityIl2CppDial/README.md) at `7aa96da` retained the `Level` property and `Capture()` method. The approved call captured 37 once. Unloading the scene invalidated an unused approval. A replacement with the same selector rejected the old handle and accepted a fresh approval once. Replay verified nine events. This fixture preserves a known type explicitly. It does not establish access to stripped methods or other applications.
@@ -307,7 +311,9 @@ The [reset fixture](https://github.com/JakeGreen2145/UGEVR/pull/366) at `4a67075
 
 ### Desktop output
 
-[OpenVR eye controls](session-controller.md#eye-projection-and-near-clipping) report per-eye frusta and support a restart-only near clip limit. The profile CLI passed offline tests. [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
+[OpenVR eye controls](session-controller.md#eye-projection-and-near-clipping) report per-eye frusta and support a restart-only near clip limit. The profile CLI passed offline tests. A separate [CPU WARP check](openxr-d3d11-depth.md) clipped a sloping quad at 0.25 metres. It compared the visible color and D24 samples with independent ray intersections for both depth directions and verified restoration after a right-eye failure. The fixture applies the profile directly. Standalone OpenXR still takes its clips from the camera.
+
+[Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
 
 The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only.
 
