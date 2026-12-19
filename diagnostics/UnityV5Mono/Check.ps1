@@ -13,7 +13,7 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api",'/LD','/DUGEVR_V5_CAMERA')
-    & $tools.Compiler @flags /DUGEVR_V5_TEST_LOADER /DXR_NO_PROTOTYPES "$repo\diagnostics\UnityV5Scripted\Script.cpp" /Feopenxr_loader.dll
+    & $tools.Compiler @flags /DUGEVR_V5_TEST_LOADER /DXR_NO_PROTOTYPES "$repo\diagnostics\UnityV5Scripted\Script.cpp" shell32.lib /Feopenxr_loader.dll
     if ($LASTEXITCODE) { throw 'Loader compilation failed' }
     @('LIBRARY UgevrV5Transport','EXPORTS','UnityPluginLoad','UnityPluginUnload') | Set-Content -Encoding ascii host.def
     & (Join-Path (Split-Path $tools.Compiler) 'lib.exe') /nologo /machine:x64 /def:host.def /out:host.lib
@@ -38,7 +38,7 @@ try {
         $start.RedirectStandardOutput = $true
         if ($mode -eq 'no-v5') { $start.EnvironmentVariables['UGEVR_TEST_NO_V5'] = '1' }
         if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
-        if ($mode -eq 'resize') { $start.EnvironmentVariables['UGEVR_TEST_RESIZE'] = '1' }
+        if ($mode -eq 'resize') { $start.Arguments += ' -v5FixtureResize' }
         if ($mode -eq 'private') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
         if ($mode -eq 'invalid') { $start.EnvironmentVariables['UGEVR_TEST_INVALID_EXTENT'] = '1' }
         $process = [Diagnostics.Process]::Start($start)
@@ -55,10 +55,10 @@ try {
             }
         } elseif ($mode -eq 'resize') {
             $lines = Get-Content $proof
-            if ($lines.Count -ne 62 -or $lines[60] -ne 'pair 61 790123449 32768 32768' -or
-                $lines[61] -ne 'close CCLSCLSI') { throw 'Resize or second session cleanup failed' }
-            for ($n=1; $n -le 60; ++$n) {
-                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+            if ($lines.Count -ne 64 -or $lines[63] -ne 'close CCLSCLSI') { throw 'Resize or second session cleanup failed' }
+            for ($n=1; $n -le 63; ++$n) {
+                $pixels = if ($n -le 60) { 8192 } else { 32768 }
+                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) $pixels $pixels") { throw "Mismatch at $n" }
             }
         } elseif ($mode -eq 'private') {
             $lines = Get-Content $proof

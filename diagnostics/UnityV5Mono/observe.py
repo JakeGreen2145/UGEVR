@@ -14,6 +14,8 @@ PLUGIN = "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll"
 INJECTOR = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll"
 LOADER = "Scripted/openxr_loader.dll"
 PROOF = "Scripted/loader.receipt"
+RESIZE = "v5-mono-resize"
+SWITCH = "-v5FixtureResize"
 
 
 def inventory(folder):
@@ -23,7 +25,7 @@ def inventory(folder):
 def inputs(root, expected):
     info = load(root / "preflight.json", expected)
     files = info["files"]
-    require(info["profile"] == "v5-mono" and LOADER in files, "Wrong profile")
+    require(info["profile"] in ("v5-mono", RESIZE) and LOADER in files, "Wrong profile")
     require({k for k in files if k.startswith("Scripted/")} == {LOADER}, "Unexpected loader inputs")
     for name in (PLUGIN, INJECTOR, "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.dll"):
         require("Overlay/" + name in files, "Missing packaged " + name)
@@ -76,10 +78,11 @@ def commands(root, info):
     return dict(editor=[info["editor"], "-batchmode", "-quit", "-projectPath", str(project), "-buildTarget",
                         "Win64", "-executeMethod", "BuildV5Player.Build"],
                 player=[str(project / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
-                        "-screen-width", "640", "-screen-height", "480", "-ugevrOpenXRV5", str(root / LOADER)])
+                        "-screen-width", "640", "-screen-height", "480",
+                        *([SWITCH] if info["profile"] == RESIZE else []), "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def verify(log, proof):
+def verify(log, proof, resize=False):
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -89,18 +92,30 @@ def verify(log, proof):
                     for s in lines), "Player error")
     pairs = [s for s in lines if s.startswith("UGEVR_MONO")]
     native = proof.splitlines()
-    require(len(pairs) == len(native) == 49 and pairs[-1] == "UGEVR_MONO pass draws=96 restored=1 closed=1" and
-            native[-1] == "close CCLSI", "Missing ordered shutdown")
+    count = 63 if resize else 48
+    end = f"UGEVR_MONO pass draws={count*2} restored=1 closed=1"
+    if resize:
+        end += " stalePosted=60 staleRejected=1 released=1"
+    require(len(pairs) == len(native) == count+1 and pairs[-1] == end and
+            native[-1] == ("close CCLSCLSI" if resize else "close CCLSI"), "Missing ordered shutdown")
     binding = None
-    for n in range(1, 49):
+    for n in range(1, count+1):
         time = 123456789 + (n - 1) * 11111111
-        match = re.fullmatch(rf"UGEVR_MONO pair 1 {n} {time} (\d+) (\d+)", pairs[n-1])
-        require(match and native[n-1] == f"pair {n} {time} 8192 8192", "Stereo mismatch " + str(n))
+        generation = 1 if n <= 60 else 2
+        pixels = 8192 if n <= 60 else 32768
+        size = "128x64" if n <= 60 else "256x128"
+        suffix = f" {size} serial={n}" if resize else ""
+        match = re.fullmatch(rf"UGEVR_MONO pair {generation} {n} {time} (\d+) (\d+){suffix}", pairs[n-1])
+        require(match and native[n-1] == f"pair {n} {time} {pixels} {pixels}", "Stereo mismatch " + str(n))
         values = [int(v) for v in match.groups()]
         if not binding:
             binding = values
-        require(values == binding and all(0 < v < 2**64 for v in values), "Binding drift")
-    return dict(status="passed", pairs=48, draws=96, binding=binding, restored=True, drained=True, dispatch="scripted")
+        expected = [generation, binding[1]] if resize else binding
+        require(values == expected and all(0 < v < 2**64 for v in values), "Binding drift")
+    result = dict(status="passed", pairs=count, draws=count*2, binding=binding, restored=True, drained=True, dispatch="scripted")
+    if resize:
+        result.update(profile=RESIZE, replacement=values, firstResizedPair=61, stalePosted=60, staleRejected=True)
+    return result
 
 
 def outcome(root, stage, identity, args):
@@ -113,7 +128,7 @@ def outcome(root, stage, identity, args):
         return None
     try:
         require((root / PROOF).is_file(), "Missing loader receipt")
-        return verify(log, (root / PROOF).read_text())
+        return verify(log, (root / PROOF).read_text(), SWITCH in args["player"])
     except ValueError as error:
         return dict(result, reason=str(error))
 

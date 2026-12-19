@@ -15,13 +15,21 @@ else:
     import observe as o
 
 
-def evidence():
+def evidence(resize=False):
     lines = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
     native = []
-    for n in range(1, 49):
+    for n in range(1, 64 if resize else 49):
         time = 123456789 + (n-1)*11111111
-        lines.append(f"UGEVR_MONO pair 1 {n} {time} 42 1")
-        native.append(f"pair {n} {time} 8192 8192")
+        if resize:
+            generation, size = (1, "128x64") if n < 61 else (2, "256x128")
+            lines.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 9 {size} serial={n}")
+        else:
+            lines.append(f"UGEVR_MONO pair 1 {n} {time} 42 1")
+        pixels = "8192 8192" if n < 61 else "32768 32768"
+        native.append(f"pair {n} {time} {pixels}")
+    if resize:
+        return ("\n".join(lines + ["UGEVR_MONO pass draws=126 restored=1 closed=1 stalePosted=60 staleRejected=1 released=1"]),
+                "\n".join(native + ["close CCLSCLSI"]))
     return ("\n".join(lines + ["UGEVR_MONO pass draws=96 restored=1 closed=1"]),
             "\n".join(native + ["close CCLSI"]))
 
@@ -58,7 +66,7 @@ class Checks(unittest.TestCase):
             log.write_text("build")
             return subprocess.CompletedProcess(args, 0)
         self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5", str(self.root / o.LOADER)])
-        managed, proof = evidence()
+        managed, proof = evidence("-v5FixtureResize" in args)
         if self.code:
             log.write_text("UGEVR_MONO refused=boot")
         else:
@@ -78,6 +86,46 @@ class Checks(unittest.TestCase):
         (self.root / o.PROOF).write_text("close CCLSI")
         with self.assertRaises(ValueError):
             o.replay(self.root, self.sha)
+
+    def test_resize_command_and_replay(self):
+        path = self.root / "preflight.json"
+        info = json.loads(path.read_bytes())
+        info["profile"] = "v5-mono-resize"
+        path.unlink()
+        self.sha = o.save(path, info)
+        result = self.capture()
+        self.assertEqual((result["pairs"], result["draws"], result["binding"], result["replacement"]),
+                         (63, 126, [1, 9], [2, 9]))
+        request, receipt, run = [self.root / name for name in ("player-request.json", "player-exit.json", "run.json")]
+        args, ended, record = (json.loads(p.read_bytes()) for p in (request, receipt, run))
+        self.assertEqual(args.count("-v5FixtureResize"), 1)
+        args.remove("-v5FixtureResize")
+        request.write_text(json.dumps(args))
+        ended["request"] = o.digest(request)
+        receipt.write_text(json.dumps(ended))
+        record["player"] = o.digest(receipt)
+        run.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Unexpected player arguments"):
+            o.replay(self.root, self.sha)
+
+    def test_resize_boundaries(self):
+        managed, proof = evidence(True)
+        with self.assertRaises(ValueError):
+            o.verify(managed, proof)
+        with self.assertRaises(ValueError):
+            o.verify(*evidence(), resize=True)
+        for old, new in [("pair 2 61", "pair 1 61"), ("2 9 256", "1 9 256"), ("2 9 256", "2 10 256"),
+                         ("128x64 serial=60", "256x128 serial=60"), ("256x128", "128x64"),
+                         ("serial=61", "serial=60"), ("stalePosted=60", "stalePosted=61"),
+                         ("staleRejected=1", "staleRejected=0"), ("released=1", "released=0"),
+                         ("restored=1", "restored=0"), ("draws=126", "draws=124")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                o.verify(managed.replace(old, new, 1), proof, True)
+        for old, new in [("32768 32768", "8192 32768"), ("32768 32768", "32768 8192"),
+                         ("8192 8192", "32768 32768"), ("790123449", "790123448"),
+                         ("close CCLSCLSI", "close CCLSI")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                o.verify(managed, proof.replace(old, new, 1), True)
 
     def test_failed(self):
         self.code = 1
@@ -189,7 +237,7 @@ class Package(unittest.TestCase):
             root = Path(temp).resolve() / "stage"
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                 str(o.HERE / "Prepare.ps1"), "-Root", str(root)],
+                 str(o.HERE / "Prepare.ps1"), "-Root", str(root), "-Resize"],
                 capture_output=True, text=True, timeout=240)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             modes = ("no-v5", "missing", "bad-luid", "xr-loss", "graphics-loss", "pass",
@@ -198,6 +246,8 @@ class Package(unittest.TestCase):
                              ["PASS V5 Mono " + mode for mode in modes])
             sha = o.digest(root / "preflight.json")
             info = o.preflight(root, sha, Path(r"C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe"))
+            self.assertEqual(info["profile"], "v5-mono-resize")
+            self.assertEqual(o.commands(root, info)["player"].count("-v5FixtureResize"), 1)
             self.assertEqual(o.subset(info, "Project").keys(), {
                 "Assets/Editor/BuildV5Player.cs", "Assets/V5PlayerProbe.cs",
                 "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"})
@@ -244,9 +294,7 @@ class Package(unittest.TestCase):
                         "cancel 123456789", "pair 1 134567900 8192 8192",
                         "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
-                    rows = [f"pair {n+1} {123456789+n*11111111} 8192 8192" for n in range(60)]
-                    self.assertEqual(proof.read_text().splitlines(), rows + [
-                        "pair 61 790123449 32768 32768", "close CCLSCLSI"])
+                    self.assertEqual(proof.read_text().splitlines(), evidence(True)[1].splitlines())
                 elif mode == "private":
                     self.assertEqual(proof.read_text().splitlines(), ["pair 1 123456789 8192 8192", "close CCLSCLSI"])
                 elif mode == "limit":

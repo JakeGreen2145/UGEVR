@@ -21,6 +21,10 @@ namespace Ugevr
         [DllImport(Library)] static extern int V5Retired(ref Identity id);
         [DllImport(Library)] static extern int V5Close(out IntPtr marker);
 #if UGEVR_V5_MONO
+        // Issuer-side observation only. The GL entry point is process-pinned
+        // and the serial carries no ticket, device or target reference.
+        internal IntPtr LastCopy { get; private set; }
+        internal int LastSerial { get; private set; }
         internal enum BindingState { Pending, Current, Detached }
         [DllImport(Library)] static extern int V5Refresh(ulong revision, int replace, int query,
             out int width, out int height, out IntPtr callback, out int serial);
@@ -128,6 +132,10 @@ namespace Ugevr
             int serial;
             var callback = V5Schedule(left, right, ref current, out serial);
             Check(callback != IntPtr.Zero && serial > 0);
+#if UGEVR_V5_MONO
+            LastCopy = callback;
+            LastSerial = serial;
+#endif
             issue(callback, serial);
         }
 
