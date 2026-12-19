@@ -20,6 +20,78 @@ class CommandConsole(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
+    def catalog(self, ui, run):
+        text = self.call(*ui, "--metadata", "all").stdout
+        self.assertLess(len(text), 4096)
+        self.assertNotIn(run, text)
+        self.assertNotIn(str(ui[-1]), text)
+        fields = yaml.safe_load(text)
+        self.assertEqual(fields.pop("provider"), "ugevr-session")
+        self.assertEqual(fields.pop("schema_version"), "1")
+        self.assertEqual(fields.pop("command_count"), "7")
+        help_lines = self.call(*ui, reply="help\nquit\n").stdout.splitlines()
+        commands = {}
+        for i in range(7):
+            prefix = f"command_{i}_"
+            row = {key[len(prefix):]: fields.pop(key) for key in list(fields) if key.startswith(prefix)}
+            syntax = row["syntax"]
+            self.assertNotIn(syntax, commands)
+            self.assertIn(f"{syntax}   {row['help']}", help_lines)
+            commands[syntax] = row
+            verb = syntax.split()[0]
+            phases = ("none" if verb in ("help", "quit") else
+                      "rendering-ready" if verb == "set" else "session-selected,rendering-ready")
+            self.assertEqual(row["startup_phases"], phases)
+            expected = {"syntax", "help", "type", "available", "startup_phases"}
+            if verb in ("get", "set"):
+                expected.update(("setting", "current_value"))
+                self.assertEqual(row["setting"], syntax.split()[1])
+                self.assertEqual(row["type"], "boolean" if "tilt" in syntax else "enum")
+            else:
+                self.assertEqual((row["type"], row["available"]), ("command", "true"))
+            self.assertEqual(set(row), expected)
+        self.assertFalse(fields)
+        self.assertEqual(set(commands), {"help", "quit", "status", "get retain-game-tilt",
+                         "set retain-game-tilt true|false", "get panel-placement",
+                         "set panel-placement fixed|head-follow"})
+        return commands
+
+    def test_catalog_across_sessions(self):
+        with tempfile.TemporaryDirectory(prefix="UGEVR catalog ") as directory:
+            root = Path(directory)
+            profiles = root / "profiles"
+            profiles.mkdir()
+            runs, catalogs = [], []
+            for name, options in (("profile", ["--storage-root", profiles, "--game-id", "steam:123"]),
+                                  ("plain", [])):
+                session = root / name
+                ui = (UI, "command-console", session)
+                try:
+                    self.call(CLI, "launch", "--exe", CHILD, "--game-arg", "child", "--game-arg",
+                              "frontend-profile", "--prepared", "true", "--session-dir", session,
+                              "--timeout-seconds", "10", *options)
+                    status = yaml.safe_load(self.call(CLI, "status", "--session-dir", session).stdout)
+                    runs.append(status["run_id"])
+                    rows = self.catalog(ui, runs[-1])
+                    catalogs.append(rows)
+                    for flag in ([], ["panel-placement"]):
+                        old = yaml.safe_load(self.call(*ui, "--metadata", *flag).stdout)
+                        for key, available in (("query_command", "read_available"), ("set_command", "set_available")):
+                            row = rows[old[key]]
+                            self.assertEqual(row["current_value"], old["current_value"])
+                            self.assertEqual(row["available"], old[available])
+                    self.assertFalse((session / "command.txt").exists())
+                finally:
+                    if session.is_dir():
+                        (session / "fixture-exit").touch()
+                        self.call(CLI, "stop", "--session-dir", session, "--timeout-seconds", "10")
+            self.assertNotEqual(*runs)
+            for syntax, first in catalogs[0].items():
+                if first.get("setting") == "retain-game-tilt":
+                    self.assertEqual(first["available"], "true")
+                    first = dict(first, available="false", current_value="unavailable")
+                self.assertEqual(first, catalogs[1][syntax])
+
     def test_panel_placement_without_profile(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR placement ") as directory:
             session = Path(directory) / "session"
@@ -53,6 +125,7 @@ class CommandConsole(unittest.TestCase):
                 self.assertEqual(dict(line.split("=", 1) for line in command.read_text().splitlines()),
                                  {"run_id": run, "revision": "1", "enabled": "true", "panel_placement": "head-follow"})
                 self.assertEqual(yaml.safe_load(self.call(*status).stdout)["panel_placement"], "head-follow")
+                self.assertEqual(self.catalog(ui, run)["get panel-placement"]["current_value"], "head-follow")
                 configure = (CLI, "configure", "--session-dir", session, "--enabled", "true",
                              "--panel-placement", "fixed", "--expected-run-id", run)
                 self.assertIn("Command changed", self.call(
@@ -138,6 +211,7 @@ class CommandConsole(unittest.TestCase):
                 self.assertEqual(dict(line.split("=", 1) for line in command.read_text().splitlines()),
                                  {"run_id": run, "revision": "1", "enabled": "true", "retain_game_tilt": changed})
                 self.assertEqual(yaml.safe_load(self.call(*status).stdout)["live_" + key], changed)
+                self.assertEqual(self.catalog(ui, run)["get retain-game-tilt"]["current_value"], changed)
 
                 configure = (CLI, "configure", "--session-dir", session, "--enabled", "true",
                              "--retain-game-tilt", initial, "--expected-run-id", run)
@@ -163,6 +237,9 @@ class CommandConsole(unittest.TestCase):
                 self.call(CLI, "disable", "--session-dir", session, "--expected-run-id", run)
                 fields = yaml.safe_load(self.call(*ui, "--metadata").stdout)
                 self.assertEqual(fields["set_available"], "false")
+                for syntax, row in self.catalog(ui, run).items():
+                    if syntax.startswith("set "):
+                        self.assertEqual(row["available"], "false")
                 self.assertIn("active owned session", self.call(
                     *ui, reply=f"set retain-game-tilt {changed}\n", code=2).stderr)
                 self.call(*configure, "--expected-command-revision", "3", code=2)

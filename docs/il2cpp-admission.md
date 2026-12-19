@@ -4,6 +4,10 @@ Use a local, stationary copy of a Windows build you control. The [controller ins
 
 ## Collect a report
 
+For a separate comparison of shipped assembly and startup declarations, see
+[renderer candidate selection](il2cpp-renderer-candidates.md). Those files
+do not supply wrapper or native body evidence.
+
 Run from the repository on Windows x64 with the .NET 10 SDK and Python 3.11 or later. Keep the destination outside the inspected folders. Use the executable in the prepared copy with its existing BepInEx files and generated `BepInEx/interop/UnityEngine.CoreModule.dll`. Missing dependencies remain visible. Do not run a player to fill gaps.
 
 ```powershell
@@ -53,6 +57,8 @@ The new rows share the existing bounded metadata pass. The five-argument excepti
 - `offline_evidence.identity_sha256` hashes compact sorted-key JSON containing the controller input digest, four player hashes, CoreModule wrapper hash and generated file hashes. Incomplete controller inventory leaves this digest null. Compare the hashes against the build producer's retained evidence. The directory layout and player comparison cannot authenticate the supplied C++ or prove that the wrappers came from this build. This report covers selected methods and records no runtime qualification.
 
 ## Retained examples
+
+See the [four installed player inventories](il2cpp-candidate-inventory.md) for the limits of evidence from builds shipped without generated interop wrappers.
 
 The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the original `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. They predate the grouped checks. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
 

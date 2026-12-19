@@ -573,7 +573,7 @@ internal static partial class Program
         if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
-            Console.WriteLine("UGEVR.Frontend command-console <absolute session directory> [--metadata | --startup <absolute YAML file>]");
+            Console.WriteLine("UGEVR.Frontend command-console <absolute session directory> [--metadata [panel-placement|all] | --startup <absolute YAML file>]");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend select-object --snapshot PATH --storage-root PATH --game-id ID --build-sha256 HASH --expected-revision N [--filter TEXT]");
             Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--keep-shared KEY[,KEY]]");

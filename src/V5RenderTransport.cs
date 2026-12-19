@@ -205,6 +205,8 @@ namespace Ugevr
         readonly Func<bool> owned;
         readonly Func<int, int, UnityEngine.RenderTexture> allocate;
         readonly Action<UnityEngine.RenderTexture> release;
+        readonly Func<int> displayMode;
+        int boundMode;
         const int ExtentInterval = 60, MaxWaitTicks = 120, MaxReplacements = 3;
         UnityEngine.RenderTexture left, right;
         V5StereoCamera eyes;
@@ -213,22 +215,27 @@ namespace Ugevr
         internal ulong Revision { get; private set; }
 
         internal V5CameraBinding(V5RenderTransport transport, UnityEngine.Camera desktop, Func<bool> owned,
-            Func<int, int, UnityEngine.RenderTexture> allocate, Action<UnityEngine.RenderTexture> release)
+            Func<int, int, UnityEngine.RenderTexture> allocate, Action<UnityEngine.RenderTexture> release,
+            Func<int> displayMode = null)
         {
             this.transport = transport;
             this.desktop = desktop;
             this.owned = owned;
             this.allocate = allocate;
             this.release = release;
+            this.displayMode = displayMode;
         }
+
+        bool SameMode() { return displayMode == null || displayMode() == boundMode; }
 
         internal void Bind(int width, int height)
         {
             if (stopping || eyes != null || left || right || !owned())
                 throw new InvalidOperationException("V5 binding unavailable.");
+            if (displayMode != null) boundMode = displayMode();
             left = allocate(width, height);
             right = allocate(width, height);
-            if (!owned()) throw new InvalidOperationException("V5 ownership lost during allocation.");
+            if (!owned() || !SameMode()) throw new InvalidOperationException("V5 ownership lost during allocation.");
             if (!V5StereoCamera.MatchesEye(left, transport.Resolve4x) ||
                 !V5StereoCamera.MatchesEye(right, transport.Resolve4x))
                 throw new InvalidOperationException("V5 eye format or sample count changed before binding.");
@@ -236,7 +243,8 @@ namespace Ugevr
             transport.Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), ++Revision);
             if (width != transport.AllocatedWidth || height != transport.AllocatedHeight)
                 throw new InvalidOperationException("V5 managed and native eye dimensions disagree.");
-            eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport, owned, transport.Resolve4x);
+            eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport,
+                delegate { return owned() && SameMode(); }, transport.Resolve4x);
             ticks = retired = 0;
         }
 
@@ -267,7 +275,12 @@ namespace Ugevr
                 bool waiting = resetRequested && eyes.AwaitingRetirement;
                 if (resetRequested && ++ticks >= MaxWaitTicks)
                     throw new TimeoutException("V5 session reset retirement timed out.");
-                var result = transport.Refresh(Revision, resetRequested && !waiting, query, out width, out height);
+                // A display transition can leave both RenderTextures apparently
+                // intact. Drain the old session before another prediction. Never
+                // use desktop dimensions as an XR extent or change the display.
+                bool modeChanged = !SameMode();
+                var result = transport.Refresh(Revision, modeChanged || (resetRequested && !waiting),
+                                               query, out width, out height);
                 if (query) retired = 0;
                 if (resetRequested)
                 {

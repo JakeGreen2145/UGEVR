@@ -293,7 +293,7 @@ near-limit profile support.
 ## Isolate a single-view camera script
 
 For a known Built-in OpenVR camera script that overwrites both eye projections
-with the desktop lens, supply one launch argument
+with the desktop lens, supply the launch argument
 `--game-arg -ugevrSingleViewScript=Namespace.Type@module-guid`. Substitute the
 exact full type name and its assembly module's `ModuleVersionId` from the game
 build. Remove the argument and restart to turn off the remedy. No script is
@@ -301,11 +301,19 @@ selected by default. A module ID identifies a build and does not establish
 that a script is safe to suppress. Review the callback first. Any other work
 it performs will also be skipped for those draws.
 
-The selected camera must have exactly one matching direct MonoBehaviour
+For two independent callbacks, repeat the argument with a different type
+and its module ID. Both must resolve before either is changed. Duplicate
+pins and a third argument are refused. Use this only for work already
+performed by the ordinary game render. For example, an `OnPreCull` particle
+driver and a separate camera event can both advance again on each extra
+eye draw. Suppression does not create a missing game tick or control
+Unity's automatic particle simulation.
+
+For each pin the selected camera must have exactly one matching direct MonoBehaviour
 subclass with a parameterless `void OnPreCull()`. The remedy rejects enable,
 disable and additional rendering callbacks, presets, stacks, overlay
 capture, temporal adapters and other pipelines. It temporarily disables
-only that instance around each scene eye render and restores its prior
+only the selected instances around each scene eye render and restores each prior
 enabled state on exit, including failed draws. An already disabled script
 stays disabled. An observed re-enable or changed projection rejects the draw.
 The check requires one matching pre-render callback and a matching projection
@@ -314,7 +322,10 @@ after rendering. It cannot see temporary changes between observations.
 Run `dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls`
 to reproduce a desktop lens replacing both asymmetric views in a stand-in,
 then check both repaired views, an unrelated effect, another camera and the
-next desktop draw. This fixture does not establish compatibility with a
+next desktop draw. Over four simulated ticks totaling 50 ms, each unguarded
+callback runs 12 times. Pinning both reduces particle steps and camera
+events to four each. The unrelated effect still runs 12 times. The test
+also isolates each callback separately. This fixture does not establish compatibility with a
 specific game script or Unity callback order.
 
 ## Shorten the scene far plane

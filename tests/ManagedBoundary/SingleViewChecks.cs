@@ -27,11 +27,92 @@ static class SingleViewChecks
         public void OnRenderImage() {}
     }
 
+    sealed class ParticleDriver : MonoBehaviour
+    {
+        public int Steps, Position, Delta;
+        public void OnPreCull() { Steps++; Position += 3*Delta; }
+    }
+
+    sealed class CameraEvent : MonoBehaviour
+    {
+        public int Events;
+        public void OnPreCull() { Events++; }
+    }
+
+    static void Synchronized(Action<bool,string> check, Func<Type,string> pin)
+    {
+        var particles = new ParticleDriver();
+        var events = new CameraEvent();
+        var effect = new Effect();
+        var scene = new Camera { AttachedComponents = new Component[]{events,effect,particles} };
+        var particlePin = pin(typeof(ParticleDriver));
+        var eventPin = pin(typeof(CameraEvent));
+        var listener = Camera.onPreRender;
+        scene.RenderAction = () =>
+        {
+            if (particles.enabled) particles.OnPreCull();
+            if (events.enabled) events.OnPreCull();
+            if (effect.enabled) effect.OnPreCull();
+            Camera.onPreRender?.Invoke(scene);
+        };
+        foreach (bool isolateParticles in new[]{false,true})
+        foreach (bool isolateEvents in new[]{false,true})
+        {
+            var request = SingleViewScript.Parse(new[]{"game",isolateParticles ? particlePin : "",
+                                                       isolateEvents ? eventPin : ""});
+            particles.Position = particles.Steps = events.Events = effect.Calls = 0;
+            int elapsed=0, tick=0;
+            foreach (int delta in new[]{11,17,8,14})
+            {
+                tick++;
+                elapsed+=delta;
+                particles.Delta=delta;
+                scene.ResetProjectionMatrix();
+                scene.Render(); // Exactly one ordinary game render drives both scripts.
+                for (int eye=0; eye<2; ++eye)
+                {
+                    scene.projectionMatrix = Matrix4x4.Frustum(-3-eye,5-eye,-3,3,1,30);
+                    using (var draw=request?.Begin(scene))
+                    {
+                        scene.Render();
+                        draw?.Verify();
+                    }
+                    int draws = 3*(tick-1)+2+eye;
+                    int integrated = isolateParticles ? elapsed : 3*elapsed-(1-eye)*delta;
+                    check(particles.Position==3*integrated && particles.Steps==(isolateParticles ? tick : draws),
+                          "Particle integration follows its own selected driver at each eye");
+                    check(events.Events==(isolateEvents ? tick : draws) && effect.Calls==draws,
+                          "Camera events follow their own pin and unrelated effects still draw");
+                    check(particles.enabled && events.enabled && Camera.onPreRender==listener,
+                          "Restore both components and listener before the next draw");
+                }
+            }
+            Console.WriteLine($"Four ticks: particle steps={particles.Steps} position={particles.Position} camera events={events.Events} effects={effect.Calls}");
+        }
+
+        var pair = SingleViewScript.Parse(new[]{"game",particlePin,eventPin});
+        events.enabled=false;
+        try { using (pair.Begin(scene)) throw new ApplicationException(); }
+        catch (ApplicationException) {}
+        check(!events.enabled && particles.enabled && Camera.onPreRender==listener,"Draw failure preserves the disabled second script");
+        events.enabled=true;
+        using (var draw=pair.Begin(scene))
+        {
+            events.enabled=true;
+            scene.Render();
+            bool refused=false;
+            try { draw.Verify(); } catch (InvalidOperationException) { refused=true; }
+            check(refused,"Detect takeover of the second callback");
+        }
+        check(events.enabled && particles.enabled,"Preserve takeover and restore the first component");
+    }
+
     public static void Run(Action<bool,string> check)
     {
         const string option = "-ugevrSingleViewScript=";
         string Pin(Type type) => option + type.FullName + "@" + type.Module.ModuleVersionId;
         var flag = Pin(typeof(DesktopLens));
+        Synchronized(check,Pin);
         var scene = new Camera();
         var script = new DesktopLens { Scene=scene };
         var effect = new Effect();
@@ -49,6 +130,9 @@ static class SingleViewChecks
 
         check(SingleViewScript.Parse(new[]{"game"})==null,"No camera script override by default");
         Refuse<ArgumentException>(()=>SingleViewScript.Parse(new[]{"game",flag,flag}));
+        Refuse<ArgumentException>(()=>SingleViewScript.Parse(new[]{"game",flag,Pin(typeof(ParticleDriver)),Pin(typeof(CameraEvent))}));
+        Refuse<InvalidOperationException>(()=>SingleViewScript.Parse(new[]{"game",flag,Pin(typeof(CameraEvent))}).Begin(scene));
+        check(script.enabled,"A missing second script leaves the first enabled");
         Refuse<NotSupportedException>(()=>SingleViewScript.Parse(new[]{"game","-ugevrOpenXR",flag}));
         for (int i=0; i<5; i++)
             Refuse<NotSupportedException>(()=>repair.RequireRoute(i==0,i==1,i==2,i==3,i==4));

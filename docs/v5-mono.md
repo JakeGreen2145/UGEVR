@@ -105,6 +105,19 @@ pairs. A desktop window resize alone does not set the XR eye size. At each
 update boundary the owner also checks for lost or replaced eye textures,
 device removal and Unity graphics generation changes.
 
+The Mono owner reads Unity's fullscreen mode without changing it. A mode
+change between updates retires the current binding even when the eye
+addresses and sizes still match. Changes during the same drain use the
+latest mode at allocation. A transition inside an eye render cancels the
+pair and stops stereo. Recovery uses the runtime recommendation and the
+original eye scale, independent of desktop dimensions.
+
+The producer also checks its captured device and frame fence before
+reporting a generation. A failed removal check or the all-ones completion
+sentinel invalidates that generation without waiting for Unity notification.
+An unrecorded callback must still return. If submission already occurred,
+an ambiguous completion keeps the original ticket pinned.
+
 The desktop remains active while recovery suspends prediction. An
 unsubmitted pair is canceled and its original callback and fence must
 retire. A submitted private copy must complete before session teardown.
@@ -120,6 +133,13 @@ extent, failed binding, ownership change or fault during rendering stops
 stereo. An uncertain fence never licenses a replacement. If Unity cannot
 provide a healthy generation or teardown stalls, inspect the drain messages
 and restart the player. Do not induce physical device loss.
+
+For offline controls, run `python -B -m unittest diagnostics.UnityV5Mono.test_observe.Package`.
+The harness changes a simulated fullscreen mode before producer retirement,
+while the private queue is held and inside the first eye render. It also
+signals the sentinel on an idle stand-in WARP fence before callback delivery,
+then requires a replacement generation and fresh render-thread confirmation.
+These cases do not change the system display or remove a device.
 
 ## Evidence boundary
 

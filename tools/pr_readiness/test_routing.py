@@ -484,6 +484,39 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
         self.assertEqual(r.plan(boot)["exclusive"], ["isolated-boot"])
         self.assertIn("HOLD", r.evaluate(boot, **decisions(boot))["reasons"])
 
+    def test_profile_and_shutdown_paths_require_behavior_even_when_changed_alone(self):
+        paths = [
+            "scripts/Invoke-OneShotProfileReadback.ps1",
+            "scripts/Stop-OneShotProfileHeadset.ps1",
+            "scripts/Stop-RefusedTestHeadset.ps1",
+            "scripts/Stop-SmokeHeadset.ps1",
+            "scripts/Test-HeadsetProfiles.ps1",
+            "scripts/Test-SmokeShutdown.ps1",
+        ]
+        live = {
+            "scripts/Invoke-OneShotProfileReadback.ps1",
+            "scripts/Stop-OneShotProfileHeadset.ps1",
+            "scripts/Test-HeadsetProfiles.ps1",
+        }
+        for path in paths:
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "mixed" if path in live else "repo")
+                self.assertIn("refused-headset-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["profile-readback"] if path in live else [])
+        candidate = subject(*paths)
+        key = digest(r.plan(candidate))
+        task = r.exclusive_test(candidate, key, "profile-readback")
+        self.assertEqual(task["resource"], "singleton")
+        self.assertEqual(task["argv"], [])
+        self.assertIsNone(r.exclusive_test(candidate, key, "isolated-boot"))
+        self.assertIsNone(r.exclusive_test(candidate, "d"*64, "profile-readback"))
+        self.assertEqual(r.plan(subject(*paths))["tests"],
+                         ["evidence", "refused-headset-offline", "saves", "syntax"])
+        self.assertEqual(r.plan(subject(*paths, "scripts/UnknownProfile.ps1"))["route"], "triage")
+        boot = subject(*paths, "scripts/Invoke-IsolatedBootCheck.ps1")
+        self.assertIn("HOLD", r.evaluate(boot, **decisions(boot))["reasons"])
+
     def test_refused_headset_requires_all_six_fixed_offline_checks(self):
         name = "refused-headset-offline"
         checks = openxr_offline.REFUSED_HEADSET_CHECKS
