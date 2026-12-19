@@ -302,19 +302,76 @@ def verify_hud_presentation(directory):
     check_hud_presentation(lambda filename: (directory / filename).read_bytes())
 
 
+SCREEN_CAPTURE_TRACE = """screen-camera-opaque
+screen-camera-half
+foreign-layer-refused
+stereo-target-refused
+ordinary-state-retained
+"""
+SCREEN_CAPTURE_FILES = {"capture-trace.txt", "opaque.rgba", "half.rgba"} | {
+    f"ordinary-{phase}-{eye}.rgb" for phase in ("before", "after") for eye in range(2)
+}
+
+
+def check_screen_camera_capture(read):
+    width, height = 256, 192
+    transparent = bytes(4)
+    opaque, half = (read(name) for name in ("opaque.rgba", "half.rgba"))
+    if any(len(image) != width * height * 4 for image in (opaque, half)):
+        raise ValueError("Wrong isolated screen-camera RGBA32 size")
+    for y in range(height):
+        for x in range(width):
+            offset = (y * width + x) * 4
+            full_pixel = opaque[offset:offset + 4]
+            half_pixel = half[offset:offset + 4]
+            if 98 <= x < 158 and 66 <= y < 126:
+                # UI/Default outputs premultiplied RGB on a transparent
+                # clear. Check color and alpha independently in the interior.
+                if full_pixel != bytes((255, 0, 0, 255)):
+                    raise ValueError("Isolated opaque HUD interior differs")
+                red, green, blue, alpha = half_pixel
+                if green or blue or not (126 <= red <= 129 and 126 <= alpha <= 129):
+                    raise ValueError("Isolated half-alpha HUD interior differs")
+            elif not (94 <= x < 162 and 62 <= y < 130):
+                if full_pixel != transparent or half_pixel != transparent:
+                    raise ValueError("Ordinary scene leaked into isolated HUD target")
+    for eye in range(2):
+        before = read(f"ordinary-before-{eye}.rgb")
+        after = read(f"ordinary-after-{eye}.rgb")
+        if any(len(image) != WIDTH * HEIGHT * 3 for image in (before, after)):
+            raise ValueError("Wrong ordinary eye RGB24 size")
+        if not color_pixels(before, CYAN) or not color_pixels(before, bytes((255, 0, 255))):
+            raise ValueError("Ordinary world or screen-camera control missing")
+        if color_pixels(before, bytes((255, 0, 0))):
+            raise ValueError("Isolated screen-camera HUD leaked into ordinary eyes")
+        if before != after:
+            raise ValueError("Ordinary eye differed after screen-camera capture")
+
+
+def verify_screen_camera_capture(directory):
+    if directory.is_symlink() or not directory.is_dir() or {
+        child.name for child in directory.iterdir()
+    } != SCREEN_CAPTURE_FILES or any(not child.is_file() or child.is_symlink() for child in directory.iterdir()):
+        raise ValueError("Unexpected screen-camera HUD evidence inventory")
+    if (directory / "capture-trace.txt").read_text() != SCREEN_CAPTURE_TRACE:
+        raise ValueError("Screen-camera capture refusal or routing trace mismatch")
+    check_screen_camera_capture(lambda filename: (directory / filename).read_bytes())
+
+
 def verify_display(directory):
     expected = {"mono.rgb", "display-trace.txt"} | {
         f"{case}-{eye}.rgb" for case in DISPLAY_PAIRS for eye in range(2)
     }
     if directory.is_symlink() or not directory.is_dir() or {
         file.name for file in directory.iterdir()
-    } != expected | {"hud-presentation"} or any(
+    } != expected | {"hud-presentation", "screen-camera-hud"} or any(
             not (directory / name).is_file() or (directory / name).is_symlink() for name in expected):
         raise ValueError("Unexpected display-transition evidence inventory")
     if (directory / "display-trace.txt").read_text() != DISPLAY_TRACE:
         raise ValueError("Display-transition refusal or restoration trace mismatch")
     check_display_frames(lambda filename: (directory / filename).read_bytes())
     verify_hud_presentation(directory / "hud-presentation")
+    verify_screen_camera_capture(directory / "screen-camera-hud")
 
 
 def verify(root):

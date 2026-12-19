@@ -87,6 +87,31 @@ and the captured Canvas alpha and state were restored. Cleanup verified zero
 owned processes before lease release. The earlier 73-image result remains
 bound to its original fixture revision.
 
+## Dedicated screen-camera capture extension
+
+This case calls the [cooperative screen-camera capture API](../../docs/screen-camera-hud-capture.md)
+from #596 with an explicitly disabled mono camera, a private layer and an
+RGBA render target. A red marker belongs to its authored screen-camera Canvas.
+The two captured textures must show the opaque and half-alpha interiors over
+transparent black, with the entire region outside the authored footprint
+transparent. The separate ordinary eye pairs must contain the magenta
+screen-camera and cyan world controls, exclude the red marker, and match
+before and after capture.
+
+The fixture expects exactly two private camera renders. It verifies that
+an inactive foreign object on the private layer and stereo targeting are
+both refused before another render. It checks the authored camera/Canvas
+binding and restored alpha and uses the existing deferred teardown check.
+Replay requires the six new image files (two RGBA targets and four ordinary
+RGB24 eyes) and the exact refusal/restoration trace. Synthetic replay controls
+reject wrong alpha, missing HUD content, and leakage between the ordinary
+scene and isolated target.
+
+This is a host-owned screen-camera capture. It does not extract an arbitrary
+game Canvas, submit the target to a headset, or extract world-space or IMGUI
+content. Actual pixels and alpha await a separately authorized Unity run.
+The retained #580 result remains bound to its original fixture revision.
+
 ## Offline commands
 
 Run the combined check from the clean fixture checkout after any desktop compiler pause ends.

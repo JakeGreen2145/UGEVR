@@ -36,6 +36,7 @@ internal sealed class FlatDisplayScenario
         {
             scenario.Capture();
             scenario.CaptureHudPresentation(imguiPaints);
+            scenario.CaptureScreenCameraHud();
         }
         finally
         {
@@ -70,7 +71,7 @@ internal sealed class FlatDisplayScenario
         return canvas;
     }
 
-    void Marker(Canvas canvas,string name,Color color,Vector2 anchor,float halfSize,Shader markerShader=null)
+    GameObject Marker(Canvas canvas,string name,Color color,Vector2 anchor,float halfSize,Shader markerShader=null)
     {
         var child=Own(new GameObject(name,typeof(RectTransform),typeof(CanvasRenderer)));
         var rect=(RectTransform)child.transform;
@@ -98,6 +99,7 @@ internal sealed class FlatDisplayScenario
         renderer.SetTexture(texture);
         renderer.SetColor(Color.white);
         renderer.SetMesh(mesh);
+        return child;
     }
 
     void Capture()
@@ -236,6 +238,81 @@ internal sealed class FlatDisplayScenario
             throw new InvalidOperationException("Manual HUD eye renders invoked the desktop IMGUI control.");
         File.WriteAllText(Path.Combine(overlayDirectory,"route-trace.txt"),
             "root-screen-overlay-borrowed\nscreen-camera-unborrowed\nworld-space-unborrowed\nimgui-desktop-repaint-only\nalpha-and-canvas-restored\n");
+    }
+
+    void CaptureScreenCameraHud()
+    {
+        const int layer=29,width=256,height=192;
+        const string folder="screen-camera-hud";
+        var path=Path.Combine(directory,folder);
+        Directory.CreateDirectory(path);
+        var captureCamera=Own(new GameObject("Dedicated screen HUD camera")).AddComponent<Camera>();
+        captureCamera.enabled=false;
+        captureCamera.stereoTargetEye=StereoTargetEyeMask.None;
+        captureCamera.rect=new Rect(0,0,1,1);
+        captureCamera.clearFlags=CameraClearFlags.Color;
+        captureCamera.backgroundColor=Color.clear;
+        captureCamera.cullingMask=1<<layer;
+        var target=Own(new RenderTexture(width,height,24,RenderTextureFormat.ARGB32));
+        if (!target.Create()) throw new InvalidOperationException("Dedicated screen HUD target unavailable.");
+        captureCamera.targetTexture=target;
+
+        var root=CreateCanvas("Owned screen-camera HUD",RenderMode.ScreenSpaceCamera,0);
+        root.worldCamera=captureCamera;
+        root.planeDistance=2;
+        root.gameObject.layer=layer;
+        var group=root.gameObject.AddComponent<CanvasGroup>();
+        Marker(root,"Screen-camera red capture marker",Color.red,new Vector2(.5f,.5f),32,hudBlendShader).layer=layer;
+
+        void Ordinary(string name)
+        {
+            Stereo(desktop,false);
+            for (int eye=0;eye<2;eye++)
+                Save(eyes[eye],Path.Combine(folder,name+"-"+eye+".rgb"));
+        }
+        Ordinary("ordinary-before");
+        var capture=new ScreenCameraHudCapture(captureCamera,root,target,layer);
+        var rgba=Own(new Texture2D(width,height,TextureFormat.RGBA32,false));
+        void Snapshot(string name)
+        {
+            capture.Capture();
+            var prior=RenderTexture.active;
+            try
+            {
+                RenderTexture.active=target;
+                rgba.ReadPixels(new Rect(0,0,width,height),0,0);
+                rgba.Apply(false,false);
+                File.WriteAllBytes(Path.Combine(path,name+".rgba"),rgba.GetRawTextureData());
+            }
+            finally { RenderTexture.active=prior; }
+        }
+
+        int renders=0;
+        Camera.CameraCallback observe=value => { if (value==captureCamera) renders++; };
+        Camera.onPreRender+=observe;
+        try
+        {
+            Snapshot("opaque");
+            group.alpha=.5f;
+            Snapshot("half");
+            group.alpha=1;
+            var intruder=Own(new GameObject("Foreign capture-layer object"));
+            intruder.layer=layer;
+            intruder.SetActive(false);
+            ExpectRefusal(() => capture.Capture(),"Another loaded object");
+            intruder.layer=0;
+            captureCamera.stereoTargetEye=StereoTargetEyeMask.Both;
+            ExpectRefusal(() => capture.Capture(),"disabled mono Built-in");
+            captureCamera.stereoTargetEye=StereoTargetEyeMask.None;
+        }
+        finally { Camera.onPreRender-=observe; }
+        if (renders!=2 || root.worldCamera!=captureCamera || root.renderMode!=RenderMode.ScreenSpaceCamera ||
+            captureCamera.targetTexture!=target || group.alpha!=1)
+            throw new InvalidOperationException("Screen-camera capture or refusal did not preserve the authored bindings.");
+        Ordinary("ordinary-after");
+        File.WriteAllText(Path.Combine(path,"capture-trace.txt"),
+            "screen-camera-opaque\nscreen-camera-half\nforeign-layer-refused\nstereo-target-refused\nordinary-state-retained\n");
+        captureCamera.targetTexture=null;
     }
 
     OverlayCanvasScope BorrowHud(bool visible)
