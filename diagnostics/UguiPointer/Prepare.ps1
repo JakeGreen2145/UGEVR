@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages",
 $files=@("$root\src\CameraOffset.cs","$root\src\TrackingMath.cs","$root\src\EyeProjection.cs","$root\src\OverlayPanelGeometry.cs",
     "$root\adapters\UguiPointer\PanelHitMap.cs","$root\adapters\UguiPointer\SyntheticUguiPointer.cs",
     "$root\adapters\UguiPointer\SyntheticUguiNavigation.cs",
+    "$root\adapters\UguiPointer\SyntheticUguiText.cs",
     "$PSScriptRoot\PointerGame.cs","$PSScriptRoot\CellTrace.cs","$PSScriptRoot\SentinelModule.cs")
 $builder="$PSScriptRoot\BuildPointerGame.cs"
 $options=@($refs | ForEach-Object { "/reference:$_" })

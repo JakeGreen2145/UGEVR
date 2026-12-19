@@ -175,5 +175,6 @@ static class Program
         Check("Aenter Adown Ainit Aexit Benter Aup Bexit");
         Console.WriteLine("PASS 252000 pixel centres, click, captured drag, owned drop, scroll, loss, reparenting, neutral rearm and release interruption");
         NavigationChecks.Run();
+        TextChecks.Run();
     }
 }
