@@ -1,9 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using UnityEngine;
 
 namespace Ugevr
 {
+    public sealed class AuthoringPhaseRestorationException : Exception
+    {
+        public readonly Exception Operation;
+        public readonly ReadOnlyCollection<Exception> RestorationErrors;
+
+        internal AuthoringPhaseRestorationException(Exception operation, List<Exception> restoration)
+            : base("Gameplay phase transform restoration failed.", operation ?? restoration[0])
+        {
+            Operation = operation;
+            RestorationErrors = Array.AsReadOnly(restoration.ToArray());
+        }
+    }
+
     // Cooperative host scope for a synchronous gameplay consumer. The host
     // owns the simulation phase, temporary target and any physics sync.
     public sealed class AuthoringPhaseTransformScope
@@ -173,10 +187,7 @@ namespace Ugevr
                     }
                 }
                 if (failures.Count != 0)
-                {
-                    if (operation != null) failures.Insert(0, operation);
-                    throw new AggregateException("Gameplay phase transform restoration failed.", failures);
-                }
+                    throw new AuthoringPhaseRestorationException(operation, failures);
             }
         }
 
