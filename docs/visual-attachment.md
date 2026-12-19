@@ -31,6 +31,39 @@ Each write requires the current record's `revision` as `--expected-revision` (ze
 
 The controller stores flat YAML under the game's `personal/attachments/<build>/<selector-revision>/` directory in `rule.yaml` and separate source files such as `RightGrip.yaml`. Each record binds the game, build, selector revision and a digest of the saved selector fields. A selector edit makes prior records inaccessible through these commands. Review the new selector before authoring fresh records. No automatic migration or cleanup occurs.
 
+## Resolve an offline snapshot
+
+Pin all three reviewed revisions for the exact game and build. For example, with selector 2, rule 1 and calibration 3, run this before removing the rule.
+
+```powershell
+UGEVR attachment resolve @identity --selector-revision 2 --rule-revision 1 --calibration-revision 3
+```
+
+The controller holds the selector writer lock across all three reads. The rule alone selects the source. Resolution accepts no source override and never substitutes a default pose. A missing record, removed rule, stale revision, identity mismatch, invalid record or unavailable lock returns exit code 2 with only an `error` string on stdout.
+
+Exit code 0 returns one flat YAML mapping on stdout. All values are double-quoted strings. Read keys by name, with one `path_N` per segment from zero through `path_count` minus one. The following example shows the complete output for a two-segment GameObject selector.
+
+```yaml
+schema_version: "1"
+game_id: "steam:383870"
+build_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+scene_name: "Room"
+path_count: "2"
+path_0: "Mesh"
+component_type: ""
+path_1: "Handle"
+kind: "visual_attachment_snapshot"
+selector_revision: "2"
+selector_sha256: "2b1b5e788316cf3b0f78f0c15221033f599bf44f4b21fe59ca40bac4d14fbb82"
+rule_revision: "1"
+calibration_revision: "3"
+source: "RightGrip"
+offset_world: "1.25,-2,0.003"
+rotation_xyzw: "0.5,-0.5,0.5,0.5"
+```
+
+The snapshot describes the records at read time. It grants no permission and activates nothing. The host must still resolve the scene and path under approved roots, separately approve the live handle and validate tracking for each render scope as described above.
+
 ## Checks and limits
 
-Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python -m unittest discover -s tests/Authoring` for offline controller checks. Run `dotnet run --project tests/VisualAttachment -c Release` for controlled checks with a Unity stand-in. The two net35 reference builds check API compatibility only. No player, GPU, tracking runtime, gameplay behavior or physical device is qualified here. Session wiring, game-state attachments, mounts and material controls remain separate work.
+Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python -m unittest discover -s tests/Authoring -p test_attachments.py` for offline attachment checks. Run `dotnet run --project tests/VisualAttachment -c Release` for controlled checks with a Unity stand-in. The two net35 reference builds check API compatibility only. No player, GPU, tracking runtime, gameplay behavior or physical device is qualified here. Session wiring, game-state attachments, mounts and material controls remain separate work.

@@ -69,6 +69,46 @@ class Attachments(unittest.TestCase):
             self.assertEqual(self.attachment("load-calibration", source=source), poses[source])
         self.assertEqual(self.attachment("save", expected=6, source="Hmd")["revision"], "7")
 
+    def test_resolve_pinned_snapshot(self):
+        self.select(path_count="2", path_1="Handle")
+        pins = ("--rule-revision", "1", "--calibration-revision", "3")
+
+        def resolve(*args, ok=False):
+            row = self.attachment("resolve", *args, selector="2", ok=ok)
+            if not ok:
+                self.assertEqual(set(row), {"error"})
+            return row
+
+        resolve(*pins)
+        rule = self.attachment("save", selector="2", expected=0, source="RightGrip")
+        for source in ("LeftGrip", "RightGrip"):
+            for revision in range(3):
+                self.attachment("save-calibration", *POSE, selector="2", expected=revision, source=source)
+            if source == "LeftGrip":
+                resolve(*pins)
+
+        expected = dict(self.selector, kind="visual_attachment_snapshot", selector_revision="2",
+                        selector_sha256=rule["selector_sha256"], rule_revision="1", calibration_revision="3",
+                        source="RightGrip", offset_world=POSE[1], rotation_xyzw=POSE[3])
+        del expected["revision"]
+        self.assertEqual(resolve(*pins, ok=True), expected)
+        for args in (pins[:2], pins[2:], (*pins, "--source", "LeftGrip"),
+                     ("--rule-revision", "2", *pins[2:]), (*pins[:2], "--calibration-revision", "2")):
+            resolve(*args)
+        self.attachment("resolve", *pins, selector="1", ok=False)
+        for identity in (self.identity, ("--game-id", "steam:1", *self.identity[2:]),
+                         (*self.identity[:2], "--build-sha256", "b" * 64)):
+            selector = () if identity == self.identity else ("--selector-revision", "2")
+            self.cli("attachment", "resolve", *identity, *selector, *pins, ok=False)
+
+        file = next(self.root.rglob("RightGrip.yaml"))
+        original = file.read_bytes()
+        file.write_bytes(next(self.root.rglob("LeftGrip.yaml")).read_bytes())
+        resolve(*pins)
+        file.write_bytes(original)
+        self.attachment("remove", selector="2", expected=1)
+        resolve("--rule-revision", "2", *pins[2:])
+
     def test_requires_current_gameobject_and_explicit_identity(self):
         for args in [self.identity, self.identity[:2] + ("--selector-revision", "1"),
                      self.identity[2:] + ("--selector-revision", "1"),
