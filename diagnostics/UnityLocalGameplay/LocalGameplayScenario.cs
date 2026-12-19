@@ -46,7 +46,7 @@ public sealed class LocalGameplayScenario : MonoBehaviour
     }
 
     readonly object source = new object();
-    const ulong Generation = 17;
+    ulong generation = 16;
     Motor local, other;
     string output;
     double tick;
@@ -83,17 +83,20 @@ public sealed class LocalGameplayScenario : MonoBehaviour
         using (var roomscale = new CharacterControllerRoomscale(local.Body))
         {
             roomscale.Step(0, default(Position), Orientation.Identity, 1, Transition.None);
-            using (var game = new LocalGameplayInput(local, source, Generation))
+            using (var game = Bind(GameplayAim.Game, GameplayMovement.Game))
                 Deliver("default-and-roomscale", game, local, Sample(), roomscale);
-            Case("head-aim-left-move", GameplayAim.Head, GameplayMovement.LeftHand, Sample());
-            Case("left-aim-head-move", GameplayAim.LeftHand, GameplayMovement.Head, Sample(90));
-            Case("right-aim-game-move", GameplayAim.RightHand, GameplayMovement.Game, Sample(90));
-            var overhead = Sample();
-            overhead.Head = new RigidPose(default(Position), new Orientation(-Math.Sqrt(.5), 0, 0, Math.Sqrt(.5)));
-            Case("vertical-aim", GameplayAim.Head, GameplayMovement.Game, overhead);
+            Case("head-aim-left-move", GameplayAim.Head, GameplayMovement.LeftHand);
+            Case("left-aim-head-move", GameplayAim.LeftHand, GameplayMovement.Head, 90);
+            Case("right-aim-game-move", GameplayAim.RightHand, GameplayMovement.Game, 90);
+            using (var vertical = Bind(GameplayAim.Head, GameplayMovement.Game))
+            {
+                var overhead = Sample();
+                overhead.Head = new RigidPose(default(Position), new Orientation(-Math.Sqrt(.5), 0, 0, Math.Sqrt(.5)));
+                Deliver("vertical-aim", vertical, local, overhead);
+            }
 
-            using (var two = new LocalGameplayInput(local, source, Generation,
-                GameplayAim.TwoHandRightPrimary, GameplayMovement.LeftHand))
+            OwnedGameplayTick retired;
+            using (var two = Bind(GameplayAim.TwoHandRightPrimary, GameplayMovement.LeftHand))
             {
                 Deliver("two-hands", two, local, Sample());
                 var missingSupport = Sample();
@@ -126,31 +129,39 @@ public sealed class LocalGameplayScenario : MonoBehaviour
                 menu.IsLocalGameplay = false;
                 Deliver("menu", two, local, menu);
                 two.Dispose();
-                Deliver("revoked", two, local, Sample());
+                retired = Sample();
+                Deliver("revoked", two, local, retired);
+                try
+                {
+                    using (new LocalGameplayInput(local, source, generation)) { }
+                    throw new Exception("Retired recipient admission reopened.");
+                }
+                catch (InvalidOperationException) { }
             }
-            using (var replacement = new LocalGameplayInput(local, source, Generation + 1))
+            using (var replacement = Bind(GameplayAim.Game, GameplayMovement.Game))
             {
-                Deliver("old-after-rebind", replacement, local, Sample());
-                var admitted = Sample();
-                admitted.Generation++;
-                Deliver("fresh-generation", replacement, local, admitted);
+                Deliver("old-after-rebind", replacement, local, retired);
+                Deliver("fresh-generation", replacement, local, Sample());
             }
         }
     }
 
     OwnedGameplayTick Sample(double yaw = 0) => new OwnedGameplayTick
     {
-        Recipient = local, PairedSource = source, Generation = Generation, Tick = ++tick,
+        Recipient = local, PairedSource = source, Generation = generation, Tick = ++tick,
         IsLocalGameplay = true, BodyYaw = yaw, Forward = 1,
         GameMuzzle = Pose(new Position(0, 1.5, 0), 0),
         Head = Pose(default(Position), 90), LeftHand = Pose(new Position(0, 0, 1), -90),
         RightHand = Pose(default(Position), 180)
     };
 
-    void Case(string step, GameplayAim aim, GameplayMovement move, OwnedGameplayTick sample)
+    LocalGameplayInput Bind(GameplayAim aim, GameplayMovement movement) =>
+        new LocalGameplayInput(local, source, ++generation, aim, movement);
+
+    void Case(string step, GameplayAim aim, GameplayMovement move, double yaw = 0)
     {
-        using (var binding = new LocalGameplayInput(local, source, Generation, aim, move))
-            Deliver(step, binding, local, sample);
+        using (var binding = Bind(aim, move))
+            Deliver(step, binding, local, Sample(yaw));
     }
 
     void Deliver(string step, LocalGameplayInput binding, Motor recipient, OwnedGameplayTick sample,

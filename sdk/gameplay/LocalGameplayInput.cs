@@ -32,9 +32,16 @@ namespace Ugevr.Gameplay
     public sealed class LocalGameplayInput : IDisposable
     {
         static readonly Position ForwardAxis = new Position(0, 0, 1);
-        static readonly ConditionalWeakTable<object, LocalGameplayInput> Owners =
-            new ConditionalWeakTable<object, LocalGameplayInput>();
+        sealed class RecipientAdmission
+        {
+            internal ulong Generation;
+            internal bool Active;
+        }
+
+        static readonly ConditionalWeakTable<object, RecipientAdmission> Admissions =
+            new ConditionalWeakTable<object, RecipientAdmission>();
         readonly object recipient, source;
+        readonly RecipientAdmission admission;
         readonly ulong generation;
         readonly GameplayAim aim;
         readonly MovementConversion movement;
@@ -52,9 +59,13 @@ namespace Ugevr.Gameplay
             this.generation = generation;
             this.aim = aim;
             this.movement = new MovementConversion(recipient, Reference(movement), () => movementSample);
-            if (Owners.TryGetValue(recipient, out _))
+            admission = Admissions.GetValue(recipient, _ => new RecipientAdmission());
+            if (admission.Active)
                 throw new InvalidOperationException("This recipient already has a gameplay input owner.");
-            Owners.Add(recipient, this);
+            if (generation <= admission.Generation)
+                throw new InvalidOperationException("A replacement gameplay input owner requires a newer admission generation.");
+            admission.Generation = generation;
+            admission.Active = true;
         }
 
         public bool TryConsume(object actualRecipient, double consumerTick, OwnedGameplayTick sample, out GameplayIntent intent)
@@ -153,7 +164,7 @@ namespace Ugevr.Gameplay
         {
             if (disposed) return;
             disposed = true;
-            Owners.Remove(recipient);
+            admission.Active = false;
         }
     }
 }

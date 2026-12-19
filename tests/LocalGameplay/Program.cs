@@ -29,30 +29,39 @@ static class Program
             Check(defaults.TryConsume(local, 1, sample, out GameplayIntent intent), "default admitted");
             Expected(intent, GameplayAim.Game, 0, 1, 0, -1);
         }
-        using (var input = new LocalGameplayInput(local, paired, 1, GameplayAim.TwoHandRightPrimary, GameplayMovement.Head))
+        try
         {
-            Check(!input.TryConsume(remote, 1, sample, out _), "remote");
-            Check(!input.TryConsume(local, 2, sample, out _), "stale");
-            Check(input.TryConsume(local, 1, sample, out GameplayIntent intent), "fresh");
-            Expected(intent, GameplayAim.TwoHandRightPrimary, 1, 0, 0, 1);
-            Check(!input.TryConsume(local, 1, sample, out _), "duplicate");
-            sample.Tick = 2;
-            sample.LeftHand = null;
-            Check(input.TryConsume(local, 2, sample, out intent), "support lost");
-            Expected(intent, GameplayAim.RightHand, 1, 0, 1, 0);
-            sample.Tick = 3;
-            sample.Head = sample.RightHand = null;
-            Check(input.TryConsume(local, 3, sample, out intent), "primary and movement pose lost");
-            Expected(intent, GameplayAim.Game, 0, 0, 0, -1);
-            sample.Tick = 4;
-            sample.PairedSource = remote;
-            Check(!input.TryConsume(local, 4, sample, out _), "source mismatch");
-            sample.PairedSource = paired;
+            using (new LocalGameplayInput(local, paired, 1)) { }
+            throw new Exception("Retired generation reopened.");
+        }
+        catch (InvalidOperationException) { }
+        using (var input = new LocalGameplayInput(local, paired, 2, GameplayAim.TwoHandRightPrimary, GameplayMovement.Head))
+        {
+            Check(!input.TryConsume(local, 1, sample, out _), "retired sample after newer admission");
             sample.Generation = 2;
-            Check(!input.TryConsume(local, 4, sample, out _), "generation mismatch");
+            sample.Tick = 2;
+            Check(!input.TryConsume(remote, 2, sample, out _), "remote");
+            Check(!input.TryConsume(local, 3, sample, out _), "stale");
+            Check(input.TryConsume(local, 2, sample, out GameplayIntent intent), "fresh");
+            Expected(intent, GameplayAim.TwoHandRightPrimary, 1, 0, 0, 1);
+            Check(!input.TryConsume(local, 2, sample, out _), "duplicate");
+            sample.Tick = 3;
+            sample.LeftHand = null;
+            Check(input.TryConsume(local, 3, sample, out intent), "support lost");
+            Expected(intent, GameplayAim.RightHand, 1, 0, 1, 0);
+            sample.Tick = 4;
+            sample.Head = sample.RightHand = null;
+            Check(input.TryConsume(local, 4, sample, out intent), "primary and movement pose lost");
+            Expected(intent, GameplayAim.Game, 0, 0, 0, -1);
+            sample.Tick = 5;
+            sample.PairedSource = remote;
+            Check(!input.TryConsume(local, 5, sample, out _), "source mismatch");
+            sample.PairedSource = paired;
             sample.Generation = 1;
+            Check(!input.TryConsume(local, 5, sample, out _), "generation mismatch");
+            sample.Generation = 2;
             input.Dispose();
-            Check(!input.TryConsume(local, 4, sample, out _), "disposed");
+            Check(!input.TryConsume(local, 5, sample, out _), "disposed");
         }
         Console.WriteLine("Local gameplay ownership, aim, movement and fallback checks passed.");
     }
