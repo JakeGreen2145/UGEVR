@@ -188,6 +188,7 @@ public sealed class OpenXRProbe : MonoBehaviour
 
     MethodInfo pump, drain, read;
     Camera desktop;
+    EdgeOcclusionProbe edgeOcclusion;
     GameObject marker;
     RenderTexture bootstrap;
     bool stopping, done, exclusive;
@@ -233,6 +234,14 @@ public sealed class OpenXRProbe : MonoBehaviour
             bool resizeCycle = Array.IndexOf(args, "-ugevrResizeCycle") >= 0;
             int colorArg = Array.IndexOf(args, "-ugevrColor");
             int localArg = Array.IndexOf(args, "-ugevrLocal");
+            if (Array.IndexOf(args, "-ugevrEdgeOcclusion") >= 0)
+            {
+                if (!injected || focusCycle || restartCycle || resizeCycle || colorArg >= 0 || localArg >= 0 ||
+                    Array.IndexOf(args, "-ugevrSessionLoss") >= 0)
+                    throw new InvalidOperationException("Edge occlusion requires the baseline packaged probe");
+                edgeOcclusion = gameObject.AddComponent<EdgeOcclusionProbe>();
+                edgeOcclusion.Initialize(shader);
+            }
             if (localArg >= 0)
             {
                 if (!injected || focusCycle || restartCycle || resizeCycle || colorArg >= 0 ||
@@ -433,6 +442,7 @@ public sealed class OpenXRProbe : MonoBehaviour
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
+                        if (edgeOcclusion) edgeOcclusion.VerifyPair(scheduled, number, time);
                         if (injected)
                         {
                             if (scheduled == 8) FinishInjected();
