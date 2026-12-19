@@ -12,7 +12,7 @@ if ($LASTEXITCODE) { throw 'Player reference compilation failed' }
 & $csc /nologo /warnaserror /target:library /define:UNITY_EDITOR "/out:$out\EditorCheck.dll" @refs "/reference:$Managed\UnityEditor.dll" @player "$assets\Editor\BuildDial.cs"
 if ($LASTEXITCODE) { throw 'Editor reference compilation failed' }
 Write-Host 'REFERENCE ONLY player and editor sources compiled.'
-& dotnet run --project "$PSScriptRoot\Controls.csproj" -c Release -p:NuGetAudit=false
+& dotnet run --project "$PSScriptRoot\Controls.csproj" -c Release -p:NuGetAudit=false -- "$out\Assembly-CSharp.dll" "$assets\link.xml"
 if ($LASTEXITCODE) { throw 'Offline unload controls failed' }
 & python -B "$PSScriptRoot\test_verify.py"
 if ($LASTEXITCODE) { throw 'Trace controls failed' }

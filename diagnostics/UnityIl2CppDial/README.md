@@ -11,7 +11,8 @@ From Windows PowerShell with .NET 10, Python 3.11+, .NET Framework 4
 and Unity 2019.4.31f1 reference assemblies, the offline entry point is
 `powershell -NoProfile -File diagnostics/UnityIl2CppDial/Test.ps1`.
 It stages sources, compiles the player and editor branches against
-references, runs the CLR model and exercises the log verifier with
+references, [checks the staged linker declarations and compiled dial
+signatures](Prelink.cs) without loading Unity, runs the CLR model and exercises the log verifier with
 synthetic inputs. It never launches Unity. Defining ENABLE_IL2CPP for
 reference compilation does not run the AOT compiler.
 

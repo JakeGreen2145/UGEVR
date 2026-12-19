@@ -27,8 +27,9 @@ static class Controls
         throw new Exception("Expected refusal: " + message);
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
+        Prelink.Check(args[0], args[1]);
         DialRetention.CheckMetadata(typeof(ProbeDial));
         foreach (var type in new[] { typeof(Missing), typeof(Overload), typeof(ReadOnly) })
             Reject(() => DialRetention.CheckMetadata(type), "missing retained Level or Capture");
