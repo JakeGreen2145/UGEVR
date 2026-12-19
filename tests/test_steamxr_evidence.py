@@ -10,6 +10,7 @@ import unittest
 
 from diagnostics import steamxr_evidence as evidence
 from diagnostics import steamxr_collector_evidence as collector
+from diagnostics import v5_projection_evidence as v5
 
 
 def sha(data):
@@ -218,7 +219,7 @@ class SteamXREvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             sink.finish([])
 
-    def test_v5_uses_its_own_client_and_switch(self):
+    def configure_v5(self):
         trace = self.docs["lineage.json"]
         old = trace["client"]["path"]
         exe = r"C:\fixture\V5Mono.exe"
@@ -238,6 +239,10 @@ class SteamXREvidence(unittest.TestCase):
                     "steamxrsession.exe", "v5mono.exe")
         args = subprocess.list2cmdline(trace["argv"][1:])
         self.lines[1][0] = f"New Connect message from {exe} (VRApplication_Scene) (Args: {args}) 9500 "
+
+    def test_v5_uses_its_own_client_and_switch(self):
+        self.configure_v5()
+        trace = self.docs["lineage.json"]
         pins = self.save(self.docs)
         data = json.dumps(self.capture()).encode()
         (self.base / "observer.json").write_bytes(data)
@@ -246,6 +251,57 @@ class SteamXREvidence(unittest.TestCase):
         trace["argv"][-4] = "-ugevrOpenXR"
         with self.assertRaisesRegex(ValueError, "unexpected arguments"):
             evidence.replay(self.base, self.save(self.docs))
+
+    def test_v5_full_trace_one_presentation(self):
+        self.configure_v5()
+        pins = self.save(self.docs)
+        journal = json.dumps(self.capture()).encode()
+        (self.base / "observer.json").write_bytes(journal)
+        client = self.docs["lineage.json"]["client"]
+        luid = "0011223344556677"
+
+        def row(n):
+            time = n * 11111111
+            codes = [sha(f"1:{n}:{time}:{eye}".encode())[:4] for eye in "LR"]
+            return f"V5_EXTERNAL retired 1 1 1 {n} {time} {luid} {codes[0]} {codes[1]}"
+
+        rows = [f"V5_EXTERNAL begin {self.base.name} 9500 30", *(row(n) for n in range(1, 49)),
+                "V5_EXTERNAL xrRequestExitSession=0", "V5_EXTERNAL STOPPING xrEndSession=0",
+                "V5_EXTERNAL closed 48 96"]
+
+        def verify(lines, **overrides):
+            data = "\n".join(lines).encode()
+            (self.base / "player.log").write_bytes(data)
+            args = dict(pins_sha256=pins, journal_sha256=sha(journal), player_sha256=sha(data),
+                        client=client, luid=luid)
+            return v5.verify_presentation(self.base, **dict(args, **overrides))
+
+        result = verify(rows)
+        self.assertEqual(48, result["retiredPairs"])
+        self.assertEqual(7, result["key"]["frame"])
+        self.assertEqual(1200, result["compositorFrameId"])
+        self.assertFalse(result["openXRBindingVerified"])
+        for inputs, reason in (
+            (dict(player_sha256="f"*64), "player.log"),
+            (dict(client=dict(client, sha256="f"*64)), "client"),
+            (dict(client=dict(client, startTicks=31)), "client"),
+            (dict(luid="1122334455667788"), "binding"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                verify(rows, **inputs)
+        # Re-pin the log after each edit. Keep the selected pair valid except
+        # for the final case, which supplies 48 valid but different projections.
+        for changed, reason in (
+            (rows[:48] + rows[49:], "incomplete"),
+            (rows[:48] + [rows[47]] + rows[49:], "stale"),
+            (rows[:48] + [rows[48].replace("1 1 1 ", "1 1 2 ")] + rows[49:], "stale"),
+            (rows[:1] + [rows[1][:-9] + "0000 0000"] + rows[2:], "grid"),
+            (rows[:-2] + ["V5_EXTERNAL STOPPING xrEndSession=-1", rows[-1]], "incomplete"),
+            (rows + ["UGEVR_V5_MONO retained"], "player failure"),
+            (rows[:7] + rows[8:49] + [row(49)] + rows[49:], "unsubmitted"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                verify(changed)
 
     def test_boundaries_even_with_new_hashes(self):
         for path, value in [
