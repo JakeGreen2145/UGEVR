@@ -15,6 +15,8 @@ try {
         ForEach-Object { "$repo\src\$_.cpp" }
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeActionFixture.dll d3d11.lib @native "$repo\tests\native\OpenXRActionsContract.cpp"
     if ($LASTEXITCODE) { throw 'Native action fixture compilation failed' }
+    & dotnet run --project "$repo\tests\OpenXRBindings" -c Release -p:NuGetAudit=false -- "$output\ActionFixture.dll"
+    if ($LASTEXITCODE) { throw 'OpenXR binding resolution failed' }
     $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay' |
         ForEach-Object { "$repo\src\$_.cs" }
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /unsafe /platform:x64 /out:Actions.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs"

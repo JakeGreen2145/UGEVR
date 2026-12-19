@@ -5,6 +5,12 @@ namespace ugevr::openxr {
 enum class HandProfile : uint32_t { None, Touch, Index };
 enum class InputState : uint32_t { Idle, Active, Inactive, Profile, Tracking, Invalid, Failed, Closed };
 
+// Frozen at construction. In each profile bits 0/1 select the alternate
+// primary click for left/right, bits 2/3 exchange those hands' two scalars.
+struct ActionBindings {
+    uint32_t touch{}, index{};
+};
+
 struct ActionHand {
     XrVector2f stick{};
     float trigger{}, squeeze{};
@@ -23,9 +29,10 @@ class Actions final : public SessionInput {
 public:
     using Publish = void (*)(const ActionPair*, InputState);
     using Deliver = void (*)(void*, const ActionPair*, InputState);
-    Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish) noexcept : get(resolve), send(publish) {}
-    Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner) noexcept
-        : get(resolve), deliver(callback), context(owner) {}
+    Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish, ActionBindings plan = {}) noexcept
+        : bindings(plan), get(resolve), send(publish) {}
+    Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner, ActionBindings plan = {}) noexcept
+        : bindings(plan), get(resolve), deliver(callback), context(owner) {}
     Actions(const Actions&) = delete;
     Actions& operator=(const Actions&) = delete;
     ~Actions() override { Close(); }
@@ -41,6 +48,7 @@ private:
     XrResult Setup(XrInstance) noexcept;
     XrResult Read(ActionPair&) noexcept;
     void Reset(InputState) noexcept;
+    const ActionBindings bindings;
     PFN_xrGetInstanceProcAddr get;
     void Notify(const ActionPair* pair) noexcept {
         if (deliver) deliver(context, pair, state);

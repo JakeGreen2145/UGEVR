@@ -16,6 +16,7 @@ auto set = reinterpret_cast<XrActionSet>(uintptr_t{10});
 std::map<XrAction, std::string> names;
 int frameNo, syncs, spaces, suggestions, locations, submitted;
 bool attached, located, synced, unsupported, partial;
+std::string* bindingTrace;
 XrTime Time() { return frameNo * 11000000LL; }
 bool Held() { return frameNo == 4 || frameNo == 5 || frameNo == 6 || frameNo == 10 ||
                      frameNo == 15 || frameNo == 22; }
@@ -41,6 +42,16 @@ XrResult Suggest(XrInstance i, const XrInteractionProfileSuggestedBinding* b) {
     const bool isTouch = b->interactionProfile == Path(touch);
     Check(i == instance && (isTouch || b->interactionProfile == Path(indexProfile)) &&
         b->countSuggestedBindings == 12, "profile suggestion");
+    if (bindingTrace) {
+        for (uint32_t j = 0; j < b->countSuggestedBindings; ++j) {
+            const auto& item = b->suggestedBindings[j];
+            for (const auto& path : paths) if (path.second == item.binding)
+                *bindingTrace += std::string(isTouch ? "touch " : "index ") +
+                    names.at(item.action) + " " + path.first + "\n";
+        }
+        ++suggestions;
+        return XR_SUCCESS;
+    }
     for (const char* side : {"left", "right"}) {
         const std::string prefix = std::string("/user/hand/") + side + "/input/";
         std::map<std::string, std::string> expected{{"stick","thumbstick"}, {"trigger","trigger/value"},
@@ -200,6 +211,26 @@ void Boundary(const ActionPair* pair, InputState) {
     if (!pair) { boundary += "cancel "; return; }
     boundary += std::to_string(pair->frame.generation) + "/" + std::to_string(pair->frame.number) + " ";
 }
+}
+
+// Test-only bridge. Record the actual strings reaching the scripted dispatch.
+extern "C" __declspec(dllexport) const char* InspectBindings(uint32_t touchMask, uint32_t indexMask) {
+    static std::string observed;
+    observed.clear();
+    bindingTrace = &observed;
+    attached = false;
+    suggestions = 0;
+    names.clear();
+    trace.clear();
+    Actions owner(Resolve, Boundary, ActionBindings{touchMask, indexMask});
+    const auto result = owner.Attach(instance, session, space);
+    bindingTrace = nullptr;
+    if (result != XR_SUCCESS) {
+        Check(result == XR_ERROR_VALIDATION_FAILURE && !suggestions && names.empty(), "reject before setup");
+        return nullptr;
+    }
+    Check(attached && owner.Close() == XR_SUCCESS && spaces == 0 && trace == "AddddD", "binding lifecycle");
+    return observed.c_str();
 }
 
 extern "C" __declspec(dllexport) void RunActionFixture(Actions::Publish publish) {
