@@ -22,15 +22,24 @@ namespace Ugevr
         [DllImport(Library)] static extern int V5Close(out IntPtr marker);
 #if UGEVR_V5_MONO
         internal enum BindingState { Pending, Current, Detached }
-        [DllImport(Library)] static extern int V5Refresh(ulong revision, int replace, int query, out int width, out int height);
+        [DllImport(Library)] static extern int V5Refresh(ulong revision, int replace, int query,
+            out int width, out int height, out IntPtr callback, out int serial);
         [DllImport(Library)] static extern int V5Connect(IntPtr left, IntPtr right, ulong revision);
 
         internal BindingState Refresh(ulong revision, bool replace, bool query, out int width, out int height)
         {
             Check(started && !stopping);
-            int result = V5Refresh(revision, replace ? 1 : 0, query ? 1 : 0, out width, out height);
+            IntPtr callback;
+            int serial;
+            int result = V5Refresh(revision, replace ? 1 : 0, query ? 1 : 0, out width, out height,
+                out callback, out serial);
             if (result < 0 || result > (int)BindingState.Detached)
                 throw new InvalidOperationException("V5 session retirement or stereo extent failed.");
+            if (callback != IntPtr.Zero)
+            {
+                Check(result == 0 && serial > 0);
+                issue(callback, serial);
+            }
             if (result == (int)BindingState.Detached)
             {
                 current = new Identity();

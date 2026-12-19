@@ -53,10 +53,13 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT*
 // Issuer only. 1 = keep, 0 = drain/wait, 2 = detached, allocate a new pair.
 // The dedicated instance remains owned across a session replacement. All
 // counters, including the GL event serial, remain process-monotonic.
-extern "C" UNITY_INTERFACE_EXPORT int V5Refresh(UINT64 revision, int replace, int query, UINT* w, UINT* h) {
+extern "C" UNITY_INTERFACE_EXPORT int V5Refresh(UINT64 revision, int replace, int query, UINT* w, UINT* h,
+                                                UnityRenderingEvent* event, int* eventId) {
     Call call;
-    if (!call.entered || stopping || !runtime.status.ready || !w || !h || !revision ||
+    if (!call.entered || stopping || !runtime.status.ready || !w || !h || !event || !eventId || !revision ||
         revision != current.revision || state == State::Empty || state == State::Failed) return -1;
+    *event = nullptr;
+    *eventId = 0;
     if (state != State::Recovering) {
         ComPtr<ID3D12Device> owner;
         if (!left || FAILED(left->GetDevice(IID_PPV_ARGS(&owner))) ||
@@ -89,8 +92,19 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Refresh(UINT64 revision, int replace, in
     const int result = DrainRoute();
     if (result < 0) return Fail();
     if (!result) return 0;
+    const int pending = handoff.load();
+    if (pending == -2) return Fail();
+    if (pending) return 0;
     const auto next = V5Generation();
     if (!next || next == lostEpoch) return 0;
+    if (next != renderEpoch) {
+        if (serial >= INT_MAX - 1) return Fail();
+        requestedEpoch = next;
+        handoff = ++serial;
+        *event = ConfirmRenderer;
+        *eventId = serial;
+        return 0;
+    }
     if (!Extent(*w, *h)) return Fail();
     runtime.status.width = *w;
     runtime.status.height = *h;

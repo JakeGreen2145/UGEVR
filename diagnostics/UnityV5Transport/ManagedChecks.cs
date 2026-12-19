@@ -89,6 +89,7 @@ class ManagedChecks
         var oldCallback = callback();
         bool resize = mode == "resize";
         bool timeout = mode == "timeout";
+        bool reset = mode == "reset";
         if (resize)
         {
             finish();
@@ -116,7 +117,7 @@ class ManagedChecks
             deliver();
             WarpReset(0);
             Check(!binding.Tick() && releases == 0 && WarpLeased() == 1);
-            WarpReset(1); // replacement fence is already ahead of the captured value
+            WarpReset(1); // replacement fence is ahead of the captured value
             Check(!binding.Tick() && releases == 0 && WarpLeased() == 1);
             if (timeout)
             {
@@ -141,23 +142,42 @@ class ManagedChecks
         }
         if (!timeout)
         {
+            if (reset || mode == "private")
+            {
+                Check(!binding.Tick() && serial() == 2 && binding.Revision == 1 && releases == 0);
+                WarpIssue(callback(), 1); // a stale serial cannot confirm the new epoch
+                Check(!binding.Tick() && binding.Revision == 1 && releases == 0);
+                deliver();
+            }
             Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
             Check(targets[0].width == (resize ? 256 : 128) && targets[1].height == (resize ? 128 : 64));
         }
         if (!timeout && mode != "private")
         {
+            if (reset)
+            {
+                // The first reset retained the original GL thread. Move to
+                // another thread before READY on the replacement session.
+                WarpReset(0);
+                WarpReset(2);
+                Check(!binding.Tick() && serial() == 3 && releases == 2);
+                Check(!binding.Tick() && binding.Revision == 2);
+                deliver();
+                Check(!binding.Tick() && binding.Revision == 3 && releases == 4);
+            }
             Check(!binding.Tick() && draws == 0);
-            Check(!binding.Tick() && draws == 2 && serial() == (resize ? 61 : 2));
+            Check(!binding.Tick() && draws == 2 && serial() == (resize ? 61 : reset ? 4 : 2));
             var fresh = transport.Current;
-            Check(fresh.Revision == 2 && fresh.Frame.Generation > stale.Frame.Generation &&
+            Check(fresh.Revision == binding.Revision && fresh.Frame.Generation > stale.Frame.Generation &&
                   fresh.Frame.Number > stale.Frame.Number && fresh.Frame.DisplayTime > stale.Frame.DisplayTime &&
-                  (fresh.Epoch != stale.Epoch) == (mode == "reset"));
+                  (fresh.Epoch != stale.Epoch) == reset);
             WarpIssue(oldCallback, 1);
             Check(V5Retired(ref stale) < 0 && !binding.Tick());
             finish();
         }
-        Check(!binding.Stop() && serial() == 0 && releases == (timeout ? 0 : 2));
+        Check(!binding.Stop() && serial() == 0 && releases == allocations - 2);
         deliver();
+        if (timeout) { Check(!binding.Stop() && releases == 0); deliver(); }
         Check(binding.Stop() && binding.Stop() && releases == allocations);
         restored();
         Check(GetModuleHandle("openxr_loader.dll") == IntPtr.Zero);

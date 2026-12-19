@@ -16,6 +16,11 @@ std::atomic<IUnityInterfaces*> registry{};
 std::atomic<DWORD> issuer{}, renderer{}, marker{};
 std::atomic<bool> unloaded{}, stopping{}, markerArmed{}, drained{};
 std::atomic<int> armed{};
+#ifdef UGEVR_V5_MONO
+std::atomic<UINT64> renderEpoch{};
+std::atomic<int> handoff{};
+UINT64 requestedEpoch;
+#endif
 v5copy::Ticket ticket{};
 enum class State { Empty, Idle, Predicted, Scheduled, Submitted, Recovering, Failed };
 State state{};
@@ -59,8 +64,33 @@ void UNITY_INTERFACE_API Boot(int) {
     auto* interfaces = registry.exchange(nullptr);
     if (!interfaces || !issuer || unloaded) return;
     if (GetCurrentThreadId() != issuer) probe::Initialize(interfaces);
+#ifdef UGEVR_V5_MONO
+    renderEpoch = V5Generation();
+#endif
     renderer = GetCurrentThreadId();
 }
+
+#ifdef UGEVR_V5_MONO
+// Like Boot, only a fresh issuer-posted GL event establishes render ownership.
+// No device notification or fence observation implies a GL thread identity.
+void UNITY_INTERFACE_API ConfirmRenderer(int id) {
+    if (id <= 0 || !handoff.compare_exchange_strong(id, -1)) return;
+    if (unloaded || GetCurrentThreadId() == issuer || requestedEpoch != V5Generation()) {
+        handoff = -2;
+        return;
+    }
+    renderer = GetCurrentThreadId();
+    renderEpoch = requestedEpoch;
+    handoff = 0;
+}
+
+// Close has no serial output and may run before a reset was serviced.
+// This distinct event can be requested only once, after full retirement.
+bool closingHandoff;
+void UNITY_INTERFACE_API ConfirmClose(int) {
+    if (stopping && handoff == INT_MAX) ConfirmRenderer(INT_MAX);
+}
+#endif
 
 void UNITY_INTERFACE_API Copy(int id) {
     // GL supplies only an int. Claim the unique envelope before reading
@@ -71,7 +101,7 @@ void UNITY_INTERFACE_API Copy(int id) {
 }
 
 void UNITY_INTERFACE_API Marker(int) {
-    if (!markerArmed.exchange(false) || unloaded || GetCurrentThreadId() != renderer) return;
+    if (unloaded || GetCurrentThreadId() != renderer || !markerArmed.exchange(false)) return;
     drained = probe::Shutdown();
     marker = GetCurrentThreadId();
 }
@@ -126,7 +156,13 @@ int V5Initialized() {
     Call call;
     if (!call.entered || stopping || state == State::Failed) return -1;
     if (!renderer) return 0;
+#ifdef UGEVR_V5_MONO
+    // A reset between Boot and this issuer check must not adopt an
+    // unconfirmed generation. Startup fails closed and Close rechecks it.
+    if (!epoch) epoch = renderEpoch.load();
+#else
     if (!epoch) epoch = V5Generation();
+#endif
     return Valid() ? 1 : Fail();
 }
 
@@ -239,6 +275,20 @@ int V5Close(UnityRenderingEvent* event) {
     if (!markerIssued) {
         if (canceledBoot || registry.exchange(nullptr)) { canceledBoot = true; return 1; } // boot never claimed
         if (!renderer) return 0;
+#ifdef UGEVR_V5_MONO
+        const int pending = handoff.load();
+        if (pending == -2) return -1;
+        if (pending) return 0;
+        const auto generation = V5Generation();
+        if (generation && generation != renderEpoch) {
+            if (closingHandoff) return -1;
+            closingHandoff = true;
+            requestedEpoch = generation;
+            handoff = INT_MAX;
+            *event = ConfirmClose;
+            return 0;
+        }
+#endif
         markerIssued = markerArmed = true;
         *event = Marker;
         return 0;

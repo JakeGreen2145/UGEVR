@@ -68,8 +68,9 @@ try {
             if ((Get-Content $proof -Raw).Trim() -ne ('close C' + ('CLS' * 4) + 'I')) { throw 'Unbounded replacement' }
         } elseif ($mode -in 'reset','texture') {
             $lines = Get-Content $proof
+            $close = if ($mode -eq 'reset') { 'close CCLSCLSCLSI' } else { 'close CCLSCLSI' }
             if ($lines.Count -ne 3 -or $lines[0] -ne 'cancel 123456789' -or
-                $lines[1] -ne 'pair 1 134567900 8192 8192' -or $lines[2] -ne 'close CCLSCLSI') {
+                $lines[1] -ne 'pair 1 134567900 8192 8192' -or $lines[2] -ne $close) {
                 throw "$mode did not retire the old pair before replacement"
             }
         } elseif ($mode -in 'xr-loss','graphics-loss','timeout','invalid') {

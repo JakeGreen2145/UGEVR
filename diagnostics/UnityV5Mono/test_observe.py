@@ -241,7 +241,8 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), ["cancel 123456789", "close CCLSI"])
                 elif mode in ("reset", "texture"):
                     self.assertEqual(proof.read_text().splitlines(), [
-                        "cancel 123456789", "pair 1 134567900 8192 8192", "close CCLSCLSI"])
+                        "cancel 123456789", "pair 1 134567900 8192 8192",
+                        "close CCLSCLSCLSI" if mode == "reset" else "close CCLSCLSI"])
                 elif mode == "resize":
                     rows = [f"pair {n+1} {123456789+n*11111111} 8192 8192" for n in range(60)]
                     self.assertEqual(proof.read_text().splitlines(), rows + [

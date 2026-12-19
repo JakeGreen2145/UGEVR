@@ -81,12 +81,21 @@ HOST void WarpBlock(int delay) {
     }
 }
 static ComPtr<ID3D12Fence> previous;
+static RenderThread* former;
 static void UNITY_INTERFACE_API ResetEvent(int after) {
     CHECK(notify);
+    if (after == 2) {
+        CHECK(registeredOn != GetCurrentThreadId());
+        registeredOn = GetCurrentThreadId(); // expected Execute and unregister owner
+    }
     notify(after ? kUnityGfxDeviceEventAfterReset : kUnityGfxDeviceEventBeforeReset);
 }
 HOST void WarpReset(int after) {
     if (after) {
+        if (after == 2) {
+            former = renderer;
+            renderer = new RenderThread;
+        }
         previous = fence;
         // Deliberately ahead of any old submission. It cannot prove retirement.
         OK(device->CreateFence(1000, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
@@ -111,7 +120,15 @@ HOST void WarpReplace(UINT eyeWidth, UINT eyeHeight, ID3D12Resource** a, ID3D12R
 }
 HOST int WarpLeased() { return References(targets[0].Get()) > 1 && References(targets[1].Get()) > 1; }
 #endif
-HOST void WarpIssue(UnityRenderingEvent callback, int id) { renderer->Issue(callback, id); }
+HOST void WarpIssue(UnityRenderingEvent callback, int id) {
+#ifdef UGEVR_V5_MONO
+    if (former && !id) {
+        former->Issue(callback, id);
+        CHECK(notify && !unregistered); // stale thread cannot consume the marker
+    }
+#endif
+    renderer->Issue(callback, id);
+}
 HOST void WarpDraw(unsigned n, unsigned i, int center) {
     submission = completion->GetCompletedValue() + 1;
     Draw(n, i, center);
@@ -125,6 +142,9 @@ HOST void WarpEnd() {
     CHECK(!notify && unregistered == 1 && References(targets[0].Get()) == 1);
     UnityPluginUnload();
     delete renderer;
+#ifdef UGEVR_V5_MONO
+    delete former;
+#endif
     EyesLifetime release;
 }
 #else

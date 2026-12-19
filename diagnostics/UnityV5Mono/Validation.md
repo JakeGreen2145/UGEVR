@@ -43,7 +43,7 @@ Never disable a graphics adapter or trigger removal on a running device.
 | Control | Required observation |
 |---|---|
 | `resize` | After 60 pairs at 128×64, pair 61 at 256×128 matches all 32,768 pixels per eye. |
-| `reset` | Inject Unity before/after reset while a copy waits. A replacement fence at 1,000 cannot release the old pair. Signal the original fence before resuming with a new epoch. |
+| `reset` | A replacement fence at 1,000 cannot release the old pair. After original completion, confirm the same GL thread, then reset onto a different thread. Only the new owner can copy and unregister. A stale marker must leave cleanup armed. |
 | `texture` | Lose one eye before callback delivery. Cancel without copying, then render on new targets in the same device epoch. |
 | `private` | Gate the private queue during reset. Keep both eyes leased until the queue completes and both slices pass readback. |
 | `timeout` | Withhold the original completion for 120 updates. Require an explicit timeout, retention and final drain only after that completion. |

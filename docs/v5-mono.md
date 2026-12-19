@@ -75,7 +75,8 @@ device removal and Unity graphics generation changes.
 The desktop remains active while recovery suspends prediction. An
 unsubmitted pair is canceled and its original callback and fence must
 retire. A submitted private copy must complete before session teardown.
-After device loss, Unity must provide a new valid v5 generation. The owner
+After device loss, Unity must provide a new valid v5 generation. A fresh
+GL event confirms the render thread before a new binding. The owner
 rebuilds the private queue, session, swapchain and both eyes on the same
 loader and instance. The next valid pose establishes a new tracking origin.
 Look for `UGEVR_V5_MONO rebound` with a higher texture revision.
