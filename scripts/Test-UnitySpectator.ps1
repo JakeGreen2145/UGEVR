@@ -55,7 +55,7 @@ Get-FileHash -LiteralPath (@((Get-ChildItem $assets -Recurse -Filter '*.cs').Ful
     Select-Object Path,Hash | ConvertTo-Json | Set-Content -Encoding UTF8 "$logs\hashes.json"
 $code=Invoke-SpectatorProcess $exe @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480') "$logs\player.log" 60
 @{exit=$code;buildMs=$built;playerMs=$timer.ElapsedMilliseconds-$built} | ConvertTo-Json | Set-Content -Encoding ASCII "$logs\run.json"
-& python -B "$source\verify.py" $logs
+& python -B "$source\verify.py" $logs --project $project
 if($LASTEXITCODE -or $code -ne 0){throw "Player or readback failed. See $logs"}
 if((Resolve-Path -LiteralPath $project).ProviderPath -eq $project -and
     (Split-Path $project -Parent) -eq (Join-Path $repo 'build')){
