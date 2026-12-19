@@ -46,6 +46,15 @@ namespace Ugevr
             injector = source;
         }
 
+        // Explicit subscription only. A source change ends the subscription.
+        public IDisposable ObserveAccepted(MonoBehaviour player, Action<OpenXRLocalEvent> accepted, Action closed)
+        {
+            var current = binding;
+            if (current == null || !ReferenceEquals(current.Player, player))
+                throw new InvalidOperationException("Wrong local player");
+            return current.Owner.Observe(current, accepted, closed);
+        }
+
         public void SelectGamepad(MonoBehaviour player, int deviceId)
         {
             if (!(player is IOpenXRLocalGamepad) || deviceId <= 0)
