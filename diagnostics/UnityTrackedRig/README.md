@@ -9,6 +9,29 @@ device, headset, injector or package setup. The native library named
 `UGEVR.OpenXR.dll` here is the example's three-export pose publisher.
 Never substitute a packaged host or copy this library into a game.
 
+## Retained headless player results
+
+On 19 December 2026, two separately built Win64 players passed the
+[ordered replay](verify.py) with unchanged prelaunch identities.
+
+| Backend and tested revision | Retained run | Evidence |
+| --- | --- | --- |
+| Mono #489, `382ca163` | `tracked-rig-382ca16` | Nine lifecycle events with the compiled managed pose client. |
+| IL2CPP #578, `edea2855` | `il2cpp-rig-edea285` | The IL2CPP backend marker followed by the same nine events, with the client compiled from source. |
+
+Each player delivered three callbacks in generation 7 across reset and
+motion. After deferred right-target destruction the surviving targets
+stayed unchanged. The first scene unloaded, retired work was refused and
+generation 8 delivered two callbacks before disable and the second unload.
+Staging, editor, player and replay each exited zero in both runs. Cleanup
+found no remaining owned processes.
+
+The same private publisher delivered synthetic head poses through the
+native callback. The cooperating host supplied both grips directly.
+These results cover only the authored targets in those builds. They do
+not establish headset tracking, rendering, attachment to installed players
+or callback retention in another stripped assembly.
+
 ## Offline
 
 From the repository root with the [example prerequisites](../../sdk/examples/UnityTrackedRig/README.md)
@@ -58,7 +81,7 @@ if transferring the outputs. No compiler is required during source staging.
 Use passive limits of 60, 1800, 90 and 60 seconds respectively for staging,
 editor, player and replay. Stop on first discrepancy. Timeout fails. No
 forced termination or retry. Retain custody through verified cleanup of
-all owned processes. No live player result is claimed here.
+all owned processes.
 
 ## IL2CPP player prerequisites and proof
 
