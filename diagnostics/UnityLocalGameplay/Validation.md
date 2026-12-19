@@ -6,6 +6,32 @@ Game-relative movement and game muzzle aim are defaults. Select movement referen
 
 The adapter resolves intent synchronously and leaves execution to the actual consumer. The fixture's recipient casts the delivered gameplay ray into a known physics scene, transforms the delivered stick using its body rotation, and calls `CharacterController.Move`. This is neither a visual weapon orientation nor a camera override. In the first case the same owner performs its separate [roomscale phase](../UnityRoomscale/Validation.md) after the ordinary movement call. The oracle checks the independently observed gameplay displacement before the roomscale sweep and the roomscale displacement separately.
 
+## Opt-in aim toggle
+
+To start in Game and switch to a configured tracked method, pass
+`enableAimToggle: true` to the constructor overload with a non-Game aim.
+The local recipient reserves a separate toggle action in its upstream input
+owner and copies its absolute level into `OwnedGameplayTick.AimToggleDown`.
+The adapter does not bind, consume or forward a game action. Without the
+opt-in, the original direct aim selection and fallbacks still apply.
+
+A valid neutral sample arms one press. Turning tracked aim off uses the
+current game muzzle and forward direction. Losing any pose required by the
+configured tracked method immediately returns to Game, even if one hand could
+still supply an aim ray. Tracking recovery requires another valid neutral
+sample and an explicit press. Call `CancelAimToggle()` when the source stops
+delivering ticks, and dispose the binding when its admission ends. The
+recipient must use ordinary game aim on a refused or missing tick and must
+discard any previous intent.
+
+An accepted intent reports its active `EffectiveAim` and a one-tick
+`AimChange` for tracked selection, game selection, tracking loss or resumed
+delivery after an interruption that reset tracked aim. Use the change to
+update the recipient's own notification, and clear its tracked indicator
+when the host stops consuming inputs. The managed fixture asserts these
+notifications and the resulting rays. The archived player cases below
+exercise the earlier direct aim modes.
+
 Turning remains with the game in this slice. A controlled turn consumer needs a host-owned transaction that applies one yaw through the existing motor, exposes the accepted pivot compensation and updates the tracking anchor, then rebases roomscale on the same owning phase. The release gate for snap must observe neutral within the accepted admission, including after tracking loss or reassignment. This fixture does not write a second yaw to simulate that authority.
 
 ## Offline verification

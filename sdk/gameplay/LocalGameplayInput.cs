@@ -5,6 +5,7 @@ using Ugevr;
 namespace Ugevr.Gameplay
 {
     public enum GameplayAim { Game, Head, LeftHand, RightHand, TwoHandLeftPrimary, TwoHandRightPrimary }
+    public enum GameplayAimChange { None, TrackedSelected, GameSelected, TrackingLost, InputInterrupted }
     public enum GameplayMovement { Game, Head, LeftHand, RightHand }
 
     public struct OwnedGameplayTick
@@ -13,6 +14,7 @@ namespace Ugevr.Gameplay
         public ulong Generation;
         public double Tick;
         public bool IsLocalGameplay;
+        public bool AimToggleDown;
         public double Right, Forward, BodyYaw;
         public RigidPose GameMuzzle;
         public RigidPose? Head, LeftHand, RightHand;
@@ -25,6 +27,7 @@ namespace Ugevr.Gameplay
         public Position RayOrigin { get; internal set; }
         public Position RayDirection { get; internal set; }
         public GameplayAim EffectiveAim { get; internal set; }
+        public GameplayAimChange AimChange { get; internal set; }
     }
 
     // One Unity-thread owner resolves a current post-filter sample for its own
@@ -44,20 +47,27 @@ namespace Ugevr.Gameplay
         readonly RecipientAdmission admission;
         readonly ulong generation;
         readonly GameplayAim aim;
+        readonly bool enableAimToggle;
         readonly MovementConversion movement;
         MovementSample movementSample;
         double lastTick = -1;
-        bool disposed;
+        bool disposed, trackedAim, toggleArmed, interrupted;
 
         public LocalGameplayInput(object localRecipient, object pairedSource, ulong generation,
             GameplayAim aim = GameplayAim.Game, GameplayMovement movement = GameplayMovement.Game)
+            : this(localRecipient, pairedSource, generation, aim, movement, false) { }
+
+        public LocalGameplayInput(object localRecipient, object pairedSource, ulong generation,
+            GameplayAim aim, GameplayMovement movement, bool enableAimToggle)
         {
             recipient = localRecipient ?? throw new ArgumentNullException(nameof(localRecipient));
             source = pairedSource ?? throw new ArgumentNullException(nameof(pairedSource));
             if (generation == 0) throw new ArgumentOutOfRangeException(nameof(generation));
             if (!Enum.IsDefined(typeof(GameplayAim), aim)) throw new ArgumentOutOfRangeException(nameof(aim));
+            if (enableAimToggle && aim == GameplayAim.Game) throw new ArgumentException("A toggle requires a configured tracked aim method.", nameof(aim));
             this.generation = generation;
             this.aim = aim;
+            this.enableAimToggle = enableAimToggle;
             this.movement = new MovementConversion(recipient, Reference(movement), () => movementSample);
             admission = Admissions.GetValue(recipient, _ => new RecipientAdmission());
             if (admission.Active)
@@ -71,15 +81,26 @@ namespace Ugevr.Gameplay
         public bool TryConsume(object actualRecipient, double consumerTick, OwnedGameplayTick sample, out GameplayIntent intent)
         {
             intent = default(GameplayIntent);
-            if (disposed || !sample.IsLocalGameplay || !ReferenceEquals(recipient, actualRecipient)
+            if (disposed || (!enableAimToggle && !sample.IsLocalGameplay) || !ReferenceEquals(recipient, actualRecipient)
                 || !ReferenceEquals(recipient, sample.Recipient) || !ReferenceEquals(source, sample.PairedSource)
-                || sample.Generation != generation || !Finite(consumerTick) || consumerTick < 0
-                || sample.Tick != consumerTick || consumerTick <= lastTick)
+                || sample.Generation != generation || !Finite(consumerTick) || consumerTick < 0 || consumerTick <= lastTick)
                 return false;
+            if (sample.Tick != consumerTick)
+            {
+                if (enableAimToggle)
+                {
+                    lastTick = consumerTick;
+                    CancelAimToggle();
+                }
+                return false;
+            }
             lastTick = consumerTick;
-            if (!Stick(sample.Right) || !Stick(sample.Forward) || !WorldPosition(sample.GameMuzzle.Position)
+            if (!sample.IsLocalGameplay || !Stick(sample.Right) || !Stick(sample.Forward) || !WorldPosition(sample.GameMuzzle.Position)
                 || !ValidRotation(sample.GameMuzzle.Rotation))
+            {
+                CancelAimToggle();
                 return false;
+            }
 
             movementSample = new MovementSample
             {
@@ -94,8 +115,47 @@ namespace Ugevr.Gameplay
             intent.RayOrigin = sample.GameMuzzle.Position;
             intent.RayDirection = sample.GameMuzzle.Rotation.Rotate(ForwardAxis);
             intent.EffectiveAim = GameplayAim.Game;
-            ResolveAim(sample, ref intent);
+            if (enableAimToggle) ResolveAimToggle(sample, ref intent);
+            else ResolveAim(sample, ref intent);
             return true;
+        }
+
+        void ResolveAimToggle(OwnedGameplayTick sample, ref GameplayIntent intent)
+        {
+            var candidate = intent;
+            ResolveAim(sample, ref candidate);
+            if (interrupted)
+            {
+                interrupted = false;
+                intent.AimChange = GameplayAimChange.InputInterrupted;
+            }
+            if (candidate.EffectiveAim != aim)
+            {
+                if (trackedAim) intent.AimChange = GameplayAimChange.TrackingLost;
+                trackedAim = toggleArmed = false;
+                return;
+            }
+            if (!sample.AimToggleDown) toggleArmed = true;
+            else if (toggleArmed)
+            {
+                toggleArmed = false;
+                trackedAim = !trackedAim;
+                intent.AimChange = trackedAim ? GameplayAimChange.TrackedSelected : GameplayAimChange.GameSelected;
+            }
+            if (trackedAim)
+            {
+                intent.RayDirection = candidate.RayDirection;
+                intent.EffectiveAim = candidate.EffectiveAim;
+            }
+        }
+
+        // The recipient calls this on ownership or context loss when no new
+        // sample can arrive. It still owns whether it applies an intent.
+        public void CancelAimToggle()
+        {
+            if (!enableAimToggle || disposed) return;
+            interrupted |= trackedAim;
+            trackedAim = toggleArmed = false;
         }
 
         void ResolveAim(OwnedGameplayTick sample, ref GameplayIntent intent)
