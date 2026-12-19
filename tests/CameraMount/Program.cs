@@ -19,6 +19,11 @@ if (args.Length == 3 && args[0] == "--reload-selector-roles")
     SelectorRoleChecks.Reload(args[1], args[2]);
     return;
 }
+if (args.Length == 3 && args[0] == "--selector-roles-only")
+{
+    SelectorRoleChecks.Run(args[1], args[2]);
+    return;
+}
 
 static void Check(bool condition, string reason)
 {

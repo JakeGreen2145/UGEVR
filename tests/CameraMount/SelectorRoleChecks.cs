@@ -142,30 +142,55 @@ static class SelectorRoleChecks
               "both distinct saved selectors work in one fresh host");
         Check(held.Leaf.transform.localPosition == new Vector3(0, 0, 0), "visual draw restores the held object");
 
+        rig.Bone.name = "MissingBone";
+        Check(!Compose(2, out _) && mount.ResolveTarget(roots, out var missingMount) == AuthoringStatus.Missing &&
+              missingMount == null && Render(2, ObserveHeld), "missing mount path leaves attachment active");
+        rig.Bone.name = "Camera/Bone";
+        var duplicateBone = new GameObject("Camera/Bone", rig.Root);
+        Check(mount.ResolveTarget(roots, out var ambiguousMount) == AuthoringStatus.Ambiguous &&
+              ambiguousMount == null && !Compose(3, out _), "ambiguous mount cannot produce an eye pose");
+        duplicateBone.name = "OtherBone";
+        Check(mount.ResolveTarget(roots, out var oldMount) == AuthoringStatus.Unique && !Compose(3, out _),
+              "unique mount path alone cannot resume composition");
+
         rig = Rig(9, 20);
         roots = [rig.Root, held.Root];
-        Check(!Compose(2, out _) && Render(2, ObserveHeld), "mount replacement leaves existing attachment approved");
+        Check(!mount.TryAttach(roots, oldMount) && !Compose(3, out _) && Render(3, ObserveHeld),
+              "mount replacement refuses old approval and leaves attachment active");
         ApproveMount();
-        Check(Compose(2, out left) && left.Position.Equals(new Position(21.5, 22.25, 33.125)), "new mount approved");
+        Check(Compose(3, out left) && left.Position.Equals(new Position(21.5, 22.25, 33.125)), "new mount approved");
+
+        held.Leaf.name = "MissingMarker";
+        Check(!Render(4, forbidden) && visual.InspectTarget(roots, out var missingHeld) == AuthoringStatus.Missing &&
+              missingHeld == null && Compose(4, out _), "missing attachment path leaves mount active");
+        held.Leaf.name = "Marker";
+        var duplicateHeld = new GameObject("Marker", held.Root);
+        Check(visual.InspectTarget(roots, out var ambiguousHeld) == AuthoringStatus.Ambiguous &&
+              ambiguousHeld == null && !Render(5, forbidden), "ambiguous attachment cannot draw");
+        duplicateHeld.name = "OtherMarker";
+        Check(visual.InspectTarget(roots, out var oldHeld) == AuthoringStatus.Unique && !Render(5, forbidden),
+              "unique attachment path alone cannot resume a draw");
+
         held = Held(9);
         roots = [rig.Root, held.Root];
-        Check(!Render(3, forbidden) && Compose(3, out _), "object replacement leaves mount approved");
+        Check(visual.ConfirmTarget(roots, oldHeld) == AuthoringStatus.Stale && !Render(5, forbidden) &&
+              Compose(5, out _), "attachment replacement refuses old approval and leaves mount active");
         ApproveHeld();
-        Check(Render(3, ObserveHeld), "fresh attachment approved after respawn");
+        Check(Render(5, ObserveHeld), "fresh attachment approved after respawn");
         store.Mapping("selector", "mount", "unsave", "--selector-role", "mount", "--expected-revision", "1");
-        Check(!Compose(4, out _) && Render(4, ObserveHeld), "mount unsave does not revoke attachment");
+        Check(!Compose(6, out _) && Render(6, ObserveHeld), "mount unsave does not revoke attachment");
         store.SaveMount("2");
         mount = OpenMount(3);
         ApproveMount();
         store.Mapping("attachment", "remove", "--selector-role", "attachment", "--selector-revision", "1", "--expected-revision", "1");
-        Check(!Render(5, forbidden) && Compose(5, out _) && store.Mapping("selector", "load")["path_0"] == "Ordinary",
+        Check(!Render(7, forbidden) && Compose(7, out _) && store.Mapping("selector", "load")["path_0"] == "Ordinary",
               "attachment removal preserves mount and default selector");
         var attachmentEdit = store.Mapping("selector", "load", "--selector-role", "attachment");
         attachmentEdit["path_1"] = "DifferentMarker";
         string editFile = Path.Combine(root, "attachment-edit.yaml");
         FlatYaml.Write(editFile, attachmentEdit);
         Check(store.Mapping("selector", "save", "--selector-role", "attachment", "--input", editFile)["revision"] == "2" &&
-              Compose(6, out _) && store.MountSelector()["revision"] == "1",
+              Compose(8, out _) && store.MountSelector()["revision"] == "1",
               "editing the attachment selector neither revokes nor rewrites the mount");
         Check(rig.Bone.transform.PoseWrites == 0 && held.Leaf.transform.localPosition == new Vector3(0, 0, 0),
               "no lasting writes to either target");
