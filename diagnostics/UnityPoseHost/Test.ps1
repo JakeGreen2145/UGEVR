@@ -59,6 +59,17 @@ try {
     Get-Content "$offline\stdout.txt"
     & python -B "$PSScriptRoot\verify.py" --offline "$offline\stdout.txt"
     if($LASTEXITCODE){throw 'Standalone CLR receipt failed'}
+    $hostSources=@('src\OpenVrPoseHost.cs','src\TrackingMath.cs','src\CameraOffset.cs',"$PSScriptRoot\OfflineOwner.cs")
+    & $csc /nologo /warnaserror /target:library "/out:$offline\Owner.dll" @hostSources
+    if($LASTEXITCODE){throw 'Separate host build failed'}
+    & $csc /nologo /warnaserror /platform:x64 "/reference:$offline\Owner.dll" "/reference:$sdk" "/out:$offline\ExternalClient.exe" 'sdk\examples\OpenVrPoseRegistration.cs' "$PSScriptRoot\ExternalClient.cs"
+    if($LASTEXITCODE){throw 'External consumer build failed'}
+    $external=Start-Process -FilePath "$offline\ExternalClient.exe" -WorkingDirectory $offline -WindowStyle Hidden -PassThru -RedirectStandardOutput "$offline\client.txt" -RedirectStandardError "$offline\client-error.txt"
+    $null=$external.Handle
+    if(!$external.WaitForExit(15000)){$external.Kill();throw 'External client timeout'}
+    $external.WaitForExit()
+    if($external.ExitCode -ne 0){Get-Content "$offline\client-error.txt";throw "External client exit $($external.ExitCode)"}
+    Get-Content "$offline\client.txt"
     if(!$RunPlayer){return}
     if(Get-Process Unity,PoseProbe,Firewatch,OuterWilds,vrserver,vrmonitor -ErrorAction SilentlyContinue){throw 'Runtime busy'}
     New-Item -ItemType Directory -Path $logs |Out-Null

@@ -24,6 +24,15 @@ The fixture supplies two synthetic 3 by 4 tracking transforms. The verifier
 independently checks translation, rotation, generation and frame in each
 managed callback copy.
 
+The offline preflight also compiles the registration example and
+ExternalClient into a different assembly from the shipping host source.
+A test-only frame owner supplies synthetic publications. Short descriptors,
+wrong versions, unsupported capabilities and wrong phase or thread declarations
+must return distinct refusals with no ticket. A worker cannot register,
+publish or stop the owner. The same frame then succeeds on the owner, and
+explicit stop suppresses the next callback. This separate assembly check
+runs on x64 .NET Framework only.
+
 ## Observation at 42f1128
 
 The single Unity 2019.4.31f1 run under
