@@ -1,0 +1,96 @@
+# Synthetic uGUI pointer for a selected game canvas
+
+This #49 adapter is a source opt-in for a controlled Unity 2019.4 Mono host.
+It has no registration hook. The injector, headset panel and platform input
+modules do not load it. The host supplies all levels and coordinates. No
+mouse, keyboard, controller, cursor or VR API is used to produce samples.
+
+## Contract
+
+Compile the two files in `adapters/UguiPointer` with the existing geometry
+sources listed in `diagnostics/UguiPointer/Prepare.ps1` or reference their
+public types. Construct one `SyntheticUguiPointer` on the Unity main thread
+with the current EventSystem and the chosen root canvas GraphicRaycaster.
+Use an active Screen Space Camera canvas on display zero with its original
+camera restored and no target texture. The selected canvas must own this
+interaction surface. Other canvases are never searched for hits. The host
+must reserve this synthetic channel and avoid simultaneously feeding the
+same action through a game module.
+
+For each capture supply a `PanelHitMap` with the full projected corners
+in bottom-left, top-left, top-right, bottom-right order, and the eye width
+and height. Supply a continuous bottom-left eye coordinate (add 0.5 to
+integer pixel indices for centres). The shared PanelPixels rectangle bounds
+the visible whole pixels. Normalization uses the **unclipped** rectangle.
+The original camera pixelRect supplies the desktop origin and scale. A
+capture clipped on the left therefore still hits the corresponding interior
+column. The map assumes the entire original viewport was placed on an
+axis-aligned panel. Canted, curved, masked multi-canvas and multi-display
+routing, navigation, text and cross-canvas drops are outside this slice.
+
+Call `Sample(selected, map, eyePixel, tracked, focused, pressed, scroll)`
+after restoration. Pass the current selection each time. Forward a neutral
+sample first. On failed capture pass a null map or call `Cancel()` immediately.
+The host must signal loss even if no more samples arrive. Dispose on teardown.
+Recreate the pointer after replacing the canvas, camera or viewport.
+Cancellation sends up and any owed end-drag to surviving handlers and exits
+hover. A new neutral sample is required to rearm. Scroll follows hover while
+drag and release stay with the original handlers. A click requires the same
+leaf and click handler through the up callback. This conservative rule can
+suppress clicks across two children of the same button. Handlers themselves
+can change game state or selection. The adapter never selects a replacement
+module, disables an existing module or writes EventSystem selection.
+
+## Offline replay
+
+From the repository root in Windows PowerShell:
+
+```powershell
+dotnet run --project tests/UguiPointer -c Release
+python -m unittest discover -s diagnostics/UguiPointer
+& ./diagnostics/UguiPointer/Prepare.ps1
+```
+
+The .NET checks use the real mapping and dispatch code with chosen raycast
+leaves. Python negative controls exercise the trace reader. Prepare compiles
+against installed Unity and uGUI references and stages a unique local
+project. None of these steps establishes actual Unity handler delivery.
+
+## Exclusive validation runbook
+
+One separately authorized validator sequence on the primary Windows desktop.
+Allow 240 seconds for planning. Use the reviewed clean SHA, Unity 2019.4.31f1
+with Windows Mono support and built-in com.unity.ugui 1.0.0. Use a clean
+shell without injection or VR overrides. No SteamVR, hardware graphics, game
+installation, physical input or OS input automation. Stop on the first failure
+and retain the project, logs, exit codes, elapsed times and any partial trace.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe'
+$project = & ./diagnostics/UguiPointer/Prepare.ps1 -Editor $editor
+$build = Start-Process -FilePath $editor -WindowStyle Hidden -PassThru -WorkingDirectory $project -ArgumentList @(
+    '-batchmode','-nographics','-quit','-projectPath',('"' + $project + '"'),
+    '-executeMethod','BuildPointerGame.Build','-logFile',('"' + $project + '\editor.log"'))
+if (!$build.WaitForExit(180000) -or $build.ExitCode) { throw 'Fixture build incomplete' }
+$exe = Join-Path $project 'Player\Pointer.exe'
+$player = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -WorkingDirectory "$project\Player" -ArgumentList @(
+    '-batchmode','-nographics','-screen-width','800','-screen-height','600','-screen-fullscreen','0',
+    '-logFile',('"' + $project + '\player.log"'))
+if (!$player.WaitForExit(45000) -or $player.ExitCode) { throw 'Fixture player incomplete' }
+python ./diagnostics/UguiPointer/verify.py "$project\Player\events.txt"
+if ($LASTEXITCODE) { throw 'Unexpected game trace' }
+Get-FileHash -LiteralPath "$project\inputs.json","$project\editor.log","$project\player.log",$exe,
+    "$project\Player\Pointer_Data\Managed\Assembly-CSharp.dll","$project\Player\events.txt"
+```
+
+Require both owned processes exited, no exceptions or input errors in logs,
+a clean checkout and a fresh trace with exactly 151 handler records plus
+the original active module advancing another frame with selection intact.
+The game observer records cell, event, pointer ID, screen and canvas-local
+positions, event cameras, press origin, movement and scroll. The reader
+checks two differently scaled grids, clipped edges, drag across cells,
+release, scroll, tracking/focus/selection/capture loss during press and drag,
+replacement during up, held recovery and disposal. Record cleanup separately.
+Timeout is a stop and escalation condition. A pass applies only to this
+controlled scene and synthetic channel.

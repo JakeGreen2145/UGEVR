@@ -1,0 +1,25 @@
+# Offline reference build and isolated project staging only. Never starts Unity.
+param([string]$Editor='C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe')
+$ErrorActionPreference='Stop'
+$root=(Resolve-Path "$PSScriptRoot\..\..").ProviderPath
+$project=Join-Path $root ('build\ugui-pointer-'+[guid]::NewGuid().ToString('N'))
+$data=Join-Path (Split-Path $Editor -Parent) 'Data'
+$managed="$data\Managed"
+$unity="$managed\UnityEngine"
+$ui="$data\Resources\PackageManager\ProjectTemplates\libcache\com.unity.template.3d-4.2.8\ScriptAssemblies\UnityEngine.UI.dll"
+$refs=@("$managed\UnityEditor.dll","$unity\UnityEngine.dll","$unity\UnityEngine.CoreModule.dll",
+    "$unity\UnityEngine.UIModule.dll","$data\MonoBleedingEdge\lib\mono\4.7.1-api\Facades\netstandard.dll",$ui)
+New-Item -ItemType Directory -Path "$project\Assets\Editor","$project\Packages","$project\ProjectSettings" | Out-Null
+$files=@("$root\src\CameraOffset.cs","$root\src\TrackingMath.cs","$root\src\EyeProjection.cs","$root\src\OverlayPanelGeometry.cs",
+    "$root\adapters\UguiPointer\PanelHitMap.cs","$root\adapters\UguiPointer\SyntheticUguiPointer.cs",
+    "$PSScriptRoot\PointerGame.cs","$PSScriptRoot\CellTrace.cs","$PSScriptRoot\SentinelModule.cs")
+$builder="$PSScriptRoot\BuildPointerGame.cs"
+$options=@($refs | ForEach-Object { "/reference:$_" })
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /warnaserror "/out:$project\ReferenceCheck.dll" @options @files $builder
+if ($LASTEXITCODE) { throw 'Unity and uGUI reference compilation failed.' }
+Copy-Item -LiteralPath $files -Destination "$project\Assets"
+Copy-Item -LiteralPath $builder -Destination "$project\Assets\Editor"
+'{"dependencies":{"com.unity.ugui":"1.0.0"}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
+'m_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
+Get-FileHash -LiteralPath ($files + $builder + $refs) | Select-Object Path,Hash | ConvertTo-Json | Set-Content "$project\inputs.json" -Encoding UTF8
+Write-Output $project
