@@ -40,6 +40,27 @@ The offline checks require the same pinned dependencies as preparation.
 They use the shipping transport DLL, a scripted loader and CPU WARP.
 Never disable a graphics adapter or trigger removal on a running device.
 
+The package test also runs `msaa-lifetime` in its own CPU WARP process.
+This additional check requires the D3D12 debug layer from Windows Graphics
+Tools. It does not change the 29 preparation modes or add a player profile.
+
+* Check 60 four-sample pairs at 128×64, then 60 at 256×128. The white chart
+  tests geometry and retirement here. The separate `msaa-pass` chart below
+  tests sample averaging.
+* Withhold the producer fence for frame 121. Simulate Unity reset callbacks
+  with a replacement render thread and an already-advanced fence. Keep the
+  old eyes leased until the original fence completes. Require one canceled
+  frame and reject both previous generations' callbacks and identities
+  while frame 122 is armed.
+* Check another 60 pairs at 256×128, stable replacement epoch, release of
+  all six targets, desktop restoration and `close CCLSCLSCLSI`. Inspect the
+  debug queue at both replacements and shutdown. Fail on discarded messages,
+  warnings, errors or corruption. Only warning 820 about the chart's
+  unoptimized render-target clears is exempt.
+
+This simulates registry changes on a healthy software device. It provides
+no evidence of physical removal recovery or sustained game performance.
+
 ### Offline 4× controls
 
 The managed WARP harness drives the packaged DLL with a scripted registry
@@ -232,6 +253,31 @@ exits, build and run receipts, scripted loader receipt, BepInEx log, replay
 and zero-residual process cleanup evidence. Preserve all available files on
 refusal and report the first divergence. Do not substitute a runtime, force
 plugin registration or weaken the checks. No external compositor claim.
+
+## Controlled resolve at 66cb621
+
+On 19 December 2026, attempt 1 of `v5-mono-msaa4x-66cb621` passed on
+[#409](https://github.com/JakeGreen2145/UGEVR/pull/409) at `66cb621`
+with frozen base `08d86ab1`. The disposable Unity 2019.4.31f1 Win64 Mono
+D3D12 player used the packaged injector and private scripted loader.
+
+Replay confirmed 48 ordered pairs and 96 draws with stable revision and
+epoch (1, 1). Both 128×64 eyes retained directly bound four-sample linear
+RGBA8 views. On every pair, each eye had 256 chart pixels at RGBA
+(63, 0, 189, 255) and 7,936 opaque black pixels. Selecting a single red
+or blue sample would have failed the chart check.
+
+The desktop was restored, both targets released and the loader closed in
+`CCLSI` order. The observer, editor and player each exited zero. No owned
+processes remained. This result covers opt-in 4× rendering with scripted
+poses. The default remains single-sample. External presentation and
+sustained game rendering remain unverified.
+
+| Artifact | SHA-256 |
+|---|---|
+| Preflight | `12fc82079f32c2ebba3efb000affc73ac6d50eb44a487a72ac9ec9e53d677cf1` |
+| Run | `610063f1cecaf522563965d9ed1c4fdeef7a991e6511259d0c70254d035115f0` |
+| Validator record | `42268a15f902f49cdc503b4bfc954393a0844a036463019a1098b7f505a6fc34` |
 
 ## Controlled result at 9395c68
 

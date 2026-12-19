@@ -415,6 +415,7 @@ class Package(unittest.TestCase):
             self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
+            self.check_debug_lifetime(tests)
             for mode in modes:
                 folder = tests / mode
                 if mode == "missing":
@@ -448,6 +449,29 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_debug_lifetime(self, tests):
+        # Extra WARP-only stress case. Keep it out of the player profiles.
+        folder = tests / "msaa-lifetime"
+        folder.mkdir()
+        loader = folder / "openxr_loader.dll"
+        loader.write_bytes((tests / "openxr_loader.dll").read_bytes())
+        check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader),
+                                "msaa-lifetime", "-v5FixtureResize"],
+                               cwd=tests, capture_output=True, text=True, timeout=60)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("PASS WARP debug retirement", check.stdout.splitlines())
+        rows = []
+        for frame in range(1, 182):
+            time = 123456789 + (frame - 1) * 11111111
+            if frame == 121:
+                rows.append(f"cancel {time}")
+                continue
+            pixels = 8192 if frame <= 60 else 32768
+            pair = frame if frame < 121 else frame - 1
+            rows.append(f"pair {pair} {time} {pixels} {pixels}")
+        rows.append("close CCLSCLSCLSI")
+        self.assertEqual((folder / "loader.receipt").read_text().splitlines(), rows)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 {
   "version": 3,
   "tests": {
-    "actions-offline": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "actions-offline"], "paths": ["diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs", "diagnostics/UnityOpenXR/ReadLocalActions.ps1", "scripts/Test-OpenXRActionHost.ps1"], "held": false},
+    "actions-offline": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "actions-offline"], "paths": ["diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs", "diagnostics/UnityOpenXR/ReadLocalActions.ps1", "scripts/Test-OpenXRActionHost.ps1", "src/OpenXRActions.cpp", "src/OpenXRActions.h", "controller/UGEVR.Controller/OpenXRBindings.cs", "tests/OpenXRBindings/*", "scripts/Test-OpenXRActions.ps1", "tests/native/OpenXRActionsContract.cpp"], "held": false},
     "alternating-contract": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/AlternatingEyes", "-p:NuGetAudit=false"], "paths": ["tests/AlternatingEyes/*", "src/StereoCaptureHistory.cs", "diagnostics/UnityAlternatingEyes/*"], "held": false},
     "alternating-eyes": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityAlternatingEyes/AlternatingEyesProbe.cs", "scripts/Test-UnityAlternatingEyes.ps1"], "held": false},
     "authoring": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/AuthoringOperations", "-p:NuGetAudit=false"], "paths": ["src/Authoring*", "tests/Authoring*"], "held": false},
@@ -22,7 +22,7 @@
     "isolated-boot": {"resource": "singleton", "argv": [], "paths": ["scripts/Invoke-IsolatedBootCheck.ps1"], "held": true},
     "links": {"resource": "repo", "argv": ["@links"], "paths": ["*.md"], "held": false},
     "mount": {"resource": "repo", "argv": ["python", "-B", "tests/CameraMount/run.py"], "paths": ["src/CameraMount.cs", "tests/CameraMount/*"], "held": false},
-    "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs"], "held": false},
+    "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs", "src/OpenXRActions.cpp", "src/OpenXRActions.h"], "held": false},
     "openxr-depth": {"resource": "gpu", "argv": [], "paths": [], "held": false},
     "pointer": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UguiPointer.test_verify"], "paths": ["diagnostics/UguiPointer/*", "adapters/UguiPointer/*", "tests/UguiPointer/*"], "held": false},
     "policy": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tools.pr_readiness.test_policy", "tools.pr_readiness.test_single_app", "tools.pr_readiness.test_routing"], "paths": ["tools/pr_readiness/*", ".github/workflows/*", "tools/validation_queue/publisher/*"], "held": false},
@@ -39,6 +39,8 @@
     "stored-attachment-replay": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "discover", "-s", "diagnostics/UnityAttachment", "-p", "test_stored_replay.py"], "paths": ["diagnostics/UnityAttachment/test_stored_replay.py"], "held": false},
     "profile-build": {"resource": "repo", "argv": ["dotnet", "build", "controller/UGEVR.Controller", "-c", "Release", "-p:NuGetAudit=false"], "paths": ["tests/test_profiles_cli.py"], "held": false},
     "profile-cli": {"resource": "repo", "argv": ["python", "-B", "tests/test_profiles_cli.py"], "paths": ["tests/test_profiles_cli.py"], "held": false},
+    "support-bundle": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.test_support_bundle", "tests.test_retained_support"], "paths": ["diagnostics/support_bundle.py", "tests/test_support_bundle.py", "tests/test_retained_support.py", "diagnostics/render_evidence.py", "tests/test_render_evidence.py"], "held": false},
+    "support-render": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.test_render_evidence"], "paths": ["diagnostics/render_evidence.py", "tests/test_render_evidence.py"], "held": false},
     "syntax": {"resource": "repo", "argv": ["@syntax"], "paths": ["*.ps1", "*.csproj", "*.props", "*.json", "*.xml", "tools/*.py", "diagnostics/*.py", "scripts/*.py", "tests/*.py"], "held": false},
     "turning": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/Turning", "-p:NuGetAudit=false"], "paths": ["src/TrackingMath.cs", "src/CameraOffset.cs", "sdk/turning/*", "sdk/roomscale/*", "tests/Turning/*"], "held": false},
     "turning-verifier": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.Turning.test_verify"], "paths": ["diagnostics/Turning/*", "tests/Turning/*"], "held": false},

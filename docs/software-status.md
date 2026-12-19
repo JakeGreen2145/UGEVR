@@ -28,7 +28,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | [Mono, OpenXR, D3D11](#openxr-on-mono) | The scripted player passed focus, restart and resize. The edge fixture matched both eyes across eight pairs. | Verify sleep recovery and qualify two runtime families. |
 | [IL2CPP, OpenXR, D3D11](#openxr-on-il2cpp) | The cooperative player handled camera replacement, a timed LOCAL reference-space change and scene unload with late callbacks. | Test reference-space changes with an external runtime. |
 | [Hosted IL2CPP, Windows x64](#hosted-il2cpp) | The replacement player rejected stale commands, restored a stereo pair and detached while running. | Use [offline interop inspection](il2cpp-admission.md) to identify missing APIs and stubs before testing existing games. Verify attachment in supported games and external runtime behavior. |
-| [Mono, D3D12, Unity 2019](#d3d12-on-mono) | Scripted players passed baseline rendering, resize, same-size eye target replacement and session reset on a healthy device. | Verify sustained game rendering, device loss and external compositor submission. |
+| [Mono, D3D12, Unity 2019](#d3d12-on-mono) | Scripted players passed baseline rendering, opt-in 4× resolve, resize, same-size eye target replacement and session reset on a healthy device. | Verify sustained game rendering, device loss and external compositor submission. |
 | D3D12, OpenVR and OpenXR | [Unity v7 plugin](unity-d3d12-plugin.md) passed scripted OpenVR and [OpenXR](openxr-d3d12-session.md) submission with CPU WARP. | The direct path needs v7 and exclusive queue access. OpenVR also needs independent compositor and GPU release evidence. |
 
 ## Evidence and next software work
@@ -53,6 +53,8 @@ The [OpenXR depth path](openxr-d3d11-depth.md) rejects a stereo pair when a priv
 The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) compares physical clip distances and depth direction before submission. CPU WARP tests covered mismatched units, stale predictions and swapped attachments. The [controller preview](openxr-d3d11-depth.md#discover-and-preview-the-check) shows which routes support the check and prints startup arguments without launching a player. The earlier D24 player pass did not exercise this check.
 
 ## Current work
+
+In the [synthetic stereo delay test](retained-timeline.md#check-a-known-stereo-delay-offline), using the latest pose missed the marker by 5 pixels with one frame of delay and 14 pixels with two. Matching the two eye stamps to the recorded pose removed both errors. Real captures still need an independent measurement of source pose age.
 
 The [offline timeline](retained-timeline.md) can be included in a locally approved support ZIP. Export omits raw logs and media from the timeline and uploads nothing. [Manual Lua registration](../sdk/lua/Injector.md) passed on the compiled bridge with a controlled host. The same controlled host verified profile-local settings bound to the script digest. A [headless Mono player](../diagnostics/UnityLuaPose/Validation.md) at `aa8c732` passed synthetic pose delivery, profile isolation, revocation checks and cleanup. Settings panels and game-driven Lua callbacks remain open.
 
@@ -112,6 +114,8 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
+The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The separate Unity result below covers a fixed size on a healthy device.
+
 The [v5 player](../diagnostics/UnityV5Camera/Validation.md) rendered three scripted OpenXR pairs in six draws. Pose and fence identities matched, all 8,192 pixels per eye matched on every pair, and the session drained. The [48-pair test](../diagnostics/UnityV5Transport/Validation.md#controlled-transport-refusal-at-ff4e978) at `ff4e978` exited before the first pair and supplied no native drain receipt.
 
 The [corrected player at 746c820](../diagnostics/UnityV5Transport/Validation.md#controlled-issuer-result-at-746c820) passed 48 scripted pairs in 96 draws. Both eyes matched and fence 853 completed. The player restored the camera and drained the session. The [packaged Mono run for #292](../diagnostics/UnityV5Mono/Validation.md#controlled-result-at-9395c68) verified 48 scripted pairs in 96 draws, all 8,192 pixels per eye, desktop restoration and ordered shutdown.
@@ -126,11 +130,13 @@ The [session reset test](https://github.com/JakeGreen2145/UGEVR/pull/369) at `85
 
 The [format checks](https://github.com/JakeGreen2145/UGEVR/pull/382) at `ab53a04` recheck linear RGBA8 while the player owns the eye targets. Offline controls changed the reported format during rendering and while work was pending on each queue. A separate healthy-device player run verified 48 pairs, 96 draws, 8,192 pixels per eye, restoration and drain. Replay matched and all three exits were zero. The validator missed the player PID sample and verified cleanup using the direct child exit and a fresh process inventory. No live format transition or device fault was exercised.
 
-The publisher stopped after posting readiness for #393. The following results cover the tested revision only.
+The publisher stopped after posting readiness for #393. The two #393 results below apply only to its tested revision.
 
-The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged Unity player excludes this export and still requires single-sample eyes.
+The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged player at that revision excluded this export and required single-sample eyes.
 
-A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained. Multisampled Unity rendering and external compositor delivery remain unverified.
+A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained.
+
+The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-resolve-at-66cb621) at `66cb621` passed 48 scripted pairs and 96 draws. Each eye matched all 8,192 pixels per pair, including 256 chart pixels with the expected blend of one red and three blue samples. Replay confirmed stable ownership, desktop restoration, target release and ordered drain. All three exits were zero and no owned processes remained. Single-sample remains the default. External compositor delivery remains unverified.
 
 ## Workflow evidence
 
@@ -149,6 +155,8 @@ To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), t
 The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection before each protected command. The [cooperative launcher](frontend-provider.md) passed seven offline cases.
 
 ### Input and feedback
+
+A cooperative player can [shift either stick to four directions](openxr-local-player.md#shift-a-stick-to-a-four-way-d-pad). Holding the modifier suppresses its ordinary action and the selected stick. South cannot also serve as Confirm. The [local aim toggle](../diagnostics/UnityLocalGameplay/Validation.md#opt-in-aim-toggle) starts in Game mode and returns there if tracking is lost. Switching back requires neutral input and a fresh press. Both changes have offline coverage.
 
 The [desktop action SDK](../sdk/examples/actions/README.md) passed independent C and C++ client checks and C# checks on .NET Framework 3.5 and .NET 10. The private host delivered synthetic Index input and refused the mismatched Touch profile. Clients read a snapshot during the callback on the frame owner thread. The host rejects mismatched bindings and stale samples and delivers cancellation with neutral controls. Existing pose clients passed their regression suites. The action example does not sample devices or run inside a game.
 
@@ -187,6 +195,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+The [profile attachment host](visual-attachment.md#use-a-saved-hmd-rule-with-the-software-pose-feed) starts disabled and invalidates approval when the pose feed changes generation. A disposable store reproduced confirmed headset calibration after simulated relaunch and recenter. The [cooperative rig](../sdk/examples/UnityTrackedRig/README.md) pairs a head callback with two grips supplied by the frame owner. Offline tests on both managed runtimes exercised reset, destruction of one target and replacement. Unity scene ordering remains unverified.
 
 [Desktop selection and camera edits](../diagnostics/UnityCameraSelection/README.md), [visual offsets](../diagnostics/UnityAttachment/README.md) and [pose callbacks](../diagnostics/UnityPoseHost/README.md) passed controlled players. [Object and bone mounts](camera-mount.md) passed offline composition tests.
 

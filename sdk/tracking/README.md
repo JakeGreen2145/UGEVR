@@ -6,6 +6,9 @@ still carries only the head. The producer needs both tracked grips for the
 same prediction, frame and tracking generation. Buttons, aim poses and the
 action SDK alone cannot supply them. There is no device lookup or XR startup.
 
+The [cooperative Unity example](../examples/UnityTrackedRig/README.md)
+owns a private publisher and carries the subscription identity across scene changes.
+
 ## Explicit setup
 
 Compile the component with [UGEVR.Pose](../managed/UGEVR.Pose.csproj),

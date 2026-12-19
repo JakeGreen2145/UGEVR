@@ -44,6 +44,27 @@ class Attachments(unittest.TestCase):
             options.extend(["--source", source])
         return self.cli("attachment", action, *self.identity, "--selector-revision", selector, *options, ok=ok)
 
+    def test_confirmed_calibration_requires_current_rule_source_and_revisions(self):
+        def save(rule, expected, source="Hmd", ok=True):
+            return self.attachment("save-calibration", *POSE, "--rule-revision", rule,
+                                   expected=expected, source=source, ok=ok)
+
+        save("1", 0, ok=False)
+        self.attachment("save", expected=0, source="Hmd")
+        first = save("1", 0)
+        save("1", 0, ok=False)
+        save("1", 0, source="LeftGrip", ok=False)
+        self.attachment("save", expected=1, source="Hmd")
+        save("1", 1, ok=False)
+        self.assertEqual(self.attachment("load-calibration", source="Hmd"), first)
+        second = save("2", 1)
+        self.assertEqual(second["revision"], "2")
+        self.attachment("remove", expected=2)
+        save("3", 2, ok=False)
+        self.assertEqual(self.attachment("load-calibration", source="Hmd"), second)
+        self.select()
+        save("2", 2, ok=False)
+
     def test_independent_sources_and_removal(self):
         poses = {}
         for i, source in enumerate(SOURCES):

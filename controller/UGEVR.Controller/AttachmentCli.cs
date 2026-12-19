@@ -18,7 +18,7 @@ internal static class AttachmentCli
         if (write) allowed.Add("expected-revision");
         if (action == "resolve") allowed.AddRange(["rule-revision", "calibration-revision"]);
         if (calibration || action == "save") allowed.Add("source");
-        if (action == "save-calibration") allowed.AddRange(["offset-world", "rotation-xyzw"]);
+        if (action == "save-calibration") allowed.AddRange(["offset-world", "rotation-xyzw", "rule-revision"]);
         options.Allow(allowed.ToArray());
 
         var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
@@ -63,6 +63,18 @@ internal static class AttachmentCli
         };
         if (calibration)
         {
+            if (options.Has("rule-revision"))
+            {
+                var ruleFile = Path.Combine(directory, "rule.yaml");
+                ProfileStore.CheckPath(ruleFile);
+                if (!Path.Exists(ruleFile)) throw new InvalidOperationException("No saved rule for this calibration.");
+                var ruleIdentity = new Dictionary<string, string>(identity) { ["kind"] = "visual_attachment" };
+                ruleIdentity.Remove("source");
+                var rule = Read(ruleFile, ruleIdentity, calibration: false);
+                if (rule["revision"] != options.Required("rule-revision") ||
+                    rule.GetValueOrDefault("source") != source)
+                    throw new InvalidOperationException("Stale rule or source for this calibration.");
+            }
             next["offset_world"] = Vector(options.Required("offset-world"), 3);
             next["rotation_xyzw"] = Vector(options.Required("rotation-xyzw"), 4);
         }

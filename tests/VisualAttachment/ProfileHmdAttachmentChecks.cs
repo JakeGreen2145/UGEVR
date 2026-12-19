@@ -93,12 +93,13 @@ static class ProfileHmdAttachmentChecks
             """;
         string reviewed = cli == null ? fallback : cli.Resolve() ??
             throw new InvalidDataException("The disposable profile must resolve before the fixture starts.");
+        string current = reviewed;
         bool removed = false;
         int reads = 0;
         string Resolve()
         {
             ++reads;
-            return cli != null ? cli.Resolve() : removed ? null : reviewed;
+            return cli != null ? cli.Resolve() : removed ? null : current;
         }
 
         var profile = new HmdAttachmentProfile(game, build, selector, 1, 1, 1, reviewed, Resolve);
@@ -196,15 +197,91 @@ static class ProfileHmdAttachmentChecks
         feed.Send(3, 1);
         Check(!Render(replacement, 3, 1, forbidden, out _), "re-enable does not renew approval");
         Confirm(replacement, Inspect(replacement));
+        var desired = new RigidPose(new Position(14, 27, 25), Orientation.Identity);
+        HmdCalibrationPreview Preview(ulong frame)
+        {
+            var t = second.transform;
+            int before = t.Writes;
+            Check(host.PreviewCalibration(replacement, 3, frame, anchor, origin, 2, true, desired,
+                out var preview) == AuthoringStatus.Unique && t.Writes == before, "preview without transform write");
+            var p = preview.ProposedOffset.Position;
+            Check(Math.Abs(p.X - 3) < 1e-6 && Math.Abs(p.Y - 1) < 1e-6 && Math.Abs(p.Z - 2) < 1e-6 &&
+                  Math.Abs(preview.ProposedOffset.Rotation.Y + Math.Sqrt(.5)) < 1e-6 &&
+                  preview.SavedOffset.Position.X == .5, "independent local offset and old value");
+            return preview;
+        }
+        bool ForbiddenSave(HmdCalibrationPreview _) => throw new InvalidOperationException("unexpected save");
+        feed.Send(3, 2);
+        var preview = Preview(2);
+        Check(host.CancelCalibration(preview) == AuthoringStatus.Complete &&
+              host.ConfirmCalibration(replacement, preview, ForbiddenSave) == AuthoringStatus.Stale &&
+              Resolve() == reviewed, "cancel invalidates the token and leaves the store untouched");
+
+        preview = Preview(2);
+        Check(host.ConfirmCalibration(roots, preview, ForbiddenSave) == AuthoringStatus.Stale &&
+              Resolve() == reviewed, "scene replacement between preview and confirmation refuses persistence");
+        Confirm(replacement, Inspect(replacement));
+        Check(host.PreviewCalibration(replacement, 3, 2, anchor, origin, 2, true, desired, out _) ==
+              AuthoringStatus.Stale, "renewal needs a post-approval sample");
+        feed.Send(3, 3);
+        preview = Preview(3);
+        var renewed = Preview(3);
+        Check(host.ConfirmCalibration(replacement, preview, ForbiddenSave) == AuthoringStatus.Stale,
+              "latest preview is the only confirmable one");
+        int saves = 0;
+        Check(host.ConfirmCalibration(replacement, renewed, confirmed =>
+        {
+            ++saves;
+            Check(confirmed == renewed && confirmed.Profile.RuleRevision == 1 &&
+                  confirmed.Profile.CalibrationRevision == 1, "exact confirmed profile and pins");
+            if (cli != null)
+                cli.Run("save-calibration", "--source Hmd --rule-revision 1 --expected-revision 1" +
+                    " --offset-world " + confirmed.OffsetWorld + " --rotation-xyzw " + confirmed.RotationXyzw);
+            else
+                current = reviewed.Replace("calibration_revision: \"1\"", "calibration_revision: \"2\"")
+                    .Replace("0.5,0.25,0.125", confirmed.OffsetWorld)
+                    .Replace("0,0,0,1", confirmed.RotationXyzw);
+            return true;
+        }) == AuthoringStatus.Complete && saves == 1 &&
+              host.ConfirmCalibration(replacement, renewed, ForbiddenSave) == AuthoringStatus.Stale &&
+              host.InspectTarget(replacement, out _) == AuthoringStatus.Disabled,
+              "save executes once and retires the previous binding");
+        Check(host.Disable() == PoseStatus.Ok && host.Enable(profile, feed.Subscribe) == PoseStatus.Stopped,
+              "the original calibration revision cannot relaunch");
+        string ResolveUpdated() => cli != null
+            ? cli.Run("resolve", "--rule-revision 1 --calibration-revision 2")
+            : removed ? null : current;
+        var updated = new HmdAttachmentProfile(game, build, selector, 1, 1, 2, ResolveUpdated(), ResolveUpdated);
+        host = new ProfileHmdVisualAttachment();
+        Check(host.Enable(updated, feed.Subscribe) == PoseStatus.Ok, "new session reads saved offset");
+        Confirm(replacement, Inspect(replacement));
+        feed.Send(4, 1);
+        void ObserveCalibration(Vector3 position)
+        {
+            var transform = second.transform;
+            Check(Math.Abs(transform.position.x - position.x) < 1e-5 &&
+                  Math.Abs(transform.position.y - position.y) < 1e-5 &&
+                  Math.Abs(transform.position.z - position.z) < 1e-5 &&
+                  Math.Abs(transform.rotation.y) < 1e-6 && Math.Abs(transform.rotation.w - 1) < 1e-6,
+                  "reproduce authored alignment using saved local offset");
+        }
+        Check(Render(replacement, 4, 1, () => ObserveCalibration(new Vector3(14, 27, 25)), out _),
+              "relaunch restores authored calibration");
+        origin.RecenterPosition(new Position(2, 5, 4));
+        feed.Send(4, 2);
+        Check(Render(replacement, 4, 2, () => ObserveCalibration(new Vector3(12, 21, 27)), out _) &&
+              ResolveUpdated() == updated.ReviewedSnapshot, "recenter composes the same saved offset in the new origin");
+        Restored(second);
+
         if (cli != null) cli.Run("remove", "--expected-revision 1");
         removed = true;
-        feed.Send(3, 2);
+        feed.Send(4, 3);
         int writes = second.transform.Writes;
-        Check(!Render(replacement, 3, 2, forbidden, out status) && status == AuthoringStatus.Disabled &&
+        Check(!Render(replacement, 4, 3, forbidden, out status) && status == AuthoringStatus.Disabled &&
               second.transform.Writes == writes &&
               host.InspectTarget(replacement, out _) == AuthoringStatus.Disabled, "revocation retires binding");
-        Check(host.Disable() == PoseStatus.Ok && feed.Stops == 2 &&
-              host.Enable(profile, feed.Subscribe) == PoseStatus.Stopped && feed.Starts == 2,
+        Check(host.Disable() == PoseStatus.Ok && feed.Stops == 3 &&
+              host.Enable(updated, feed.Subscribe) == PoseStatus.Stopped && feed.Starts == 3,
               "revoked profile cannot resubscribe");
         Restored(second);
         Check(firstRoot.transform.Writes == 0 && secondRoot.transform.Writes == 0, "root untouched");

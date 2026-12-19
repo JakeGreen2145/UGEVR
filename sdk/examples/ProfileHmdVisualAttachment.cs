@@ -29,18 +29,20 @@ namespace Ugevr
     }
 
     // Explicit opt-in consumer of PoseClient v1. The host owns scheduling, approved roots and drawing.
-    public sealed class ProfileHmdVisualAttachment
+    public sealed partial class ProfileHmdVisualAttachment
     {
         public delegate PoseStatus Subscribe(Action<PoseBorrow> consume, out PoseClient client);
 
         static readonly RigidPose NoEyeOffset = new RigidPose(new Position(), Orientation.Identity);
         readonly Thread owner = Thread.CurrentThread;
         RebindingVisualAttachment attachment;
+        HmdAttachmentProfile profile;
+        AuthoringHandle approvedTarget;
         PoseClient client;
         HeadPose latest;
         ulong generation, frame;
         long sequence;
-        bool approved, ready, busy;
+        bool ready, busy;
 
         public PoseStatus Enable(HmdAttachmentProfile profile, OpenVrPoseHost poseHost)
         {
@@ -71,6 +73,7 @@ namespace Ugevr
                 generation = frame = 0;
                 sequence = 0;
                 attachment = pending;
+                this.profile = profile;
                 return PoseStatus.Ok;
             }
             finally { busy = false; }
@@ -112,7 +115,7 @@ namespace Ugevr
                 if (status == AuthoringStatus.Disabled) Retire();
                 if (status == AuthoringStatus.Unique)
                 {
-                    approved = true;
+                    approvedTarget = candidate;
                     ready = false;
                 }
                 return status;
@@ -135,7 +138,7 @@ namespace Ugevr
             generation = head.Generation;
             frame = head.Frame;
             latest = head;
-            ready = approved;
+            ready = approvedTarget != null;
         }
 
         public bool TryGetPendingFrame(out ulong poseGeneration, out ulong poseFrame)
@@ -154,20 +157,13 @@ namespace Ugevr
             if (draw == null) throw new ArgumentNullException("draw");
             targetStatus = AuthoringStatus.WrongThread;
             if (Thread.CurrentThread != owner) return false;
-            targetStatus = approved ? AuthoringStatus.Unique : AuthoringStatus.Disabled;
+            targetStatus = approvedTarget != null ? AuthoringStatus.Unique : AuthoringStatus.Disabled;
             if (attachment == null || busy || !ready || generation != poseGeneration || frame != poseFrame)
                 return false;
             ready = false;
             if (sequence == long.MaxValue) { Retire(); targetStatus = AuthoringStatus.Disabled; return false; }
-            if (origin == null || !origin.Initialized) return false;
             RigidPose world;
-            try
-            {
-                var head = new RigidPose(new Position(latest.X, latest.Y, latest.Z),
-                    new Orientation(latest.Qx, latest.Qy, latest.Qz, latest.Qw));
-                world = TrackingMath.ComposeEye(anchor, head, NoEyeOffset, origin, unitsPerMeter, retainGameTilt);
-            }
-            catch (ArgumentException) { return false; }
+            if (!TryComposeHead(anchor, origin, unitsPerMeter, retainGameTilt, out world)) return false;
 
             busy = true;
             try
@@ -183,16 +179,36 @@ namespace Ugevr
             finally { busy = false; }
         }
 
+        bool TryComposeHead(RigidPose anchor, TrackingOrigin origin, double unitsPerMeter,
+            bool retainGameTilt, out RigidPose world)
+        {
+            world = default(RigidPose);
+            if (origin == null || !origin.Initialized) return false;
+            try
+            {
+                var head = new RigidPose(new Position(latest.X, latest.Y, latest.Z),
+                    new Orientation(latest.Qx, latest.Qy, latest.Qz, latest.Qw));
+                world = TrackingMath.ComposeEye(anchor, head, NoEyeOffset, origin, unitsPerMeter, retainGameTilt);
+                return true;
+            }
+            catch (ArgumentException) { return false; }
+        }
+
         void ClearApproval()
         {
-            approved = ready = false;
+            approvedTarget = null;
+            calibrationPreview = null;
+            ready = false;
             attachment.Detach();
         }
 
         void Retire()
         {
-            approved = ready = false;
+            approvedTarget = null;
+            calibrationPreview = null;
+            ready = false;
             attachment = null;
+            profile = null;
             latest = default(HeadPose);
         }
     }
