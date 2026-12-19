@@ -64,8 +64,13 @@ class Program
         ++checks;
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--visibility-type")
+        {
+            Console.WriteLine(typeof(MeshRenderer).AssemblyQualifiedName);
+            return;
+        }
         var browser = new AuthoringBrowser(Thread.CurrentThread, true);
         var root = new GameObject("Rig");
         var roots = new[] { root };
@@ -187,5 +192,6 @@ class Program
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
         MaterialScopeChecks.Run();
+        VisibilityProfileChecks.Run(args.Length == 1 ? args[0] : null);
     }
 }

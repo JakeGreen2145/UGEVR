@@ -10,8 +10,10 @@ internal static class AuthoringCli
     {
         if (args.Length != 0 && args[0] == "reference")
             return AuthoringReferenceCli.Run(args[1..]);
+        if (args.Length != 0 && args[0] == "visibility")
+            return AuthoringVisibilityCli.Run(args[1..]);
         if (args.Length == 0 || args[0] is not ("save" or "load"))
-            throw new ArgumentException("Use selector save|load|reference.");
+            throw new ArgumentException("Use selector save|load|reference|visibility.");
         var options = new Options(args[1..]);
         bool save = args[0] == "save";
         if (save) options.Allow("storage-root", "game-id", "build-sha256", "input");
