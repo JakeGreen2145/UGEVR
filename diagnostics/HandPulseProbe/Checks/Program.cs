@@ -96,7 +96,7 @@ try
     foreach (bool actions in new[] { false, true })
     foreach (string fault in actions ? inventoryFaults.Concat(new[] {
         "manifest", "set", "lookup", "alias", "update", "ambiguous", "wrongHand", "reject", "lost", "lastGate"
-    }) : inventoryFaults)
+    }).Concat(ActionChecks.BindingFaults.Keys) : inventoryFaults)
     {
         File.WriteAllText(settings, valid);
         var calls = new List<(uint index, uint axis, ushort width)>();

@@ -108,6 +108,8 @@ internal static class ActionStimulus
                 Require(input.UpdateActionState(active, (uint)Marshal.SizeOf<VRActiveActionSet_t>()), "UpdateActionState");
                 bool requested = output.Pulse(hand, amplitude, hz, 100);
                 timer.Restart();
+                if (output.Last == Output.Result.BindingChanged)
+                    reason = $"binding_{output.FailedBinding} route={output.BindingHand?.ToString() ?? "Set"}";
                 log.WriteLine($"{DateTime.UtcNow:O} {step} result={output.Last} error={output.Error ?? EVRInputError.None} reason={reason}");
                 log.Flush();
                 if (!requested) return false;

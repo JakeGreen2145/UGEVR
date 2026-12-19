@@ -114,19 +114,48 @@ namespace Ugevr
             return false;
         }
 
-        bool Bound(Route route)
+        // Preserve only the first failed predicate and route. No additional
+        // OpenVR reads, handles, serials or unbounded per-pulse history.
+        internal enum BindingCheck { None, SetHandle, ActionHandle, SourceHandle, OriginQuery,
+                                     MissingOrigin, MultipleOrigins, OriginInfo, OriginSource, OriginIndex }
+        internal BindingCheck FailedBinding { get; private set; }
+        internal FeedbackHand? BindingHand { get; private set; }
+
+        BindingCheck CheckBinding(Route route)
         {
             ulong action = 0, source = 0;
-            if (!Ok(input.GetActionHandle(route.ActionPath, ref action)) || action != route.Action ||
-                !Ok(input.GetInputSourceHandle(route.SourcePath, ref source)) || source != route.Source) return false;
+            if (!Ok(input.GetActionHandle(route.ActionPath, ref action)) || action != route.Action)
+                return BindingCheck.ActionHandle;
+            if (!Ok(input.GetInputSourceHandle(route.SourcePath, ref source)) || source != route.Source)
+                return BindingCheck.SourceHandle;
 
             // Only dedicated single-origin outputs qualify. A path lookup alone cannot prove routing.
             var origins = new ulong[OpenVR.k_unMaxActionOriginCount];
-            if (!Ok(input.GetActionOrigins(selected.Set, action, origins)) || origins[0] == 0) return false;
-            for (int i = 1; i < origins.Length; i++) if (origins[i] != 0) return false;
+            if (!Ok(input.GetActionOrigins(selected.Set, action, origins))) return BindingCheck.OriginQuery;
+            if (origins[0] == 0) return BindingCheck.MissingOrigin;
+            for (int i = 1; i < origins.Length; i++)
+                if (origins[i] != 0) return BindingCheck.MultipleOrigins;
             var info = new InputOriginInfo_t();
-            return Ok(input.GetOriginTrackedDeviceInfo(origins[0], ref info, (uint)Marshal.SizeOf(typeof(InputOriginInfo_t)))) &&
-                info.devicePath == source && info.trackedDeviceIndex == route.Index;
+            if (!Ok(input.GetOriginTrackedDeviceInfo(origins[0], ref info, (uint)Marshal.SizeOf(typeof(InputOriginInfo_t)))))
+                return BindingCheck.OriginInfo;
+            if (info.devicePath != source) return BindingCheck.OriginSource;
+            if (info.trackedDeviceIndex != route.Index) return BindingCheck.OriginIndex;
+            return BindingCheck.None;
+        }
+
+        bool Bound()
+        {
+            ulong set = 0;
+            if (!Ok(input.GetActionSetHandle(selected.SetPath, ref set)) || set != selected.Set)
+            {
+                FailedBinding = BindingCheck.SetHandle;
+                return false;
+            }
+            FailedBinding = CheckBinding(selected.Left);
+            if (FailedBinding != BindingCheck.None) { BindingHand = FeedbackHand.Left; return false; }
+            FailedBinding = CheckBinding(selected.Right);
+            if (FailedBinding != BindingCheck.None) { BindingHand = FeedbackHand.Right; return false; }
+            return true;
         }
 
         bool Connected(Route route, ETrackedControllerRole role)
@@ -154,15 +183,15 @@ namespace Ugevr
         public bool Pulse(FeedbackHand hand, float intensity, int frequencyHz, int milliseconds)
         {
             Error = null;
+            FailedBinding = BindingCheck.None;
+            BindingHand = null;
             Last = Result.InvalidPulse;
             if ((hand != FeedbackHand.Left && hand != FeedbackHand.Right) || !(intensity > 0 && intensity <= 1) ||
                 frequencyHz != (hand == FeedbackHand.Left ? 80 : 160) || milliseconds != 100) return false;
             try
             {
                 if (!Active()) return Retire(Result.Inactive);
-                ulong set = 0;
-                if (!Ok(input.GetActionSetHandle(selected.SetPath, ref set)) || set != selected.Set ||
-                    !Bound(selected.Left) || !Bound(selected.Right)) return Retire(Result.BindingChanged);
+                if (!Bound()) return Retire(Result.BindingChanged);
                 if (!Connected(selected.Left, ETrackedControllerRole.LeftHand) ||
                     !Connected(selected.Right, ETrackedControllerRole.RightHand)) return Retire(Result.PairChanged);
                 if (!system.IsInputAvailable()) return Retire(Result.Inactive);

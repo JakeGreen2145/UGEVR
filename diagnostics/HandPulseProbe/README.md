@@ -82,3 +82,27 @@ The client now opens the live log read-only with `FileShare.ReadWrite`
 and checks the server identity before and after reading. The offline
 checks cover an active writer, wrong PID, wrong configuration and an
 exclusive lock. The [subsequent legacy run](../test-hmd-driver/hand-haptics.md#observed-steamvr-translation) read the log and reached both hands. The driver changed all three durations.
+
+## Finite action binding refusal
+
+For `BindingChanged`, the client reports the first failed predicate in
+`reason=binding_<check>` and its `route=Set|Left|Right`. The requested
+hand and the failing route may differ. The adapter checks the set, then
+the left and right routes in order. It performs no extra input calls to
+collect these diagnostics. A nonzero API error remains in `error`.
+
+On SteamVR 2.19.7, isolated run `openvr-5ac21d7fd80145c1be11ee812050306e`
+refused the first left action with `BindingChanged`. Instrumented run
+`openvr-6ea9ceb9ad7d41e5bbe59e7af5495f03` used the same diagnostic
+driver, action manifest and controller binding hashes in a fresh registry.
+Both hands bound in the driver, and the server loaded the controller
+binding file. The first left request (0.25, 80 Hz, 100 ms) stopped at
+`binding_MissingOrigin route=Left`. The set, action and hand source
+handles matched. GetActionOrigins returned success with a zero first
+slot. The right route was never evaluated. The logs do not establish
+why the origin was missing.
+
+Both clients exited 1 without submitting a pulse. Both servers exited
+gracefully, recorded zero haptic events and failed the independent
+`--actions` replay with an incomplete trace. Keep the single-origin
+requirement. Loading a binding file alone cannot prove routing.
