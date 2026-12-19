@@ -183,6 +183,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
+
 A cooperative player can [reserve one modified stick direction](openxr-local-player.md#map-one-modified-stick-direction-to-an-action) before neutral admission. For example, holding West and pushing Move right can produce Confirm. Releasing West clears Confirm immediately. Movement stays suppressed until the stick returns to center. A replacement binding needs its own mapping.
 
 The [binding editor](openxr-binding-resolver.md#edit-bindings-offline) can display, set and remove Touch and Index overrides or reset one hand. Offline checks verified persistence in a fresh process, game isolation and all 24 suggested paths. Apply changes by relaunching with a newly resolved selection.
@@ -238,6 +240,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+An author can [save separate selectors](object-authoring.md) for an attachment and a camera mount in the same game and build. Each has its own revision. In a fresh managed process, neither target inherited approval. Replacing or removing one target left the other active. Omitting the role preserves the original selector.
 
 The [headless IL2CPP dial player](../diagnostics/UnityIl2CppDial/README.md) at `7aa96da` retained the `Level` property and `Capture()` method. The approved call captured 37 once. Unloading the scene invalidated an unused approval. A replacement with the same selector rejected the old handle and accepted a fresh approval once. Replay verified nine events. This fixture preserves a known type explicitly. It does not establish access to stripped methods or other applications.
 
