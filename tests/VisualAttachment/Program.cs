@@ -103,6 +103,31 @@ foreach (bool failApply in new[] { false, true })
     Restored();
 }
 t.FailRotation = false;
+foreach (bool combined in new[] { false, true })
+{
+    try
+    {
+        rule.TryRender(browser, roots, handle, 7, good, () => {
+            t.RejectPosition = true;
+            t.RejectRotation = t.RejectFlag = combined;
+            if (combined) throw new InvalidOperationException("draw");
+        });
+        throw new Exception("expected cleanup failure");
+    }
+    catch (VisualRestorationException failure)
+    {
+        Check(failure.Position.Message == "position" && t.hasChanged, "dirty position");
+        if (combined)
+            Check(failure.Operation.Message == "draw" && failure.Rotation.Message == "rotation" &&
+                  failure.ChangedFlag.Message == "flag", "preserve all errors");
+        else
+            Check(failure.Operation == null && failure.Rotation == null && failure.ChangedFlag == null &&
+                  t.localRotation == saved.localRotation, "partial recovery");
+    }
+    t.RejectPosition = t.RejectRotation = t.RejectFlag = false;
+    (t.localPosition, t.localRotation, t.hasChanged) = saved;
+    Restored();
+}
 root.scene = new("Map", 2);
 Refuse("new scene", good, handle);
 root.scene = new("Map", 1);

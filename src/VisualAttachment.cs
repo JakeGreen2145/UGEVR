@@ -22,6 +22,22 @@ namespace Ugevr
         }
     }
 
+    public sealed class VisualRestorationException : Exception
+    {
+        public readonly Exception Operation, Position, Rotation, ChangedFlag;
+
+        internal VisualRestorationException(Exception operation, Exception position,
+            Exception rotation, Exception changedFlag)
+            : base("Visual attachment restoration failed. Stop rendering this attachment.",
+                operation ?? position ?? rotation ?? changedFlag)
+        {
+            Operation = operation;
+            Position = position;
+            Rotation = rotation;
+            ChangedFlag = changedFlag;
+        }
+    }
+
     public sealed class VisualAttachment
     {
         readonly AuthoringHandle selection;
@@ -88,17 +104,32 @@ namespace Ugevr
                 target.rotation = new Quaternion((float)rotation.X, (float)rotation.Y,
                                                  (float)rotation.Z, (float)rotation.W);
                 draw();
-                return true;
             }
-            finally
+            catch (Exception error)
             {
-                // Never resolve a replacement for cleanup. Attempt both fields on partial failure.
-                if (target != null)
-                {
-                    try { target.localPosition = savedPosition; }
-                    finally { target.localRotation = savedRotation; }
-                    target.hasChanged = changed;
-                }
+                Restore(target, savedPosition, savedRotation, changed, error);
+                throw;
+            }
+            Restore(target, savedPosition, savedRotation, changed, null);
+            return true;
+        }
+
+        static void Restore(Transform target, Vector3 savedPosition, Quaternion savedRotation,
+            bool changed, Exception operation)
+        {
+            // Never resolve a replacement. Preserve the original failure and all cleanup errors.
+            if (target != null)
+            {
+                Exception positionError = null, rotationError = null, flagError = null;
+                try { target.localPosition = savedPosition; }
+                catch (Exception error) { positionError = error; }
+                try { target.localRotation = savedRotation; }
+                catch (Exception error) { rotationError = error; }
+                // Do not hide a potentially modified pose from other transform readers.
+                try { target.hasChanged = changed || positionError != null || rotationError != null; }
+                catch (Exception error) { flagError = error; }
+                if (positionError != null || rotationError != null || flagError != null)
+                    throw new VisualRestorationException(operation, positionError, rotationError, flagError);
             }
         }
 

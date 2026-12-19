@@ -4,6 +4,6 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/AuthoringBrowser.cs;../../src/VisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+    <Compile Include="../../src/AuthoringBrowser.cs;../../src/AuthoringSelector.cs;../../src/VisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
   </ItemGroup>
 </Project>

@@ -37,19 +37,25 @@ namespace UnityEngine
         public Transform parent;
         public int childCount => Children.Count;
         public Transform GetChild(int i) => Children[i];
-        public bool hasChanged, FailRotation;
+        bool changed;
+        public bool FailRotation, RejectPosition, RejectRotation, RejectFlag;
+        public bool hasChanged
+        {
+            get => changed;
+            set { if (RejectFlag) throw new Exception("flag"); changed = value; }
+        }
         public int Writes;
         Vector3 p = new(4, 5, 6);
         Quaternion q = new(1, 0, 0, 0);
         public Vector3 localPosition
         {
             get => p;
-            set { ++Writes; hasChanged = true; p = value; }
+            set { if (RejectPosition) throw new Exception("position"); ++Writes; changed = true; p = value; }
         }
         public Quaternion localRotation
         {
             get => q;
-            set { ++Writes; hasChanged = true; q = value; }
+            set { if (RejectRotation) throw new Exception("rotation"); ++Writes; changed = true; q = value; }
         }
         // Model a translated parent with identity rotation.
         public Vector3 position
