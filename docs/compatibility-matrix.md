@@ -15,6 +15,38 @@ python -m diagnostics.compatibility_matrix `
 
 The command rechecks the distribution and restored deployment, launch and stop identities, player graphics log, simulated headset and renderer probes, recorded images, restart and native reference drains. An invalid input fails the command. Missing combinations stay unverified. Use trusted local evidence. The tool reads recorded hashes for the removed player and cannot rehash its original binaries.
 
+## Revalidate a controlled stack candidate
+
+For [#40](https://github.com/JakeGreen2145/UGEVR/issues/40), add `--candidate candidate.yaml` to the command above or call `inventory(inputs, candidate)` with a dictionary. The original inventory stays intact. The optional `revalidation` section records the supplied candidate, an overall state and a comparison for each verified run. Use current build records for the candidate. Duplicate keys in the candidate or its package identity are rejected. Copying a historical row only tests the comparison.
+
+The following YAML uses synthetic hashes. JSON with the same fields also works.
+
+```yaml
+backend: Mono
+pipeline: Built-in
+runtime: OpenVR
+graphics: D3D11
+unity: 2019.4.31f1
+overlay: false
+temporal: false
+poseWait: false
+playerSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+adapterInputsSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+package:
+  sourceRevision: "cccccccccccccccccccccccccccccccccccccccc"
+  sourceDirty: false
+  manifestSha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  payloadFiles: 26
+```
+
+Use the executable and adapter input hashes from the candidate receipt and the package identity returned by `diagnostics.run_smoke.package_identity`. Include `package.archiveSha256` when present. Its addition or removal also requires revalidation. The command validates the candidate fields but trusts their supplied values. Only the historical packages and evidence undergo replay verification.
+
+* `controlled-replay` requires a single run matching every field. Other runs retain their own results.
+* `invalidated` means every supplied run differs. Each run lists its own `changedFields`, including cell axes and individual package fields. A changed cell can invalidate reuse while the destination cell remains unverified.
+* `unverified` means no runs were supplied. Use `--candidate` alone to check this case. Malformed candidates and failed replays are errors.
+
+No state establishes an unsupported route, vendor or hardware support, or gameplay qualification. The comparison covers only the recorded stack fields. It cannot establish equality of unrecorded settings or player files.
+
 ## Observed on 18 December 2026
 
 Six runs replayed on the Mono, OpenVR, D3D11 path with Unity 2019.4.31f1. Different runs used different packages. Each replay verified three captured stereo pairs across two generations.

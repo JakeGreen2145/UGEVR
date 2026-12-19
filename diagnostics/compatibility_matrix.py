@@ -72,7 +72,75 @@ def replay(base, package):
                 teardownDiagnostic=bool(status["last_error"]))
 
 
-def inventory(inputs):
+CELL = {
+    "backend": ("Mono", "IL2CPP"),
+    "pipeline": ("Built-in", "URP", "HDRP"),
+    "runtime": ("OpenVR", "OpenXR"),
+    "graphics": ("D3D11", "D3D12"),
+}
+OPTIONS = ("overlay", "temporal", "poseWait")
+HASHES = ("playerSha256", "adapterInputsSha256")
+
+
+class _CandidateLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key, value in self.construct_pairs(node, deep=deep):
+            require(isinstance(key, str) and key not in result, "Duplicate or non-string candidate field")
+            result[key] = value
+        return result
+
+
+def read_candidate(path):
+    candidate = yaml.load(path.read_bytes(), Loader=_CandidateLoader)
+    require(candidate is not None, "Empty stack candidate")
+    return candidate
+
+
+def _validate_candidate(candidate):
+    require(isinstance(candidate, dict) and
+            set(candidate) == {*CELL, *OPTIONS, *HASHES, "unity", "package"},
+            "Expected exact stack candidate fields")
+    for key, choices in CELL.items():
+        require(candidate[key] in choices, f"Unknown candidate {key}")
+    require(isinstance(candidate["unity"], str) and candidate["unity"].strip()
+            and all(type(candidate[k]) is bool for k in OPTIONS)
+            and (not candidate["overlay"] or candidate["pipeline"] == "URP"),
+            "Invalid candidate Unity version or stack options")
+    package = candidate["package"]
+    required = {"sourceRevision", "sourceDirty", "manifestSha256", "payloadFiles"}
+    require(isinstance(package, dict) and set(package) in (required, required | {"archiveSha256"})
+            and isinstance(package["sourceRevision"], str) and re.fullmatch("[0-9a-f]{40}", package["sourceRevision"])
+            and type(package["sourceDirty"]) is bool
+            and type(package["payloadFiles"]) is int and package["payloadFiles"] > 0,
+            "Invalid candidate package identity")
+    for obj, keys in ((candidate, HASHES), (package, ("manifestSha256", "archiveSha256"))):
+        for key in keys:
+            if key in obj:
+                require(isinstance(obj[key], str) and re.fullmatch("[0-9a-f]{64}", obj[key]),
+                        f"Invalid candidate {key}")
+
+
+def _revalidate(cells, candidate):
+    package = candidate["package"]
+    comparisons = []
+    for cell in cells:
+        changed = [k for k in CELL if candidate[k] != cell[k]]
+        for row in cell["runs"]:
+            reasons = changed + [k for k in ("unity", *HASHES, *OPTIONS) if candidate[k] != row[k]]
+            reasons.extend(f"package.{k}" for k in sorted(package.keys() | row["package"].keys())
+                           if package.get(k) != row["package"].get(k))
+            comparisons.append(dict(run=row["run"], changedFields=reasons,
+                                    state="invalidated" if reasons else "controlled-replay"))
+    state = "invalidated" if comparisons else "unverified"
+    if any(item["state"] == "controlled-replay" for item in comparisons):
+        state = "controlled-replay"
+    return dict(candidate=candidate, state=state, comparisons=comparisons)
+
+
+def inventory(inputs, candidate=None):
+    if candidate is not None:
+        _validate_candidate(candidate)
     rows = []
     seen = set()
     for base, package in inputs:
@@ -80,20 +148,26 @@ def inventory(inputs):
         seen.add(base.name)
         rows.append(replay(base, package))
     cells = []
-    for backend, pipeline, runtime, api in itertools.product(
-            ("Mono", "IL2CPP"), ("Built-in", "URP", "HDRP"), ("OpenVR", "OpenXR"), ("D3D11", "D3D12")):
+    for backend, pipeline, runtime, api in itertools.product(*CELL.values()):
         runs = [row for row in rows if row["pipeline"] == pipeline and
                 (backend, runtime, api) == ("Mono", "OpenVR", "D3D11")]
         cells.append(dict(backend=backend, pipeline=pipeline, runtime=runtime, graphics=api,
                           evidence="controlled-replay" if runs else "unverified", runs=runs))
-    return dict(scope="controlled stack replay only", cells=cells)
+    report = dict(scope="controlled stack replay only", cells=cells)
+    if candidate is not None:
+        report["revalidation"] = _revalidate(cells, candidate)
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stack", nargs=2, type=Path, action="append", required=True, metavar=("RUN_DIR", "PACKAGE_DIR"))
+    parser.add_argument("--stack", nargs=2, type=Path, action="append", metavar=("RUN_DIR", "PACKAGE_DIR"))
+    parser.add_argument("--candidate", type=Path, help="Compare a local stack identity YAML or JSON file")
     args = parser.parse_args()
+    if not args.stack and not args.candidate:
+        parser.error("provide --stack or --candidate")
     try:
-        print(json.dumps(inventory(args.stack), indent=2))
+        candidate = read_candidate(args.candidate) if args.candidate else None
+        print(json.dumps(inventory(args.stack or [], candidate), indent=2))
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
         parser.error(str(exc))

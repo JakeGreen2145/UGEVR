@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from diagnostics.compatibility_matrix import inventory, TEARDOWN_WARNING
+from diagnostics.compatibility_matrix import inventory, read_candidate, TEARDOWN_WARNING
 
 
 class StackInventory(unittest.TestCase):
@@ -16,7 +16,10 @@ class StackInventory(unittest.TestCase):
         self.session = self.run / "session"
         self.session.mkdir(parents=True)
         self.package = root / "package"
-        self.identity = {"sourceDirty": False, "manifestSha256": "b"*64}
+        self.identity = dict(sourceDirty=False, manifestSha256="b"*64, sourceRevision="a"*40, payloadFiles=26)
+        self.candidate = dict(backend="Mono", pipeline="URP", runtime="OpenVR", graphics="D3D11",
+                              unity="2019.4.31f1", playerSha256="c"*64, adapterInputsSha256="d"*64,
+                              overlay=False, temporal=False, poseWait=False, package=self.identity.copy())
         self.result = dict(run=self.run.name, package=self.identity, runtimeStopped=True,
                            restored=True, metrics={}, universal=True)
         self.receipt = dict(process_id="8", run_id="fixture", state="active", runtime="openvr",
@@ -36,7 +39,7 @@ class StackInventory(unittest.TestCase):
             self.addCleanup(mock.stop)
             setattr(self, name, mock.start())
 
-    def report(self, copies=1):
+    def write_fixture(self):
         for path, value in [(self.run/"result.json", self.result), (self.run/"launch.yaml", self.receipt),
                             (self.run/"stop.yaml", self.stop), (self.run/"shutdown.json", dict(GracefulExit=True)),
                             (self.session/"receipt.yaml", self.receipt), (self.session/"injector-status.yaml", self.status)]:
@@ -44,6 +47,9 @@ class StackInventory(unittest.TestCase):
         for i in range(3):
             (self.session/f"probe-stack-{i}.json").write_text(json.dumps(self.probe))
         (self.run/"player.log").write_text(self.log)
+
+    def report(self, copies=1):
+        self.write_fixture()
         return inventory([(self.run, self.package)] * copies)["cells"]
 
     def test_scope(self):
@@ -58,6 +64,76 @@ class StackInventory(unittest.TestCase):
         self.verify_restored_payload.assert_called_once()
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             self.report(2)
+
+    def test_exact_replay_preserves_history(self):
+        self.write_fixture()
+        inputs = [(self.run, self.package)]
+        history = inventory(inputs)
+        self.assertNotIn("revalidation", history)
+        report = inventory(inputs, self.candidate)
+        self.assertEqual(report.pop("revalidation"), dict(candidate=self.candidate, state="controlled-replay",
+                         comparisons=[dict(run=self.run.name, state="controlled-replay", changedFields=[])]))
+        self.assertEqual(report, history)
+
+    def test_revalidation_triggers(self):
+        self.write_fixture()
+        changes = dict(backend="IL2CPP", pipeline="HDRP", runtime="OpenXR", graphics="D3D12",
+                       playerSha256="e"*64, adapterInputsSha256="f"*64, unity="2021.3.1f1",
+                       overlay=True, temporal=True, poseWait=True)
+        packages = dict(sourceRevision="b"*40, sourceDirty=True, manifestSha256="e"*64,
+                        payloadFiles=27, archiveSha256="f"*64)
+        changes.update({"package."+k: v for k, v in packages.items()})
+        for key, value in changes.items():
+            with self.subTest(key=key):
+                candidate = dict(self.candidate, package=self.identity.copy())
+                if key.startswith("package."):
+                    candidate["package"][key.split(".")[1]] = value
+                else:
+                    candidate[key] = value
+                report = inventory([(self.run, self.package)], candidate)
+                result = report["revalidation"]
+                self.assertEqual(result["state"], "invalidated")
+                self.assertEqual(result["comparisons"], [dict(run=self.run.name, state="invalidated",
+                                                              changedFields=[key])])
+                observed, = [cell for cell in report["cells"] if cell["runs"]]
+                self.assertEqual(observed["evidence"], "controlled-replay")
+                self.assertEqual(observed["runs"][0]["package"], self.identity)
+
+    def test_mixed_history_requires_one_complete_match(self):
+        original = dict(self.candidate, run="one")
+        other = dict(original, run="two", playerSha256="e"*64, adapterInputsSha256="f"*64)
+        inputs = [(Path(name), self.package) for name in ("one", "two")]
+        with patch("diagnostics.compatibility_matrix.replay", side_effect=[original, other]*2):
+            result = inventory(inputs, self.candidate)["revalidation"]
+            self.assertEqual(result["state"], "controlled-replay")
+            self.assertEqual([c["state"] for c in result["comparisons"]], ["controlled-replay", "invalidated"])
+            mixed = dict(self.candidate, playerSha256=other["playerSha256"])
+            self.assertEqual(inventory(inputs, mixed)["revalidation"]["state"], "invalidated")
+
+    def test_missing_and_invalid_evidence(self):
+        report = inventory([], self.candidate)
+        self.assertEqual(report["revalidation"]["state"], "unverified")
+        self.assertTrue(all(cell["evidence"] == "unverified" for cell in report["cells"]))
+        for change in [dict(backend="unknown"), dict(temporal=0), dict(playerSha256=""),
+                       dict(package={}), dict(package=dict(self.identity, sourceDirty=0)), dict(profile="other")]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                inventory([], dict(self.candidate, **change))
+        self.write_fixture()
+        self.verify.side_effect = ValueError("bad capture")
+        with self.assertRaisesRegex(ValueError, "bad capture"):
+            inventory([(self.run, self.package)], self.candidate)
+
+    def test_candidate_file_refuses_conflicting_identity_fields(self):
+        path = self.run / "candidate.yaml"
+        valid = json.dumps(self.candidate)
+        path.write_text(valid)
+        self.assertEqual(read_candidate(path), self.candidate)
+        for original, duplicate in [('{"backend"', '{"graphics":"D3D12","backend"'),
+                                    ('{"sourceDirty"', '{"sourceDirty":true,"sourceDirty"')]:
+            with self.subTest(field=original):
+                path.write_text(valid.replace(original, duplicate))
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    read_candidate(path)
 
     def test_mismatched_receipts(self):
         for obj, key, val in [(self.stop,"run_id","other"), (self.status,"process_id",9),
