@@ -81,7 +81,7 @@ class InventoryFixture:
                                package=dict(manifestSha256=headset["package"])))
         write(self.folder/"report.json", self.report)
 
-    def phase(self, phase, digest="unused"):
+    def phase(self, phase, digest="unused", boot=None):
         command = r"""
         $ErrorActionPreference='Stop'
         function Get-Process($Name,$ErrorAction) {
@@ -89,10 +89,22 @@ class InventoryFixture:
             [pscustomobject]@{Id=$ids[$Name];StartTime=[datetime]'2099-01-01'
                 Path=(Join-Path $env:VR_OVERRIDE "bin\win64\$Name.exe")}
         }
-        & $env:CHECKER -RunDirectory $env:RUN_FOLDER -Phase $env:PHASE -Headset $env:HEADSET -ExpectedHash $env:DIGEST |
+        $options=@{}
+        if ($env:MOCK_BOOT) {
+            . "$env:RUN_FOLDER/../../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
+            $policy=Get-PanelSimulatorConfig (Split-Path (Split-Path $env:RUN_FOLDER)) @{
+                Paths=$env:VR_PATHREG_OVERRIDE;Config=$env:VR_CONFIG_PATH;Logs=$env:VR_LOG_PATH;Runtime=$env:VR_OVERRIDE
+            }
+            $ticks=([datetime]'2099-01-01').ToUniversalTime().Ticks
+            $core=@(@{ProcessName='vrserver';Id=88;Ticks=$ticks},@{ProcessName='vrcompositor';Id=77;Ticks=$ticks})
+            if ($env:MOCK_BOOT -eq 'partial') { $core=@() }
+            [AppDomain]::CurrentDomain.SetData('fixture',@{Policy=$policy;Core=$core;MonitorId=99;MonitorTicks=$ticks})
+            $options.RefusalBoot=@{Key='fixture'}
+        }
+        & $env:CHECKER -RunDirectory $env:RUN_FOLDER -Phase $env:PHASE -Headset $env:HEADSET -ExpectedHash $env:DIGEST @options |
             ConvertTo-Json -Depth 6 -Compress
         """
-        env = dict(os.environ, CHECKER=str(self.script), RUN_FOLDER=str(self.folder), PHASE=phase,
+        env = dict(os.environ, CHECKER=str(self.script), RUN_FOLDER=str(self.folder), PHASE=phase, MOCK_BOOT=boot or "",
                    HEADSET=self.profile, DIGEST=digest, VR_PATHREG_OVERRIDE=str(self.session/"openvrpaths.vrpath"),
                    VR_OVERRIDE=str(self.runtime), VR_CONFIG_PATH=str(self.session/"config"), VR_LOG_PATH=str(self.log.parent))
         result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", command], env=env,
@@ -159,6 +171,27 @@ class SmokeInventory(unittest.TestCase):
             command.assert_called_once()
             self.assertIn("Check", command.call_args.args)
             self.assertFalse(worker.launch_attempted)
+
+    def test_before_stop_rechecks_without_moving_the_player_boundary(self):
+        f = InventoryFixture(self.repo)
+        with self.assertRaisesRegex(ValueError, "Unpinned boot"):
+            f.phase("Admit", boot="partial")
+        digest = f.phase("Admit", boot="original")
+        with self.assertRaises(ValueError):
+            f.phase("BeforeStop", digest)
+        f.phase("Check", digest)
+        checkpoint = (f.folder/"driver-check.json").read_bytes()
+        write(f.log, f.initial+f.scene)
+        f.phase("BeforeStop", digest)
+        self.assertEqual(checkpoint, (f.folder/"driver-check.json").read_bytes())
+        write(f.log, f.initial+f.scene+PREFIX+"Loaded server driver SlimeVR (IServerTrackedDeviceProvider_004) from other\n")
+        with self.assertRaisesRegex(ValueError, "Expected one server driver"):
+            f.phase("BeforeStop", digest)
+        write(f.log, f.initial.replace("22:09", "22:10")+f.scene)
+        with self.assertRaisesRegex(ValueError, "replaced after admission"):
+            f.phase("BeforeStop", digest)
+        write(f.log, f.initial+f.scene+f.exit)
+        self.assertEqual(f.phase("Complete", digest)["driverIsolation"]["profile"], "quest3")
 
     def test_refusals(self):
         f = InventoryFixture(self.repo)

@@ -22,7 +22,8 @@ $repo=Split-Path $PSScriptRoot -Parent
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $owned=$false
-$started=$false
+$boot=$null
+$admission=$null
 $workerAttempted=$false
 $inventory="$PSScriptRoot/SmokeDriverInventory.ps1"
 $result=[ordered]@{scenario=$Game;passed=$false;runtimeStopped=$false;copyRemoved=$false;inventoryRequired=$true}
@@ -72,10 +73,11 @@ try {
         if($LASTEXITCODE){throw 'Desktop timing probe build failed'}
     }
     $headset=if($HmdProfile){@{HmdProfile=$HmdProfile}}else{@{CantedEyes=$true}}
-    $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown
-    $started=$true
-    $startup | Set-Content -LiteralPath "$base/start.log" -Encoding utf8
     $target=if($HmdProfile){$HmdProfile.ToLowerInvariant()}else{'canted'}
+    $boot=@{}
+    $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown -RefusalBoot $boot
+    if (!$boot.Key) { throw 'Missing private boot capability' }
+    $startup | Set-Content -LiteralPath "$base/start.log" -Encoding utf8
     $options=@()
     if($HmdProfile){
         $result.hmdProfile=$HmdProfile.ToLowerInvariant()
@@ -89,7 +91,8 @@ try {
     if($TestTrackingF8){$options+='--test-tracking-f8'}
     if($TestTrackingDisable){$options+='--test-tracking-disable'}
     if($ResizeForTiming){$options+='--resize-for-timing'}
-    $admission=& $inventory -Phase Admit -RunDirectory $base -Headset $target
+    $admission=& $inventory -Phase Admit -RunDirectory $base -Headset $target -RefusalBoot $boot
+    if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
     $options+=@('--driver-admission',$admission)
     $saveAttempted=$true
     $result.saveIsolation=Invoke-SmokeSaveIsolation -Action prepare -Game $Game -Run $saveRun
@@ -115,15 +118,14 @@ try {
             $result.passed=$false
         }
     }
-    if($started){
+    if($null -ne $boot){
         try {
-            if(Get-Process Firewatch,OuterWilds -ErrorAction SilentlyContinue){throw 'Game still running'}
-            $stop=& "$PSScriptRoot/Stop-IsolatedTestHeadset.ps1" -ServerTimeoutSeconds 110
+            $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" -Boot $boot -ClientAttempted $workerAttempted -RunDirectory $base -Headset $target -Admission $admission
             $result.runtimeStopped=$stop.GracefulExit
-            $stop | ConvertTo-Json | Set-Content -LiteralPath "$base/shutdown.json" -Encoding utf8
+            $stop | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$base/shutdown.json" -Encoding utf8
             if(!$result.runtimeStopped){throw 'Runtime shutdown incomplete'}
         } catch { $result.shutdownFailure=$_.Exception.Message; $result.passed=$false }
-        if($result.runtimeStopped -and $admission){
+        if($result.runtimeStopped -and $workerAttempted -and $admission){
             try {
                 $proof=& $inventory -Phase Complete -RunDirectory $base -Headset $target -ExpectedHash $admission
                 $result.driverIsolation=$proof.driverIsolation
@@ -134,6 +136,7 @@ try {
     if($result.evidence){
         try {
             if($result.saveFailure){throw 'Preserving staged copy after save isolation failure'}
+            if($result.shutdownFailure){throw 'Preserving staged copy after uncertain shutdown'}
             if(Test-Path -LiteralPath $root){
                 $dir=Get-Item -LiteralPath $root
                 if($dir.FullName -ne [IO.Path]::GetFullPath($root) -or

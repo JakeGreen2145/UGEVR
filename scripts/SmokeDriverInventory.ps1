@@ -1,10 +1,11 @@
 # Admit once before save preparation, check again at the player/probe boundary.
 # Replay uses retained files only. No phase connects to SteamVR.
 param(
-    [Parameter(Mandatory)][ValidateSet('Admit','Check','Complete','Replay')]$Phase,
+    [Parameter(Mandatory)][ValidateSet('Admit','Check','BeforeStop','Complete','Replay')]$Phase,
     [Parameter(Mandatory)][string]$RunDirectory,
     [Parameter(Mandatory)][ValidateSet('quest3','quest2','quest3s','index','frame','canted')]$Headset,
-    [string]$ExpectedHash
+    [string]$ExpectedHash,
+    [hashtable]$RefusalBoot
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
@@ -67,7 +68,19 @@ $proof=if ($stack) { Join-Path $folder 'driver-inventory.json' } else { Join-Pat
 $checker=Join-Path $PSScriptRoot 'Assert-SteamVRDriverInventory.ps1'
 $options=@{Config=$config;Log=$log;Runtime=$runtime;Driver=$driver}
 $pattern="vrmonitor\.exe \(VRApplication_VRMonitor\).* $monitorId\s*$"
-if ($Phase -in 'Admit','Check') {
+function Assert-SmokePrefixes($Bytes,$Before,$After) {
+    if ($Before.bytes -le 0 -or $Before.bytes -gt $After.bytes -or $After.bytes -gt $Bytes.Length) {
+        throw 'Invalid log snapshot sizes'
+    }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($record in $Before,$After) {
+            $digest=[BitConverter]::ToString($sha.ComputeHash($Bytes,0,$record.bytes)).Replace('-','')
+            if ($digest -ne $record.sha) { throw 'Server log replaced after admission' }
+        }
+    } finally { $sha.Dispose() }
+}
+if ($Phase -in 'Admit','Check','BeforeStop') {
     if ($env:VR_PATHREG_OVERRIDE -ne $registry -or $env:VR_LOG_PATH -ne $logs -or
         $env:VR_CONFIG_PATH -ne $config -or $env:VR_OVERRIDE -ne $runtime) { throw 'Wrong simulator environment' }
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -90,6 +103,17 @@ if ($Phase -in 'Admit','Check') {
             ($name -eq 'vrmonitor' -and $process.Id -ne $monitorId)) { throw "Unexpected $name ownership" }
         $identity[$name]=@{pid=$process.Id;started=$process.StartTime.ToUniversalTime().Ticks.ToString()}
     }
+    if ($Phase -eq 'Admit' -and $null -ne $RefusalBoot) {
+        $owned=[AppDomain]::CurrentDomain.GetData($RefusalBoot.Key)
+        if (!$owned -or $owned.MonitorId -ne $monitorId -or
+            $owned.MonitorTicks -ne [long]$identity.vrmonitor.started) { throw 'Unpinned boot monitor' }
+        Assert-PanelConfigContinuity $owned.Policy $policy
+        foreach ($name in 'vrserver','vrcompositor') {
+            $pin=@($owned.Core | Where-Object ProcessName -eq $name)
+            if ($pin.Count -ne 1 -or $pin[0].Id -ne $identity[$name].pid -or
+                $pin[0].Ticks -ne [long]$identity[$name].started) { throw "Unpinned boot $name" }
+        }
+    }
     $audit=& $checker @options -ServerPid $identity.vrserver.pid
     $snapshot=@{identity=$identity;bytes=$audit.logBytes;sha=$audit.logSha256}
     if ($Phase -eq 'Admit') {
@@ -104,6 +128,29 @@ if ($Phase -in 'Admit','Check') {
                 throw "Replaced $key"
             }
         } elseif ($before.identity.$key -cne $identity[$key]) { throw "Changed simulator input $key" }
+    }
+    if ($Phase -eq 'BeforeStop') {
+        # Keep the client's checkpoint intact. Ordinary shutdown starts VRProbe.
+        $after=Get-Content -LiteralPath $last -Raw | ConvertFrom-Json
+        if (($before.identity | ConvertTo-Json -Compress) -cne ($after.identity | ConvertTo-Json -Compress)) {
+            throw 'Client checkpoint identity mismatch'
+        }
+        $stream=[IO.File]::Open($log,'Open','Read','ReadWrite')
+        try {
+            $reader=[IO.BinaryReader]::new($stream)
+            $bytes=$reader.ReadBytes($audit.logBytes)
+            if ($stream.Length -ne $audit.logBytes -or $bytes.Length -ne $audit.logBytes) {
+                throw 'Changing shutdown inventory'
+            }
+        } finally { $stream.Dispose() }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try {
+            if ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') -ne $audit.logSha256) {
+                throw 'Inconsistent shutdown inventory'
+            }
+        } finally { $sha.Dispose() }
+        Assert-SmokePrefixes $bytes $before $after
+        return
     }
     $snapshot | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $last -Encoding utf8
     return
@@ -128,19 +175,12 @@ $hash=Get-SmokeHash $log
 $serverId=[int]$before.identity.vrserver.pid
 $audit=& $checker @options -ServerPid $serverId -RequireExit -ExpectedSha256 $hash
 $bytes=[IO.File]::ReadAllBytes($log)
-$sha=[Security.Cryptography.SHA256]::Create()
-try {
-    if ($before.bytes -le 0 -or $before.bytes -gt $after.bytes -or $after.bytes -ge $bytes.Length) { throw 'Invalid log snapshot sizes' }
-    $prefix=[Text.Encoding]::UTF8.GetString($bytes,0,$before.bytes)
-    if ($prefix -notmatch ("(?m)"+$pattern) -or
-        !$prefix.Contains(' [Info] - Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001')) {
-        throw 'Missing admitted monitor or headset'
-    }
-    foreach ($record in $before,$after) {
-        $digest=[BitConverter]::ToString($sha.ComputeHash($bytes,0,$record.bytes)).Replace('-','')
-        if ($digest -ne $record.sha) { throw 'Server log replaced after admission' }
-    }
-} finally { $sha.Dispose() }
+Assert-SmokePrefixes $bytes $before $after
+$prefix=[Text.Encoding]::UTF8.GetString($bytes,0,$before.bytes)
+if ($after.bytes -ge $bytes.Length -or $prefix -notmatch ("(?m)"+$pattern) -or
+    !$prefix.Contains(' [Info] - Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001')) {
+    throw 'Missing admitted monitor or headset'
+}
 $isolation=[ordered]@{run_id=$run;profile=$Headset;session=$session;server_pid=$serverId;config=$config
     runtime=$runtime;driver=$driver;server_log=$log;server_log_sha256=$hash}
 $receipt=if ($gameplay -or $stack) { 'session\receipt.yaml' } else { 'probe.json' }
