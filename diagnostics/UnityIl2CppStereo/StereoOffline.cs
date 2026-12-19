@@ -29,11 +29,15 @@ namespace Ugevr
     {
         readonly Func<bool> exclusive;
         internal static Action duringEyes;
-        internal static int submissions, drains;
+        internal static int submissions, drains, owners;
+        internal static Camera submitted;
+        internal static bool delayDrain;
+        internal bool Stopping { get; private set; }
         internal OpenXRD3D11Handoff.Frame LastScheduled { get { return new OpenXRD3D11Handoff.Frame(); } }
 
         internal OpenXRBuiltInOwner(string loader, Func<bool> check, double scale, bool tilt)
         {
+            ++owners;
             exclusive = check;
             if (!exclusive()) throw new Exception("Invalid route at construction");
         }
@@ -41,7 +45,12 @@ namespace Ugevr
         {
             if (!exclusive()) throw new InvalidOperationException("No selection");
             if (duringEyes != null) duringEyes();
-            if (!exclusive()) throw new InvalidOperationException("Lost selection");
+            if (!exclusive())
+            {
+                Stopping = true;
+                throw new InvalidOperationException("Lost selection");
+            }
+            submitted = camera;
             ++submissions;
             return OpenXRD3D11Scheduler.Pass.Submitted;
         }
@@ -50,7 +59,12 @@ namespace Ugevr
             status = new OpenXRD3D11Host.Status();
             return true;
         }
-        internal bool TryDrain() { ++drains; return true; }
+        internal bool TryDrain()
+        {
+            if (delayDrain) return false;
+            ++drains;
+            return true;
+        }
     }
 }
 
@@ -68,6 +82,16 @@ static class StereoOffline
         try { action(); }
         catch (InvalidOperationException) { return; }
         throw new Exception("Unexpected acceptance");
+    }
+
+    static void CheckDesktops(Camera retired, Camera replacement)
+    {
+        if (retired.enabled || !replacement.enabled || !ReferenceEquals(Camera.main, replacement) ||
+            !retired.transform.position.Equals(new Vector3()) ||
+            !replacement.transform.position.Equals(new Vector3()) ||
+            !retired.transform.rotation.Equals(Quaternion.Euler(0, 90, 0)) ||
+            !replacement.transform.rotation.Equals(Quaternion.Euler(0, 90, 0)))
+            throw new Exception("Lost desktop state");
     }
 
     static int Main(string[] args)
@@ -96,6 +120,7 @@ static class StereoOffline
             try
             {
                 Refused(pump);
+                Refused(delegate { route.TryReacquire(source); });
                 Refused(delegate { route.TryDrain(); });
                 Refused(delegate { OpenXRD3D11Host.Status status; route.Read(out status); });
             }
@@ -113,6 +138,65 @@ static class StereoOffline
         Offline.owner.LateUpdate();
         switch (args[0])
         {
+            case "replace":
+            case "destroy-replace":
+            case "gap":
+                if (!ReferenceEquals(OpenXRBuiltInOwner.submitted, source)) throw new Exception("Wrong first source");
+                source.enabled = false;
+                if (args[0] == "gap")
+                {
+                    Offline.owner.LateUpdate();
+                    Refused(pump);
+                }
+                if (args[0] == "destroy-replace") source.dead = true;
+                var replacement = Make();
+                if (route.TryReacquire(replacement)) throw new Exception("Unpublished replacement");
+                Offline.owner.LateUpdate();
+                if (source.dead)
+                {
+                    if (route.TryReacquire(replacement)) throw new Exception("Destruction sample");
+                    Refused(pump);
+                    Offline.owner.LateUpdate();
+                }
+                Refused(pump);
+                replacement.transform.position = new Vector3(1, 0, 0);
+                if (route.TryReacquire(replacement)) throw new Exception("Stale replacement pose");
+                replacement.transform.position = new Vector3(0, 0, 0);
+                if (route.TryReacquire(source) || !route.TryReacquire(replacement) ||
+                    route.TryReacquire(replacement)) throw new Exception("Wrong selection");
+                for (int i = 0; i < 4; ++i)
+                {
+                    pump();
+                    Refused(pump);
+                    if (!ReferenceEquals(OpenXRBuiltInOwner.submitted, replacement)) throw new Exception("Wrong replacement");
+                    CheckDesktops(source, replacement);
+                    Offline.owner.LateUpdate();
+                }
+                OpenXRBuiltInOwner.delayDrain = true;
+                if (route.TryDrain()) throw new Exception("Premature drain acknowledgement");
+                Refused(pump);
+                Camera pending = Make();
+                Offline.owner.LateUpdate();
+                if (route.TryReacquire(pending)) throw new Exception("Transfer during drain");
+                Camera.selected = replacement;
+                OpenXRBuiltInOwner.delayDrain = false;
+                if (OpenXRBuiltInOwner.submissions != 6 || OpenXRBuiltInOwner.owners != 1 ||
+                    !route.TryDrain() || OpenXRBuiltInOwner.drains != 1) throw new Exception("Replacement drain");
+                CheckDesktops(source, replacement);
+                Camera after = Make();
+                Offline.owner.LateUpdate();
+                if (route.TryReacquire(after)) throw new Exception("Reopened drained route");
+                Refused(pump);
+                StartupCamera.Disable();
+                return;
+            case "nested":
+                OpenXRBuiltInOwner.duringEyes = delegate
+                {
+                    Camera other = Make();
+                    Offline.owner.LateUpdate();
+                    if (route.TryReacquire(other)) throw new Exception("Mid-pair transfer");
+                };
+                break;
             case "before": Make(); break;
             case "scene":
                 UnityEngine.SceneManagement.SceneManager.active.handle++;
@@ -132,6 +216,7 @@ static class StereoOffline
             default: throw new ArgumentException();
         }
         Refused(pump);
+        if (args[0] == "nested" && route.TryReacquire(Camera.main)) throw new Exception("Reopened failed owner");
         if (OpenXRBuiltInOwner.submissions != 2 || OpenXRBuiltInOwner.drains != 0 ||
             !route.TryDrain() || OpenXRBuiltInOwner.drains != 1)
             throw new Exception("Unexpected submission or drain");

@@ -25,7 +25,10 @@ CLEANUP = ("cleanup phase=Drained tick=10 failedCall=none loaderError=0 failure=
            "restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0")
 
 
-def verify(text):
+SCENARIO = "camera-replacement-v1"
+
+
+def verify(text, replacement=True):
     lines = [s.strip() for s in text.splitlines()]
     require(not any(re.match(r"^(?:\S*Exception:|Shader error|SIMULATED )", s) for s in lines),
             "Exception or offline trace")
@@ -35,8 +38,11 @@ def verify(text):
                 PREFIX + "bound=d3d11 pipeline=builtin",
                 camera.PREFIX + camera.EXPECTED[1],
                 PREFIX + "scheduler=IssuePluginEventAndData,ExecuteCommandBuffer"]
-    expected.extend(PREFIX + f"pair={i} generation=1 frame={i+1} time={i*11111111} restored=yes"
-                    for i in range(1, 9))
+    for i in range(1, 9):
+        if replacement and i == 5:
+            expected.append(PREFIX + "replacement=2 stale=refused retired=restored")
+        source = f" camera={1 if i <= 4 else 2}" if replacement else ""
+        expected.append(PREFIX + f"pair={i} generation=1 frame={i+1} time={i*11111111}{source} restored=yes")
     expected.extend([PREFIX + CLEANUP, PREFIX + "submitted=8 valid=8 time=88888888 error=0",
                      camera.PREFIX + camera.EXPECTED[2]])
     for i, event in enumerate(expected):
@@ -44,7 +50,7 @@ def verify(text):
     require(len(trace) == len(expected) + 1, "Missing or duplicate final receipt")
     match = re.fullmatch(r"AOT_STEREO restored=yes stopped=yes passes=(\d+)", trace[-1])
     require(match and 11 <= int(match[1]) <= 360, "Invalid restoration or pass count")
-    return dict(pairs=8, passes=int(match[1]), tick=10, restored=True, drained=True)
+    return dict(pairs=8, passes=int(match[1]), tick=10, restored=True, drained=True, replacement=replacement)
 
 
 def prepare(root, editor):
@@ -71,7 +77,8 @@ def prepare(root, editor):
                     assets / "StartupCamera.cs", assets / "CooperativeStereo.cs",
                     camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
                    cwd=root, check=True)
-    for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop"):
+    for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop",
+                  "replace", "destroy-replace", "gap", "nested"):
         subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
     print("Stereo thread, sample, camera replacement, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
@@ -92,7 +99,7 @@ def prepare(root, editor):
     for folder, name in zip(("host", "loader"), PLUGINS[1:]):
         shutil.copy2(root / folder / name, assets / "Plugins/x86_64")
     inputs = json.loads((root / "camera.json").read_bytes())
-    inputs.update(assets=inventory(assets), packages=inventory(root / "Packages"),
+    inputs.update(scenario=SCENARIO, assets=inventory(assets), packages=inventory(root / "Packages"),
                   camera=digest(root / "camera.json"))
     sources = [Path(__file__), HERE / "StereoOffline.cs", camera.HERE / "CameraScenario.cs", *refs, REPO / "tests/native/OpenXRProbeLoader.cpp",
                *sorted((REPO / "src").glob("OpenXR*.cpp")), *sorted((REPO / "src").glob("OpenXR*.h")),
@@ -135,7 +142,7 @@ def build(root, editor):
          editor_log=digest(root / "editor.log")))
 
 
-def inspect(root):
+def _inspect(root):
     blob = (root / "build.json").read_bytes()
     manifest = json.loads(blob)
 
@@ -168,7 +175,12 @@ def inspect(root):
                 files[paths[0]] == inputs["assets"][expected], "Plugin mismatch " + name)
     require(not any(Path(p).name.lower() in ("openvr_api.dll", "unityvrrenderbridge.dll",
             "winhttp.dll", "bepinex.dll") for p in files), "Unexpected runtime")
-    return hashlib.sha256(blob).hexdigest()
+    require("scenario" not in inputs or inputs["scenario"] == SCENARIO, "Unknown stereo scenario")
+    return hashlib.sha256(blob).hexdigest(), "scenario" in inputs
+
+
+def inspect(root):
+    return _inspect(root)[0]
 
 
 def command(root, evidence):
@@ -180,9 +192,10 @@ def replay(evidence):
     root = evidence.parent
     run = json.loads((evidence / "run.json").read_bytes())
     log = (evidence / "player.log").read_bytes()
-    require(run["build"] == inspect(root) and run["arguments"] == command(root, evidence)
+    identity, replacement = _inspect(root)
+    require(run["build"] == identity and run["arguments"] == command(root, evidence)
             and run["log"] == hashlib.sha256(log).hexdigest(), "Run association mismatch")
-    result = verify(log.decode("utf-8", errors="replace"))
+    result = verify(log.decode("utf-8", errors="replace"), replacement)
     require(type(run["exit"]) is int and run["exit"] == 0 and "timeout" not in run, "Player exit failed")
     return dict(result, build=run["build"], evidence=str(evidence))
 

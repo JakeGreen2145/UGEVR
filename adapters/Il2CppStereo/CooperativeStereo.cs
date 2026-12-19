@@ -54,8 +54,15 @@ namespace Ugevr.Il2Cpp
         bool OwnsSample()
         {
             Snapshot latest;
-            if (stopped || !StartupCamera.Read(out latest) || latest.sequence != current.sequence ||
-                latest.generation != current.generation || source == null ||
+            Camera retained;
+            return !stopped && StartupCamera.ReadSource(out latest, out retained) &&
+                latest.sequence == current.sequence && latest.generation == current.generation &&
+                ReferenceEquals(retained, source) && Matches(current, source);
+        }
+
+        static bool Matches(Snapshot current, Camera source)
+        {
+            if (current.destroyed != 0 || source == null ||
                 !ReferenceEquals(Camera.main, source) || !CameraLifetime.DesktopCandidate(source) ||
                 source.GetInstanceID() != current.camera || source.gameObject.scene.handle != current.scene)
                 return false;
@@ -63,6 +70,22 @@ namespace Ugevr.Il2Cpp
             var q = source.transform.rotation;
             return p.x == current.x && p.y == current.y && p.z == current.z &&
                 q.x == current.qx && q.y == current.qy && q.z == current.qz && q.w == current.qw;
+        }
+
+        // Explicit handoff between passes. Keep the host, prediction stream and
+        // last consumed sequence. Only Pump can consume the replacement sample.
+        internal bool TryReacquire(Camera expected)
+        {
+            CheckThread();
+            Snapshot next;
+            Camera candidate;
+            if (stopped || pumping || owner.Stopping || ReferenceEquals(source, expected) ||
+                !StartupCamera.ReadSource(out next, out candidate) || !ReferenceEquals(expected, candidate) ||
+                next.generation <= current.generation || next.sequence <= current.sequence ||
+                !Matches(next, candidate)) return false;
+            current = next;
+            source = candidate;
+            return true;
         }
 
         internal OpenXRD3D11Scheduler.Pass Pump(out OpenXRD3D11Handoff.Frame frame)

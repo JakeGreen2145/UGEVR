@@ -18,6 +18,31 @@ reflection. A preserved method roots these call sites through stripping.
 * CommandBuffer.IssuePluginEventAndData(IntPtr, Int32, IntPtr)
 * Graphics.ExecuteCommandBuffer(CommandBuffer)
 
+## Replacing the desktop camera
+
+Call `TryReacquire(expected)` on the startup thread between pumps after
+StartupCamera has published the new MainCamera. Pass the exact replacement
+object. A reused instance ID alone cannot select it. Wait through an absent
+camera or a destruction notification for a clean sample with a newer camera
+generation and sequence. A refusal leaves the selection unchanged. A successful
+handoff leaves that sample available for one pump. Never transfer during an
+eye callback or reopen a stopping owner. Drain on failure.
+
+The replacement fixture disables and untags its first camera after pair
+four, keeps it alive for restoration checks and creates a second camera one
+unit to the right. It rejects the unpublished replacement and the retired
+selector, then moves the marker with the new camera. The remaining four
+pairs must use camera generation 2 while host generation 1 continues through
+frames 2?9. Both desktop states are checked through drain. The owner waits
+for tick 10 before requesting cleanup of its private scripted session.
+
+Offline controls exercise the real startup bridge with a simulated render
+owner, including ID reuse, disappearance, destruction and reentrant changes.
+Replay checks the ordered receipts against the scenario in the hashed inputs.
+Older builds report `replacement=false`. Their steady-state results below
+do not establish replacement, real pixels or drain for the new scenario.
+A fresh authorized player run is still required for those claims.
+
 ## Reproduction
 
 Use the [private editor prerequisites](../../docs/windows-aot-toolchain.md)
