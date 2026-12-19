@@ -7,6 +7,8 @@ namespace Ugevr
 {
     public static class OpenVrLegacyRightReader
     {
+        const ulong AButton=1UL<<(int)EVRButtonId.k_EButton_A;
+        const ulong Axis0Button=1UL<<(int)EVRButtonId.k_EButton_Axis0;
         // Restricted observed Windows transport. Unknown axes are never queried or mapped.
         public static LegacyRightSample ReadButtonOnly(CVRSystem system,string expectedSerial,string expectedModel)
         {return ReadRestricted(system,expectedSerial,expectedModel,false);}
@@ -95,6 +97,16 @@ namespace Ugevr
         static bool BoundedAxis(float value) {return !Single.IsNaN(value) && !Single.IsInfinity(value) && Math.Abs(value)<=1;}
         // Explicit test profile. A is the SDK k_EButton_A bit; controller families can map differently.
         public static LegacyRightSample Read(CVRSystem system)
+        {return Read(system,false);}
+        internal static LegacyRightSample ReadTrackpad(CVRSystem system)
+        {return Read(system,true);}
+        static bool SupportsTrackpadControls(CVRSystem system,uint index)
+        {
+            var error=ETrackedPropertyError.TrackedProp_Success;
+            ulong buttons=system.GetUint64TrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SupportedButtons_Uint64,ref error);
+            return error==ETrackedPropertyError.TrackedProp_Success && (buttons & (AButton|Axis0Button))==(AButton|Axis0Button);
+        }
+        static LegacyRightSample Read(CVRSystem system,bool trackpad)
         {
             var sample=new LegacyRightSample {UnavailableReason="runtime_unavailable"};if(system==null) return sample;
             uint index=system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
@@ -112,8 +124,11 @@ namespace Ugevr
             var error=ETrackedPropertyError.TrackedProp_Success;
             int kind=system.GetInt32TrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_Axis0Type_Int32,ref error);
             sample.Axis0Metadata=error.ToString();if(error==ETrackedPropertyError.TrackedProp_Success) sample.Axis0Type=kind;
-            sample.UnavailableReason=error==ETrackedPropertyError.TrackedProp_Success?"axis0_not_joystick":"axis0_metadata_unavailable";
-            if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=(int)EVRControllerAxisType.k_eControllerAxis_Joystick) return sample;
+            int expectedKind=(int)(trackpad?EVRControllerAxisType.k_eControllerAxis_TrackPad:EVRControllerAxisType.k_eControllerAxis_Joystick);
+            sample.UnavailableReason=error==ETrackedPropertyError.TrackedProp_Success?(trackpad?"axis0_not_trackpad":"axis0_not_joystick"):"axis0_metadata_unavailable";
+            if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=expectedKind) return sample;
+            if(trackpad && !SupportsTrackpadControls(system,index))
+            {sample.UnavailableReason="trackpad_controls_unavailable";return sample;}
             var serial=new StringBuilder(257);error=ETrackedPropertyError.TrackedProp_Success;
             uint needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,serial,257,ref error);
             sample.UnavailableReason="controller_identity_unavailable";
@@ -125,11 +140,22 @@ namespace Ugevr
             needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,postSerial,257,ref error);
             sample.UnavailableReason="controller_identity_changed";
             if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || postSerial.Length==0 || postSerial.Length>256 || postSerial.ToString()!=serial.ToString()) return sample;
+            if(trackpad)
+            {
+                error=ETrackedPropertyError.TrackedProp_Success;
+                int postKind=system.GetInt32TrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_Axis0Type_Int32,ref error);
+                if(error!=ETrackedPropertyError.TrackedProp_Success || postKind!=expectedKind || !SupportsTrackpadControls(system,index))
+                {sample.UnavailableReason="trackpad_context_changed";return sample;}
+            }
             sample.UnavailableReason="controller_axis_invalid";
             if(!BoundedAxis(state.rAxis0.x) || !BoundedAxis(state.rAxis0.y)) return sample;
             sample.Available=true;sample.UnavailableReason="";sample.Index=index;sample.Identity=serial.ToString();sample.Packet=state.unPacketNum;
-            sample.A=(state.ulButtonPressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0;
-            sample.AxesAvailable=true;sample.AxesSource="axis0_joystick";sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;return sample;
+            sample.A=(state.ulButtonPressed & AButton)!=0;
+            sample.AxesAvailable=true;sample.AxesSource=trackpad?"axis0_touched_trackpad":"axis0_joystick";
+            bool touched=(state.ulButtonTouched & Axis0Button)!=0;
+            sample.SurfaceEngaged=trackpad && (touched || (state.ulButtonPressed & Axis0Button)!=0);
+            if(!trackpad || touched) {sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;}
+            return sample;
         }
     }
 }
