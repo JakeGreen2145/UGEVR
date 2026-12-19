@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 if __package__:
     from .validation_queue import canonical_digest, execute, fresh
@@ -173,6 +173,47 @@ class QueueTests(unittest.TestCase):
         authority.side_effect = None
         self.assertTrue(execute(state, claim)["claimed"])
         self.assertEqual(state["lease"]["id"], "direct")
+
+    def test_authority_can_expire_during_admission_and_claim_verification(self):
+        checked = "2026-01-01T00:00:00+00:00"
+        valid_at = "2026-01-01T00:00:05+00:00"
+        elapsed = "2026-01-01T00:02:01+00:00"
+        for expiry, message in (("2026-01-01T00:01:00+00:00", "not current"),
+                                ("2026-01-01T00:05:00+00:00", "stale")):
+            with self.subTest(message=message):
+                binding = {"test_id": "gpu-fixture", "authority_sha256": "a" * 64,
+                           "issued_at": checked, "expires_at": expiry}
+                state = fresh()
+                clock = Mock(return_value=valid_at)
+                digest_check = execute.__globals__["check_preparation_inputs"]
+
+                def slow_hash(preparation):
+                    verified = digest_check(preparation)
+                    clock.return_value = elapsed
+                    return verified
+
+                def slow_authority(*_):
+                    clock.return_value = elapsed
+                    return binding
+
+                submit = Namespace(command="admit", authority=Mock(return_value=binding),
+                                   authority_checked_at=checked,
+                                   file=self.save({"request": self.spec("direct"), "preparation": self.preparation()}))
+                with patch.dict(execute.__globals__, {"timestamp": clock, "check_preparation_inputs": slow_hash}):
+                    with self.assertRaisesRegex(ValueError, message):
+                        execute(state, submit)
+                self.assertEqual(state, fresh())
+
+                clock.return_value = valid_at
+                with patch.dict(execute.__globals__, {"timestamp": clock}):
+                    self.assertTrue(execute(state, submit)["created"])
+                    claim = Namespace(command="claim", authority=slow_authority, id="direct", repo=self.repo,
+                                      worker="validator", jit_confirmed=True,
+                                      authority_checked_at="2026-01-01T00:00:00.100000+00:00")
+                    with self.assertRaisesRegex(ValueError, message):
+                        execute(state, claim)
+                self.assertIsNone(state["lease"])
+                self.assertEqual(state["requests"]["direct"]["attempts"], [])
 
     def test_direct_admission_refuses_mode_change_even_with_replacement_ref(self):
         path = "diagnostics/UnityAttachment/StoredAttachmentProbe.cs"

@@ -316,7 +316,7 @@ def locked(path):
         yield
 
 
-def write(path, state):
+def write(path, state, before_replace=None):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                      prefix=".queue-", delete=False) as stream:
         pending = Path(stream.name)
@@ -328,6 +328,8 @@ def write(path, state):
             stream.close()
             for attempt in range(5):
                 try:
+                    if before_replace is not None:
+                        before_replace()
                     os.replace(pending, path)
                     break
                 except PermissionError:
@@ -517,6 +519,16 @@ def verify_admission_sources(approval, current):
             sources[1]["thread_id"] == approval["reviewer"], "distinct original sources and exact reviewer are required")
 
 
+def require_authority_cutoff(binding, checked_at, now):
+    issued, expires, checked, current = (datetime.fromisoformat(value) for value in
+                                       (binding["issued_at"], binding["expires_at"], checked_at, now))
+    require(issued.utcoffset() == expires.utcoffset() == timedelta(0) and issued <= current < expires,
+            "exclusive authorization is not current")
+    require(checked.utcoffset() == timedelta(0) and timedelta(0) <= current - checked <= timedelta(minutes=2),
+            "original authority check is stale or future dated")
+    require(checked >= issued, "original authority check predates the grant")
+
+
 def authorize_admission(directory, spec, preparation, now, expected_digest, checked_at):
     """Bind untrusted local bytes to authority obtained by the consuming dispatcher."""
     digest_pin(expected_digest)
@@ -547,11 +559,7 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
             "request or preparation differs from authorization")
     require(type(approval["attempt"]) is int and approval["attempt"] == 1,
             "authorization must be for one fresh attempt")
-    issued, expires, current = (datetime.fromisoformat(value) for value in
-                                (approval["issued_at"], approval["expires_at"], now))
-    require(issued.utcoffset() == expires.utcoffset() == timezone.utc.utcoffset(None) and
-            issued <= current < expires, "exclusive authorization is not current")
-    require(checked >= issued, "original authority check predates the grant")
+    require_authority_cutoff(approval, checked_at, now)
     require(nonempty(approval["author"]) and nonempty(approval["reviewer"]) and
             approval["author"] != approval["reviewer"],
             "independent authenticated review is required")
@@ -590,7 +598,8 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
     require(routing.exclusive_test(subject, approval["plan_sha256"], approval["test_id"]),
             "catalog test is portable, held, or outside the exact reviewed plan")
     return {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
-            "authority_sha256": canonical_digest(approval)}
+            "authority_sha256": canonical_digest(approval), "issued_at": approval["issued_at"],
+            "expires_at": approval["expires_at"]}
 
 
 def reviewed_diff_paths(delta):
@@ -667,13 +676,18 @@ def execute(state, args):
                     "only an identical untouched queued request can be enrolled")
         reasons = blockers({**state, "lease": None}, {"request": spec, "status": "queued"})
         require(not reasons, f"exclusive request is not ready: {json.dumps(reasons, sort_keys=True)}")
+        staged = {}
+        record_preparation(staged, present or {"request": spec, "status": "queued"}, preparation, now)
+        checked_at = getattr(args, "authority_checked_at", None)
+        if checked_at:
+            require_authority_cutoff(binding, checked_at, timestamp())
         if present is None:
             add(state, spec, now)
         row = state["requests"][identifier]
-        record_preparation(state, row, preparation, now)
+        state.setdefault("preparations", {}).update(staged["preparations"])
         row["admission"] = binding
-        if getattr(args, "authority_checked_at", None):
-            row["admission_checked_at"] = args.authority_checked_at
+        if checked_at:
+            row["admission_checked_at"] = checked_at
         return {"created": True, "item": view(state, row)}
     if command == "import-history":
         historical = read(args.file)
@@ -761,6 +775,8 @@ def execute(state, args):
             preparation.pop("recorded_at")
             require(authority(row["request"], preparation, timestamp()) == row["admission"],
                     "exclusive admission has changed; use a fresh request ID")
+            if getattr(args, "authority_checked_at", None):
+                require_authority_cutoff(row["admission"], args.authority_checked_at, timestamp())
         token = uuid.uuid4().hex
         state["lease"] = {"id": identifier, "token": token, "worker": args.worker,
                           "claimed_at": now, "repository": repository,
@@ -908,7 +924,14 @@ def main():
             before = json.dumps(state, sort_keys=True)
             output = execute(state, args)
             if (args.command == "init" and not exists) or before != json.dumps(state, sort_keys=True):
-                write(path, state)
+                check = None
+                if ((args.command == "admit" and output.get("created")) or
+                        (args.command == "claim" and output.get("claimed"))):
+                    binding = output["item"].get("admission")
+                    checked_at = getattr(args, "authority_checked_at", None)
+                    if binding and checked_at:
+                        check = lambda: require_authority_cutoff(binding, checked_at, timestamp())
+                write(path, state, before_replace=check)
         print(json.dumps(output, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
