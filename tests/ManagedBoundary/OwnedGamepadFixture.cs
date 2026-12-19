@@ -25,7 +25,7 @@ namespace UnityEngine.InputSystem
 {
     public enum InputDeviceChange {Added,Removed}
     public enum InputControlLayoutChange {Added,Replaced,Removed}
-    public class InputDevice
+    public partial class InputDevice
     {
         public bool added {get;set;} public bool enabled {get;set;} public string layout {get;set;} public Layouts.InputDeviceDescription description {get;set;}
     }
@@ -43,7 +43,7 @@ namespace UnityEngine.InputSystem
         public Controls.StickControl rightStick {get;private set;}=new Controls.StickControl();
         public void MakeCurrent() {current=this;}
     }
-    public static class InputSystem
+    public static partial class InputSystem
     {
         public static event Action<InputDevice,InputDeviceChange> onDeviceChange;
         public static event Action<string,InputControlLayoutChange> onLayoutChange;
