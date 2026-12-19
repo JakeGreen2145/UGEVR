@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using UnityEngine;
 
 namespace Ugevr
@@ -7,7 +6,7 @@ namespace Ugevr
     // One startup request, with a fresh camera and tracking scale for each pair.
     internal sealed class EyeFarClipLimit
     {
-        const string Option = "-ugevrEyeFarClipMeters";
+        const string Option = EyeClipLimit.FarOption;
         internal readonly float Meters;
         bool active, lost;
 
@@ -24,12 +23,8 @@ namespace Ugevr
                 if (!arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
                 string value = arg.StartsWith(Option + "=", StringComparison.OrdinalIgnoreCase)
                     ? arg.Substring(Option.Length + 1) : "";
-                decimal meters;
-                if (request != null || value.Length > 12 ||
-                    !decimal.TryParse(value, NumberStyles.AllowDecimalPoint,
-                        CultureInfo.InvariantCulture, out meters) || meters < 1 || meters > 10000)
-                    throw new ArgumentException("Use " + Option + "=N once, with a decimal distance from 1 to 10000 meters.");
-                request = new EyeFarClipLimit((float)meters);
+                if (request != null) throw new ArgumentException("Use " + Option + " only once.");
+                request = new EyeFarClipLimit(EyeClipLimit.ParseFar(value));
             }
             if (request != null && openXR) throw new NotSupportedException(Option + " is unavailable with OpenXR.");
             return request;

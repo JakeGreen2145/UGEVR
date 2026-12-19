@@ -3,10 +3,20 @@ using System.Globalization;
 
 namespace Ugevr
 {
-    // Shared by the profile validator and the Mono startup path.
+    // Shared by the controller and the Mono startup path.
     internal static class EyeClipLimit
     {
         internal const string EnvironmentKey = "UGEVR_EYE_NEAR_CLIP_LIMIT_METERS";
+        internal const string FarOption = "-ugevrEyeFarClipMeters";
+
+        internal static float ParseFar(string value)
+        {
+            decimal meters;
+            if (value.Length > 12 || !decimal.TryParse(value, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out meters) || meters < 1 || meters > 10000)
+                throw new ArgumentException("Use " + FarOption + "=N once, with a decimal distance from 1 to 10000 meters.");
+            return (float)meters;
+        }
 
         internal static string Validate(string value)
         {

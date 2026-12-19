@@ -183,6 +183,41 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Preview the near and far planes together
+
+Run `UGEVR eye-clip-controls` to see the combined Built-in OpenVR controls.
+For a preview, supply the original camera planes in game units, the tracking
+scale in game units per physical meter and both limits in meters.
+
+```text
+UGEVR eye-clip-controls --route openvr --pipeline builtin --camera-near-units 0.5 --camera-far-units 80 --units-per-meter 0.875 --near-limit-meters 0.1 --far-limit-meters 20
+```
+
+This example reports `effective_near_units` of 0.0875 and `effective_far_units`
+of 17.5. Neither limit increases the original distance. The controller only
+prints YAML. It does not read a player's camera or profile, save settings,
+launch a game or request depth submission.
+
+* Near uses the restart-only profile setting `Rendering.EyeNearClipLimitMeters`.
+  Its default, `plugin`, defers to injector configuration. Enter the actual
+  limit for the preview, using 0 to preserve the camera plane or a canonical
+  decimal from 0.01 to 1. Moving the near plane closer may reduce depth precision.
+* Far defaults to `off`. Enter `off` to omit the player argument or a decimal
+  from 1 to 10000 to receive `player_argument` for the next launch. Shortening
+  the far range may hide distant objects. A zero far limit is invalid.
+
+The preview requires a positive ordered camera range and checks the effective
+range after scaling and single-precision rounding. With a far limit enabled,
+it also estimates whether the perspective matrix can represent a finite far
+plane. The player checks its actual projection separately.
+
+Declare incompatible settings with `--game-preset NAME`, `--render-preset NAME`,
+`--camera-stack true`, `--capture-overlay-canvases true`, `--desktop-jitter true`
+or `--outer-wilds-taa true`. Descriptions explain unavailable combinations.
+Unsupported or incomplete previews exit with code 2 without a player argument.
+These restrictions cover the combined preview. They do not change independent
+near-limit profile support.
+
 ## Shorten the scene far plane
 
 For a Built-in OpenVR scene with an excessively distant far plane, add
