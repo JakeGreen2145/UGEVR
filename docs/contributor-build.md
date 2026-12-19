@@ -68,3 +68,39 @@ machine or cover the private intermediate tree.
 This is compile evidence for [#58](https://github.com/JakeGreen2145/UGEVR/issues/58).
 Release packaging, Lua, activation, deployment and runtime compatibility require
 separate validation. Existing build and distribution commands are unchanged.
+
+## Export and verify contributor artifacts
+
+Run the exporter against a completed private build. It checks the original
+inventory and hashes before copying files.
+
+    $export = .\scripts\Contributor-Artifacts.ps1 -BuildDirectory "$env:TEMP\ugevr-private-01" -Destination "$env:TEMP\ugevr-export-01"
+    $export | Format-List
+
+Distribute only the public directory. It holds binaries, the C object,
+controller metadata and a manifest with SHA-256 checksums. The SDK-generated
+controller apphost embeds an absolute build path, so invoke the DLL directly
+with the installed .NET 10 runtime. The exporter screens the selected public
+outputs for common absolute Windows path strings in ASCII and UTF-16.
+Keep private-symbols local. It holds the five PDBs, original build provenance
+and its own checksum manifest.
+
+    $root = "$env:TEMP\ugevr-export-01"
+    .\scripts\Contributor-Artifacts.ps1 -PublicDirectory "$root\public" -ExpectedManifestHash $export.PublicManifestSha256
+    dotnet "$root\public\UGEVR.Controller.dll" --help
+    .\scripts\Contributor-Artifacts.ps1 -SymbolsDirectory "$root\private-symbols" -ExpectedManifestHash $export.PrivateManifestSha256
+    .\scripts\Contributor-Artifacts.ps1 -PublicDirectory "$root\public" -MatchingSymbolsDirectory "$root\private-symbols" -ExpectedManifestHash $export.PublicManifestSha256
+
+Verification needs only the script and the copied directory or pair. Record the
+manifest digests separately through a trusted channel. A directory checked
+without an expected digest is checked for consistency with its own manifest.
+The public manifest pins the exact private manifest, and paired verification
+checks the build revision and binary hashes from the original provenance.
+An interrupted export can leave a partial directory. Verify before use and
+retry with a fresh destination.
+
+Run tests\ContributorBuild\Test-Artifacts.ps1 with -FirstBuild and -SecondBuild
+pointing to the two private outputs from the build comparison. It verifies
+detached copies, runs controller help, and exercises mismatched symbols,
+modified payloads, modified manifests and bad build input. The development
+distribution remains the route for deployment and runtime dependencies.
