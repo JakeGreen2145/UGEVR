@@ -64,7 +64,13 @@ static class NearbyAttachmentChecks
         Check(!attachment.TryRender(browser, roots, candidate, 2, new VisualAttachmentSample(
             VisualSource.Hmd, 2, sample.WorldPose, true), () => throw new InvalidOperationException("replacement drew")),
             "replacement needs fresh approval");
+#if UGEVR_NO_PHYSICS
+        Check(browser.PreviewNearbyCollider(roots, player, center, 1, filter, out var unsupported) ==
+              AuthoringStatus.Unavailable && unsupported == null,
+              "stripped players cannot authorize a collider using the pivot query");
+#else
         CheckColliderOverlap(browser);
+#endif
         Console.WriteLine("Nearby authoring selection and protected attachment checks passed.");
     }
 

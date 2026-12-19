@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
+#if UGEVR_NO_PHYSICS
+using Collider = UnityEngine.Component;
+#endif
 
 namespace Ugevr
 {
@@ -91,6 +94,10 @@ namespace Ugevr
             selectedCollider = null;
             if (!enabled) return AuthoringStatus.Disabled;
             if (Thread.CurrentThread != mainThread) return AuthoringStatus.WrongThread;
+#if UGEVR_NO_PHYSICS
+            // A stripped player still supports pivot queries. Never approximate a surface with its pivot.
+            if (colliderOverlap) return AuthoringStatus.Unavailable;
+#endif
             if (!Finite(center.x) || !Finite(center.y) || !Finite(center.z) || !Finite(radius) ||
                 radius <= 0 || (requiredComponentType != null &&
                     (requiredComponentType.Length == 0 || requiredComponentType.Length > MaxText)))
@@ -157,6 +164,7 @@ namespace Ugevr
 
         static Collider FindOverlap(Component[] components, GameObject node, Vector3 center, float radius)
         {
+#if !UGEVR_NO_PHYSICS
             foreach (var component in components)
             {
                 var collider = component as Collider;
@@ -165,6 +173,7 @@ namespace Ugevr
                     !ReferenceEquals(node, collider.gameObject)) continue;
                 if (InSphere(collider.ClosestPoint(center), center, radius)) return collider;
             }
+#endif
             return null;
         }
 
