@@ -75,3 +75,16 @@ The unsafe-path discrepancy is open at this checkpoint. The policy owner has bot
 
 - The coordinator retained strict manual base rebinding. The shadow policy can carry a receipt from `5657675a0c35259326fbef2553ea21386c6e49df` forward to `da706ed6982aabd3ff8318c7d1f366ff2b416d39` for a nonoverlapping change. The base delta contains only `docs/isolated-boot-check.md` in the docs category. Manual policy blocks until evidence is rebound. The shadow allow is a recorded disagreement with manual policy and cannot authorize a merge.
 - The coordinator retained the diagnostics desktop requirement. The #243 README is scope-classified as diagnostics even though its content records a refusal. An evidence-only update can reuse independently verified exact source receipts as appropriate to the scope. A refusal never becomes passing desktop evidence, and an evidence-only update does not authorize a repeat launch.
+
+## Follow-up parity measurements
+
+Each follow-up replayed the original 21 matched aggregate decisions with the same synthetic evidence and expected manual outcomes. The historical PR cohort and publisher issuance sample above were left at their original checkpoints.
+
+| Integrated checkpoint | False blocks among 2 expected allows | False allows among 19 expected blocks | Measured change |
+| --- | --- | --- | --- |
+| #263 at `9c48c272d584f0536c7e133c431f2acea8ce44d5` | 0 | 1 | Both unsafe paths blocked with `UNKNOWN_PATH`. The one remaining difference was the unrelated docs-only base advance. |
+| #271 at `c5b5c0a4f81d9759e143ca2590448022bbfef47d` | 0 | 0 | Required proofs on all three changed-base fixtures blocked with `REBIND_REQUIRED`, including the unrelated docs-only advance. |
+
+At #271, both review and desktop proofs on the unrelated docs-only advance returned `rebind_required`. Separately, `compare_base_reuse` reported the same `5657675` to `da706ed` change to `docs/isolated-boot-check.md` with `authoritative: false` and `rebind_required: true`. It returned no advice for the overlapping Markdown or runtime base changes. Fresh independent review and any desktop re-attestation must bind to the current base.
+
+The measured parity covers offline decision logic. Deployment still requires independent review authority, a verified repository-scoped App and authenticated current inputs for identity, evidence provenance, dependencies and revocations. The host must reconcile changes to those inputs and bind the required check to the expected issuer before the owner enables enforcement. The existing manual gates remain in force.
