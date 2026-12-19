@@ -58,3 +58,27 @@ A command selects one session and one exact PID, creation time and image. The OS
 Connections have a 2.5 second connect limit and a one second receiver handshake limit. Client communication deadlines are 4 seconds for status, 35 for attach and 10 for detach. Losing the foreground client or reaching 20 seconds of lease time or receiver frame 300 requests cooperative drain. A verified abnormal drain reports `client_lost` or `lease_expired` and exits nonzero. A failed or uncertain drain must never be counted as clean. Preserve the existing session and logs on refusal. No detach path stops the player or transfers process ownership. A consumed or expired invitation requires a fresh authorized desktop.
 
 Before the first completed pair and trailing tick, a lost lease seals the owner immediately. The receiver records whether an owner existed, stops pumping, and drains only issued work. A bound owner requires a Drained snapshot and desktop verification. Only tick zero can report all four destroy results as never acquired. Later ticks require four successful destroys. No pair or pixel check is required for this abnormal cleanup. The outcome stays nonzero and cannot count as an attachment pass. The offline harness exercises loss before initialization, disconnection before submission and expiry with a pending pair.
+
+## Controlled result at 5b35615
+
+One claimed passive desktop completed an explicit attach and detach in
+9.97 s. The prepared run ID and live PID and creation time matched
+through invitation, attachment and the detached receipt. The desktop
+remained alive at detach and then exited naturally. All three controller
+commands and the player exited zero.
+
+The log replay confirmed one pixel-checked pair and its trailing tick
+before attachment acknowledgement. Detach drained tick 3 with a skipped
+frame and four zero destroy results. Desktop state was unchanged for
+480 updates, OpenVR was absent, and the source chart, pristine player,
+interop and required private inputs matched. The queue recorded a pass.
+
+The session is retained in X:\chart-attach-5b35615 and the replay in
+X:\chart-attach-5b35615-replay.json.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Final chart.yaml | 3755ddfb003549295b91b8bf8d853ce66dc6194232a2f419393b9cc8a77facbc |
+| player.log | 16b71c9a20c59ebc1bd16598e59972a02edb1c37d2fae2937688cff44425eb74 |
+| BepInEx/LogOutput.log | 93268c7ebf3b928bfdd2c7169d16536e8fadf7ac1c3903d3ed04e742adf863aa |
+| Replay JSON | 7215308a0777d88c735a0bfa061566f6109d70e83fc7c251bb703f354c43313f |
