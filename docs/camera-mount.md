@@ -132,6 +132,11 @@ missing and ambiguous paths, unsupported component types, and unsave without
 removing the selection.
 The fixture checks independent positions and axes for both composed and
 temporarily applied eye poses as the parent moves and turns about two axes.
+The managed bone fixture starts from a third-person chase pose with a
+scripted shake offset. The approved bone and head sample supply the
+first-person eye views. Changing chase shake leaves the eye views unchanged,
+while moving the head shifts both eyes. Each draw restores the current
+shaken chase pose, including when the first eye throws.
 It also checks stale camera and anchor approvals, partial camera setter and
 draw failures, preserved foreign writes, and camera restoration.
 The composition checks cover duplicate and stale tracking,
