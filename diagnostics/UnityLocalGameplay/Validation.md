@@ -14,11 +14,16 @@ Run `dotnet run --project tests/LocalGameplay -c Release` at the source root. It
 
 ## Exclusive headless fixture
 
-Run only at the reviewed exact source with separate authorization and the exclusive validation lease. Budget 120 seconds on the primary Windows desktop with Unity 2019.4.31f1 and Python 3. Use Built-in Windows x64 Mono with `-batchmode -nographics` for both editor and player. This fixture uses authored synthetic tracking and input. No SteamVR, OpenXR, graphical, physical-device or commercial game run is part of the request.
+Run once at the reviewed exact source with new, separate authorization and the exclusive validation lease. Reserve 240 seconds on the primary Windows desktop with Unity 2019.4.31f1 and Python 3. Allow 180 seconds for the fresh editor build, 15 seconds for the player, and up to 15 seconds to observe the owned process after a timeout. The remaining time covers staging, replay and cleanup. Use Built-in Windows x64 Mono with `-batchmode -nographics` for both stages. This fixture uses authored synthetic tracking and input. No SteamVR, OpenXR, graphical, physical-device or commercial game run is part of the request.
+
+The original request at `7afd220` failed at 95.406 seconds while building. The editor later exited without intervention and its final log reports code zero. There is no precise observed exit timestamp. Unity's shutdown report attributes 125.9 seconds to project initialization, including 80.35 seconds of initial script refresh and 18.45 seconds of asset database refresh. These nested timings explain why a fresh project needs more than the earlier editor cap. The original request remains failed and produced no player receipt.
+
+Before each launch, the phase helper refuses conflicting Unity, fixture or SteamVR processes and reserves the phase in the evidence directory. A process must exit within its own deadline. An editor timeout permanently bars the player in that attempt, even if the same PID later exits successfully. The helper writes the first timeout and the later exit observation separately. If a timed-out process survives the observation window, retain the lease and recover only the recorded PID after verifying its executable and start time. Do not rerun either phase or reuse that evidence directory.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 if (git status --porcelain) { throw 'Expected a clean reviewed checkout.' }
+. ./diagnostics/UnityLocalGameplay/Invoke-OwnedPhase.ps1
 $unity = 'C:/Program Files/Unity/Hub/Editor/2019.4.31f1/Editor/Unity.exe'
 $run = Join-Path $env:TEMP ('ugevr-local-gameplay-' + [guid]::NewGuid().ToString('N'))
 $project = Join-Path $run 'Project'
@@ -28,21 +33,19 @@ New-Item -ItemType Directory -Path $editor | Out-Null
 Copy-Item sdk/gameplay/LocalGameplayInput.cs,sdk/roomscale/*.cs,src/MovementConversion.cs,src/TrackingMath.cs,src/CameraOffset.cs,diagnostics/UnityLocalGameplay/LocalGameplayScenario.cs -Destination $assets
 Copy-Item diagnostics/UnityLocalGameplay/BuildLocalGameplay.cs -Destination $editor
 git rev-parse HEAD | Set-Content (Join-Path $run 'source-commit.txt')
+Get-ChildItem -LiteralPath $assets -File -Recurse | Get-FileHash |
+    ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $run 'stage-hashes.json')
 $buildLog = Join-Path $run 'build.log'
-$build = Start-Process -FilePath $unity -ArgumentList "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildLocalGameplay.Build -logFile `"$buildLog`"" -WindowStyle Hidden -PassThru
-if (!$build.WaitForExit(95000)) { throw "Build timed out. Record the refusal and recover owned PID $($build.Id)." }
-if ($build.ExitCode -ne 0) { throw "Build failed. See $buildLog." }
+Invoke-OwnedPhase -Phase build -RunDirectory $run -Executable $unity -Arguments "-batchmode -nographics -quit -projectPath `"$project`" -buildTarget Win64 -executeMethod BuildLocalGameplay.Build -logFile `"$buildLog`""
 $player = Join-Path $project 'Player/LocalGameplay.exe'
 $assembly = Join-Path $project 'Player/LocalGameplay_Data/Managed/Assembly-CSharp.dll'
 Get-FileHash -LiteralPath $player,$assembly | Format-List | Out-File (Join-Path $run 'player-hashes.txt')
 $receipt = Join-Path $run 'gameplay.jsonl'
 $playerLog = Join-Path $run 'player.log'
-$process = Start-Process -FilePath $player -ArgumentList "-batchmode -nographics -ugevr-local-gameplay-receipt `"$receipt`" -logFile `"$playerLog`"" -WindowStyle Hidden -PassThru
-if (!$process.WaitForExit(15000)) { throw "Player timed out. Record the refusal and recover owned PID $($process.Id)." }
-if ($process.ExitCode -ne 0) { throw "Player failed. See $playerLog." }
+Invoke-OwnedPhase -Phase player -RunDirectory $run -Executable $player -Arguments "-batchmode -nographics -ugevr-local-gameplay-receipt `"$receipt`" -logFile `"$playerLog`""
 python -B diagnostics/UnityLocalGameplay/verify.py $receipt
 if ($LASTEXITCODE -ne 0) { throw "Receipt replay failed. Evidence is in $run." }
 Write-Output $run
 ```
 
-Pass requires successful editor and player exits, 20 independent recipient observations, invariant remote recipient, and matching authoritative request, accepted body movement, muzzle origin and hit on the known targets. Rejected inputs must cause zero gameplay calls. Retain the source and binary identities, tool versions, logs, raw receipt, replay verdict and owned process cleanup. This run covers the authored synthetic consumer. It does not establish any shipped game's receiver or an automatic profile route.
+Pass requires on-time successful editor and player exits, 20 independent recipient observations, invariant remote recipient, and matching authoritative request, accepted body movement, muzzle origin and hit on the known targets. Rejected inputs must cause zero gameplay calls. Retain the exact source archive and staged-input pins, binary identities, tool versions, logs, phase receipts, any timeout cleanup records, raw player receipt, replay verdict and a final owned-process cleanup check. This run covers the authored synthetic consumer. It does not establish any shipped game's receiver or an automatic profile route.
