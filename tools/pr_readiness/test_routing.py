@@ -205,6 +205,38 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertEqual(len(commands), 6)
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
+    def test_refused_headset_routes_as_repo_only_without_changing_boot_hold(self):
+        paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-RefusedHeadset.ps1"]
+        for changed in ([paths[0]], [paths[1]], paths):
+            route = r.plan(dict(subject(*changed), pr=332))
+            self.assertEqual(route["route"], "repo")
+            self.assertEqual(route["tests"], ["refused-headset-offline", "syntax"])
+            self.assertEqual(route["exclusive"], [])
+        boot = subject(*paths, "scripts/Invoke-IsolatedBootCheck.ps1")
+        self.assertEqual(r.plan(boot)["exclusive"], ["isolated-boot"])
+        self.assertIn("HOLD", r.evaluate(boot, **decisions(boot))["reasons"])
+
+    def test_refused_headset_requires_all_six_fixed_offline_checks(self):
+        name = "refused-headset-offline"
+        checks = openxr_offline.REFUSED_HEADSET_CHECKS
+        outputs = [b"\n".join(markers) for _, markers in checks]
+        with patch.object(openxr_offline.shutil, "which", return_value=sys.executable), \
+             patch.object(openxr_offline.subprocess, "check_output", side_effect=outputs) as run:
+            self.assertEqual(openxr_offline.run(name), b"\n".join(outputs))
+            self.assertEqual([call.args[0] for call in run.call_args_list],
+                             [[sys.executable, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                               "-File", script] for script, _ in checks])
+            self.assertEqual(len(checks), 6)
+        for failed, (_, markers) in enumerate(checks):
+            for bad in (b"", b"\n".join(markers[1:]), subprocess.CalledProcessError(1, "fixture", outputs[failed])):
+                with self.subTest(check=failed, output=bad), \
+                     patch.object(openxr_offline.shutil, "which", return_value=sys.executable), \
+                     patch.object(openxr_offline.subprocess, "check_output",
+                                  side_effect=[*outputs[:failed], bad]) as run:
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                        openxr_offline.run(name)
+                    self.assertEqual(run.call_count, failed + 1)
+
     def test_exact_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
         self.assertEqual(len({row["pr"] for row in jobs.values()}), 9)
