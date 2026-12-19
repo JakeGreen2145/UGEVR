@@ -3,6 +3,7 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe',
     [switch]$RunPlayer,
     [switch]$SessionLoss,
+    [ValidateSet('Linear','Gamma')][string]$ColorSpace,
     [string]$InjectorArchive,
     [string]$ArchiveSha256,
     [switch]$FocusCycle,
@@ -12,6 +13,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if (($FocusCycle -and $RestartCycle) -or ($ResizeCycle -and ($FocusCycle -or $RestartCycle))) { throw 'Select a single probe cycle.' }
 if ($SessionLoss -and !$InjectorArchive) { throw 'Session loss requires the packaged injector.' }
+if ($ColorSpace) {
+    if ($SessionLoss -or !$InjectorArchive) { throw 'Color checks require a separate packaged injector run.' }
+    $ColorSpace = if ($ColorSpace -eq 'Linear') { 'Linear' } else { 'Gamma' }
+}
 if ($InjectorArchive -or $ArchiveSha256) {
     if (!$InjectorArchive -or $ArchiveSha256 -notmatch '^[0-9a-f]{64}$' -or
         (Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
@@ -68,6 +73,7 @@ try {
     'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
     Copy-Item -LiteralPath "$source\OpenXRProbe.cs" -Destination $assets
     Copy-Item -LiteralPath "$source\BuildOpenXRProbe.cs" -Destination "$assets\Editor"
+    if ($ColorSpace) { Copy-Item -LiteralPath "$source\ProbeColor.shader" -Destination $assets }
     & $loaderBuilder -OutputDirectory "$project\loader"
     if ($InjectorArchive) {
         Expand-Archive -LiteralPath $InjectorArchive -DestinationPath "$project\package"
@@ -78,8 +84,9 @@ try {
     } else {
         & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$project\host"
     }
-    $editorExit = Invoke-ProbeProcess $Editor @('-batchmode','-quit','-projectPath',('"' + $project + '"'),
-        '-executeMethod','BuildOpenXRProbe.Build') "$logs\editor.log" 240
+    $editorArgs = @('-batchmode','-quit','-projectPath',('"' + $project + '"'),'-executeMethod','BuildOpenXRProbe.Build')
+    if ($ColorSpace) { $editorArgs += @('-ugevrBuildColor',$ColorSpace) }
+    $editorExit = Invoke-ProbeProcess $Editor $editorArgs "$logs\editor.log" 240
 
     if ($editorExit -ne 0) { throw "Editor exit $editorExit. See $logs\editor.log" }
 
@@ -107,8 +114,8 @@ try {
     }
     $log = "$logs\player.log"
     $options = @('-force-d3d11','-screen-fullscreen','0','-screen-width','640','-screen-height','480')
-    if ($SessionLoss) {
-        $options += '-ugevrSessionLoss'
+    if ($SessionLoss -or $ColorSpace) {
+        if ($SessionLoss) { $options += '-ugevrSessionLoss' }
         if ((Get-FileHash -LiteralPath $InjectorArchive).Hash -ne $ArchiveSha256 -or
             (Get-ChildItem -LiteralPath $player -Recurse -File | Where-Object Name -in 'openvr_api.dll','UnityVRRenderBridge.dll')) {
             throw 'Archive changed or an OpenVR binary is present.'
@@ -123,6 +130,43 @@ try {
     if ($RestartCycle) { $options += '-ugevrRestartCycle' }
     if ($ResizeCycle) { $options += '-ugevrResizeCycle' }
     if ($InjectorArchive) { $options += @('-ugevrOpenXR', ('"' + "$player\openxr_loader.dll" + '"')) }
+    if ($ColorSpace) {
+        $hashes['shaderSource'] = (Get-FileHash -LiteralPath "$assets\ProbeColor.shader").Hash
+        $hashes['builderSource'] = (Get-FileHash -LiteralPath "$assets\Editor\BuildOpenXRProbe.cs").Hash
+        $hashes['Probe_Data\globalgamemanagers'] = (Get-FileHash -LiteralPath "$player\Probe_Data\globalgamemanagers").Hash
+        foreach ($file in Get-ChildItem -LiteralPath "$player\Probe_Data" -File -Filter '*.assets') {
+            $hashes["Probe_Data\$($file.Name)"] = (Get-FileHash -LiteralPath $file.FullName).Hash
+        }
+        $report = [ordered]@{run=$run; evidence='controlled-unity-scripted-openxr-color'; space=$ColorSpace
+            archiveSha256=$ArchiveSha256; binaries=$hashes; cases=@(); passed=$false; logs=[ordered]@{}}
+        foreach ($name in 'editor.log','distribution.yaml') {
+            $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash
+        }
+        # Reuse the player within this color space. Each loader gets a fresh process.
+        foreach ($offer in 28,29,91,87) {
+            foreach ($name in $hashes.Keys) {
+                if ($name -like '*Source') { continue }
+                $path = if ($name -eq 'UnityVRInjector.dll') { $plugin } else { "$player\$name" }
+                if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$name]) { throw "Changed build input $name" }
+            }
+            $log = "$logs\player-$offer.log"
+            $playerExit = Invoke-ProbeProcess "$player\Probe.exe" ($options + @('-ugevrColor',$ColorSpace,"$offer")) $log 90
+            if (Test-Path -LiteralPath "$player\BepInEx\LogOutput.log") {
+                Move-Item -LiteralPath "$player\BepInEx\LogOutput.log" -Destination "$logs\injector-$offer.log"
+            }
+            $case = & "$PSScriptRoot\Read-UnityOpenXRColor.ps1" -Log $log -ExitCode $playerExit -ColorSpace $ColorSpace -Offer $offer
+            $report.cases += $case
+            foreach ($name in "player-$offer.log","injector-$offer.log") {
+                if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
+            }
+            $report.passed = $offer -eq 87 -and $case.passed
+            $receipt = $report | ConvertTo-Json -Depth 5
+            $receipt | Set-Content -Encoding UTF8 "$logs\result.json"
+            if (!$case.passed) { $canRemove = $false; throw "Color $offer failed. $($case.failure) See $log" }
+        }
+        $receipt
+        return
+    }
     $playerExit = Invoke-ProbeProcess "$player\Probe.exe" $options $log 90
     if (Test-Path -LiteralPath "$player\BepInEx\LogOutput.log") {
         Copy-Item -LiteralPath "$player\BepInEx\LogOutput.log" -Destination $logs

@@ -6,6 +6,8 @@ using Event = void (__stdcall *)(int, void*);
 extern "C" {
 __declspec(dllimport) Event UgevrXr11Event();
 __declspec(dllimport) void* UgevrXr11Create(const wchar_t*, Texture*, DXGI_FORMAT);
+__declspec(dllimport) void* UgevrXr11CreateLinearScene(const wchar_t*, Texture*);
+__declspec(dllimport) int UgevrXr11QueueLinearRGBA8(void*, const Frame*, Texture*, Texture*);
 __declspec(dllimport) int UgevrXr11Tick(void*);
 __declspec(dllimport) int UgevrXr11Take(void*, Prediction*);
 __declspec(dllimport) int UgevrXr11Queue(void*, const Frame*, Texture*, Texture*);
@@ -30,8 +32,9 @@ template<class T> T Load(HMODULE dll, const char* name) {
     return result;
 }
 
-ComPtr<Texture> Square(Warp& warp, int center, int height = 256) {
+ComPtr<Texture> Square(Warp& warp, int center, int height = 256, uint32_t marker = 0xffffffff) {
     auto desc = Color(1);
+    if (marker != 0xffffffff) desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     desc.Width = 256;
     desc.Height = height;
     std::vector<uint32_t> pixels(256 * height, 0xff000000);
@@ -39,7 +42,7 @@ ComPtr<Texture> Square(Warp& warp, int center, int height = 256) {
         const int radius = height == 256 ? 13 : 16;
         for (int y = height/2 - radius; y < height/2 + radius; ++y)
             for (int x = center - 12; x <= center + 13; ++x)
-                pixels[y * 256 + x] = 0xffffffff;
+                pixels[y * 256 + x] = marker;
     }
     ComPtr<Texture> texture;
     D3D11_SUBRESOURCE_DATA data{pixels.data(), 256 * 4};
@@ -69,10 +72,19 @@ int wmain(int argc, wchar_t** argv) {
         auto arm = Load<int (__cdecl *)()>(dll, "ProbeEnableLossCycle");
         Check(arm() && !arm() && !enable() && !enableRestart(), "exclusive loss cycle");
     }
+    const bool color = !wcsncmp(argv[2], L"color-", 6);
+    const bool gamma = color && wcsstr(argv[2], L"gamma");
+    const bool alpha = color && wcsstr(argv[2], L"alpha");
+    const bool wrongEye = color && wcsstr(argv[2], L"eye");
+    const unsigned offer = color ? static_cast<unsigned>(_wtoi(argv[2] + 6)) : 0;
+    auto armColor = Load<int (__cdecl *)(unsigned)>(dll, "ProbeEnableColor");
+    if (color) Check(!armColor(10) && armColor(offer) && !armColor(offer) && !enable() && !enableRestart(),
+        "exclusive color setup");
     Warp warp;
     auto left = Square(warp, 124), right = Square(warp, 103);
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
-    auto host = UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto host = color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
+        UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     auto render = UgevrXr11Event();
     Check(host && render, "create host");
     Prediction p{};
@@ -97,6 +109,42 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (color) {
+        auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadColor");
+        unsigned actual{}, a{}, b{};
+        Check(!receipt(&actual, &a, &b), "no early color result");
+        const bool refuse = offer == 87 || (gamma && offer != 28);
+        LossStatus s{};
+        if (refuse) {
+            Check(UgevrXr11Read(host, &s) && s.phase == 3 && s.reason == 15 && s.failure == -26 &&
+                !s.generation && !s.finished && s.tick == 1 && s.outcome == 0 && s.restart == 1 &&
+                !s.loaderError && !s.failedCall, "refused before prediction");
+        } else {
+            for (int i = 0; i < 8; ++i) {
+                predict();
+                left = Square(warp, 124 + 4*i, 256, 0x49c08020);
+                right = Square(warp, 103 + 4*i, 256, i == 3 && alpha ? 0xff6040a0 :
+                    i == 3 && wrongEye ? 0x49c08020 : 0xb56040a0);
+                int ticket = UgevrXr11QueueLinearRGBA8(host, &p.frame, left.Get(), right.Get());
+                Check(ticket > 0, "queue color");
+                render(ticket, host);
+            }
+        }
+        Check(UgevrXr11Stop(host), "stop color");
+        render(0, host);
+        Check(UgevrXr11Read(host, &s) && s.phase == 5 && !s.session && !s.instance &&
+            s.color == (refuse ? INT_MIN : 0) && s.space == s.color && UgevrXr11Release(host), "color drain");
+        uint64_t total{}, valid{}, time{};
+        int error{};
+        Check(receipt(&actual, &a, &b) && actual == (refuse ? 0 : offer) &&
+            read(&total, &valid, &time, &error) && total == (refuse ? 0u : 8u) &&
+            valid == total - (alpha || wrongEye ? 1u : 0u) && error == (alpha || wrongEye ? 6 : 0) &&
+            time == total * 11111111ULL, "color oracle");
+        std::printf("offer=%u selected=%u left=%08X right=%08X valid=%llu error=%d\n",
+            offer, actual, a, b, valid, error);
+        FreeLibrary(dll);
+        return 0;
+    }
     if (loss) {
         auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadLoss");
         unsigned created{}, lost{}, drained{};

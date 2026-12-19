@@ -32,6 +32,45 @@ with `Read-UnityOpenXRProbe.ps1 -Injected -Log <player.log> -ExitCode <code>`.
 The BepInEx startup and cleanup messages in the Unity log must agree with
 the independent observer and loader receipts.
 
+### Packaged color matrix
+
+Only the exclusive validation worker runs these commands. Use one verified
+archive containing the managed and native changes from #144. Set `$zip` and
+`$sha` to its path and independently verified SHA256. Run sequentially and
+stop at the first failure. Leave all other cycle switches off.
+
+```powershell
+./scripts/Test-UnityOpenXRProbe.ps1 -InjectorArchive $zip -ArchiveSha256 $sha -ColorSpace Linear -RunPlayer
+./scripts/Test-UnityOpenXRProbe.ps1 -InjectorArchive $zip -ArchiveSha256 $sha -ColorSpace Gamma -RunPlayer
+```
+
+Each invocation builds once, verifies the actual active color space in the
+player and launches four isolated processes with the same hashed inputs.
+The case ID 28 means the loader lists 29 **before** 28 to test preference.
+Other IDs offer only that format.
+
+| Case | Linear | Gamma |
+| --- | --- | --- |
+| 28 | Copy 28 | Copy 28 |
+| 29 | Encode RGBA sRGB | Refuse |
+| 91 | Encode BGRA sRGB | Refuse |
+| 87 | Refuse | Refuse |
+
+The shader chooses raw RGBA bytes by camera X. Left is 32/128/192/73 and
+right is 160/64/96/181. The loader checks each moving marker's position,
+area, core pixels and black surround across eight projections. Its independent
+expected sRGB triples are 99/188/225 and 208/137/165, with one byte of RGB
+tolerance, reversed red and blue for 91 and exact alpha throughout.
+The receipt reports the actual swapchain format and final center samples in
+storage order. Refusal requires stage 15, failure -26, no space, swapchain,
+prediction or pair, then successful session and instance destruction.
+
+Retain both evidence directories. Replay each `player-<case>.log` with
+`Read-UnityOpenXRColor.ps1 -ColorSpace <space> -Offer <case> -Log <path> -ExitCode <observed>`.
+For offline checks run `Test-OpenXRProbeLoader.ps1`, `Test-UnityOpenXRColorReport.ps1`
+and `Test-UnityOpenXRProbe.ps1` without player switches. WARP supplies synthetic
+eye textures and cannot verify Unity shader compilation or camera output.
+
 Unity 2019.4.31f1 Windows x64 Mono passed on the first injected run with
 archive SHA256 `fb7f0c092454d3d29fe5aca51950675da4c55532a8982079149333334e68ddfe`.
 The precommit build recorded source hashes in distribution.yaml. All eight
