@@ -1,5 +1,6 @@
 """Run the four offline panel-navigation checks without invoking Unity."""
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -7,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+EDITOR_PROJECT = Path("tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj")
+RUNTIME_PROJECT = Path("tests/PanelNavigation/PanelNavigation.csproj")
 STEREO_PASS = (
     "PASS controlled panel stereo, placement, recovery, settings "
     "preview/apply/rollback, pointer and cleanup"
@@ -28,6 +32,45 @@ def run(command, marker=None):
         raise RuntimeError(f"Missing completion marker: {marker}")
 
 
+def compile_references(dotnet, artifacts):
+    run([dotnet, "build", str(EDITOR_PROJECT), "--artifacts-path", str(artifacts)])
+    for project in (RUNTIME_PROJECT, EDITOR_PROJECT):
+        outputs = list((artifacts / "bin" / project.stem).glob("*/*.dll"))
+        assembly = [path for path in outputs if path.name == project.stem + ".dll"]
+        if len(assembly) != 1 or assembly[0].stat().st_size == 0:
+            raise RuntimeError(f"Missing fresh compiled output for {project}")
+
+
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_stage(stage):
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if (stage / "source-commit.txt").read_text().strip() != commit:
+        raise RuntimeError("Staged source revision differs from HEAD.")
+    assets = stage / "Project" / "Assets"
+    expected = {}
+    for project, folder in ((RUNTIME_PROJECT, assets), (EDITOR_PROJECT, assets / "Editor")):
+        for item in ElementTree.parse(ROOT / project).findall("./ItemGroup/Compile"):
+            for include in item.attrib["Include"].split(";"):
+                source = (ROOT / project.parent / include).resolve()
+                target = folder / source.name
+                if target in expected:
+                    raise RuntimeError(f"Duplicate compile target: {target}")
+                expected[target] = (source, file_hash(source))
+    manifest = json.loads((stage / "source-hashes.json").read_text(encoding="utf-8-sig"))
+    if not expected or not isinstance(manifest, list) or len(manifest) != len(expected):
+        raise RuntimeError("Incomplete staging provenance.")
+    actual = {Path(row["Staged"]).resolve(): (Path(row["Source"]).resolve(), row["SHA256"].lower())
+              for row in manifest}
+    if actual != expected or set(assets.rglob("*.cs")) != expected.keys():
+        raise RuntimeError("Staged source inventory differs from compile inventory.")
+    for target, (_, digest) in expected.items():
+        if file_hash(target) != digest:
+            raise RuntimeError(f"Staged source hash mismatch: {target}")
+
+
 def main():
     if len(sys.argv) != 1:
         raise ValueError("This offline entry point takes no arguments.")
@@ -40,22 +83,19 @@ def main():
     if temp_root == ROOT or ROOT in temp_root.parents:
         raise RuntimeError("Temporary staging must be outside the checkout.")
 
-    run([dotnet, "build", "tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj"])
-    run([dotnet, "run", "--project", "tests/RecenterPanelStereo/RecenterPanelStereo.csproj"],
-        STEREO_PASS)
-
-    suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_verify.py")
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.testsRun or result.skipped or result.expectedFailures or not result.wasSuccessful():
-        raise RuntimeError("Expected a nonempty, fully passing replay suite.")
-
     with tempfile.TemporaryDirectory(prefix="ugevr-panel-navigation-", dir=temp_root) as temp:
-        stage = Path(temp) / "stage"
+        scratch = Path(temp)
+        compile_references(dotnet, scratch / "artifacts")
+        run([dotnet, "run", "--project", "tests/RecenterPanelStereo/RecenterPanelStereo.csproj"],
+            STEREO_PASS)
+        suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_*.py")
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if not result.testsRun or result.skipped or result.expectedFailures or not result.wasSuccessful():
+            raise RuntimeError("Expected a nonempty, fully passing offline suite.")
+        stage = scratch / "stage"
         run([powershell, "-NoProfile", "-NonInteractive", "-File", str(HERE / "Stage.ps1"),
              "-Destination", str(stage)])
-        manifest = json.loads((stage / "source-hashes.json").read_text(encoding="utf-8-sig"))
-        if not isinstance(manifest, list) or not manifest or not (stage / "source-commit.txt").read_text().strip():
-            raise RuntimeError("Staging did not produce source provenance.")
+        check_stage(stage)
     print("PASS all four panel navigation offline checks")
 
 
