@@ -445,7 +445,13 @@ namespace Ugevr
             int mask = eye.cullingMask;
             var clear = eye.clearFlags;
             var rect = eye.rect;
+#if UGEVR_OPENXR_DEPTH
+            if (!scheduler.DepthClipsMatch(eye)) return false;
+#endif
             Func<bool> unchanged = () => eye && eye.targetTexture == target && !eye.enabled &&
+#if UGEVR_OPENXR_DEPTH
+                scheduler.DepthClipsMatch(eye) &&
+#endif
                 eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
                 eye.cullingMask == mask && eye.clearFlags == clear && eye.rect.Equals(rect) &&
                 eye.worldToCameraMatrix.Equals(worldToCamera) && eye.cullingMatrix.Equals(culling) &&

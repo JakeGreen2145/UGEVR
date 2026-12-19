@@ -161,6 +161,8 @@ namespace UnityEngine
         public CameraClearFlags clearFlags;
         public void CopyFrom(Camera source)
         {
+            nearClipPlane = source.nearClipPlane;
+            farClipPlane = source.farClipPlane;
             cullingMask = source.cullingMask;
             clearFlags = source.clearFlags;
             worldToCameraMatrix = source.worldToCameraMatrix;
@@ -176,7 +178,13 @@ namespace UnityEngine
 #endif
             during(this);
             if (onPreRender != null) onPreRender(this);
+#if UGEVR_OPENXR_DEPTH
+            if (afterPreRender != null) afterPreRender(this);
+#endif
         }
+#if UGEVR_OPENXR_DEPTH
+        public static CameraCallback afterPreRender;
+#endif
     }
 }
 

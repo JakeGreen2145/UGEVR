@@ -121,6 +121,22 @@ owner, scheduler, host and handoff through a private scripted loader on
 CPU WARP. It intersects rays from asymmetric views with a known plane
 and checks both waited arrays at release. It also covers capability fallback,
 stale resources, skipped frames, timeouts, loss, failed release and drain.
+
+The recalibration cases retain the same textures at 0.5 game units per meter.
+They start with a plane at 2 meters on axis and clips at 0.25 and 12 meters.
+The next prediction changes the clips to 0.5 and 8 meters. A private eye
+callback changes a scalar clip plane while leaving its explicit matrix intact.
+The owner checks the private camera against the source distances before each
+draw, at pre-render and on return. The mismatch skips the entire prediction.
+An edit that occurs and disappears between observations cannot be detected.
+
+The rejected draw uses a 2.5-meter plane. The next valid prediction uses a
+1.5-meter plane, so neither earlier image can satisfy the loader's independent
+metric and color checks. Both forward and reversed Z runs check the released
+D24 samples and compositor metadata. With an explicit metric check pinned,
+a source clip change instead refuses the new pair before drawing. These are
+offline stand-in results. They do not extend the controlled player evidence.
+
 The second test exercises the controlled player's loader with a moving
 marker and rejects swapped depth, stale depth, mixed formats and wrong reversal.
 The remaining commands compile the player sources and check receipt handling.
