@@ -90,6 +90,10 @@ def run(name):
             if (b"PASS independent local component compile against the managed injector and Unity references" not in lines
                     or b"PASS local component stereo, isolation, cancellation and receipt controls" not in lines):
                 raise ValueError("missing local action observer coverage")
+        binding_files = ("Bindings/Program.cs", "Bindings/Selection.csproj", "SelectBindings.ps1", "ReadBindings.ps1")
+        if any((folder / name).is_file() for name in binding_files):
+            if b"PASS game-bound action suggestions and sticky cancellation" not in host.splitlines():
+                raise ValueError("missing game binding coverage")
         return b"\n".join([host] + [run_check(*check) for check in ACTION_CHECKS[1:]])
     if name == "refused-headset-offline":
         return b"\n".join(run_check(script, (), markers, shell_flags=("-ExecutionPolicy", "Bypass"))

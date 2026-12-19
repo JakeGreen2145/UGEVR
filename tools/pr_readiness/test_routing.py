@@ -39,6 +39,23 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_game_binding_inputs_and_readers(self):
+        fixture = "diagnostics/UnityOpenXR/"
+        for path in (fixture + "Bindings/Program.cs", fixture + "Bindings/Selection.csproj",
+                     fixture + "SelectBindings.ps1", "scripts/Build-OpenXRD3D11Host.ps1",
+                     "src/Injector.OpenXRActions.cs", "src/OpenXRActionExports.h", "src/OpenXRActionMailbox.h",
+                     "src/OpenXRActionRoute.cs", "src/OpenXRActionSelection.cs", "tests/native/OpenXRActionScript.h"):
+            with self.subTest(path=path):
+                change = subject(path)
+                route = r.plan(change)
+                self.assertIn("actions-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["openxr-actions"])
+                self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+        for path in (fixture + "ReadBindings.ps1", "scripts/Read-UnityOpenXRActions.ps1"):
+            route = r.plan(subject(path))
+            self.assertIn("actions-offline", route["tests"])
+            self.assertEqual(route["route"], "repo")
+
     def test_action_bindings_keep_player_coverage_for_packaged_native_code(self):
         for path in ("src/OpenXRActions.cpp", "src/OpenXRActions.h",
                      "controller/UGEVR.Controller/OpenXRBindings.cs",
@@ -321,11 +338,13 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
         self.assertEqual(route["exclusive"], ["openxr-actions", "openxr-depth", "v5-mono"])
 
     @patch.object(Path, "is_file", return_value=True)
-    def test_local_action_observer_needs_both_contract_lines(self, _):
+    def test_local_action_and_binding_fixtures_require_each_contract_line(self, _):
         markers = [b"PASS independent local component compile against the managed injector and Unity references",
-                   b"PASS local component stereo, isolation, cancellation and receipt controls"]
-        for single_marker in markers:
-            with patch.object(openxr_offline, "run_check", return_value=single_marker), self.assertRaises(ValueError):
+                   b"PASS local component stereo, isolation, cancellation and receipt controls",
+                   b"PASS game-bound action suggestions and sticky cancellation"]
+        for missing in markers:
+            partial = b"\n".join(line for line in markers if line != missing)
+            with patch.object(openxr_offline, "run_check", return_value=partial), self.assertRaises(ValueError):
                 openxr_offline.run("actions-offline")
         with patch.object(openxr_offline, "run_check", return_value=b"\n".join(markers)):
             self.assertIn(markers[0], openxr_offline.run("actions-offline"))
