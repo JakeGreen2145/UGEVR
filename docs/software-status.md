@@ -18,7 +18,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | Mono, OpenVR, D3D11 | Five-profile gameplay above. Separate [Unity 2019.4.31f1 inventory](compatibility-matrix.md) covers Built-in, URP 7 and HDRP 7, three of 24 combinations. | Revalidate changed builds and extend game coverage. |
 | Mono, OpenXR, D3D11 | [Controlled Unity player](openxr-probe-loader.md) with scripted loader. Eight validated pairs per scenario across baseline, focus, restart and target replacement. | Integrate exclusive injector startup through drain. Real runtime families remain unverified. |
 | D3D12, OpenVR and OpenXR | [Unity callbacks](unity-d3d12-plugin.md), [OpenVR submission](openvr-d3d12-submission.md) and [OpenXR sessions](openxr-d3d12-session.md) exercised separately with software rendering and scripted interfaces. | Connect submission to the Unity queue and establish safe retirement in a player. |
-| Windows x64 IL2CPP | [Build inputs](windows-aot-toolchain.md) verified. Cooperative startup and camera reads passed a desktop CLR harness with native interop. | Generate and run the actual AOT player. No IL2CPP game claim. |
+| Windows x64 IL2CPP | [Cooperative Unity 2019.4.31f1 AOT player](../diagnostics/UnityIl2Cpp/README.md) passed startup, eight native camera samples, four generations and clean drain. | Verify stereo rendering and retained access in existing games. |
 
 ## Evidence and next software work
 
@@ -31,4 +31,4 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 ## Current work
 
-Prioritize IL2CPP camera access, OpenXR injector integration and D3D12 submission. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
+Prioritize IL2CPP stereo rendering, OpenXR injector integration and D3D12 submission. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.

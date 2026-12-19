@@ -106,3 +106,18 @@ exception, native library/export, ABI, ownership, thread and sample errors.
 A failure before startup can leave all runtime capabilities unobserved.
 Only a successful controlled player run establishes evidence for that exact
 build. It says nothing about other versions or stripped third-party players.
+
+## Controlled AOT evidence
+
+On 18 December 2026 the [private toolchain](../../docs/windows-aot-toolchain.md)
+built the c5cb74e fixture once. Windows x64 run `u41c5cb74e/run-eoonr60p`
+exited zero. Eight native snapshots reported X positions 11, 12, 23, absent,
+absent, 12, 12 and 37. The two destruction flags appeared on samples 4 and 8.
+The owner drained with cleanup Ok. Independent replay matched the retained
+inventory and these SHA-256 fingerprints.
+
+- build.json `9c59e39e58c2dde1f494eb473d5e146c1cb93eaf0035885106b67c1b92d374a1`
+- GameAssembly.dll `f5963000600d561713737d8ff45f6e841c2d514fc7e17ba44b3b21614da9a598`
+
+This was a graphics-free cooperative player. No third-party title, stereo
+submission, late attachment or headset profile was exercised.
