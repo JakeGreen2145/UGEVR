@@ -130,3 +130,31 @@ The unused prediction drained at tick 15 with four successful destroys.
 Default and focus-only readers refused this log. This covers a scripted
 stop and resume on one session handle. Instance replacement, device
 loss, external runtime behavior and physical acceptance remain separate.
+
+## Opt-in resize by replacing the owner
+
+Select `-ResizeCycle` on the controlled player runner and the report
+reader. The first Built-in owner renders four 256 by 256 pairs. After
+the last projected frame completes, the probe drains the owner, checks
+all four destroy results, confirms release of both old Unity eye targets,
+and verifies the original pixel count and desktop camera restoration.
+Only then can the pinned scripted loader advertise a height of 320
+for a fresh instance. The second owner allocates distinct Unity eye
+objects and renders four more pairs. The fixture keeps the original
+device, display clock, moving marker sequence and cumulative readbacks.
+
+The 256 by 320 target keeps the same horizontal projection. Its marker
+must contain 720 to 952 white pixels with a solid 21 by 27 core. Pixels
+outside a 31 by 37 box must be dark. The vertical centroid must be
+within two pixels of row 160. Both owner drains must finish at local
+tick 6 with the unused prediction skipped and all destroys successful.
+
+Controlled Unity 2019.4.31f1 D3D11 run
+`unity-openxr-07e44c768ddf40a7a3d46d82d6fc12a9` passed eight pairs in
+38 passes across generations 1 and 2. Last projected time was 99,999,999 ns.
+Only the resize reader accepted the log. The WARP tests separately checked
+the single-owner slot, late callbacks, stale frame generation and refusal
+of old-size sources without modifying either destination slice.
+
+This is explicit owner replacement in a controlled player. It does not
+exercise in-place resizing, device replacement or an external runtime.

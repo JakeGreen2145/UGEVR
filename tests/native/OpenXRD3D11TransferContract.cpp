@@ -43,6 +43,12 @@ static void LinearUnityEyes(Warp& warp) {
         warp.Verify(invalid.Get(), 0, 200, "invalid target left");
         warp.Verify(invalid.Get(), 1, 201, "invalid target right");
     }
+    auto taller = Color(2);
+    taller.Height++;
+    auto resized = warp.Make(taller, 200);
+    Check(copy(right.Get(), resized.Get()) == Result::SizeMismatch, "reject old linear eyes after resize");
+    warp.Verify(resized.Get(), 0, 200, "resized left untouched");
+    warp.Verify(resized.Get(), 1, 201, "resized right untouched");
     Check(copy(right.Get(), target.Get()) == Result::CopiesIssued, "declared linear Unity pair");
     warp.Verify(target.Get(), 0, 11, "linear left");
     warp.Verify(target.Get(), 1, 123, "linear right");

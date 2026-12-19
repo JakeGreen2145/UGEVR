@@ -11,7 +11,8 @@ using Microsoft::WRL::ComPtr;
 constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr auto opaque = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
-constexpr int size = 256;
+constexpr int width = 256;
+UINT height = 256;
 constexpr float angle = 0.7853981634f;
 constexpr XrView eyes[] = {
     {XR_TYPE_VIEW, nullptr, {{0,0,0,1}, {-.032f,0,0}}, {-angle,angle,angle,-angle}},
@@ -83,7 +84,7 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance, XrSystemId, Xr
     if (type != stereo) return Fail(Configuration);
     *count = 2;
     if (n && n < 2) return XR_ERROR_SIZE_INSUFFICIENT;
-    if (n) out[0] = out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, size, size, size, size, 1, 1};
+    if (n) out[0] = out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, width, width, height, height, 1, 1};
     return XR_SUCCESS;
 }
 
@@ -125,11 +126,11 @@ XrResult XRAPI_CALL xrEnumerateSwapchainFormats(XrSession, uint32_t n, uint32_t*
 }
 
 XrResult XRAPI_CALL xrCreateSwapchain(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
-    if (s != session || !device || info->format != format || info->width != size || info->height != size ||
+    if (s != session || !device || info->format != format || info->width != width || info->height != height ||
         info->arraySize != 2 || info->sampleCount != 1 || info->mipCount != 1 || info->faceCount != 1 ||
         info->createFlags || info->usageFlags != (XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
         XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT)) return Fail(Configuration);
-    D3D11_TEXTURE2D_DESC desc{size, size, 1, 2, format, {1,0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET};
+    D3D11_TEXTURE2D_DESC desc{width, height, 1, 2, format, {1,0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET};
     if (FAILED(device->CreateTexture2D(&desc, nullptr, &image)) ||
         FAILED(device->CreateRenderTargetView(image.Get(), nullptr, &target))) return Fail(Graphics);
     desc.Usage = D3D11_USAGE_STAGING;
@@ -258,7 +259,7 @@ bool ProjectionMatches(const XrFrameEndInfo& info) {
         if (v.type != XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW || v.next ||
             memcmp(&v.pose, &eyes[i].pose, sizeof(v.pose)) || memcmp(&v.fov, &eyes[i].fov, sizeof(v.fov)) ||
             v.subImage.swapchain != chain || v.subImage.imageArrayIndex != i || rect.offset.x || rect.offset.y ||
-            rect.extent.width != size || rect.extent.height != size) return false;
+            rect.extent.width != width || rect.extent.height != static_cast<int>(height)) return false;
     }
     return true;
 }
@@ -272,20 +273,22 @@ Failure Inspect(UINT slice) {
     // Only projections advance the moving marker. Abandoned predictions do not.
     const int shift = 4 * static_cast<int>((submitted - 1) % 8) - 14;
     const int center = (slice ? 117 : 138) + shift;
+    const int centerY = static_cast<int>(height) / 2;
+    const bool tall = height == 320;
     bool matches = true;
-    for (int y = 0; y < size; ++y) {
+    for (int y = 0; y < static_cast<int>(height); ++y) {
         auto p = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
-        for (int x = 0; x < size; ++x, p += 4) {
+        for (int x = 0; x < width; ++x, p += 4) {
             const bool bright = p[0] >= 224 && p[1] >= 224 && p[2] >= 224;
             const bool dark = p[0] <= 16 && p[1] <= 16 && p[2] <= 16;
             if (bright) { ++white; sumX += x; sumY += y; }
-            if (abs(x - center) <= 10 && abs(y - 128) <= 10 && !bright) matches = false;
-            if ((abs(x - center) > 15 || abs(y - 128) > 15) && !dark) matches = false;
+            if (abs(x - center) <= 10 && abs(y - centerY) <= (tall ? 13 : 10) && !bright) matches = false;
+            if ((abs(x - center) > 15 || abs(y - centerY) > (tall ? 18 : 15)) && !dark) matches = false;
         }
     }
     context->Unmap(staging.Get(), slice);
-    if (matches && white >= 576 && white <= 784 && abs(sumX - center * white) <= 2 * white &&
-        abs(sumY - 128 * white) <= 2 * white) return None;
+    if (matches && white >= (tall ? 720 : 576) && white <= (tall ? 952 : 784) && abs(sumX - center * white) <= 2 * white &&
+        abs(sumY - centerY * white) <= 2 * white) return None;
     return slice ? RightPixels : LeftPixels;
 }
 
@@ -372,6 +375,19 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
     ENTRY(xrDestroySession)
 #undef ENTRY
     return XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+
+// The fixture remains loaded across two distinct owners. Never reset a live
+// instance or discard earlier pixel failures, time or projection counts.
+EXPORT int __cdecl ProbePrepareResize() {
+    if (!destroyed || !bound || running || focusProbe || restartProbe || failure ||
+        submitted != 4 || validPairs != 4 || height != 256 || phase != Phase::Idle ||
+        device || context || image || staging || target) return 0;
+    height = 320;
+    destroyed = false;
+    currentState = XR_SESSION_STATE_UNKNOWN;
+    eventIndex = begins = ends = 0;
+    return 1;
 }
 
 EXPORT int __cdecl ProbeEnableRestartCycle() {

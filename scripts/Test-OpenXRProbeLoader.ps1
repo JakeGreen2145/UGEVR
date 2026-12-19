@@ -18,7 +18,7 @@ try {
         & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeProbe.exe d3d11.lib UGEVR.OpenXR.lib `
             (Join-Path $repo 'tests\native\OpenXRProbeContract.cpp')
         if ($LASTEXITCODE) { throw 'Probe contract compilation failed.' }
-        foreach ($case in 'valid','swapped','blank','duplicate','stale','focus','focus-stop','focus-stale','restart','restart-stop') {
+        foreach ($case in 'valid','swapped','blank','duplicate','stale','focus','focus-stop','focus-stale','restart','restart-stop','resize') {
             & .\Probe.exe (Join-Path $loaderDir 'openxr_loader.dll') $case
             if ($LASTEXITCODE) { throw "WARP probe failed for $case." }
         }
