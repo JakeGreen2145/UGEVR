@@ -21,6 +21,17 @@ static class Contract
     static void OwnerChecks(Camera source)
     {
         const string loader = @"C:\trusted\openxr_loader.dll";
+        const string option = "-ugevrOpenXR";
+        Check(OpenXRStartup.Loader(new[] { "player", "-force-d3d11" }) == null, "default changed");
+        Check(OpenXRStartup.Loader(new[] { "player", option, loader }) == loader, "explicit route refused");
+        foreach (var invalid in new[] {
+            new[] { "player", option }, new[] { "player", option + "=" + loader },
+            new[] { "player", option, loader, option, loader },
+            new[] { "player", option, "openxr_loader.dll" },
+            new[] { "player", option, @"\\host\share\openxr_loader.dll" },
+            new[] { "player", option, @"C:\other.dll" },
+            new[] { "player", option, @"C:\a\..\openxr_loader.dll" } })
+            Reject<ArgumentException>(() => OpenXRStartup.Loader(invalid));
         var textures = RenderTexture.allocated;
         bool exclusive = false;
         Func<OpenXRBuiltInOwner> start = () => new OpenXRBuiltInOwner(loader, () => exclusive, 2, true);

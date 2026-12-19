@@ -4,7 +4,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
-// A fresh standalone Mono player. No plugin framework, OpenVR installation or game files.
+// In injected mode observe the plugin after its LateUpdate. Never pump or drain it here.
+[DefaultExecutionOrder(1000)]
 public sealed class OpenXRProbe : MonoBehaviour
 {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
@@ -52,6 +53,48 @@ public sealed class OpenXRProbe : MonoBehaviour
     const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
     public Shader shader;
     object owner;
+    Behaviour injector;
+    bool injected;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string name);
+
+    bool ObserveSubmission()
+    {
+        if (!injected) return pump.Invoke(owner, new object[] { desktop }).ToString() == "Submitted";
+        if (!injector || !injector.isActiveAndEnabled || (bool)Field(injector, "stopXR"))
+            throw new InvalidOperationException("Injector stopped early");
+        ulong count = (ulong)owner.GetType().GetProperty("Submitted", Instance).GetValue(owner, null);
+        if (count == scheduled) return false;
+        if (count != scheduled + 1 || !ReferenceEquals(Field(Field(owner, "selection"), "camera"), desktop))
+            throw new InvalidOperationException("Missing callback or wrong desktop camera");
+        return true;
+    }
+
+    void FinishInjected()
+    {
+        // Synchronize the eighth issued pair before OnDisable cancels queued work.
+        var previous = RenderTexture.active;
+        var pixel = new Texture2D(1, 1);
+        try
+        {
+            RenderTexture.active = bootstrap;
+            pixel.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
+        }
+        finally { RenderTexture.active = previous; Destroy(pixel); }
+        var status = Status();
+        if (status == null || (ulong)Field(status, "Finished") != lastFrame ||
+            Field(status, "LastOutcome").ToString() != "Submitted")
+            throw new InvalidOperationException("Eighth completion missing");
+        injector.enabled = false;
+        if (!(bool)owner.GetType().GetProperty("Drained", Instance).GetValue(owner, null) ||
+            Field(injector, "system") != null || (bool)Field(injector, "runtimeReady") ||
+            GetModuleHandle("openvr_api.dll") != IntPtr.Zero || GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
+            throw new InvalidOperationException("Missing disable drain or mixed runtime");
+        Debug.Log("OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable");
+        stopping = true;
+    }
+
     MethodInfo pump, drain, read;
     Camera desktop;
     GameObject marker;
@@ -65,11 +108,19 @@ public sealed class OpenXRProbe : MonoBehaviour
         try
         {
             var root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            injected = Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevrOpenXR") >= 0;
             loader = Path.Combine(root, "openxr_loader.dll");
             if (Application.isEditor || !File.Exists(loader) || File.Exists(Path.Combine(root, "openvr_api.dll")) ||
-                Directory.Exists(Path.Combine(root, "BepInEx")) || !shader || !shader.isSupported)
+                Directory.Exists(Path.Combine(root, "BepInEx")) != injected || !shader || !shader.isSupported)
                 throw new InvalidOperationException("Expected an isolated probe player");
             desktop = new GameObject("Desktop").AddComponent<Camera>();
+            if (injected)
+            {
+                desktop.tag = "MainCamera";
+                var decoy = new GameObject("Higher depth decoy").AddComponent<Camera>();
+                decoy.depth = desktop.depth + 1;
+                decoy.transform.position = Vector3.right * 10;
+            }
             desktop.clearFlags = CameraClearFlags.SolidColor;
             desktop.backgroundColor = Color.black;
             desktop.nearClipPlane = .05f;
@@ -108,13 +159,27 @@ public sealed class OpenXRProbe : MonoBehaviour
             pixels = (ReadPixels)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module, "ProbeRead"), typeof(ReadPixels));
             if (!bootstrap.Create() || bind(bootstrap.GetNativeTexturePtr()) != 1)
                 throw new InvalidOperationException("Cannot bind scripted loader to Unity device");
-            var assembly = Assembly.LoadFrom(Path.Combine(root, "UnityVRInjector.dll"));
+            Assembly assembly = null;
+            if (injected)
+            {
+                foreach (var loaded in AppDomain.CurrentDomain.GetAssemblies())
+                    if (loaded.GetName().Name == "UnityVRInjector") assembly = loaded;
+                if (assembly == null) throw new InvalidOperationException("BepInEx did not load injector");
+                var plugins = Resources.FindObjectsOfTypeAll(assembly.GetType("Injector", true));
+                if (plugins.Length != 1) throw new InvalidOperationException("Expected exactly one injector");
+                injector = (Behaviour)plugins[0];
+                owner = Field(injector, "openXR");
+                if (owner == null) throw new InvalidOperationException("OpenXR startup refused");
+                exclusive = true;
+                marker.transform.position = new Vector3(-14 * .4f / 128, 0, .4f);
+            }
+            else assembly = Assembly.LoadFrom(Path.Combine(root, "UnityVRInjector.dll"));
             var type = assembly.GetType("Ugevr.OpenXRBuiltInOwner", true);
             pump = type.GetMethod("Pump", Instance);
             drain = type.GetMethod("TryDrain", Instance);
             read = type.GetMethod("Read", Instance);
             if (pump == null || drain == null || read == null) throw new MissingMethodException("Owner API");
-            CreateOwner();
+            if (!injected) CreateOwner();
         }
         catch (Exception ex) { Fail(ex); }
     }
@@ -186,7 +251,7 @@ public sealed class OpenXRProbe : MonoBehaviour
                     // Give each scheduled pair a distinct position. A delayed copy
                     // of a previous pair must fail even with correct frame metadata.
                     marker.transform.position = new Vector3(((int)scheduled * 4 - 14) * .4f / 128, 0, .4f);
-                    if (pump.Invoke(owner, new object[] { desktop }).ToString() == "Submitted")
+                    if (ObserveSubmission())
                     {
                         var frame = owner.GetType().GetProperty("LastScheduled", Instance).GetValue(owner, null);
                         var time = checked((ulong)(long)Field(frame, "DisplayTime"));
@@ -209,6 +274,11 @@ public sealed class OpenXRProbe : MonoBehaviour
                         lastTime = time;
                         lastFrame = number;
                         ++scheduled;
+                        if (injected)
+                        {
+                            if (scheduled == 8) FinishInjected();
+                            else marker.transform.position = new Vector3(((int)scheduled * 4 - 14) * .4f / 128, 0, .4f);
+                        }
                     }
                     return;
                 }
@@ -225,7 +295,8 @@ public sealed class OpenXRProbe : MonoBehaviour
         }
         try
         {
-            if (owner != null && !(bool)drain.Invoke(owner, null))
+            if (injected && injector && injector.enabled) injector.enabled = false;
+            if (!injected && owner != null && !(bool)drain.Invoke(owner, null))
             {
                 if (++drains < 120) return;
                 throw new TimeoutException("Render owner did not drain");

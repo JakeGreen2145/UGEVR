@@ -15,6 +15,32 @@ Run `./scripts/Test-UnityOpenXRProbe.ps1` to compile the scene and editor code a
 
 The player waits for eight scheduled pairs and the native completion of the last numbered frame. It verifies the drain, all four destruction results, matching display time and eight valid stereo readbacks. The runner retains logs and writes `result.json` with binary hashes under `evidence/unity-openxr-*` after a normal or nonzero player exit. A timeout keeps the project for inspection. This is controlled Unity evidence with scripted OpenXR calls only. It cannot qualify a SteamVR profile or a headset.
 
+## Packaged injector mode
+
+Build with `-IncludeOpenXRHost` and verify the archive with
+`Test-DevelopmentDistribution.ps1`. Supply that zip to
+`Test-UnityOpenXRProbe.ps1 -InjectorArchive <zip> -ArchiveSha256 <verified-hash> -RunPlayer`.
+Keep the cycle switches off. The isolated player receives the packaged
+BepInEx files, managed plugin and D3D11 host. The harness omits the two
+OpenVR DLLs and supplies its own scripted loader by absolute path.
+
+The observer runs after the plugin's LateUpdate. It never creates, pumps
+or drains the owner in this mode. It checks selection of the tagged camera
+over a higher-depth decoy, shifts the marker after each observed submission,
+waits for completion of the eighth pair, then disables the plugin. Replay
+with `Read-UnityOpenXRProbe.ps1 -Injected -Log <player.log> -ExitCode <code>`.
+The BepInEx startup and cleanup messages in the Unity log must agree with
+the independent observer and loader receipts.
+
+Unity 2019.4.31f1 Windows x64 Mono passed on the first injected run with
+archive SHA256 `fb7f0c092454d3d29fe5aca51950675da4c55532a8982079149333334e68ddfe`.
+The precommit build recorded source hashes in distribution.yaml. All eight
+moving stereo pairs passed in 11 observer passes, final display time
+88,888,888 ns. Disable drained tick 10 with all four destruction results
+zero. The process exited zero. OpenVR was absent. This covers the scripted
+Built-in route and disable callback only. External runtimes, title startup,
+quit during submission and physical display behavior remain unverified.
+
 ## Player contract
 
 Load the DLL by absolute path and retain that module reference through the final read. Give the same absolute path to the production host. The two probe exports use C linkage and cdecl.

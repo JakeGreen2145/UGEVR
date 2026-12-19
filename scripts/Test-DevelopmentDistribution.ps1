@@ -74,9 +74,10 @@ try {
     $hosts = @($files | Where-Object Name -eq 'UGEVR.OpenXR.dll')
     Assert (@($files | Where-Object Name -eq 'openxr_loader.dll').Count -eq 0) 'Unexpected OpenXR loader.'
     if ($manifest.ContainsKey('openxr_d3d11_host')) {
-        $relative = 'experimental/openxr-d3d11/UGEVR.OpenXR.dll'
-        Assert ($manifest.openxr_d3d11_host -ceq $relative -and $hosts.Count -eq 1 -and
-            $hosts[0].FullName -eq (Join-Path $extracted $relative)) 'OpenXR host must stay outside the game payload.'
+        $relative = $manifest.openxr_d3d11_host
+        Assert ($relative -cin @('experimental/openxr-d3d11/UGEVR.OpenXR.dll','payload/UGEVR.OpenXR.dll')) 'Unexpected OpenXR host location.'
+        Assert ($hosts.Count -eq 1 -and
+            $hosts[0].FullName -eq (Join-Path $extracted $relative)) 'OpenXR host must match its declared location.'
         foreach ($name in 'LICENSE','openxr.h','openxr_platform.h','openxr_platform_defines.h') {
             $source = @($manifest.source_files | Where-Object path -ceq "vendor/openxr/$name")
             Assert ($source.Count -eq 1 -and $source[0].sha256 -eq
