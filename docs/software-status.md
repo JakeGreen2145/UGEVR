@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint after `0820f87`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed Index and Quest 2 on package `d0e1882`. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint after `87e84cb`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed Index, Quest 2 and Quest 3S on package `d0e1882`. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -10,7 +10,7 @@ The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers
 |---|---|---|---|
 | Meta Quest 3 | Passed | Passed | Pending |
 | Oculus Quest 2 | Passed | Passed | Passed |
-| Meta Quest 3S | Passed | Passed | Pending |
+| Meta Quest 3S | Passed | Passed | Passed |
 | Valve Index | Passed | Passed | Passed |
 | Valve Steam Frame | Passed | Passed | Pending |
 
@@ -24,7 +24,7 @@ The Index and Quest 2 Firewatch runs predate disposable save isolation. They ver
 
 The [Outer Wilds Index rerun](simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) on `d0e1882` passed with ordered shutdown enabled. Run `smoke-6dd209aa3fde40bab8913a477343fe1d` matched five captures to the timeline, verified six isolated saves, restored the original directory and shut down cleanly. The simulation took 291.608 seconds and replay took 2.022 seconds. This result applies to that package and configuration only.
 
-The initial Quest 2, Quest 3S, Quest 3 and Steam Frame runs stopped before confirmation for title layout review. All four verified six save hashes and restored the original directory. The retained stereo images passed offline layout checks. The Quest 2 gameplay rerun `smoke-5b5fef0bfe8c45b4855db5db0d991e10` passed in 293.265 seconds on the same distribution as Index. It recorded five submitted pairs, 5.5 pixels of disparity change, input release, ordered shutdown, six verified saves, restoration and cleanup. Quest 3, Quest 3S and Steam Frame gameplay remain pending.
+The initial Quest 2, Quest 3S, Quest 3 and Steam Frame runs stopped before confirmation for title layout review. All four verified six save hashes and restored the original directory. The retained stereo images passed offline layout checks. The Quest 2 gameplay rerun `smoke-5b5fef0bfe8c45b4855db5db0d991e10` passed in 293.265 seconds on the same distribution as Index. It recorded five submitted pairs, 5.5 pixels of disparity change, input release, ordered shutdown, six verified saves, restoration and cleanup. The Quest 3S rerun `smoke-708333f3c60b48ce8d3d3bcf2fd6f76a` passed on the same package in 290.902 seconds with five correlated captures, 5.0 pixels of disparity change, released input, ordered shutdown and six verified saves. The runner restored the directory and removed the staged copy. Quest 3 and Steam Frame gameplay remain pending.
 
 The first named Index expedition in Outer Wilds reached the campfire and preserved all six save hashes. A `QuantumMoon.OnDisable` exception appeared after the compatibility guard was removed. This invalidates the run even though the gameplay checks succeeded. The [shutdown audit](simulator-feedback.md#named-headset-gameplay) now rejects the retained run. A control without UGEVR or SteamVR also exhibited this callback failure. That control used BepInEx and a keyboard helper.
 
@@ -36,7 +36,7 @@ The profiles exercise synthetic optics and diagnostic controller layouts. Physic
 
 | Area | Verified scope | Remaining work |
 |---|---|---|
-| Foundation | [Profile preview and apply](profiles.md), [console controls](console-frontend.md), [reversible installation](persistent-installation.md) and [bounded support export](support-bundle.md). The export fixture retained 128 of 4,098 events, disclosed loss and recovered after a failed write. | Extend build-specific capability reporting, readiness and recovery coverage. |
+| Foundation | [Profile preview and apply](profiles.md), [confirmed launch and session controls](console-frontend.md#launch-a-selected-player), [reversible installation](persistent-installation.md) and [bounded support export](support-bundle.md). The export fixture retained 128 of 4,098 events, disclosed loss and recovered after a failed write. | Extend build-specific capability reporting, readiness and recovery coverage. |
 | S1 gameplay | Simulated tracking, movement, interaction, camera restoration and [mapped controls](gameplay-input.md) in two games. | Complete the Outer Wilds matrix, address remaining UI, clipping and focus issues, and report timing independently. |
 | S2 engines and rendering | [Built-in, URP 7 and HDRP 7](simulator-feedback.md#standalone-built-in-camera-stack) exercised in controlled players. [OpenXR frame ordering](openxr-frame.md) used a scripted adapter. [D3D11 array copies](openxr-d3d11-transfer.md) used software rendering. | Activate the OpenXR eye producer in a controlled Unity player and verify render ordering, loader, session and recovery behavior. Verify additional shipped games, IL2CPP, late attachment, D3D12 and multiple runtime families. |
 | S3 interaction | Game-specific input adapters and selected menu transitions. | General action ownership, binding, haptics, aim, locomotion, collision and pointer UI. |

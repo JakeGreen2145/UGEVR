@@ -30,7 +30,7 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task Inspect(string path)
+    static async Task<string?> Inspect(string path)
     {
         var (exit, text) = await Query("inspect", "--game-exe", path, "--format", "json");
         using var document = JsonDocument.Parse(text);
@@ -83,6 +83,10 @@ internal static partial class Program
             Console.WriteLine("Verify Mono player files before using this adapter.");
         if (loader != "no_known_artifacts_observed")
             Console.WriteLine("Review existing loader ownership before deployment. No files were replaced.");
+        if (!hasAdapter || adapter.GetProperty("route").GetString() != "mono_candidate" ||
+            !report.GetProperty("evidence_complete").GetBoolean()) return null;
+        var hash = adapter.GetProperty("inputs_sha256").GetString();
+        return hash is { Length: 64 } && hash.All(Uri.IsHexDigit) ? hash : null;
     }
 
     record Identity(string Run, string Path, string Pid, string Ticks);
@@ -348,7 +352,7 @@ internal static partial class Program
         { return "exited or inaccessible"; }
     }
 
-    static async Task<int> RetryLaunch(string[] arguments)
+    static async Task<int> Launch(string[] arguments, bool retry)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -360,19 +364,36 @@ internal static partial class Program
                 throw new ArgumentException($"Use an absolute path for --{key}.");
             return Path.GetFullPath(value);
         }
-        string previous = Absolute("retry-session-dir"), next = Absolute("session-dir"), exe = Absolute("exe");
+        string next = Absolute("session-dir"), exe = Absolute("exe");
         int timeout = options.Integer("timeout-seconds", 30, 1, 300);
-        var view = await ReadStatus(previous, null);
-        var target = ShowStatus(view);
-        preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
-        if (!Guid.TryParseExact(target.Run, "D", out _) ||
-            !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
-            view["owned_process"] != "true" || view["state"] is not ("failed" or "stopped") ||
-            view["cleanup_complete"] != "true" ||
-            !(view.GetValueOrDefault("deployment_restored") == "true" ||
-              view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
-            !(view["process_identity"] is "exited" or "creation_time_mismatch" || target.Pid == "0" && target.Ticks == "0"))
-            throw new InvalidOperationException("Select the same executable and an exited owned session with confirmed cleanup and restoration.");
+        string? fingerprint = null;
+        Identity? target = null;
+        if (retry)
+        {
+            string previous = Absolute("retry-session-dir");
+            var view = await ReadStatus(previous, null);
+            target = ShowStatus(view);
+            preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
+            if (!Guid.TryParseExact(target.Run, "D", out _) ||
+                !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
+                view["owned_process"] != "true" || view["state"] is not ("failed" or "stopped") ||
+                view["cleanup_complete"] != "true" ||
+                !(view.GetValueOrDefault("deployment_restored") == "true" ||
+                  view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
+                !(view["process_identity"] is "exited" or "creation_time_mismatch" || target.Pid == "0" && target.Ticks == "0"))
+                throw new InvalidOperationException("Select the same executable and an exited owned session with confirmed cleanup and restoration.");
+        }
+        else
+        {
+            if (options.Has("retry-session-dir"))
+                throw new ArgumentException("Use retry-launch to select a previous session.");
+            preferences.Field("Executable", exe);
+            fingerprint = await Inspect(exe) ??
+                throw new InvalidOperationException("Launch requires a complete Mono candidate inspection.");
+            if (options.Has("expected-adapter-sha256") &&
+                !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");
+        }
         preferences.Field("New session", next);
         bool prepared = options.Boolean("prepared", false);
         if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
@@ -387,21 +408,30 @@ internal static partial class Program
         foreach (var path in options.All("replace-path"))
             preferences.Field("Replace", Display(path));
         Console.WriteLine($"Starting a new process with {options.All("game-arg").Count()} supplied game arguments. Review the command before continuing.");
-        string confirmation = "RETRY " + target.Run;
+        string confirmation = target == null ? "LAUNCH " + Path.GetFileName(exe) : "RETRY " + target.Run;
         Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
         if (Console.ReadLine() != confirmation)
         {
             Console.WriteLine("Cancelled. No launch requested.");
             return 2;
         }
-        // The controller validates the run again and pins the build before creating a new owner.
-        await ReadStatus(previous, target);
-        var (exit, text) = await Query(timeout + 20, ["launch", .. arguments, "--retry-run-id", target.Run]);
+        // The controller repeats the build check before creating the session or deploying.
+        if (target != null)
+        {
+            await ReadStatus(Absolute("retry-session-dir"), target);
+            arguments = [.. arguments, "--retry-run-id", target.Run];
+        }
+        else if (!options.Has("expected-adapter-sha256"))
+            arguments = [.. arguments, "--expected-adapter-sha256", fingerprint!];
+        var (exit, text) = await Query(timeout + 20, ["launch", .. arguments]);
         var result = FlatYaml.Parse(text);
         if (result.TryGetValue("error", out var error)) throw new IOException(error);
-        if (result.GetValueOrDefault("retry_of_run_id") != target.Run || result["run_id"] == target.Run ||
-            !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Unconfirmed retry identity. Inspect the new session before another attempt.");
+        if (!Guid.TryParseExact(result.GetValueOrDefault("run_id"), "D", out _) ||
+            !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
+            result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
+            (target != null && result["run_id"] == target.Run) ||
+            (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint))
+            throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
         ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
@@ -427,13 +457,14 @@ internal static partial class Program
             Console.Error.WriteLine("Using built-in display defaults.");
         }
         bool profile = args.FirstOrDefault() == "review-profile";
-        bool retry = args.FirstOrDefault() == "retry-launch";
+        bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
-        if (!wait && !profile && !retry && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
+        if (!wait && !profile && !launch && (args.Length != 2 || args[0] is not ("inspect" or "session" or "disable" or "stop") || !Path.IsPathFullyQualified(args[1])))
         {
             Console.WriteLine("UGEVR.Frontend inspect <absolute game.exe> | session|disable|stop <absolute session directory>");
             Console.WriteLine("UGEVR.Frontend wait-session --session-dir PATH --exe PATH [--expected-run-id GUID] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 1..300]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
+            Console.WriteLine("UGEVR.Frontend launch --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend retry-launch --retry-session-dir OLD --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
@@ -446,7 +477,7 @@ internal static partial class Program
             try
             {
                 if (profile) return await ReviewProfile(args[1..]);
-                if (retry) return await RetryLaunch(args[1..]);
+                if (launch) return await Launch(args[1..], args[0] == "retry-launch");
                 if (wait)
                 {
                     var selection = await WaitForSelection(args);
@@ -472,9 +503,10 @@ internal static partial class Program
                     Console.WriteLine($"Profile review unconfirmed. {Display(e.Message)}");
                     return 2;
                 }
-                if (retry)
+                if (launch)
                 {
-                    Console.WriteLine($"Retry unconfirmed. {Display(e.Message)}");
+                    var operation = args[0] == "launch" ? "Launch" : "Retry";
+                    Console.WriteLine($"{operation} unconfirmed. {Display(e.Message)}");
                     return 2;
                 }
                 if (wait)
