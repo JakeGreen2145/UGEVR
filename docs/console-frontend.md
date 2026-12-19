@@ -66,6 +66,9 @@ Type `LAUNCH Example.exe` for this example. Enter cancels without creating a ses
 
 Use `--prepared true` without deployment options only for a player that already has the injector. Use [retry-launch](#retry-a-completed-launch) for an earlier run. Both commands use the same exit codes. After a timeout or unconfirmed result, check the new session before trying again.
 
+For a prepared player started through a trusted launcher that implements the
+controller receipt protocol, use the [cooperative provider workflow](frontend-provider.md).
+
 ## Select a controller session
 
 Use `wait-session` with an existing or upcoming controller launch. The directory may be absent when waiting begins. No game is launched, attached or changed.

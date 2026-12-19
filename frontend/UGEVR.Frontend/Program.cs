@@ -139,7 +139,7 @@ internal static partial class Program
         if (exit != 0) throw new IOException(view.GetValueOrDefault("error", "Session selection failed."));
         var target = Identify(view);
         if (view["operation_result"] != "session_selected" || view["state"] != "active" ||
-            view["owned_process"] != "true" || view["process_identity"] != "matched" ||
+            view["owned_process"] != "true" || !HasProviderOwnership(view) || view["process_identity"] != "matched" ||
             view["injector_status"] != "fresh" || view["engine_ready"] != "true" || view["runtime_ready"] != "true" ||
             (render && (view["rendering_active"] != "true" || !ulong.TryParse(view["submitted_pairs"], out var pairs) || pairs == 0)) ||
             !string.Equals(target.Path, Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase) ||
@@ -165,10 +165,13 @@ internal static partial class Program
     static Identity ShowStatus(Dictionary<string, string> view)
     {
         var identity = Identify(view);
+        bool provider = view.ContainsKey("provider_executable");
         preferences.Field("Run", Display(identity.Run), "Game session identifier");
-        preferences.Field("Executable", Display(identity.Path), "Game executable path");
-        preferences.Field("PID", Display(identity.Pid), "Process identifier");
-        preferences.Field("UTC ticks", Display(identity.Ticks), "Process creation time in UTC ticks");
+        preferences.Field(provider ? "Player executable" : "Executable", Display(identity.Path), "Game executable path");
+        preferences.Field(provider ? "Player PID" : "PID", Display(identity.Pid),
+                          provider ? "Player process identifier" : "Process identifier");
+        preferences.Field(provider ? "Player UTC ticks" : "UTC ticks", Display(identity.Ticks),
+                          provider ? "Player creation time in UTC ticks" : "Process creation time in UTC ticks");
         preferences.Field("Session", Display(view["state"]), "Game session state");
         preferences.Field("Cleanup done", Display(view["cleanup_complete"]), "Session cleanup complete");
         preferences.Field("Files restored", Display(view.GetValueOrDefault("deployment_restored", "unknown")), "Deployment restored");
@@ -179,7 +182,8 @@ internal static partial class Program
             "unavailable" => "identity unavailable",
             _ => MatchProcess(identity, view["process_alive"])
         };
-        bool trusted = process == "matched" && view["injector_status"] == "fresh";
+        if (provider) ShowProviderHandoff(view, process);
+        bool trusted = process == "matched" && view["injector_status"] == "fresh" && HasProviderOwnership(view);
         string Field(string key) => trusted ? Display(view.GetValueOrDefault(key, "unknown")) : "unknown";
         preferences.Field("Process", process, "Process identity");
         preferences.Field("Injector", Display(view["injector_status"]) + " (controller heartbeat)", "Injector status");
@@ -219,11 +223,11 @@ internal static partial class Program
             if (!string.IsNullOrWhiteSpace(reason)) Console.WriteLine($"Reported      {Display(reason)}");
         if (view["state"] is "stopped" or "failed" && view["process_identity"] == "exited")
             Console.WriteLine("The recorded process exited. Review cleanup before a new launch.");
-        else if (process != "matched")
+        else if (process != "matched" && !provider)
             Console.WriteLine("Check process identity and access. For a cooperative provider, review the handoff receipt. Late attachment is unavailable.");
-        else if (!trusted)
+        else if (process == "matched" && !trusted)
             Console.WriteLine("Check the selected run and injector log before refreshing.");
-        else if (view["runtime_ready"] != "true")
+        else if (trusted && view["runtime_ready"] != "true")
             Console.WriteLine("Check the VR runtime and injector initialization log.");
         if (view["state"] is "failed" or "stopped" && view["cleanup_complete"] != "true")
             Console.WriteLine("Cleanup incomplete. Review the session receipt before another launch.");
@@ -235,7 +239,7 @@ internal static partial class Program
         var target = Identify(view);
         var processMatch = MatchProcess(target, view["process_alive"]);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
-            view["owned_process"] != "true" ||
+            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
             view["state"] != "active" || view["injector_status"] != "fresh" ||
             processMatch != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
@@ -248,7 +252,8 @@ internal static partial class Program
     {
         var target = Identify(view);
         if (!Guid.TryParseExact(target.Run, "D", out var id) || id == Guid.Empty || id.ToString("D") != target.Run ||
-            view["owned_process"] != "true" || view["state"] is not ("active" or "failed" or "waiting_for_injector") ||
+            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
+            view["state"] is not ("active" or "failed" or "waiting_for_injector") ||
             MatchProcess(target, view["process_alive"]) != "matched")
             throw new IOException("Stop requires a matching live process owned by this session.");
     }
@@ -387,6 +392,9 @@ internal static partial class Program
             return Path.GetFullPath(value);
         }
         string next = Absolute("session-dir"), exe = Absolute("exe");
+        bool prepared = options.Boolean("prepared", false);
+        var provider = options.Has("provider-exe")
+            ? ReviewProvider(options, Absolute("provider-exe"), exe, prepared) : null;
         int timeout = options.Integer("timeout-seconds", 30, 1, 300);
         string? fingerprint = null;
         Identity? target = null;
@@ -398,7 +406,7 @@ internal static partial class Program
             preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
             if (!Guid.TryParseExact(target.Run, "D", out _) ||
                 !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
-                view["owned_process"] != "true" || view["state"] is not ("failed" or "stopped") ||
+                view["owned_process"] != "true" || !HasProviderOwnership(view) || view["state"] is not ("failed" or "stopped") ||
                 view["cleanup_complete"] != "true" ||
                 !(view.GetValueOrDefault("deployment_restored") == "true" ||
                   view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
@@ -417,7 +425,6 @@ internal static partial class Program
                 throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");
         }
         preferences.Field("New session", next);
-        bool prepared = options.Boolean("prepared", false);
         if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
         else
         {
@@ -425,7 +432,7 @@ internal static partial class Program
             preferences.Field("Payload", Absolute("distribution-root"));
             preferences.Field("Deploy script", Absolute("deployment-script"));
         }
-        foreach (var key in new[] { "provider-exe", "storage-root", "session-config" })
+        foreach (var key in new[] { "storage-root", "session-config" })
             if (options.Has(key)) preferences.Field(key, Absolute(key));
         foreach (var path in options.All("replace-path"))
             preferences.Field("Replace", Display(path));
@@ -433,6 +440,16 @@ internal static partial class Program
             Console.WriteLine("Records the first selected camera subtree, including private object names, in the session directory.");
         Console.WriteLine($"Starting a new process with {options.All("game-arg").Count()} supplied game arguments. Review the command before continuing.");
         string confirmation = target == null ? "LAUNCH " + Path.GetFileName(exe) : "RETRY " + target.Run;
+        if (provider != null)
+        {
+            preferences.Field("Provider executable", provider.Path, "Trusted cooperative launcher executable");
+            preferences.Field("Provider SHA256", provider.Digest);
+            preferences.Field("Selected player", exe);
+            Console.WriteLine("The provider starts first. The controller owns a player only after it verifies the handoff and injector heartbeat.");
+            confirmation = target == null
+                ? $"LAUNCH VIA {Path.GetFileName(provider.Path)} {Path.GetFileName(exe)}"
+                : $"RETRY VIA {Path.GetFileName(provider.Path)} {target.Run}";
+        }
         Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
         if (Console.ReadLine() != confirmation)
         {
@@ -447,18 +464,29 @@ internal static partial class Program
         }
         else if (!options.Has("expected-adapter-sha256"))
             arguments = [.. arguments, "--expected-adapter-sha256", fingerprint!];
-        var (exit, text) = await Query(timeout + 20, ["launch", .. arguments]);
+        var (exit, text) = provider == null
+            ? await Query(timeout + 20, ["launch", .. arguments])
+            : await QueryProviderLaunch(provider, timeout, arguments);
         var result = FlatYaml.Parse(text);
+        if (provider != null && exit == 130)
+        {
+            Console.WriteLine("Provider launch cancelled. Check session status for handoff ownership and cleanup.");
+            return 130;
+        }
         if (result.TryGetValue("error", out var error)) throw new IOException(error);
         if (!Guid.TryParseExact(result.GetValueOrDefault("run_id"), "D", out _) ||
             !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
-            (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint))
+            (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
+            (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
         ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
+        if (provider != null && exit == 4 &&
+            HasProviderOwnership(result) && result.GetValueOrDefault("engine_ready") == "true")
+            Console.WriteLine("The player handoff completed. Requested readiness remains pending.");
         return exit;
     }
 
@@ -498,6 +526,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
             Console.WriteLine("UGEVR.Frontend launch --session-dir NEW --exe PATH <explicit launch options>");
+            Console.WriteLine("UGEVR.Frontend launch --prepared true --provider-exe PATH --session-dir NEW --exe PLAYER");
             Console.WriteLine("UGEVR.Frontend retry-launch --retry-session-dir OLD --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend preferences show | reset | save compact|spacious short|expanded");
             return 2;
