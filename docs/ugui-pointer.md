@@ -7,7 +7,7 @@ mouse, keyboard, controller, cursor or VR API is used to produce samples.
 
 ## Contract
 
-Compile the two files in `adapters/UguiPointer` with the existing geometry
+Compile the files in `adapters/UguiPointer` with the existing geometry
 sources listed in `diagnostics/UguiPointer/Prepare.ps1` or reference their
 public types. Construct one `SyntheticUguiPointer` on the Unity main thread
 with the current EventSystem and the chosen root canvas GraphicRaycaster.
@@ -26,7 +26,7 @@ The original camera pixelRect supplies the desktop origin and scale. A
 capture clipped on the left therefore still hits the corresponding interior
 column. The map assumes the entire original viewport was placed on an
 axis-aligned panel. Canted, curved, masked multi-canvas and multi-display
-routing, navigation, text and cross-canvas drops are outside this slice.
+routing, text and cross-canvas drops are outside this slice.
 
 Call `Sample(selected, map, eyePixel, tracked, focused, pressed, scroll)`
 after restoration. Pass the current selection each time. Forward a neutral
@@ -61,6 +61,25 @@ the same hit and handler after pointer up. Cancellation, an invalidated hit,
 or replacement of the target during pointer up permits only owed cleanup.
 This dispatches uGUI events. The receiving handler decides what any drop
 does, and transfers across canvases remain unsupported.
+
+## Optional keyboard or controller navigation
+
+Construct a separate `SyntheticUguiNavigation` with the current EventSystem,
+selected screen-camera canvas and initial Selectable. Reserve navigation,
+submit and cancel actions for this host while it owns the channel. Existing
+modules remain enabled. The adapter acquires selection only when the
+EventSystem has no selection and releases only the object it selected.
+
+Provide the selected canvas, tracking and focus state, and absolute
+direction, submit and cancel levels to `Sample`. A valid neutral sample
+selects the initial control and arms one action. Explicit uGUI navigation
+links route movement only to active, interactable Selectables in the same
+canvas. Submits reach the selected object's submit handler. A cancel action
+reaches its cancel handler and clears owned selection. Mixed actions and
+held levels do not repeat. Focus, capture or selection loss cancels ownership
+and requires neutral input before reacquisition. Call `Cancel()` if samples
+stop and dispose on teardown. Automatic navigation, wrapping and text input
+remain outside this adapter.
 
 ## Offline replay
 
