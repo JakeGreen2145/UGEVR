@@ -219,6 +219,7 @@ public partial class Injector : BaseUnityPlugin
     bool refineEyePosition, refineEyeView;
     float eyeNearClipLimitMeters;
     EyeShadowDistance eyeShadows;
+    EyeHdrOverride eyeHdr;
     RootEyeCamera rootEye;
     string fullViewCanvas;
     double unitsPerMeter;
@@ -262,6 +263,9 @@ public partial class Injector : BaseUnityPlugin
 
     void Awake()
     {
+        bool disableEyeHdr;
+        try { disableEyeHdr=EyeHdrOverride.Requested(Environment.GetCommandLineArgs()); }
+        catch(Exception error) { Logger.LogError(error); return; }
         if(TryOpenXR()) return;
         if(!callbacks.StartInjector())
         {
@@ -683,6 +687,12 @@ public partial class Injector : BaseUnityPlugin
                 highDefinition=new HighDefinitionCameraPass();
                 highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
+            }
+            if(disableEyeHdr)
+            {
+                eyeHdr=new EyeHdrOverride(game!=null || preset!=null,viewport!=null && viewport.Stacked,
+                    universal!=null || highDefinition!=null,useDesktopJitter || outerTaa!=null);
+                Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY DisableEyeHDR: Built-in OpenVR scene draws only. Temporarily clear Camera.allowHDR per eye. Highlights and HDR-dependent effects may change.");
             }
             Publish(true);
             InitializeRuntime();
@@ -1548,6 +1558,7 @@ public partial class Injector : BaseUnityPlugin
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
+                using(eyeHdr==null?null:eyeHdr.Begin(camera))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
                     else if(universal!=null && stacked)

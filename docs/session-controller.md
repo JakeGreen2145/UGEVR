@@ -183,6 +183,32 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Disable HDR for scene eyes
+
+If the Built-in OpenVR eye image has problems with HDR-dependent effects, add
+`-ugevrDisableEyeHDR` once to the **player** launch arguments. Remove the
+flag and restart to return to the default. The injector normally leaves the
+camera's HDR setting alone. This startup option has no live controller toggle.
+
+Look for `EXPLICIT_FIDELITY_REMEDY DisableEyeHDR` in the injector log. It
+reports selection, not a visual fix. Immediately before each synchronous scene
+eye draw the injector clears `Camera.allowHDR` if enabled. It restores the
+original value on return or render failure, before any separate UI draw.
+Already-disabled cameras receive no writes. Bright highlights may clip and
+bloom or exposure may change. This does not disable individual post-processing
+components, change desktop display HDR or isolate effect histories.
+
+OpenXR (including V5), scriptable pipelines, game or render presets, camera
+stacks, desktop jitter and the Outer Wilds TAA adapter are refused. The injector
+checks for Built-in again before each draw. If the camera disappears or a
+callback enables HDR, the injector leaves the game value alone, rejects the
+pair and refuses subsequent overrides until restart. A failed restore also
+stops the override. Writes of the same value cannot be distinguished.
+
+Offline coverage uses camera stand-ins in
+`dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls`.
+Image quality and player behavior have not been validated for this option.
+
 ## Experimental rendering presets
 
 For cameras whose world position loses precision through a transform hierarchy, `RefineEyePosition = true` in `[Rendering]` enables up to three correction passes before each eye render. It converts only the measured world position error into a local vector, without translating through the parent again. It skips unparented cameras and errors outside one micrometer to two millimeters. If a full step stalls above ten micrometers, the last pass tries half the step and, if needed and within bounds, one and a half times the step. Each trial must reduce the measured distance to the target or the injector restores the prior local position. This option defaults to false and does not change camera restoration policy or the pose verifier tolerance.
