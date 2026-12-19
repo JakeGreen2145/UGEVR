@@ -103,7 +103,8 @@ namespace Ugevr
                 Owner.RequireSelection(this);
                 if (!ReferenceEquals(player, Player) || Feedback != null)
                     throw new InvalidOperationException("Expected the selected player without a recorder");
-                return Feedback = new OpenXRLocalFeedback(player, clock);
+                return Feedback = new OpenXRLocalFeedback(player, clock,
+                    () => Bound && !Owner.dispatching && Owner.Ready);
             }
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
             {

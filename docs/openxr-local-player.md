@@ -216,6 +216,41 @@ false. This tests cooperative replies and software timing only, including
 cached gamepad input. It does not intercept game rumble commands or establish
 Unity gameplay, runtime origin readiness or physical vibration.
 
+### Consume feedback with a software host
+
+The selected player can give one local host a software output for the left
+hand, right hand or both. Open it on the binding thread outside callbacks.
+An empty or unknown hand mask, a peer or a second host is refused.
+
+~~~csharp
+var host = feedback.OpenSoftwareHost(this, OpenXRLocalHands.Right);
+// On the same thread after delivery, for example in a later update
+if (host.TryConsume())
+{
+    var right = host.Right;
+    var skipped = host.LastUnassigned;
+}
+// When this consumer no longer owns the output
+host.Dispose();
+~~~
+
+`TryConsume` reads the latest committed reply once. Attaching skips prior
+replies. Multiple writes before a read replace each other. A true result
+means the host consumed a reply, even if it was silent or expired. The two
+software outputs retain the original deadline. Reading after 90 ms leaves
+at most 10 ms, and an expired pulse never starts. `LastUnassigned` identifies
+live requests skipped on that read. The host never redirects them to the
+other hand. `ActuatorAvailable` is always false, including on assigned hands.
+
+Zero commands stop the corresponding output immediately. Disposing the host
+stops both outputs while leaving the recorder usable. Losing the selection
+stops and closes both before the player's cancellation callback. Neither
+the read-only SDK observer nor the normal recording path opens a host.
+
+Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -FeedbackOnly`
+for the managed contract with a manual clock and fake outputs. This entry
+does not build native code or create an XR session.
+
 ## Controlled component delivery
 
 The [scripted Mono D3D11 player](https://github.com/JakeGreen2145/UGEVR/pull/360)
