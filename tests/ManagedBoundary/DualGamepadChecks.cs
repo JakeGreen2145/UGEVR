@@ -8,7 +8,7 @@ using Valve.VR;
 using Hub=UnityEngine.InputSystem.InputSystem;
 using Pad=UnityEngine.InputSystem.Gamepad;
 
-static class DualGamepadChecks
+static partial class DualGamepadChecks
 {
     sealed class Runtime
     {
@@ -151,6 +151,7 @@ static class DualGamepadChecks
     public static void Run(Action<bool,string> check)
     {
         PulseChecks(check);
+        ShortcutGameplayTrace(check);
         Hub.Reset();
         OpenVrDualGamepadDiagnostic SessionPad() => new OpenVrDualGamepadDiagnostic(()=>Backend(),5,.2,"prefer-owned",true,true);
         var retry=SessionPad();Hub.ThrowBeforeAdd=true;
