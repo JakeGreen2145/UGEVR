@@ -30,6 +30,7 @@ namespace Ugevr
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
         internal ulong Submitted { get; private set; }
+        internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
         internal string Failure { get; private set; }
 
@@ -130,6 +131,7 @@ namespace Ugevr
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
                     throw new InvalidOperationException("OpenXR host failed. Inspect native status.");
                 long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
+                var scheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,
                     out RenderTexture l, out RenderTexture r)
                 {
@@ -153,12 +155,17 @@ namespace Ugevr
                     RequireRoute();
                     CheckLease(p);
                     if (!rendered) return false;
+                    scheduled = p.Id;
                     l = left;
                     r = right;
                     return true;
                 });
                 LastPass = pass;
-                if (pass == Scheduler.Pass.Submitted) ++Submitted;
+                if (pass == Scheduler.Pass.Submitted)
+                {
+                    LastScheduled = scheduled;
+                    ++Submitted;
+                }
                 if (pass == Scheduler.Pass.Skipped) ++Skipped;
                 if (pass == Scheduler.Pass.Refused)
                     throw new InvalidOperationException("OpenXR completion refused.");

@@ -1,0 +1,34 @@
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') @PSBoundParameters
+$root = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$hostDir = Join-Path $root.FullName 'host'
+$loaderDir = Join-Path $root.FullName 'probe'
+$oldInclude = $env:INCLUDE
+$oldLib = $env:LIB
+try {
+    & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostDir
+    & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -OutputDirectory $loaderDir @PSBoundParameters
+    $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
+    $env:LIB = $tools.Lib
+    Push-Location $hostDir
+    try {
+        & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeProbe.exe d3d11.lib UGEVR.OpenXR.lib `
+            (Join-Path $repo 'tests\native\OpenXRProbeContract.cpp')
+        if ($LASTEXITCODE) { throw 'Probe contract compilation failed.' }
+        foreach ($case in 'valid','swapped','blank','duplicate','stale') {
+            & .\Probe.exe (Join-Path $loaderDir 'openxr_loader.dll') $case
+            if ($LASTEXITCODE) { throw "WARP probe failed for $case." }
+        }
+    } finally { Pop-Location }
+} finally {
+    $env:INCLUDE = $oldInclude
+    $env:LIB = $oldLib
+    foreach ($dir in $root.GetDirectories()) {
+        foreach ($file in $dir.GetFiles()) { Remove-Item -LiteralPath $file.FullName -Force }
+        Remove-Item -LiteralPath $dir.FullName
+    }
+    Remove-Item -LiteralPath $root.FullName
+}

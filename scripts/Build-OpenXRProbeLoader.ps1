@@ -1,0 +1,27 @@
+param([Parameter(Mandatory)][string]$OutputDirectory, [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion)
+$ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath $OutputDirectory) { throw 'Use a fresh probe loader directory.' }
+$tools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
+$source = Join-Path (Split-Path $PSScriptRoot -Parent) 'tests\native\OpenXRProbeLoader.cpp'
+$output = New-Item -ItemType Directory -Path $OutputDirectory
+$oldInclude = $env:INCLUDE
+$oldLib = $env:LIB
+Push-Location $output.FullName
+try {
+    $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
+    $env:LIB = $tools.Lib
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /Feopenxr_loader.dll $source /link /Brepro /NOIMPLIB
+    if ($LASTEXITCODE) { throw 'Probe loader compilation failed.' }
+    Remove-Item -LiteralPath .\OpenXRProbeLoader.obj, .\openxr_loader.exp
+    $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
+    $exports = & $dumpbin /nologo /exports openxr_loader.dll
+    if ($LASTEXITCODE) { throw 'Cannot inspect probe loader exports.' }
+    foreach ($name in 'ProbeBind','ProbeRead','xrGetInstanceProcAddr','xrDestroyInstance') {
+        if (!($exports -match ("\s" + $name + "\s*$"))) { throw "Missing loader export $name" }
+    }
+} finally {
+    $env:INCLUDE = $oldInclude
+    $env:LIB = $oldLib
+    Pop-Location
+}
