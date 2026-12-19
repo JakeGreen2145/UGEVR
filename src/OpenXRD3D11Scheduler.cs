@@ -12,7 +12,7 @@ namespace Ugevr
     {
         internal delegate bool RecordEyes(CommandBuffer commands, Prediction prediction,
             out RenderTexture left, out RenderTexture right);
-        internal enum Pass { Tick, Submitted, Skipped, Refused }
+        internal enum Pass { Tick, Submitted, Skipped, Refused, Pending }
 
         delegate void RecordEvent(CommandBuffer commands, IntPtr callback, int ticket, IntPtr token);
         readonly RecordEvent record;
@@ -21,6 +21,7 @@ namespace Ugevr
         Texture bootstrap;
         RenderTexture left, right;
         bool active, stopping, released;
+        int issuedTick;
         Host.Status finalStatus;
 
         static Delegate Bind(Type owner, string name, bool isStatic, Type signature, params Type[] parameters)
@@ -65,6 +66,7 @@ namespace Ugevr
         {
             if (!host.Tick(issue))
                 throw new InvalidOperationException("OpenXR tick refused. Read host status and drain.");
+            ++issuedTick;
             execute(commands);
         }
 
@@ -97,7 +99,10 @@ namespace Ugevr
                 commands.Clear();
                 return host.Skip(issue, prediction.Id) ? Pass.Skipped : Pass.Refused;
             }
-            if (host.Submit(issue, prediction.Id, l, r)) return Pass.Submitted;
+            // Unity may back a linear ARGB32 view with RGBA8 typeless storage.
+            bool linearRGBA8 = left.format == RenderTextureFormat.ARGB32 && !left.sRGB &&
+                               right.format == RenderTextureFormat.ARGB32 && !right.sRGB;
+            if (host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
             commands.Clear();
             return Pass.Refused;
         }
@@ -105,6 +110,18 @@ namespace Ugevr
         internal Pass Pump(RecordEyes render)
         {
             if (active || stopping) throw new InvalidOperationException("Cannot pump during a pass or shutdown.");
+            // A later tick abandons any unresolved prediction. Do not queue it
+            // while the previous buffer (including its final tick) is in flight.
+            Host.Status observed;
+            if (issuedTick != 0)
+            {
+                if (!host.Read(out observed)) return Pass.Pending;
+                if (observed.State == Host.Phase.Failed)
+                    throw new InvalidOperationException("OpenXR host failed. " + observed);
+                if (observed.Tick < issuedTick) return Pass.Pending;
+                if (observed.Tick != issuedTick)
+                    throw new InvalidOperationException("OpenXR tick owner changed.");
+            }
             active = true;
             try
             {

@@ -170,6 +170,15 @@ HOST_API int UgevrXr11Queue(void* token, const Frame* id, ID3D11Texture2D* left,
     return h->bridge->Queue(*id, {left, right});
 }
 
+HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!id || !left || !right || !h || h->busy || h->stopping || h->status.phase != Phase::Running ||
+        h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
+    return h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8});
+}
+
 HOST_API int UgevrXr11Stop(void* token) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);

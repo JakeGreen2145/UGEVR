@@ -154,7 +154,8 @@ namespace Ugevr
     {
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained }
-        internal struct Status { internal Phase State; }
+        internal struct Status { internal Phase State; internal int Tick; }
+        int tick;
         internal static Xr.Prediction sample;
         internal static int takes;
         internal static bool available, drained, failed, refuseRelease;
@@ -165,17 +166,17 @@ namespace Ugevr
             if (loader != "test" && (device.ToInt32() != 99 || format != 28)) throw new Exception("bootstrap");
         }
         internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
-        internal bool Tick(Issue issue) { issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
+        internal bool Tick(Issue issue) { ++tick; issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
-        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r)
+        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8)
         {
-            if (id.Number != 7 || id.Generation != 4 || id.DisplayTime != 32 || l.ToInt32()!=1 || r.ToInt32()!=2)
+            if (!linearRGBA8 || id.Number != 7 || id.Generation != 4 || id.DisplayTime != 32 || l.ToInt32()!=1 || r.ToInt32()!=2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
             return true;
         }
         internal bool Read(out Status status)
-        { status = new Status { State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
+        { status = new Status { Tick = tick, State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
         internal bool Release() { return drained && !refuseRelease; }
     }

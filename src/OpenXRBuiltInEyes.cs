@@ -129,7 +129,7 @@ namespace Ugevr
                 RequireRoute();
                 Host.Status status;
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
-                    throw new InvalidOperationException("OpenXR host failed. Inspect native status.");
+                    throw new InvalidOperationException("OpenXR host failed. " + status);
                 long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
                 var scheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,

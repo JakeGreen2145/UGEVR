@@ -334,6 +334,10 @@ EXPORT XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i, const char* name,
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
+EXPORT void __cdecl ProbeDescribe(ID3D11Texture2D* source, D3D11_TEXTURE2D_DESC* desc) {
+    if (source && desc) source->GetDesc(desc);
+}
+
 EXPORT int __cdecl ProbeBind(ID3D11Texture2D* bootstrap) {
     if (!bootstrap || bound) return 0;
     ComPtr<ID3D11Device> source;
