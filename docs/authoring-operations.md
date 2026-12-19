@@ -11,18 +11,22 @@ For a saved, typed renderer reference, use the separate
 | --- | --- | --- |
 | `PreviewMask` | `UnityEngine.Camera.cullingMask = System.Int32` | Replace the complete layer mask. Every signed 32-bit bit pattern is valid. Conditional restoration is available after a successful change. |
 | `PreviewResetProjection` | `void UnityEngine.Camera.ResetProjectionMatrix()` | Discard the custom projection. Irreversible through this boundary. |
+| `PreviewResetView` | `void UnityEngine.Camera.ResetWorldToCameraMatrix()` | Discard the custom view matrix and return view calculation to the camera transform. Irreversible through this boundary. The separate projection and camera transform are left alone. |
 | `PreviewRestore` | `UnityEngine.Camera.cullingMask = System.Int32` | Restore the captured mask if still owned. No undo of restoration. |
 
 ## Trusted host contract
 
 1. On the Unity main thread, create one `AuthoringOperations` per enabled
    browser session. Pass `confirmedMonoApis: true` only for a host-confirmed
-   Mono build with both APIs available. The default refuses previews. Leave
+   Mono build with the documented APIs available. The default refuses previews. Leave
    stripped, unknown and IL2CPP/AOT configurations disabled.
 2. Pass the complete current approved roots and an existing unique camera
    handle to a preview method. Supply an attributable owner (1 to 128 UTF-16
    units) and a nonnegative future frame from the host's monotonic frame clock.
    Preview uses browser validation only. Unsupported targets are refused.
+   A view reset also requires a unique GameObject path before preview and at
+   execution. A second object at that path invalidates approval even if it
+   has no camera.
 3. For `Previewed`, present the returned immutable `Command` to the author.
    Show Owner, Target.Selector (scene, literal path and component type), Kind,
    Signature, Mask if present, `AuthoringOperation.Phase`, Frame, Reversible and

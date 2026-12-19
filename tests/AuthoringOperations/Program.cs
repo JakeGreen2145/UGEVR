@@ -9,6 +9,8 @@ namespace UnityEngine
     public sealed class Camera : Component
     {
         public int Value = 17, Gets, Sets, Calls;
+        public int ViewResets;
+        public bool CustomView = true;
         public bool FailRead, FailEffect;
         public Action Callback;
         public int cullingMask
@@ -30,6 +32,14 @@ namespace UnityEngine
         public void ResetProjectionMatrix()
         {
             Calls++;
+            Callback?.Invoke();
+            if (FailEffect) throw new InvalidOperationException();
+        }
+
+        public void ResetWorldToCameraMatrix()
+        {
+            ViewResets++;
+            CustomView = false;
             Callback?.Invoke();
             if (FailEffect) throw new InvalidOperationException();
         }
@@ -159,6 +169,7 @@ class Program
         Check(Run(restore).Validation == AuthoringStatus.Stale && camera.Sets == 5);
         root.scene = new("Map", 1);
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
+        CameraViewChecks.Run();
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
