@@ -96,6 +96,20 @@ static class MaterialSetScopeChecks
         first.Renderer.MaterialSetter = null;
         second.Renderer.Shared[1] = shared;
 
+        var duplicateObject = new GameObject("First") { Id = 707 };
+        second.Renderer.MaterialSetter = value =>
+        {
+            if (ReferenceEquals(value[1], replacement)) root.transform.Children.Add(duplicateObject);
+        };
+        Check(Enabled().Render(browser, roots, approval, forbidden) == Result.InvalidSelection &&
+              ReferenceEquals(first.Renderer.Shared[0], shared) &&
+              ReferenceEquals(first.Renderer.Shared[1], foreign) &&
+              ReferenceEquals(second.Renderer.Shared[1], shared) && unrelated.Renderer.MaterialWrites == 0 &&
+              shared.Marker == 10 && replacement.Marker == 20,
+              "structural ambiguity after assignment skips the draw and restores only owned slots");
+        second.Renderer.MaterialSetter = null;
+        root.transform.Children.Remove(duplicateObject);
+
         var drawFault = new ApplicationException("draw fault");
         var conflictScope = Enabled();
         try
