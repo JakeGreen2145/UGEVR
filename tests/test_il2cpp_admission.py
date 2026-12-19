@@ -12,6 +12,7 @@ from test_inspect_cli import ROOT, build_managed, native, write
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import inspect_il2cpp as audit
+import il2cpp_declarations as declarations
 from generated_core import ISSUE, INTERNAL, definitions, evidence
 
 SOURCE = """
@@ -148,6 +149,84 @@ class Manifests(unittest.TestCase):
         self.assertEqual(audit.shipped_manifests(self.exe)["startup"], {"state": "refused"})
 
 
+def metadata_fixture(*, copy_type=101, repeat=False, owner=1, static=False):
+    # Independent byte layout. The type indices deliberately differ from row numbers.
+    strings = bytearray(b"\0")
+
+    def label(value):
+        index = len(strings)
+        strings.extend(value.encode() + b"\0")
+        return index
+
+    def typedef(ns, name, index, start, count, fields=0):
+        return struct.pack("<17i8H2I", label(name), label(ns), index, index+1, -1, -1, -1, -1,
+                           1, 0, start, 0, 0, 0, 0, 0, 0, count, 0, fields, 0, 0, 0, 0, 0, 0, 0)
+
+    def method(name, result, flags, n, first=0, parent=1):
+        return struct.pack("<5iI4H", label(name), parent, result, first, -1, 0, flags, 0, 0, n)
+
+    tables = [b""] * 32
+    tables[5] = (method("get_main", 101, 22, 0) + method("CopyFrom", 51, 22 if static else 6, 1, parent=owner)
+                 + method("FireOnPreRender", 51, 17, 1) + method("Render", 51, 6, 0) * (1 + repeat)
+                 + method("add_sceneUnloaded", 51, 22, 1, 1, 2))
+    tables[10] = struct.pack("<6i", 0, 0, copy_type, 0, 0, 777)
+    tables[11] = struct.pack("<3i", label("onPreRender"), 999, 0)
+    tables[19] = (typedef("System", "Void", 51, 0, 0) + typedef("UnityEngine", "Camera", 101, 0, 4+repeat, 1)
+                  + typedef("UnityEngine.SceneManagement", "SceneManager", 151, 4+repeat, 1))
+    tables[20] = (struct.pack("<10i", label("mscorlib.dll"), 0, 0, 1, 0, 0, 0, 0, 0, 0)
+                  + struct.pack("<10i", label("UnityEngine.CoreModule.dll"), 1, 1, 2, 0, 0, 0, 0, 0, 0))
+    tables[2] = strings
+    raw = bytearray(264)
+    struct.pack_into("<II", raw, 0, 0xfab11baf, 24)
+    for i, table in enumerate(tables):
+        struct.pack_into("<ii", raw, 8 + i * 8, len(raw), len(table))
+        raw.extend(table)
+    return bytes(raw)
+
+
+class Declarations(unittest.TestCase):
+    def test_method_shapes_and_ranges(self):
+        signatures = ["System.Void UnityEngine.Camera::CopyFrom(UnityEngine.Camera)",
+                      "System.Void UnityEngine.Camera::Render()"]
+
+        def states(**kwargs):
+            rows = declarations.inventory(metadata_fixture(**kwargs), signatures)["methods"]
+            return [row["state"] for row in rows]
+
+        self.assertEqual(states(), ["declaration_match"] * 2)
+        self.assertEqual(states(repeat=True)[1], "ambiguous")
+        self.assertEqual(states(copy_type=999)[0], "shape_only")
+        self.assertEqual(states(copy_type=51)[0], "not_observed")
+        self.assertEqual(states(static=True)[0], "not_observed")
+        raw = metadata_fixture()
+        for invalid in (raw[:8], raw[:-1], metadata_fixture(owner=0), metadata_fixture(copy_type=-1)):
+            with self.assertRaises(ValueError):
+                declarations.inventory(invalid, signatures)
+        for slot, start, length in [(2, -1, 8), (5, 264, 32), (19, 264, 1), (20, len(raw), 40)]:
+            bad = bytearray(raw)
+            struct.pack_into("<ii", bad, 8 + slot * 8, start, length)
+            with self.assertRaises(ValueError):
+                declarations.inventory(bad, signatures)
+
+    def test_metadata_identity_and_unsupported_versions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "Sample.exe"
+            path = exe.parent / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat"
+            raw = metadata_fixture()
+            write(path, raw + b"x")
+            version = dict(artifact="UnityPlayer.dll", source="pe_fixed_product_version", family="2019.4.31")
+            report = dict(unity=dict(version_family=version["family"], version_state="version_family_evidence",
+                                     version_evidence=[version]),
+                          artifacts=[dict(role="il2cpp_metadata_candidate", state="observed",
+                                          sha256=hashlib.sha256(raw).hexdigest())],
+                          engine_adapter=dict(il2_cpp=dict(metadata_header_version=24)))
+            self.assertEqual(audit.declarations(report, exe)["state"], "identity_mismatch")
+            report["engine_adapter"]["il2_cpp"]["metadata_header_version"] = 27
+            self.assertEqual(audit.declarations(report, exe)["state"], "unsupported_layout")
+            report["artifacts"] = []
+            self.assertEqual(audit.declarations(report, exe)["state"], "metadata_unavailable")
+
+
 class Admission(unittest.TestCase):
     def test_wrapper_rows_do_not_establish_native_support(self):
         first = dict(signature="A", body="runtime_invoke_marker")
@@ -177,7 +256,7 @@ class Admission(unittest.TestCase):
                 write(folder / "Sample.exe", native())
                 write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 1), dll=True))
                 write(folder / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
-                write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", struct.pack("<II", 0xfab11baf, 24))
+                write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
             core = staged / "BepInEx/interop/UnityEngine.CoreModule.dll"
             write(core, wrapper.read_bytes())
             cpp = (original / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput"
@@ -205,6 +284,26 @@ class Admission(unittest.TestCase):
 
             before = snapshot()
             without = run()
+            detailed = run("--declarations")
+            inventory = detailed.pop("declarations")
+            self.assertEqual(detailed, without)
+            self.assertEqual(inventory["state"], "inspected")
+            self.assertEqual(inventory["on_pre_render_field"], "name_observed")
+            self.assertEqual(inventory["stripping"], "unknown")
+            self.assertEqual(len(inventory["methods"]), 21)
+            rows = {m["signature"].split("::")[1].split("(")[0]: m for m in inventory["methods"]}
+            self.assertEqual(rows["Render"]["state"], "declaration_match")
+            self.assertEqual(rows["get_main"]["visibility"], "public")
+            self.assertEqual(rows["FireOnPreRender"]["visibility"], "private")
+            self.assertEqual(rows["get_onPreRender"]["state"], "field_projection")
+            self.assertEqual(rows["add_sceneUnloaded"]["state"], "shape_only")
+            core.unlink()
+            try:
+                no_wrapper = run("--declarations")
+                self.assertEqual(no_wrapper["declarations"], inventory)
+                self.assertTrue(all(m["body"] == "unknown" for m in no_wrapper["interop_methods"]))
+            finally:
+                write(core, wrapper.read_bytes())
             self.assertTrue(all(m["generated_cpp"] == "not_supplied" for m in without["interop_methods"]))
             self.assertEqual(without["offline_evidence"]["source_reader"],
                              dict(format="unity_2019_coremodule", eligibility="eligible", result="not_supplied"))
@@ -265,6 +364,7 @@ class Admission(unittest.TestCase):
                                  [dict(m, generated_cpp="not_inspected") for m in without["interop_methods"]])
                 self.assertEqual(before, snapshot())
             core.unlink()
+            self.assertEqual(run("--declarations")["declarations"]["state"], "unsupported_layout")
             bare = run("--player", original)
             write(original / "Sample_Data/RuntimeInitializeOnLoads.json", b'{"root":[]}')
             write(staged / "Sample_Data/ScriptingAssemblies.json", b'{"names":["A.dll"],"types":[1]}')

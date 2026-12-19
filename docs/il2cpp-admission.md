@@ -70,6 +70,39 @@ loader counts remain independent of wrapper inspection.
   invocation markers and matching producer evidence. Neither report option
   establishes stripping, native callability or launch eligibility.
 
+## Inventory cooperative metadata declarations
+
+Use `--declarations` only on an authorized local fixture copy. This adds
+`engine_adapter.il2_cpp.declarations` independently of wrappers, generated
+sources and the manifest comparison. The reader uses the 2019.4.31 editor
+layout in `il2cpp-metadata.h` with metadata version 24. It requires matching
+native UnityPlayer version evidence. Unknown, conflicting and other versions
+skip table parsing. In particular, a Unity 2020.3 version 27 header does
+not establish the table layout.
+
+The only input to the additional reader is the selected copy's
+`<stem>_Data/il2cpp_data/Metadata/global-metadata.dat`. Its SHA-256 must
+match the controller observation before parsing the same bytes. The 32 MiB
+cap, disjoint byte ranges, table row limits and 512-byte string limit
+bound the inspection. The reader checks the tables it uses and omits
+unrelated names. It does not validate the entire metadata file.
+
+The [21 inspection rows](il2cpp-disco-admission.md) have three different
+declaration questions. The same distinctions would apply to a separately
+verified 2020 layout if matching metadata became available.
+
+| Rows | What metadata can establish |
+| --- | --- |
+| 1–7 and 10–17 | Fifteen candidate methods. A declaration match requires a unique CoreModule owner, method name, static or instance form, arity and matching return and parameter types. Only direct by-value type-index joins are resolved. Visibility is reported separately, including nonpublic callbacks. |
+| 8–9 | The interop getter and setter project one Camera.onPreRender field. A field name does not establish accessor methods, field type or permissions. |
+| 18–21 | Scene subscription methods can match owner, name, static form and arity. The closed UnityAction argument needs separate type construction evidence. These rows can reach only `shape_only` here. |
+
+An unresolved type limits a unique candidate to `shape_only`. Multiple
+candidates remain ambiguous. A missing owner or method is an observation
+about this inventory. It cannot establish stripping, wrapper availability,
+method bodies, native callability or execution. The generic launch refusal
+is unchanged.
+
 ## Check the generated-source reader
 
 The Python supplement reports `source_reader.format=unity_2019_coremodule`.
