@@ -5,12 +5,27 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected
 }
 
 try {
+    $route = 'OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable'
+    $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
+    $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
+    if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    if ((Read-Fixture @($start,$stop.Replace('Skipped','Submitted'),$route,$cleanup.Replace('Skipped','Submitted'),$ok) -Injected).passed) {
+        throw 'Submitted final prediction accepted'
+    }
+    if ((Read-Fixture @($route,$cleanup,$ok)).passed) { throw 'Unexpected injection accepted' }
+    foreach ($lines in @(@($cleanup,$ok),@($route,$route,$cleanup,$ok),@($cleanup,$route,$ok),
+        @($route.Replace('absent','loaded'),$cleanup,$ok),@($route.Replace('main','decoy'),$cleanup,$ok))) {
+        if ((Read-Fixture (@($start,$stop) + $lines) -Injected).passed) { throw 'Invalid injector receipt accepted' }
+    }
+    foreach ($prefix in @(@($start),@($stop),@($stop,$start),@($start,$stop.Replace('color=0','color=1')))) {
+        if ((Read-Fixture ($prefix + @($route,$cleanup,$ok)) -Injected).passed) { throw 'Missing or inconsistent host evidence accepted' }
+    }
     $end = $cleanup.Replace('tick=10','tick=11').Replace('finished=10','finished=11')
     $cycle = 'OPENXR_PROBE_FOCUS visible=2 empty=1 resumed=2 generation=1'
     $recovered = $ok.Replace('88888888','99999999')

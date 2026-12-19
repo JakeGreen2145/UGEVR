@@ -1,5 +1,5 @@
 # Pure postflight check. The caller supplies the observed process exit code.
-param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle)
+param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected)
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; beforeDrain=$null
@@ -14,6 +14,9 @@ $restartRecords = 0
 if ($RestartCycle) { $report.restartCycle = $null }
 $focusRecords = 0
 if ($FocusCycle) { $report.focusCycle = $null }
+$injections = 0
+$starts = 0
+$hostCleanup = $null
 $completed = 0
 $cleanups = 0
 $period = 11111111L # Scripted loader xrWaitFrame, nanoseconds
@@ -26,7 +29,18 @@ if (!(Test-Path -LiteralPath $Log -PathType Leaf)) {
     return $report
 }
 foreach ($line in [IO.File]::ReadLines((Resolve-Path -LiteralPath $Log).ProviderPath)) {
-    if ($line -cmatch '^OPENXR_PROBE_BEFORE_DRAIN\b' -and !$report.beforeDrain) {
+    if ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR Built-in D3D11 selected\.') {
+        ++$starts
+    } elseif ($Injected -and $line -cmatch '^\[Info\s*:Unity VR injector proof of concept\] OpenXR cleanup (phase=.+)$') {
+        if ($hostCleanup -or $starts -ne 1 -or $injections) { $report.cleanupFailure = 'Invalid injector cleanup order' }
+        $hostCleanup = 'OPENXR_PROBE_CLEANUP ' + $Matches[1].TrimEnd()
+    } elseif ($line -cmatch '^OPENXR_PROBE_INJECTOR\b') {
+        ++$injections
+        if ($Injected -and !$cleanups -and !$completed -and
+            $line -cmatch '^OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable\s*$') {
+            $report.injected = $true
+        }
+    } elseif ($line -cmatch '^OPENXR_PROBE_BEFORE_DRAIN\b' -and !$report.beforeDrain) {
         $report.beforeDrain = $line.TrimEnd()
     } elseif ($line -cmatch '^OPENXR_PROBE_RETIRED\b') {
         ++$retirements
@@ -85,6 +99,11 @@ if (!$report.failure) {
     if ($ExitCode) { $report.failure = "Player exit $ExitCode" }
     elseif ($report.beforeDrain) { $report.failure = 'Unexpected pre-drain failure record' }
     elseif (!$report.drained) { $report.failure = $report.cleanupFailure }
+    elseif ($injections -ne [int]$Injected.IsPresent -or ($Injected -and
+            (!$report.injected -or $starts -ne 1 -or $hostCleanup -cne $report.cleanup -or
+             $report.cleanup -cnotmatch ' outcome=Skipped ' -or $report.tick -ne 10 -or $report.lastDisplayTime -ne 8*$period))) {
+        $report.failure = 'Unexpected or incomplete injector evidence'
+    }
     elseif ($resizeRecords -ne [int]$ResizeCycle.IsPresent -or
             ($ResizeCycle -and (!$report.resizeCycle -or $report.lastDisplayTime -ne 9*$period))) {
         $report.failure = 'Unexpected or incomplete resize cycle'

@@ -11,7 +11,7 @@ using Valve.VR;
 using Ugevr;
 
 [BepInPlugin("dev.codex.unityvrinjector", "Unity VR injector proof of concept", "0.2.0")]
-public class Injector : BaseUnityPlugin
+public partial class Injector : BaseUnityPlugin
 {
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetEyeTextures(IntPtr left, IntPtr right);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetFrameState(ulong generation, ulong frameId);
@@ -272,6 +272,7 @@ public class Injector : BaseUnityPlugin
 
     void Awake()
     {
+        if(TryOpenXR()) return;
         if(!callbacks.StartInjector())
         {
             Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
@@ -1196,7 +1197,11 @@ public class Injector : BaseUnityPlugin
     // Unity can complete the render-thread wait during the desktop render.
     // Never touch the cameras here. Only the end-of-frame coroutine consumes
     // poses, retries tracking, renders eyes or applies a pending recenter.
-    void LateUpdate() { if(callbacks.Running) TryEarlyPose(); }
+    void LateUpdate()
+    {
+        if(openXRRequested) PumpOpenXR();
+        else if(callbacks.Running) TryEarlyPose();
+    }
     void TryEarlyPose()
     {
         if(!earlyPose || quitting || draining || !active || !runtimeReady || phase!=2 || mirrorQueued) return;
@@ -2041,6 +2046,7 @@ public class Injector : BaseUnityPlugin
 
     void OnDisable()
     {
+        if(openXRRequested) { StopOpenXR(); return; }
         if(!callbacks.Suspend()) return;
         if(cameras!=null) cameras.Clear();
         active=false;
@@ -2066,6 +2072,7 @@ public class Injector : BaseUnityPlugin
 
     void StopOwnedWork()
     {
+        if(openXRRequested) { StopOpenXR(); return; }
         if(!callbacks.Stop()) return;
         quitting=true;
         ClosePoseHost();

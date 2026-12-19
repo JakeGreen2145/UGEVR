@@ -21,6 +21,17 @@ static class Contract
     static void OwnerChecks(Camera source)
     {
         const string loader = @"C:\trusted\openxr_loader.dll";
+        const string option = "-ugevrOpenXR";
+        Check(OpenXRStartup.Loader(new[] { "player", "-force-d3d11" }) == null, "default changed");
+        Check(OpenXRStartup.Loader(new[] { "player", option, loader }) == loader, "explicit route refused");
+        foreach (var invalid in new[] {
+            new[] { "player", option }, new[] { "player", option + "=" + loader },
+            new[] { "player", option, loader, option, loader },
+            new[] { "player", option, "openxr_loader.dll" },
+            new[] { "player", option, @"\\host\share\openxr_loader.dll" },
+            new[] { "player", option, @"C:\other.dll" },
+            new[] { "player", option, @"C:\a\..\openxr_loader.dll" } })
+            Reject<ArgumentException>(() => OpenXRStartup.Loader(invalid));
         var textures = RenderTexture.allocated;
         bool exclusive = false;
         Func<OpenXRBuiltInOwner> start = () => new OpenXRBuiltInOwner(loader, () => exclusive, 2, true);
@@ -139,8 +150,19 @@ static class Contract
         Check(textures.Count == 0, "OpenXR admitted after permanent OpenVR startup");
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "destroy-failure")
+        {
+            const string path = @"C:\trusted\openxr_loader.dll";
+            var owner = new OpenXRBuiltInOwner(path, () => true, 1, true);
+            Host.drained = true;
+            Host.destroyInstance = -2;
+            Reject<InvalidOperationException>(() => owner.TryDrain());
+            Check(!owner.Drained && !new EngineCallbacks().StartInjector(), "failed instance released domain");
+            Reject<InvalidOperationException>(() => new OpenXRBuiltInOwner(path, () => true, 1, true));
+            return;
+        }
         Host.sample = new Xr.Prediction {
             Id = new Xr.Frame { Number=7, Generation=4, DisplayTime=32 }, Width=100, Height=80,
             Left = new Xr.Eye { X=.97f, Qy=.6f, Qw=.8f, AngleLeft=-.7f, AngleRight=.4f, AngleDown=-.6f, AngleUp=.5f },
