@@ -78,8 +78,27 @@ scripts/UGEVR.ps1 profile select-component @package --build-sha256 $build --comp
 scripts/UGEVR.ps1 profile revoke-component @package --component lua
 ```
 
-Selection records are private to the store and scoped to the game, normalized archive path and component kind. Each selection binds the exact ZIP bytes, exact component bytes, profile ID, build and revocation generation. BOM and line endings are part of the digest. Review reports `unselected`, `selected`, or `stale` for each present component. Changing any bytes in the ZIP requires a new selection for that version. Choosing a different path or kind requires its own review. Restoring the exact selected bytes can match the same selection if it was neither superseded nor revoked.
+Selection records are private to the store and scoped to the game, normalized archive path and component kind. Each selection binds the exact ZIP bytes, exact component bytes, profile ID, build and revocation generation. BOM and line endings are part of the digest. Review reports `selected` for a matching record and `stale` for an existing record that differs from the reviewed bytes or scope. A missing or revoked selection reports `unselected`. Revoked components also carry `<kind>_selection_reason: "revoked"`, which the console displays separately. Changing any bytes in the ZIP requires a new selection for that version. Choosing a different path or kind requires its own review. Restoring the exact selected bytes can match the same selection if it was neither superseded nor revoked.
 
-Revocation works even when the archive is missing. It invalidates earlier review tokens for the same path and kind and requires a fresh review to select again. These commands record an offline user choice. They report `execution_authorized: "false"` and establish no publisher trust. No runtime loader consumes this record, and none of these commands runs or deploys code.
+Revocation works even when the archive is missing. It invalidates earlier review tokens for the same path and kind and requires a fresh review to select again. These commands record an offline user choice. They report `execution_authorized: "false"` and establish no publisher trust. A controlled host needs the separate one-use request below.
 
 Run `python tests/test_profile_components.py` after building the release console frontend to verify disclosure, exact-byte binding, revocation and settings-only import.
+
+### Issue one request to a controlled Lua host
+
+Use this workflow only for a locally trusted Lua source and an explicitly approved controlled host. Start that host through its own documented procedure and take the opaque SHA-256 host ID it prints. The host derives a fresh ID from its managed assembly digest and a random nonce, and is responsible for independently approving the exact script digest. The controller treats the ID as an attempt binding within a trusted local store.
+
+```powershell
+$luaRequest = @('--storage-root', 'C:\VR\player', '--archive', 'C:\VR\components.zip',
+                '--game-id', 'steam:383870', '--build-sha256', $build,
+                '--profile-id', $profileId, '--host-id', $hostId)
+scripts/UGEVR.ps1 profile inspect-lua-request @luaRequest
+$approval = Read-Host 'Paste plan_sha256 after checking the host, package and Lua digests'
+scripts/UGEVR.ps1 profile issue-lua-request @luaRequest --expected-plan $approval
+```
+
+Give the resulting `request_id` to that controlled host through its manual approval prompt. Inspection does not create a request. Issuing another request replaces the outstanding request for the same host ID in the same game store. Import and selection alone create no request. Use a fresh host ID and a fresh request for each host-approved attempt, including reloads.
+
+The managed `LuaPackageHandoff.Consume` API spends a matching request before revalidating the normalized archive path, store, game, build, profile, current selection revision, revocation state and exact ZIP and Lua SHA-256 digests. A failed revalidation or callback spends that request. The API passes at most 16 KiB of raw Lua bytes and the lowercase digest directly to the synchronous caller while holding the package lease. The callback must not reenter package commands. The controlled host performs its own trust check before using those bytes. This handoff never extracts a file, starts a host or admits native or managed components.
+
+Build the offline receiver with `dotnet build tests/ProfileLuaHandoff -c Release` and run `python tests/test_profile_lua_handoff.py`. The receiver verifies the bytes and lease without loading Lua.
