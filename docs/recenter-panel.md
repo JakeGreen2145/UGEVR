@@ -127,6 +127,21 @@ neutral input again. A new render generation requires a new binding.
 Physical bindings, long-press gestures and persistence of open state are
 outside this route.
 
+## Opt-in wrist gaze activation
+
+A trusted host can explicitly call `ArmControlledWristPanel(reader)` with
+its dedicated pointer and tracked wrist pose. The injector waits for the
+standing-space head's forward ray to intersect the wrist panel and for a
+valid pointer sample with primary and context both neutral. It uses head
+direction as a gaze proxy and does not poll an eye tracker. The normal
+explicit Wrist placement call is unchanged.
+
+Aiming away after opening retires the registration and clears any held
+gesture before it can fire, including on the release frame. Invalid or
+lost wrist tracking also retires the watch. Looking back alone cannot
+reopen it. The host must arm it again and supply a neutral sample. No
+automatic device activation or gameplay input forwarding is added.
+
 ## Stereo presentation
 
 The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters at scale 1. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.
