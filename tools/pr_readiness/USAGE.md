@@ -1,5 +1,8 @@
 # UGEVR readiness shadow replay
 
+For UGEVR-Reviewer use the [single-App decision gates](SINGLE_APP.md).
+The legacy receipt-only evaluator cannot establish this App's independent roles.
+
 Run from the repository root with Python 3.12, Git history, Windows PowerShell
 and .NET 10. Use a clean, reviewed checkout on the primary desktop only.
 Portable execution runs checkout code, including MSBuild and tests. Never use
