@@ -29,7 +29,7 @@ def number(value):
     return int(value)
 
 
-def verify(lines):
+def inspect_trace(lines):
     hands = {}
     events = []
     ended = False
@@ -62,8 +62,9 @@ def verify(lines):
             age, duration, frequency, amplitude = (float(e[key]) for key in
                                                    ("age_s", "duration_s", "frequency_hz", "amplitude"))
             require(all(math.isfinite(x) and x >= 0 for x in (age, duration, frequency, amplitude))
-                    and amplitude <= 1 and abs(duration * 1e6 - width) < 0.5, "Invalid pulse")
-            events.append(dict(hand=hand, width_us=width, tick_ms=tick, frequency_hz=frequency,
+                    and amplitude <= 1, "Invalid pulse")
+            events.append(dict(hand=hand, width_us=width, duration_s=duration,
+                               width_matches=abs(duration * 1e6 - width) < 0.5, tick_ms=tick, frequency_hz=frequency,
                                amplitude=amplitude, age_s=age))
         elif row.startswith("end "):
             summary = fields(row[4:], "recorded dropped unrelated budget_hits bind_failures")
@@ -74,7 +75,14 @@ def verify(lines):
         else:
             raise ValueError("Unrecognized haptic record")
     require(ended, "Missing driver cleanup")
-    return dict(evidence="simulated-driver-events", bindings=hands, events=events, counts=counts)
+    return dict(evidence="simulated-driver-events", bindings=hands, events=events, counts=counts,
+                exact_widths=all(event["width_matches"] for event in events))
+
+
+def verify(lines):
+    report = inspect_trace(lines)
+    require(report["exact_widths"], "Invalid pulse duration")
+    return report
 
 
 if __name__ == "__main__":
@@ -83,6 +91,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         with args.log.open(encoding="utf-8", errors="replace") as stream:
-            print(json.dumps(verify(stream), indent=2))
+            report = inspect_trace(stream)
+            print(json.dumps(report, indent=2))
+            if not report["exact_widths"]:
+                parser.exit(2, "Driver duration differs from the requested pulse pattern.\n")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
