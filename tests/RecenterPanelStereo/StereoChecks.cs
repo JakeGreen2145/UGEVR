@@ -7,15 +7,11 @@ using Valve.VR;
 
 public partial class Injector
 {
-    public static void Main() => new Injector().CheckPanel();
-
     readonly CVRSystem system = new(), compositor = new();
     readonly PoseCommands poseCommands = new();
     readonly TrackingOrigin origin = new();
-    readonly InjectorSession session = new();
     readonly CameraLifetime cameras = new(new RenderActivity());
     long pendingCamera;
-    void Publish(bool force) {}
     readonly RenderTexture[] eyes = { new(), new() };
     readonly object universal = null, highDefinition = null;
     ulong generation = 4, frameId;
@@ -26,7 +22,11 @@ public partial class Injector
     static class Logger
     {
         public static void LogWarning(string message) {}
-        public static void LogInfo(string message) {}
+        public static int applied;
+        public static void LogInfo(string message)
+        {
+            if (message.StartsWith("CONTROLLED_PANEL applied=position_and_yaw ")) ++applied;
+        }
     }
 
     static void Check(bool ok, string message)
@@ -116,8 +116,9 @@ public partial class Injector
         head.Rotation=Orientation.Yaw(.6);
         sample.Down=false;
         Step();
-        Check(GL.vertices.Count==0 && session.CameraShortcutCount==1 &&
+        Check(GL.vertices.Count==0 && session.CameraShortcutCount==expectedCount && Logger.applied==1 &&
             origin.Center.Z==head.Position.Z && Math.Abs(origin.Yaw.Y-Math.Sin(.3))<1e-6,"latest head");
+        CheckStatus();
         Closed();
         var originalCenter=origin.Center;
         var originalYaw=origin.Yaw;
@@ -132,7 +133,7 @@ public partial class Injector
                 Check(cameras.Current==desktop,"camera should still be live");
             }, viewport: failure=="ambiguous" ? CameraViewport.Parse("0,0,0,1,1") : null);
             Closed();
-            Check(cameras.Current==null && session.CameraShortcutCount==1 &&
+            Check(cameras.Current==null && session.CameraShortcutCount==expectedCount && Logger.applied==1 &&
                 origin.Center.Equals(originalCenter) && origin.Yaw.Equals(originalYaw) &&
                 GL.vertices.Count==0,"ineligible release "+failure);
             desktop.orthographic=false;
@@ -169,13 +170,15 @@ public partial class Injector
         };
         Check(OpenControlledPanel(interrupt),"interrupted reader"); Step(); Closed();
         Open(); poseCommands.RequestShortcut(now,true,true); Step();
-        Check(origin.Center.Equals(opening.Position) && session.CameraShortcutCount==1,"keyboard priority");
+        Check(origin.Center.Equals(opening.Position) && session.CameraShortcutCount==expectedCount &&
+            Logger.applied==1,"keyboard priority");
         Closed();
         Check(OpenControlledPanel((g,f,h)=>throw new Exception()),"fault reader"); Step(); Closed();
         Open(); GL.failAt=5;
         try { Step(); throw new Exception("missed draw failure"); }
         catch(InvalidOperationException error) when(error.Message=="second eye") { ResetPanel(); }
         CheckRestored(); Closed();
+        GL.failAt=-1;
         Console.WriteLine("PASS controlled panel stereo, pointer, applied recenter, camera/viewport loss, draw expiry, dismissal, interruptions and draw failure");
     }
 }

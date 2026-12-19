@@ -26,7 +26,14 @@ dotnet run --project tests/RecenterPanelTexture -c Release
 dotnet run --project tests/ManagedBoundary -c Release -- --session-checks
 ```
 
-The stereo fixture runs the injector partial, model, PoseCommands, CameraLifetime, CameraViewport, texture renderer, StereoOptics and draw path with stand-ins for Unity, OpenVR and session edits. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
+The stereo fixture runs the injector partial, model, PoseCommands, InjectorSession, CameraLifetime, CameraViewport, texture renderer, StereoOptics and draw path with stand-ins for Unity and OpenVR. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
+
+To verify the controller accepts the resulting status, run the following commands. The fixture publishes a heartbeat for its own process in each mode. The controller must report fresh status with the shortcut count omitted for a plain launch and increased from 7 to 8 for an enabled gameplay profile.
+
+```
+dotnet build controller/UGEVR.Controller -c Release
+dotnet run --project tests/RecenterPanelStereo -c Release -- controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll
+```
 
 The injector stages the pointer until fresh desktop camera selection completes. If a held press ends as the camera becomes orthographic, gains a target texture or matches an ambiguous viewport, the fixture requires dismissal with unchanged tracking and shortcut count. The selected camera must still match the last submitted pair. A sample older than 250 ms at draw time retires the panel before any panel drawing, even if the session remains active.
 
@@ -49,4 +56,4 @@ bool accepted = injector.OpenControlledPanel(reader);
 
 1. Check upright text and correct left/right disparity against independent projections of all four corners. Translate and turn the head after opening. The panel must stay fixed while the scene moves. Verify mint hover, amber press and disappearance on release in both eyes. Check exactly one successful recenter against the release pose and zero game clicks.
 2. Repeat with Aim.Position offset by `opening.Rotation.Rotate(new Position(.2,0,0))` for Close. Expect dismissal without recenter. Repeat while held with Exclusive false, focus loss, disable and an origin change separately. Verify no deferred action, no automatic reopening, clean next frame and no retained material or texture after Unity destruction runs.
-3. Preserve paired images, host samples, game counter and injector logs. A CONTROLLED_PANEL action of Recenter records queueing. Verify CAMERA_SHORTCUT and resulting tracking separately. Physical pointing, readability, shared settings, follow and wrist modes, game UI events and the five-profile matrix remain open.
+3. Preserve paired images, host samples, game counter and injector logs. A CONTROLLED_PANEL action of Recenter records queueing. Verify `CONTROLLED_PANEL applied=position_and_yaw` and resulting tracking separately. Only sessions with the gameplay shortcut counter enabled report CAMERA_SHORTCUT. Physical pointing, readability, shared settings, follow and wrist modes, game UI events and the five-profile matrix remain open.

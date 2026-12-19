@@ -147,11 +147,13 @@ public partial class Injector
         {
             if (!fromKeyboard)
             {
-                // A controlled host can run without the paired gameplay profile
-                // that normally initializes the optional shortcut counter.
-                if (fromPanel && !session.CameraShortcutCount.HasValue) session.CameraShortcutCount = 0;
-                session.CameraShortcutCount++;
-                Logger.LogInfo("CAMERA_SHORTCUT count="+session.CameraShortcutCount+" recenter=position_and_yaw");
+                // Only the gameplay profile can enable these status fields.
+                if (session.CameraShortcutCount.HasValue)
+                {
+                    session.CameraShortcutCount++;
+                    Logger.LogInfo("CAMERA_SHORTCUT count="+session.CameraShortcutCount+" recenter=position_and_yaw");
+                }
+                if (fromPanel) Logger.LogInfo("CONTROLLED_PANEL applied=position_and_yaw frame="+frameId);
                 Publish(true);
             }
         }
