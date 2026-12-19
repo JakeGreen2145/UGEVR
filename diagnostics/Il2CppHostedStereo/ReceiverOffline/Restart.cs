@@ -5,6 +5,61 @@ namespace UGEVR.Controller;
 
 internal static partial class Program
 {
+    static async Task Invitation(string root, Dictionary<string, string> current, Receiver receiver)
+    {
+        var prepared = new Dictionary<string,string>(current)
+        {
+            ["state"] = "prepared", ["process_id"] = "0", ["process_start_utc_ticks"] = "0"
+        };
+        prepared.Remove("mode");
+        prepared.Remove("owned_process");
+        var options = new Options(["--expected-run-id", current["run_id"]]);
+        int reads = 0;
+        var waiting = ChartConnection("wait-invitation", options, root, prepared,
+            () => ++reads < 3 ? prepared : current);
+        Require(!waiting.IsCompleted);
+        while (!waiting.IsCompleted)
+        {
+            await Task.Delay(20, Cancellation.Token);
+            receiver.Poll();
+        }
+        Require(await waiting == 0 && receiver.Status == ChartWire.State.Invited);
+        // A running receipt alone cannot establish participation. No pipe exists
+        // for this ID, so even a matched process must reach the same deadline.
+        var silent = new Dictionary<string,string>(current) { ["run_id"] = Guid.NewGuid().ToString("N") };
+        try
+        {
+            await ChartConnection("wait-invitation",
+                new Options(["--expected-run-id", silent["run_id"], "--timeout-seconds", "1"]),
+                root, silent, () => silent);
+            throw new Exception("Missing receiver accepted");
+        }
+        catch (IOException e) when (e.Message.Contains("Receiver timeout")) { }
+        foreach (var field in new[] { "run_id", "executable", "receiver_sha256" })
+        {
+            try
+            {
+                await ChartConnection("wait-invitation", options, root, prepared,
+                    () => new(current) { [field] = "changed" });
+                throw new Exception("Replaced invitation accepted");
+            }
+            catch (IOException e) when (e.Message.Contains("replaced")) { }
+        }
+        var scratch = Directory.CreateTempSubdirectory("expired-chart-");
+        try
+        {
+            var loader = scratch.CreateSubdirectory("Hosted/BepInEx");
+            string prefix = "CHART_RECEIVER " + current["run_id"] + " ";
+            File.WriteAllLines(Path.Combine(loader.FullName, "LogOutput.log"),
+                ["UGEVR_HOST inactive=opt_in_required", prefix + "invited", prefix + "Expired"]);
+            File.WriteAllLines(Path.Combine(scratch.FullName, "player.log"),
+                ["CHART start 2019.4.31f1 Linear Direct3D11", "CHART unchanged=480"]);
+            try { ChartReceipt.VerifyDesktop(scratch.FullName, current["run_id"]); throw new Exception("Expiry accepted"); }
+            catch (IOException e) when (e.Message.Contains("expired before attachment")) { }
+        }
+        finally { scratch.Delete(true); }
+    }
+
     static async Task<int> ImmediateDetach(Guid run)
     {
         using var pipe = new NamedPipeClientStream(".", ChartWire.Name(run, Pid, Ticks), PipeDirection.InOut,

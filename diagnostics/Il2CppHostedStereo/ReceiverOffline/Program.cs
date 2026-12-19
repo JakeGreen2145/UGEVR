@@ -169,6 +169,7 @@ internal static partial class Program
         var selection = previous == null ? options : new Options([..options.Arguments, ..previous]);
         if (previous != null && !fastDetach)
         {
+            await Invitation(root, record, receiver);
             VerifyRestartFaults(record, selection);
             await StaleCommands(root, record, previous);
         }

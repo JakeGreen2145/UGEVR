@@ -21,10 +21,35 @@ internal static partial class Program
     private static async Task<int> ChartConnection(string operation, Options options, string root,
         Dictionary<string,string> session, Func<Dictionary<string,string>> read)
     {
-        bool status = operation == "status";
+        bool waiting = operation == "wait-invitation";
+        bool status = waiting || operation == "status";
         bool restart = operation == "restart-attach";
         bool attach = restart || operation == "attach";
-        if (status) options.Allow("session-dir");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
+        var token = deadline.Token;
+        if (waiting)
+        {
+            options.Allow("session-dir", "expected-run-id", "timeout-seconds");
+            deadline.CancelAfter(TimeSpan.FromSeconds(options.Integer("timeout-seconds", 20, 1, 30)));
+            var expected = options.Required("expected-run-id");
+            var exe = session["executable"];
+            while (true)
+            {
+                if (session["run_id"] != expected || session["executable"] != exe ||
+                    session.GetValueOrDefault("receiver_sha256") != ChartFiles.Receiver)
+                    throw new IOException("Stale or replaced desktop invitation.");
+                if (session["state"] != "prepared") break;
+                if (session["process_id"] != "0" || session["process_start_utc_ticks"] != "0")
+                    throw new IOException("Inconsistent prepared desktop identity.");
+                try { await Task.Delay(50, token); }
+                catch (OperationCanceledException error)
+                {
+                    throw new IOException("Desktop invitation timeout or cancellation before startup.", error);
+                }
+                session = read();
+            }
+        }
+        else if (status) options.Allow("session-dir");
         else
         {
             if (restart)
@@ -58,9 +83,7 @@ internal static partial class Program
         int pid = int.Parse(session["process_id"]);
         string name = ChartWire.Name(Guid.Parse(session["run_id"]), pid, long.Parse(session["process_start_utc_ticks"]));
         ChartFiles.VerifyReceiver(root);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(status ? 4 : attach ? 35 : 10));
-        var token = deadline.Token;
+        if (!waiting) deadline.CancelAfter(TimeSpan.FromSeconds(status ? 4 : attach ? 35 : 10));
         NamedPipeClientStream? lease = null;
 
         async Task<State> Send(Verb verb)
@@ -70,7 +93,9 @@ internal static partial class Program
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, System.Security.Principal.TokenImpersonationLevel.Identification);
             try
             {
-                await pipe.ConnectAsync(2500, token);
+                // The PID can be published before the loader creates the pipe.
+                // Keep one deadline across both phases and send only one status.
+                await pipe.ConnectAsync(waiting ? System.Threading.Timeout.Infinite : 2500, token);
                 CheckServer(pipe, pid);
                 State result = await ChartWire.Request(pipe, verb, Verify, token);
                 Verify();
@@ -109,6 +134,7 @@ internal static partial class Program
             {
                 var observed = await Send(Verb.Status);
                 Print(observed);
+                if (waiting) return observed == State.Invited ? 0 : 3;
                 return observed is State.Unavailable or State.Expired or State.ClientLost or State.LeaseExpired ? 3 : 0;
             }
             if (restart)
