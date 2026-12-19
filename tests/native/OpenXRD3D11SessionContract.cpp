@@ -231,6 +231,8 @@ int main() {
         Check(owner.Run(43, 1, source).protocol.wait == waitResult && !owner.Status().generation, "frame retirement");
         owner.Stop();
         Check(owner.Status().stopped && owner.Status().restart == Restart::Instance && !owner.Poll(), "sticky loss");
+        Check(owner.Status().failure == waitResult && owner.Status().failedFrameCall &&
+            !std::strcmp(owner.Status().failedFrameCall, "xrWaitFrame"), "preserve wait failure after stop");
         Expect("RSLCPBIIWcls");
     }
     {
