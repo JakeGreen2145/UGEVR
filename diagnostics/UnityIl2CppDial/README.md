@@ -4,7 +4,7 @@ This follow-up to the [cooperative lookup example](../../sdk/examples/component-
 adds a disposable Windows x64 player driver and a read-only log check.
 It does not enable IL2CPP operations in the general authoring browser.
 
-## Controlled player result
+## Controlled IL2CPP player result
 
 On 2026-12-19 the independent validator ran `il2cpp-dial-7aa96da` once
 at [7aa96da](https://github.com/JakeGreen2145/UGEVR/commit/7aa96da75501ab50ce6529e2440496be1f997d74).
@@ -20,10 +20,31 @@ of an unused approval. A replacement with the same selector rejected the
 old handle. Fresh approval produced one capture of 37 before the second
 scene unloaded.
 
-This result covers the explicitly retained component in this cooperative
-player only. It establishes no Mono player result, graphics behavior,
-general game support or recovery of stripped members. The validator
-retained the raw logs and process records outside the repository.
+## Separate Mono player result
+
+IL2CPP exercised explicitly retained metadata in an ahead-of-time build.
+The [#475 Mono driver](https://github.com/JakeGreen2145/UGEVR/pull/475)
+exercised the same handle lifetime in a managed player. The fresh run
+`mono-dial-1a5a319` at [1a5a319](https://github.com/JakeGreen2145/UGEVR/commit/1a5a319533c6b69ddf67bfc516333b3abce9cdac)
+used exactly one `-ugevrMonoDialProbe` flag. Independent replay verified
+all five `UGEVR_MONO_DIAL` markers in order.
+
+1. `first=unique approval=unused`
+2. `unloaded=first unused=destroyed`
+3. `sameSelector=true stale=refused level=37 captured=37 calls=1`
+4. `unloaded=replacement complete`
+5. `complete`
+
+All four stages exited zero and no owned processes remained. The earlier
+`mono-dial-8b60ed7` attempt remains **failed**. Its player exited zero,
+but replay exited 1 because Unity appended one ASCII space to each marker.
+The corrected reader accepts a bare marker or one trailing ASCII space.
+The pass belongs to the fresh build and run.
+
+Both results cover only the supplied component in cooperative headless
+players. Neither establishes graphics behavior, general game support or
+recovery of stripped members. The validator retained the original logs
+and process records outside the repository.
 
 ## Offline checks
 
