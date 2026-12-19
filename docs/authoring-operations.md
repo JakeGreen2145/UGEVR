@@ -64,3 +64,5 @@ for each retained Firewatch and Outer Wilds Managed directory. The CoreModule
 hashes match the [reference table](spectator.md#offline-evidence). Compilation
 checks the signatures. No player, callback scheduling, visible rendering,
 physical device or broader engine compatibility is qualified by these checks.
+
+The separate [controlled Unity 2019 player](../diagnostics/UnityCameraSelection/README.md) verified five approved operations over six frames. It restored mask 5, preserved external mask 65 and reset the custom projection only on frame 6. It used a disposable camera. In-game approval and scheduling remain open.
