@@ -16,6 +16,14 @@ chooses both permissions when creating the scope. Give the extension
 only the scope. The [shared scenario](DialScenario.cs) shows this boundary.
 No member name, method address or arbitrary argument crosses it.
 
+Before returning a scope, `Open` checks public instance metadata declared
+on the supplied dial type. Reading requires the non-indexed integer
+`Level` property and its getter. An edit additionally requires the setter
+and a non-generic, parameterless `void Capture()`. Missing required metadata
+returns `Unavailable` with no scope, before reading the baseline or
+changing the dial. A separate read-only request can still succeed when
+only the setter or method is missing. Metadata checks never dispatch a call.
+
 Validation checks the live Unity wrapper, root, scene identity and literal
 selector before access. Loss or ambiguity retires the scope. Handle reuse,
 a changed baseline or an unconfirmed effect cannot authorize a second
@@ -40,6 +48,14 @@ excludes engine stand-ins. [Offline.cs](Offline.cs) uses the existing
 [authoring model](../../../tests/Authoring/Surface.cs) separately for
 fault checks including ID reuse, scene replacement, invalid components,
 off-thread calls and destroyed Unity objects.
+
+The same command builds five [offline variants](MetadataControls.cs) with
+a field instead of a property, a nonpublic getter, a nonpublic setter,
+a nonpublic method or an optional method parameter. Each still permits
+the direct C# calls in the assembly. Each must refuse edit approval,
+leave the level at 11 and record zero captures. These controls model loss
+of public metadata. They do not run a Unity linker or establish which
+members a particular player retained.
 
 ## Cooperative player boundary
 

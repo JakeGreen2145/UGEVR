@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Threading;
 using Ugevr;
 using UnityEngine;
@@ -30,6 +31,21 @@ namespace UGEVR.Examples
             original = dial.Level;
         }
 
+        // Direct C# calls can still resolve when a public metadata row is absent.
+        // Require the entire approved operation before exposing a writable scope.
+        static bool HasSurface(bool edit)
+        {
+            const BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance;
+            var type = typeof(ProbeDial);
+            var level = type.GetProperty("Level", flags);
+            if (level == null || level.PropertyType != typeof(int) || level.GetIndexParameters().Length != 0 ||
+                level.GetGetMethod() == null) return false;
+            if (!edit) return true;
+            var capture = type.GetMethod("Capture", flags, null, Type.EmptyTypes, null);
+            return level.GetSetMethod() != null && capture != null && !capture.IsGenericMethod &&
+                   capture.ReturnType == typeof(void);
+        }
+
         public static AuthoringStatus Open(Thread unityThread, ProbeDial supplied, out DialLookup lookup,
                                            bool enabled = false, int? approvedLevel = null)
         {
@@ -51,6 +67,7 @@ namespace UGEVR.Examples
                 var status = browser.Resolve(roots, selector, out selected);
                 if (status != AuthoringStatus.Unique) return status;
                 if (!ReferenceEquals(selected.Target, supplied)) return AuthoringStatus.Stale;
+                if (!HasSurface(approvedLevel.HasValue)) return AuthoringStatus.Unavailable;
                 lookup = new DialLookup(unityThread, browser, roots, supplied, selected, approvedLevel);
                 return AuthoringStatus.Unique;
             } catch (Exception) { return AuthoringStatus.Unavailable; }

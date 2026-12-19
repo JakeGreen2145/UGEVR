@@ -8,4 +8,12 @@
     <Compile Remove="ComponentProbe.cs" />
     <Compile Include="../../../src/AuthoringBrowser.cs;../../../src/AuthoringSelector.cs;../../../tests/Authoring/Surface.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(DialControl)' != ''">
+    <DefineConstants>$(DefineConstants);DIAL_CONTROL;$(DialControl)</DefineConstants>
+    <AssemblyName>Lookup.$(DialControl)</AssemblyName>
+    <StartupObject>UGEVR.Examples.MetadataControls</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(DialControl)' != ''">
+    <Compile Remove="ProbeDial.cs" />
+  </ItemGroup>
 </Project>
