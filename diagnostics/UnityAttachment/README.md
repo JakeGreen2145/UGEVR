@@ -60,8 +60,9 @@ stereo submission and hardware behavior remain separate.
 ## Stored attachment fixture v1
 
 Run `python -B diagnostics/UnityAttachment/stored_probe.py` from the repository
-root. The default command compiles against the Unity 2019.4.31f1 references,
-uses the Release controller to save and review a selector, saves a RightGrip
+root. The default command compiles against the Unity 2019.4.31f1 references
+and builds the Release controller into a private deployment with isolated
+build artifacts. It uses that deployment to save and review a selector, saves a RightGrip
 rule and distinct RightGrip and RightAim calibrations, then passes the real
 pinned resolve response to the host running against the Unity stand-in.
 
@@ -70,7 +71,10 @@ builds a disposable Unity 2019.4.31f1 Built-in D3D11 Mono player, binds the
 selector to the built Assembly-CSharp.dll hash, and runs one controlled scene
 with explicit synthetic world poses. The player re-runs the pinned controller
 resolve immediately before each admitted render. All writes use the dedicated
-temporary fixture store.
+temporary fixture store. Each player invocation of the controller verifies
+the deployment hashes and holds the files open read-only with Windows sharing
+restricted to readers until the process exits. The offline check replaces
+the DLL and dependency manifest in turn and verifies refusal before rendering.
 
 | Image | Expected green rectangle (x, y, width, height) |
 | --- | --- |

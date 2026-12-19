@@ -1,19 +1,36 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
 internal sealed class StoredAttachmentCli
 {
-    readonly string cli, store, game, build;
+    public const string EntryPoint = "UGEVR.Controller.dll";
+    readonly string deployment, store, game, build;
+    readonly Dictionary<string, string> pins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    public StoredAttachmentCli(string cli, string store, string game, string build)
+    public StoredAttachmentCli(string[] context)
     {
-        this.cli = cli;
-        this.store = store;
-        this.game = game;
-        this.build = build;
+        if (context.Length < 7) throw new FormatException("Incomplete controller deployment pins.");
+        deployment = context[0];
+        store = context[1];
+        game = context[2];
+        build = context[3];
+        for (int i = 4; i < context.Length; i++)
+        {
+            string row = context[i];
+            if (!Regex.IsMatch(row, @"\A[0-9a-f]{64} [A-Za-z0-9_.-]+\z"))
+                throw new FormatException("Malformed controller deployment pin.");
+            string name = row.Substring(65);
+            if (name == "." || name == ".." || pins.ContainsKey(name))
+                throw new FormatException("Invalid or duplicate controller deployment pin.");
+            pins.Add(name, row.Substring(0, 64));
+        }
+        foreach (string name in new[] { EntryPoint, "UGEVR.Controller.deps.json", "UGEVR.Controller.runtimeconfig.json" })
+            if (!pins.ContainsKey(name)) throw new FormatException("Missing controller deployment pin: " + name);
     }
 
     static string Arg(string value)
@@ -31,11 +48,40 @@ internal sealed class StoredAttachmentCli
 
     public string Run(string action, string options)
     {
+        var leases = new List<FileStream>();
+        try
+        {
+            if (Directory.GetDirectories(deployment).Length != 0 ||
+                Directory.GetFiles(deployment).Length != pins.Count)
+                throw new InvalidDataException("Controller deployment inventory differs from its pins.");
+            using (var sha = SHA256.Create())
+            {
+                foreach (var pin in pins)
+                {
+                    // Hold the verified Windows file handles through process exit.
+                    var lease = File.Open(Path.Combine(deployment, pin.Key), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    leases.Add(lease);
+                    string actual = BitConverter.ToString(sha.ComputeHash(lease)).Replace("-", "").ToLowerInvariant();
+                    if (actual != pin.Value)
+                        throw new InvalidDataException("Controller deployment hash mismatch: " + pin.Key);
+                }
+            }
+            return Execute(action, options);
+        }
+        finally
+        {
+            foreach (var lease in leases) lease.Dispose();
+        }
+    }
+
+    string Execute(string action, string options)
+    {
         var output = new StringBuilder();
         bool oversized = false;
         using (var process = new Process())
         {
-            process.StartInfo = new ProcessStartInfo("dotnet", Arg(cli) + " attachment " + action +
+            process.StartInfo = new ProcessStartInfo("dotnet", Arg(Path.Combine(deployment, EntryPoint)) +
+                " attachment " + action +
                 " --storage-root " + Arg(store) + " --game-id " + Arg(game) + " --build-sha256 " + Arg(build) +
                 " --selector-revision 1 " + options);
             process.StartInfo.UseShellExecute = false;

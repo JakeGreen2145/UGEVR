@@ -14,7 +14,7 @@ static class StoredAttachmentChecks
     public static void Run(string directory)
     {
         var context = File.ReadAllLines(Path.Combine(directory, "stored-context.txt"));
-        var cli = new StoredAttachmentCli(context[0], context[1], context[2], context[3]);
+        var cli = new StoredAttachmentCli(context);
         var snapshot = File.ReadAllText(Path.Combine(directory, "resolved.yaml")).Replace("\r\n", "\n");
         var selector = new AuthoringSelector("Attachment", new[] { "Approved", "Marker" });
         StoredVisualAttachment Enable(string input, string build, VisualSource source, long ruleRevision)
@@ -89,6 +89,29 @@ static class StoredAttachmentChecks
         Check(modified.ResolveTarget(replacementRoots, out var modifiedTarget) == AuthoringStatus.Unique, "modified target");
         Check(revoked.ResolveTarget(replacementRoots, out var revokedTarget) == AuthoringStatus.Unique, "revoked target");
         int writes = r.Writes;
+        foreach (string name in new[] { StoredAttachmentCli.EntryPoint, "UGEVR.Controller.deps.json" })
+        {
+            var pinned = Enable(snapshot, context[3], source, 1);
+            Check(pinned.ResolveTarget(replacementRoots, out var approved) == AuthoringStatus.Unique, "pinned target");
+            string file = Path.Combine(context[0], name);
+            string backup = Path.Combine(directory, name);
+            File.Move(file, backup);
+            try
+            {
+                File.WriteAllText(file, "replacement");
+                try
+                {
+                    pinned.TryRender(replacementRoots, approved, 1, Sample(1), forbidden);
+                    throw new Exception("unexpected acceptance of replacement controller file");
+                }
+                catch (InvalidDataException error)
+                {
+                    Check(error.Message == "Controller deployment hash mismatch: " + name && r.Writes == writes,
+                          "replacement refused before launching the controller or applying the pose");
+                }
+            }
+            finally { File.Move(backup, file, overwrite: true); }
+        }
         cli.Run("save", "--expected-revision 1 --source LeftGrip");
         Check(!modified.TryRender(replacementRoots, modifiedTarget, 1, Sample(1), forbidden), "modified rule refused");
         cli.Run("remove", "--expected-revision 2");

@@ -14,13 +14,13 @@ public sealed partial class AttachmentProbe
         handled = true;
         directory = Path.GetDirectoryName(Application.consoleLogPath);
         var context = File.ReadAllLines(Path.Combine(directory, "stored-context.txt"));
-        Require(context.Length == 4 && context[2] == "assigned:528155be-155d-4a9e-8ef6-61ebdb6cdadd",
+        Require(context.Length >= 7 && context[2] == "assigned:528155be-155d-4a9e-8ef6-61ebdb6cdadd",
             "stored context");
         using (var assembly = File.OpenRead(typeof(AttachmentProbe).Assembly.Location))
         using (var sha = SHA256.Create())
             Require(BitConverter.ToString(sha.ComputeHash(assembly)).Replace("-", "").ToLowerInvariant() ==
                 context[3], "running assembly identity");
-        var cli = new StoredAttachmentCli(context[0], context[1], context[2], context[3]);
+        var cli = new StoredAttachmentCli(context);
         var snapshot = File.ReadAllText(Path.Combine(directory, "resolved.yaml")).Replace("\r\n", "\n");
         var selector = new AuthoringSelector("Attachment", new[] { "Approved", "Marker" });
         Func<StoredVisualAttachment> enable = delegate {

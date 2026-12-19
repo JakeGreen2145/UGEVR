@@ -50,11 +50,11 @@ def mapped(fields):
     return "\n".join(fields[k] for k in ("scene_name", "path_0", "path_1", "revision")) + "\n"
 
 
-def roundtrip(logs, store, build):
+def roundtrip(logs, store, build, cli=CLI):
     path = logs / "proposal.yaml"
     path.write_text("".join(f"{k}: {json.dumps(v)}\n" for k, v in proposal(build, "0").items()))
     for action in ("save", "load"):
-        args = ["dotnet", CLI, "selector", action, "--storage-root", store, "--game-id", GAME,
+        args = ["dotnet", cli, "selector", action, "--storage-root", store, "--game-id", GAME,
                 "--build-sha256", build]
         if action == "save":
             args.extend(["--input", path])

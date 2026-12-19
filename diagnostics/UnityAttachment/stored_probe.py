@@ -17,8 +17,31 @@ MARKERS = ["poses and frame refusals", "scene replacement and draw restoration",
            "modified and removed rules refused"]
 
 
-def prepare(logs, store, build):
-    probe.roundtrip(logs, store, build)
+def stage_controller(project):
+    deployment = project / "controller"
+    subprocess.run(["dotnet", "build", probe.ROOT / "controller/UGEVR.Controller", "-c", "Release",
+                    "--artifacts-path", project / "controller-artifacts", "-o", deployment,
+                    "-p:UseAppHost=false", "-p:DebugType=None", "-p:NuGetAudit=false", "-v:q"],
+                   check=True, timeout=90)
+    files = list(deployment.iterdir())
+    probe.require(all(path.is_file() and not path.is_symlink() for path in files),
+                  "expected a flat private controller deployment")
+    hashes = {path.name: probe.sha(path) for path in sorted(files)}
+    probe.require({"UGEVR.Controller.dll", "UGEVR.Controller.deps.json",
+                   "UGEVR.Controller.runtimeconfig.json"} <= hashes.keys(), "incomplete private controller")
+    return deployment, hashes
+
+
+def verify_deployment(deployment, hashes):
+    probe.require({path.name for path in deployment.iterdir()} == hashes.keys() and
+                  all(probe.sha(deployment / name) == digest for name, digest in hashes.items()),
+                  "private controller deployment changed")
+
+
+def prepare(logs, store, build, deployment, hashes):
+    cli = deployment / "UGEVR.Controller.dll"
+    verify_deployment(deployment, hashes)
+    probe.roundtrip(logs, store, build, cli)
     args = ["--storage-root", store, "--game-id", probe.GAME, "--build-sha256", build,
             "--selector-revision", "1"]
     commands = {
@@ -31,11 +54,14 @@ def prepare(logs, store, build):
         "resolved": ["resolve", "--rule-revision", "1", "--calibration-revision", "1"],
     }
     for name, command in commands.items():
-        raw = subprocess.check_output(["dotnet", probe.CLI, "attachment", *command, *args], timeout=15)
+        verify_deployment(deployment, hashes)
+        raw = subprocess.check_output(["dotnet", cli, "attachment", *command, *args], timeout=15)
         (logs / (name + ".yaml")).write_bytes(raw)
+    verify_deployment(deployment, hashes)
     validate_snapshot(logs, build)
     (logs / "stored-context.txt").write_text(
-        "\n".join([str(probe.CLI), str(store), probe.GAME, build]) + "\n", encoding="utf-8")
+        "\n".join([str(deployment), str(store), probe.GAME, build] +
+                  [f"{digest} {name}" for name, digest in hashes.items()]) + "\n", encoding="utf-8")
 
 
 def validate_snapshot(logs, build):
@@ -68,6 +94,10 @@ def replay(logs):
     run = json.loads((logs / "run.json").read_text())
     probe.require(run["schema"] == "stored-attachment-v1" and run["exit"] == 0, "player exit")
     validate_snapshot(logs, run["hashes"]["Assembly-CSharp.dll"])
+    context = (logs / "stored-context.txt").read_text(encoding="utf-8").splitlines()
+    probe.require(context[2:4] == [probe.GAME, run["hashes"]["Assembly-CSharp.dll"]] and
+                  context[4:] == [f"{digest} {name}" for name, digest in run["controller"].items()],
+                  "controller deployment receipt")
     lines = (logs / "player.log").read_text(errors="replace").splitlines()
     probe.require([line for line in lines if line.startswith("STORED ")] ==
                   ["STORED " + marker for marker in MARKERS] and "ATTACH end 0" in lines, "player markers")
@@ -79,7 +109,7 @@ def replay(logs):
     return {"passed": True, "build": run["hashes"]["Assembly-CSharp.dll"], "images": images}
 
 
-def launch(project, logs):
+def launch(project, logs, deployment, controller_hashes):
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "if(Get-Process Unity,AttachmentProbe,Firewatch,OuterWilds,vrserver,vrmonitor "
                     "-ErrorAction SilentlyContinue){exit 1}"], check=True, timeout=15)
@@ -90,14 +120,16 @@ def launch(project, logs):
     probe.require(code == 0, "editor failed")
     exe = project / "Player/AttachmentProbe.exe"
     assembly = project / "Player/AttachmentProbe_Data/Managed/Assembly-CSharp.dll"
-    files = [exe, assembly, probe.CLI, *(project / "Assets").rglob("*.cs")]
+    files = [exe, assembly, *(project / "Assets").rglob("*.cs")]
     hashes = {path.name: probe.sha(path) for path in files}
-    prepare(logs, project / "profiles", hashes[assembly.name])
+    prepare(logs, project / "profiles", hashes[assembly.name], deployment, controller_hashes)
     code, player_ms = probe.invoke(project, exe, ["-force-d3d11", "-screen-fullscreen", "0",
                                    "--stored-attachment-v1"], logs / "player.log", 60)
     (logs / "run.json").write_text(json.dumps(dict(schema="stored-attachment-v1", hashes=hashes,
+                                                   controller=controller_hashes,
                                                    exit=code, buildMs=build_ms, playerMs=player_ms), indent=2))
     probe.require(all(probe.sha(path) == hashes[path.name] for path in files), "build changed")
+    verify_deployment(deployment, controller_hashes)
     print(json.dumps(replay(logs)))
 
 
@@ -110,20 +142,20 @@ def main():
     if args.replay:
         print(json.dumps(replay(args.replay)))
         return
-    subprocess.run(["dotnet", "build", probe.ROOT / "controller/UGEVR.Controller", "-c", "Release",
-                    "-p:NuGetAudit=false", "-v:q"], check=True, timeout=90)
     build_dir = probe.ROOT / "build"
     build_dir.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="stored-attachment-v1-", dir=build_dir) as folder:
         project = Path(folder)
+        deployment, controller_hashes = stage_controller(project)
         probe.stage(project, EXTRA)
         offline = project / "offline"
         offline.mkdir()
-        prepare(offline, offline / "profiles", probe.sha(project / "compile.dll"))
+        prepare(offline, offline / "profiles", probe.sha(project / "compile.dll"), deployment, controller_hashes)
         subprocess.run(["dotnet", "run", "--project", probe.ROOT / "tests/VisualAttachment", "-c", "Release",
                         "--", offline], check=True, timeout=60)
         if args.run_player:
-            launch(project, probe.ROOT / "evidence" / ("stored-attachment-v1-" + uuid.uuid4().hex))
+            launch(project, probe.ROOT / "evidence" / ("stored-attachment-v1-" + uuid.uuid4().hex),
+                   deployment, controller_hashes)
 
 
 if __name__ == "__main__":
