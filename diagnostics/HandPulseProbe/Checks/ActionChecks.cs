@@ -37,6 +37,16 @@ internal static class ActionChecks
         }
     }
 
+    internal static readonly Dictionary<string, string> BindingFaults = new() {
+        ["changedSet"] = "SetHandle route=Set",
+        ["changedAction"] = "ActionHandle route=Right",
+        ["changedSource"] = "SourceHandle route=Left",
+        ["originsError"] = "OriginQuery route=Left",
+        ["missingRight"] = "MissingOrigin route=Right",
+        ["infoError"] = "OriginInfo route=Right",
+        ["wrongIndex"] = "OriginIndex route=Left"
+    };
+
     public static void Run(CVRSystem system, Isolation session, Func<bool> isolated, StringWriter log,
                            string fault, Action attempted)
     {
@@ -51,18 +61,21 @@ internal static class ActionChecks
         };
         table.GetActionSetHandle = (IntPtr path, ref ulong handle) => {
             handle = Marshal.PtrToStringUTF8(path) == "/actions/ugevr_probe" && fault != "set" ? 10ul : 0;
+            if (updates > 0 && fault == "changedSet") handle++;
             return Error.None;
         };
         table.GetActionHandle = (IntPtr path, ref ulong handle) => {
             handle = Marshal.PtrToStringUTF8(path) switch {
                 "/actions/ugevr_probe/out/left" => 11, "/actions/ugevr_probe/out/right" => 12, _ => 0
             };
+            if (updates > 0 && fault == "changedAction" && handle == 12) handle++;
             return fault == "lookup" ? Error.NameNotFound : Error.None;
         };
         table.GetInputSourceHandle = (IntPtr path, ref ulong handle) => {
             handle = Marshal.PtrToStringUTF8(path) switch {
                 "/user/hand/left" => 21, "/user/hand/right" => fault == "alias" ? 21ul : 22ul, _ => 0
             };
+            if (updates > 0 && fault == "changedSource" && handle == 21) handle++;
             return Error.None;
         };
         table.UpdateActionState = (sets, size, count) => {
@@ -73,12 +86,15 @@ internal static class ActionChecks
         table.GetActionOrigins = (set, action, origins, count) => {
             if (set != 10 || updates != calls.Count + 1) return Error.InvalidParam;
             origins[0] = fault == "lost" && calls.Count > 0 ? 0 : action + 20;
+            if (fault == "originsError") return Error.InvalidParam;
+            if (fault == "missingRight" && action == 12) origins[0] = 0;
             if (fault == "ambiguous") origins[1] = 33;
             return Error.None;
         };
         table.GetOriginTrackedDeviceInfo = (ulong origin, ref InputOriginInfo_t info, uint size) => {
             info.devicePath = fault == "wrongHand" ? 21 : origin - 10;
-            info.trackedDeviceIndex = (uint)(origin - 30);
+            if (fault == "infoError" && origin == 32) return Error.InvalidParam;
+            info.trackedDeviceIndex = fault == "wrongIndex" ? 2u : (uint)(origin - 30);
             return Error.None;
         };
         table.TriggerHapticVibrationAction = (action, start, duration, hz, amplitude, source) => {
@@ -96,7 +112,7 @@ internal static class ActionChecks
             bool success = ActionStimulus.Run(system, new CVRInput(pointer), session, isolated, log);
             string trace = log.ToString();
             Check(success == (fault == "ok") && trace.Length > 0, fault + trace);
-            bool setup = fault is "ok" or "manifest" or "set" or "lookup" or "alias" or "update" or "ambiguous"
+            bool setup = BindingFaults.ContainsKey(fault) || fault is "ok" or "manifest" or "set" or "lookup" or "alias" or "update" or "ambiguous"
                 or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate";
             Check(manifests.Count == (setup ? 1 : 0), fault + " manifest count");
             if (setup) VerifyManifest(manifests.Single(), session);
@@ -110,6 +126,17 @@ internal static class ActionChecks
                 Check(updates == 3 && trace.Split("result=Requested").Length == 4, "action requests");
                 for (int i = 1; i < times.Count; i++)
                     Check(Stopwatch.GetElapsedTime(times[i-1], times[i]).TotalMilliseconds >= 150, "action spacing");
+            }
+            string detail = fault switch {
+                "ambiguous" => "MultipleOrigins route=Left",
+                "wrongHand" => "OriginSource route=Right",
+                "lost" => "MissingOrigin route=Left",
+                _ => BindingFaults.GetValueOrDefault(fault)
+            };
+            if (detail != null)
+            {
+                string error = fault is "originsError" or "infoError" ? "InvalidParam" : "None";
+                Check(trace.Contains($"result=BindingChanged error={error} reason=binding_{detail}"), trace);
             }
             if (fault == "lastGate") Check(trace.Contains("result=Inactive") && trace.Contains("inventory_or_input"), trace);
             if (fault == "reject") Check(trace.Contains("result=Rejected error=WrongType"), trace);
