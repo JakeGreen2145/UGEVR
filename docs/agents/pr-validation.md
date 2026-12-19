@@ -2,15 +2,20 @@
 
 ## Current controls
 
-The merge steward applies the current gates using independent code review and actual checks for the exact PR. The implementation worker runs the applicable repository checks. The sole runtime validator handles authorized exclusive work through the queue. The shared GitHub login supplies no independent formal approval. Do not enable blanket hosted role checks. Scratch PR #308 is frozen. Preserve its existing inputs, stop new role decisions and keep trial PRs unmerged. A successor requires separately approved design and authorization.
+The independent reviewer applies the repo-only publication and merge gates using independent code review and actual checks for the exact PR. The implementation worker runs the applicable repository checks. The sole runtime validator handles authorized exclusive work through the queue. The shared GitHub login supplies no independent formal approval. Do not enable blanket hosted role checks. Scratch PR #308 is frozen. Preserve its existing inputs, stop new role decisions and keep trial PRs unmerged. A successor requires separately approved design and authorization.
 
 ## Routine author, review and merge handoffs
 
 1. The author gives the assigned reviewer the repository and PR number, full head SHA, target branch and observed base SHA, pinned dependency PRs or queue requests with exact SHAs, change scope, and focused check results. Name any required runtime scope and link its runbook.
 2. The reviewer checks that exact diff, test coverage and dependencies and sends findings and the final decision directly to the author. The author sends fixes and the replacement identity to the same reviewer.
 3. For repo-only PRs, the implementation worker runs and records all applicable repository checks. Send actual commands and outcomes through the normal review handoff. This route requires no validator, separate validation check or certification, receipt, lease, queue operator or coordinator handoff. A skipped, failed or unavailable applicable check stays visible. Do not substitute a synthetic success.
-4. Once all applicable checks and independent review pass, only the implementation owner sends one complete request to the merge steward with `freshContext:true`. Include exact pins, original source activity, production V4 handoff instructions and safeguards. The steward alone publishes and merges after rechecking the current binding. A changed binding needs fresh evidence and review. Retain prior evidence and notify the coordinator after verifying the merge.
-5. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
+4. For repo-only work the implementation owner sends the complete `worker.json` directly to independent Reviewer `mcp:launch:10aef40a62129239dacead6f1a39350c2708b95312e2f8e6a2f6dc4703b7ad4f` with the exact pins and original source activity. The merge steward role is retired. Send no handoff to it.
+5. The reviewer verifies the evidence sources and approves the exact code and plan before running the protected publication script. Serialize all publication runs, verify the exact live head and base before publication, and verify the successful merge afterward. A changed binding needs fresh evidence and review. Preserve prior evidence and avoid duplicate issuance. Mixed and exclusive work require separate approval to use this script.
+
+   ```powershell
+   python (Join-Path $env:LOCALAPPDATA 'UGEVR-Merge-Steward\publish_and_merge.py') --worker-json $workerJson --reviewer $reviewerId --repo $reviewedCheckout
+   ```
+6. Escalate safety concerns, invalidated approvals, unresolved cross-lane decisions and exceptions to the coordinator. Record an approved exception with its owner, exact identity, permitted action, prerequisites and stopping conditions. A replacement SHA or expanded scope needs a new decision. The coordinator retains authority for the isolated trial and broker exceptions.
 
 ## Agent assignments and check reuse
 
@@ -47,7 +52,7 @@ The successor result applies only to its exact #319 binding.
 
 A production proof needs a separate eligible PR targeting `main`, current
 worker results and independent review, and explicit approval for the
-provisioned production broker. The steward verifies the current binding and
+provisioned production broker. The authorized publisher verifies the current binding and
 reads back the actual issuer and check results before reporting enforcement.
 The isolated canary establishes no production enforcement or runtime qualification.
 
@@ -105,4 +110,4 @@ Before proposing any replacement enforcement:
 
 Any future enforcement needs a reviewed design that respects the current routing and separately approved settings changes. Keep automatic merge off when a binding changes or required evidence is unavailable. Notify the coordinator after verified merges. Continue escalating safety incidents and invalidated approvals promptly.
 
-If enforcement produces unexplained blocks, misses a required gate or loses trusted publication, stop affected merges and revoke affected receipts. The repository owner records the incident and, if needed, removes the check requirement or disables publication to return to shadow operation. The merge steward rechecks affected PRs with the manual workflow and retains audit history. Resume enforcement only after replay and owner approval. Runtime holds and lease cleanup continue throughout rollback.
+If enforcement produces unexplained blocks, misses a required gate or loses trusted publication, stop affected merges and revoke affected receipts. The repository owner records the incident and, if needed, removes the check requirement or disables publication to return to shadow operation. Recheck affected PRs using an owner-approved manual workflow and retain audit history. Resume enforcement only after replay and owner approval. Runtime holds and lease cleanup continue throughout rollback.
