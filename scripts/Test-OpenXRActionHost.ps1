@@ -159,11 +159,32 @@ try {
         if ($LASTEXITCODE) { throw 'Scripted host failed' }
         $lines | Set-Content trace.log
         & $oracle -Log trace.log
+        $unity = @($lines | Where-Object { $_ -cmatch '^OPENXR_ACTION ' } | ForEach-Object { $_ + ' ' })
+        $unity | Set-Content trace.log
+        & $oracle -Log trace.log | Out-Null
+        function Assert-RejectedTrace([string[]]$trace) {
+            $trace | Set-Content trace.log -Encoding UTF8
+            try { & $oracle -Log trace.log | Out-Null } catch {
+                if ($_.Exception.Message -match '^(Unexpected action event|Incomplete or extra action trace)') { return }
+                throw
+            }
+            throw 'Accepted altered action trace'
+        }
+        foreach ($suffix in '', '  ', "`t", [string][char]0xA0, ' extra') {
+            $bad = $unity.Clone()
+            $bad[7] = $bad[7].TrimEnd() + $suffix
+            Assert-RejectedTrace $bad
+        }
+        Assert-RejectedTrace ($unity | ForEach-Object { $_ + ' ' })
+        Assert-RejectedTrace ($unity | ForEach-Object { ' ' + $_ })
+        Assert-RejectedTrace ($unity + 'OPENXR_ACTION')
+        Assert-RejectedTrace $unity[1..17]
+        $reordered = $unity.Clone()
+        $reordered[2], $reordered[3] = $reordered[3], $reordered[2]
+        Assert-RejectedTrace $reordered
         foreach ($mutation in 'recipient=1 move','sample=5','poses=1,2,3,4','cancel','epoch=1','spaces=4') {
-            $lines.Replace($mutation,'invalid') | Set-Content trace.log
-            $rejected = $false
-            try { & $oracle -Log trace.log } catch { $rejected = $true }
-            if (!$rejected) { throw "Accepted altered $mutation" }
+            Assert-RejectedTrace ($lines.Replace($mutation,'invalid'))
+            Assert-RejectedTrace ($unity.Replace($mutation,'invalid'))
         }
         & .\Contract.exe sync | Out-Null
         if ($LASTEXITCODE) { throw 'Sync failure did not drain safely' }
