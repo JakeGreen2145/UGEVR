@@ -30,7 +30,7 @@ internal sealed record ManagedFileFacts(string AssemblyName, string AssemblyVers
     bool IlOnly, bool Requires32Bit, bool Prefers32Bit, string[] PipelineReferences, string[] VersionAttributes,
     string[] EngineMethods)
 {
-    internal InteropMethod[]? InteropMethods { get; init; }
+    internal InteropSurface? Interop { get; init; }
 }
 internal sealed record PeFileFacts(string Machine, string MachineCode, string Format, string ImageKind,
     string[] RetainedExportNames, string[] FixedProductVersions, ManagedFileFacts? Managed);
@@ -217,7 +217,7 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
             flags.HasFlag(CorFlags.ILOnly), flags.HasFlag(CorFlags.Requires32Bit), flags.HasFlag(CorFlags.Prefers32Bit), references.ToArray(), versions.ToArray(),
             identity == "UnityEngine.CoreModule" ? EngineAdapterFacts.Methods(reader, budget) : [])
         {
-            InteropMethods = inspectInterop && identity == "UnityEngine.CoreModule" ? InteropInspection.Read(pe, reader, budget) : null
+            Interop = inspectInterop && identity == "UnityEngine.CoreModule" ? InteropInspection.Read(pe, reader, budget) : null
         };
     }
 }
