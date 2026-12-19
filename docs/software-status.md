@@ -31,4 +31,4 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 
 ## Current work
 
-Prioritize existing-player IL2CPP access, OpenXR runtime qualification and Unity D3D12 queue ownership. The installed Unity 2019 headers stop at v5. The plugin needs v7. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
+Prioritize existing-player IL2CPP access, OpenXR runtime qualification and Unity D3D12 queue ownership. A [controlled Unity 2019 D3D12 player](../diagnostics/UnityD3D12/README.md) registered v5 only. The current direct queue plugin requires v7. Investigate engine-submitted copies through v5. One desktop worker owns live runtime execution. Keep synthetic checks, controlled players, named simulation receipts and physical observations separate. Follow [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
