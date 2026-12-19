@@ -37,7 +37,8 @@ static class Program
         var camera=caster.eventCamera;
         var a=new GameObject("A",caster.Root.transform.gameObject) {Handles=true};
         var leaf=new GameObject("child",a);
-        var b=new GameObject("B",caster.Root.transform.gameObject) {Handles=true};
+        var b=new GameObject("B",caster.Root.transform.gameObject) {Handles=true,AcceptsDrop=true};
+        var dropLeaf=new GameObject("drop child",b);
         var trace=new List<string>();
         using var pointer=new SyntheticUguiPointer(events,caster);
         Action onUp=null;
@@ -49,6 +50,8 @@ static class Program
             if (kind=="down") Require(data.position==new Vector2(240,180) && data.pointerPressRaycast.module==caster);
             if (kind=="drag") Require(data.pressPosition==new Vector2(240,180) && data.position==new Vector2(560,180));
             if (kind=="scroll") Require(data.scrollDelta==new Vector2(1,-2));
+            if (kind=="drop") Require(target==b && data.pointerDrag==a && data.dragging &&
+                !data.eligibleForClick && data.pointerCurrentRaycast.gameObject==dropLeaf && data.pointerPressRaycast.gameObject==leaf);
             trace.Add(target.Name+kind);
             if (kind=="enter") onEnter?.Invoke(data);
             if (kind==reparentAt) a.transform.parent=neighbor.Root.transform;
@@ -142,6 +145,34 @@ static class Program
             Sample(false); Sample(true); Sample(false); pointer.Cancel();
             Check("Aenter Adown Ainit Aup Aexit");
         }
-        Console.WriteLine("PASS 252000 pixel centres, fractional crop, click, captured drag, scroll, loss, reparenting, neutral rearm and release interruption");
+        onUp=null;
+        using var dropPointer=new SyntheticUguiPointer(events,caster,allowDrop:true);
+        void DropSample(bool pressed,bool moved)
+        {
+            caster.Leaf=moved ? dropLeaf : leaf;
+            dropPointer.Sample(caster,map,new Vector2(moved?550:50,90),true,true,pressed,default);
+        }
+        foreach (string outcome in new[]{"drop","cancel","replacement","foreign","disabled","different-hit"})
+        {
+            DropSample(false,false); DropSample(true,false); DropSample(true,true);
+            Check("Aenter Adown Ainit Aexit Benter Abegin Adrag");
+            onUp=outcome switch {
+                "replacement" => dropPointer.Cancel,
+                "foreign" => () => b.transform.parent=neighbor.Root.transform,
+                "disabled" => () => b.AcceptsDrop=false,
+                "different-hit" => () => caster.Leaf=leaf,
+                _ => null
+            };
+            if (outcome=="cancel") dropPointer.Cancel();
+            else DropSample(false,true);
+            onUp=null;
+            dropPointer.Cancel();
+            Check(outcome=="drop" ? "Aup Bdrop Aend Bexit" : "Aup Aend Bexit");
+            b.transform.parent=caster.Root.transform;
+            b.AcceptsDrop=true;
+        }
+        DropSample(false,false); DropSample(true,false); DropSample(false,true); dropPointer.Cancel();
+        Check("Aenter Adown Ainit Aexit Benter Aup Bexit");
+        Console.WriteLine("PASS 252000 pixel centres, click, captured drag, owned drop, scroll, loss, reparenting, neutral rearm and release interruption");
     }
 }
