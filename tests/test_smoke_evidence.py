@@ -71,6 +71,13 @@ class EvidenceTests(unittest.TestCase):
                             pose_completion_wait_ms_source="personal")
         self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])
 
+    def test_spectator_requires_matching_startup_and_new_evidence(self):
+        self.receipt.update(requested_spectator_mode="left-flipped", spectator_mode_source="personal")
+        with self.assertRaisesRegex(ValueError, "Spectator startup"):
+            self.report()
+        self.receipt["spectator_mode"] = "left-flipped"
+        self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])
+
     def test_motion_is_part_of_profile_identity(self):
         self.receipt.update(requested_Tracking_BaseYHalfLifeMs="-1", base_motion_ms="0,-1,0,0")
         self.assertEqual(compare(self.baseline, self.report())["changed"], ["profile"])

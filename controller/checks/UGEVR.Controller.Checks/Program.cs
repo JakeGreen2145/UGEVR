@@ -21,6 +21,8 @@ if (args.FirstOrDefault() == "child")
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
+    if (mode == "wrong-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, "off");
+    if (mode != "legacy-spectator") producer.ApplyStartupSpectator();
     if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
@@ -119,6 +121,34 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
 }
+async Task CheckSpectator()
+{
+    string[] profile = ["--storage-root", Path.Combine(root, "spectator"), "--game-id", "steam:302"];
+    Task<(int Code, string Output)> Save(string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", "Rendering.Spectator",
+             "--value", value, "--expected-revision", revision]);
+    Require((await Save("right", "0")).Code == 2, "reject spectator without orientation");
+    Require((await Save("right-flipped", "0")).Code == 0, "save spectator");
+    var child = await Launch("profile", [..profile, "--render-scale", "auto"]);
+    Require(child.Code == 0 && Field(child.Output, "spectator_mode", "right-flipped") &&
+        Field(child.Output, "spectator_mode_source", "personal"), "acknowledge profile spectator");
+    Require((await Save("off", "1")).Code == 0, "save spectator off");
+    var preview = await Cli(["profile", "preview", ..profile, "--session-dir", child.Directory]);
+    Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required") &&
+        Field(preview.Output, "current_spectator_mode", "right-flipped") &&
+        Field(preview.Output, "desired_spectator_mode", "off"), "spectator changes require restart" + (preview.Code == 0 ? "" : preview.Output));
+    Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop spectator fixture");
+    var layer = Path.Combine(root, "spectator.txt");
+    File.WriteAllText(layer, "[Rendering]\nSpectator=left-upright\n");
+    foreach (string mode in new[] { "legacy-spectator", "wrong-spectator" })
+    {
+        var refused = await Launch(mode, [..profile, "--session-config", layer]);
+        Require(refused.Code != 0 && Field(refused.Output, "requested_spectator_mode", "left-upright"),
+            "refuse " + mode);
+        Require((await Cli("stop", "--session-dir", refused.Directory, "--force", "true")).Code == 0, "stop " + mode);
+    }
+}
+
 async Task CheckMotion()
 {
     string[] profile = ["--storage-root", Path.Combine(root, "motion"), "--game-id", "steam:301"];
@@ -194,6 +224,11 @@ async Task CheckPoseWait()
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--spectator-only")
+    {
+        await CheckSpectator();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--pose-wait-only")
     {
         await CheckMotion();
@@ -353,6 +388,7 @@ try
         Console.WriteLine($"Completed {checks} public recovery checks.");
         return 0;
     }
+    await CheckSpectator();
     await CheckMotion();
     await CheckPoseWait();
     // Invoke the actual supplied controller's production predicate. This keeps the

@@ -126,9 +126,11 @@ static class Contract
         Refuse(Show(1, orientation: default), SpectatorStatus.InvalidSettings);
         output = new SpectatorOutput();
         Refuse(Show(0), SpectatorStatus.StalePair);
-        Draw(Show(1), left, 0, .21875f, 1, .78125f);
+        SpectatorSettings.Decode("left-upright", out var eye, out var orientation);
+        Draw(Show(1, eye, orientation), left, 0, .21875f, 1, .78125f);
         Refuse(Show(1, SpectatorEye.Right), SpectatorStatus.StalePair);
-        Draw(Show(2, SpectatorEye.Right, SpectatorSource.UpsideDown), right, 0, .78125f, 1, .21875f);
+        SpectatorSettings.Decode("right-flipped", out eye, out orientation);
+        Draw(Show(2, eye, orientation), right, 0, .78125f, 1, .21875f);
         Screen.width = 450;
         Draw(Show(3, SpectatorEye.Right), right, .25f, 0, .75f, 1);
         Screen.width = 900;

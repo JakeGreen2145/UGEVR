@@ -201,12 +201,16 @@ public class Injector : BaseUnityPlugin
     BepInEx.Configuration.ConfigEntry<SpectatorSource> desktopOrientation;
     SpectatorStatus desktopStatus;
     bool desktopFailed;
+    SpectatorEye profileEye;
+    SpectatorSource profileOrientation;
 
     void PresentDesktop(ulong pairGeneration, ulong pairFrame)
     {
-        if (desktopFailed || desktopEye.Value == SpectatorEye.Off) return;
+        var eye = session.SpectatorMode == null ? desktopEye.Value : profileEye;
+        if (desktopFailed || eye == SpectatorEye.Off) return;
+        var orientation = session.SpectatorMode == null ? desktopOrientation.Value : profileOrientation;
         var result = spectator.Present(generation, pairGeneration, pairFrame,
-            eyes[0], eyes[1], desktopEye.Value, desktopOrientation.Value);
+            eyes[0], eyes[1], eye, orientation);
         if (result.Failure != null || result.TargetRestoreFailure != null || result.ColorRestoreFailure != null)
         {
             desktopFailed = true;
@@ -216,8 +220,8 @@ public class Injector : BaseUnityPlugin
         else if (desktopStatus != result.Status)
         {
             desktopStatus = result.Status;
-            Logger.LogInfo("SPECTATOR status=" + desktopStatus + " eye=" + desktopEye.Value +
-                " orientation=" + desktopOrientation.Value + " crop=center");
+            Logger.LogInfo("SPECTATOR status=" + desktopStatus + " eye=" + eye +
+                " orientation=" + orientation + " crop=center");
         }
     }
 
@@ -623,6 +627,9 @@ public class Injector : BaseUnityPlugin
                 throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
             if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
                 throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
+            session.ApplyStartupSpectator();
+            if (session.SpectatorMode != null)
+                SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
             poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
                 "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
