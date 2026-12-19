@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require seventeen receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require nineteen receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -64,8 +64,8 @@ no evidence of physical removal recovery or sustained game performance.
 ### Offline 4× controls
 
 The managed WARP harness drives the packaged DLL with a scripted registry
-and simulated camera callbacks. Only the dedicated 4? profile below may
-request multisampled eyes. Keep the baseline and recovery profiles single-sample.
+and simulated camera callbacks. Only the two explicit 4× profiles below may
+request multisampled eyes. All other profiles retain single-sample eyes.
 
 | Control | Required observation |
 |---|---|
@@ -105,7 +105,7 @@ the desktop camera and active target restored. These injected controls
 do not establish physical adapter recovery. The separately authorized
 48-pair baseline below does not exercise resize or device loss.
 
-### Opt-in scripted 4? resolve
+### Opt-in scripted 4× resolve
 
 Add only `-MSAA4x` to the offline preparation command. Pin the resulting
 `v5-mono-msaa4x` preflight including `Project/Assets/Resolve4x.shader`.
@@ -117,7 +117,7 @@ covers the single-sample player only.
 
 Use the baseline poses, centers, timing and shutdown below. Require 48
 ordered pairs and 96 draws. The hidden Forward camera must own two distinct,
-stable 128?64 linear `R8G8B8A8_UNorm` views with four samples, direct
+stable 128×64 linear `R8G8B8A8_UNorm` views with four samples, direct
 multisample binding and no mipmaps. Check serial, revision, epoch and
 ownership at retirement. A downgrade, fallback shader or changed attachment
 fails the observation. Keep desktop MSAA disabled and verify restoration,
@@ -129,6 +129,39 @@ Neither individual sample color qualifies. Require 7,936 opaque black
 pixels elsewhere in each eye. Every native row must end with
 `8192 8192 resolved=256,256 rgba=63,0,189,255`. The default profile keeps
 the white square, single-sample binding and original receipt format.
+
+### Opt-in 4× resize and session recreation
+
+Add only `-MSAA4xRecovery` to offline preparation. Pin the resulting
+`v5-mono-msaa4x-recovery` preflight and shader. The observer uses
+`-v5FixtureMSAA4xRecovery` for editor and player and selects the packaged
+`-ugevrOpenXRV5MSAA4x` route with the private loader. Require a separate
+one-attempt grant under the exclusive limits below. Keep the device healthy.
+
+| Pairs | Generation and revision | Eye dimensions | Mixed and opaque black pixels per eye |
+|---|---|---|---|
+| 1–60 | 1 | 128×64 | 256 and 7,936 |
+| 61–63 | 2 | 256×128 | 1,024 and 31,744 |
+| 64–66 | 3 | 256×128 | 1,024 and 31,744 |
+
+Require the same RGBA (63, 0, 189, 255) blend, direct 4× binding and
+Forward ownership checks as above. The loader doubles its recommendation
+after pair 60. While pair 63 awaits retirement the scene requests one
+session recreation and checks duplicate refusal. Both eyes must still be
+created at retirement. Require the old targets released before each new
+pair of targets, three ordered session lifetimes and one device epoch.
+Check 66 contiguous identities and serials, 132 draws, final time
+`845679004`, desktop restoration, release and `close CCLSCLSCLSI`.
+
+The scene posts retired GL serials 60 and 63 before staging pairs 61
+and 64 and checks stale retirement and reset refusal. It cannot establish
+when Unity executes a posted callback or how long either fence was pending.
+The offline package test runs `msaa-recovery` on CPU WARP using the same
+fragment and loader. It forces delayed delivery with a replacement ticket
+armed and separately holds back the pair 63 callback, original producer
+fence and private queue. Its managed receipts for replay are synthetic.
+Neither the WARP result nor the earlier 48-pair run validates this player
+profile.
 
 ### Opt-in scripted session reset
 

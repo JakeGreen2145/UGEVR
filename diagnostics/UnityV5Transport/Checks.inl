@@ -65,12 +65,12 @@ static void SamplePipeline() {
     OK(device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&state)));
 }
 
-static void DrawChart(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE handle, D3D12_RECT rect) {
+static void DrawChart(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE handle, D3D12_RECT rect, LONG scale) {
     if (!state) SamplePipeline();
     list->SetPipelineState(state.Get());
     list->SetGraphicsRootSignature(signature.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    const D3D12_VIEWPORT viewport{0, 0, 128, 64, 0, 1};
+    const D3D12_VIEWPORT viewport{0, 0, 128.f * scale, 64.f * scale, 0, 1};
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &rect);
     list->OMSetRenderTargets(1, &handle, FALSE, nullptr);
@@ -137,7 +137,7 @@ static void Draw(unsigned n, unsigned i, int center) {
 #ifdef UGEVR_V5_MONO
     if (GetEnvironmentVariableW(L"UGEVR_TEST_MSAA_CHART", nullptr, 0)) {
         CHECK(msaa);
-        DrawChart(draw.list.Get(), handle, rect);
+        DrawChart(draw.list.Get(), handle, rect, scale);
     } else
 #endif
         draw.list->ClearRenderTargetView(handle, white, 1, &rect);

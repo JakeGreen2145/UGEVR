@@ -18,8 +18,9 @@ public sealed class V5PlayerProbe : MonoBehaviour
     string failure;
     float deadline;
     bool done;
-    bool resize, targetLoss, sessionReset, requested, posted, rejected, msaa;
+    bool resize, targetLoss, sessionReset, requested, posted, rejected, msaa, recovery;
     int boundary;
+    ulong deviceEpoch;
     RenderTexture[] originals;
     object stale;
     IntPtr oldCopy;
@@ -41,12 +42,15 @@ public sealed class V5PlayerProbe : MonoBehaviour
             foreach (string arg in Environment.GetCommandLineArgs())
             {
                 if (arg != "-v5FixtureResize" && arg != "-v5FixtureTargetLoss" &&
-                    arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x") continue;
+                    arg != "-v5FixtureSessionReset" && arg != "-v5FixtureMSAA4x" &&
+                    arg != "-v5FixtureMSAA4xRecovery") continue;
                 Check(boundary == 0 && !msaa, "mixed fixture profiles");
                 if (arg == "-v5FixtureMSAA4x") { msaa = true; continue; }
-                resize = arg == "-v5FixtureResize";
+                recovery = arg == "-v5FixtureMSAA4xRecovery";
+                msaa = recovery;
+                resize = recovery || arg == "-v5FixtureResize";
                 targetLoss = arg == "-v5FixtureTargetLoss";
-                sessionReset = arg == "-v5FixtureSessionReset";
+                sessionReset = recovery || arg == "-v5FixtureSessionReset";
                 boundary = resize ? 60 : 3;
             }
             Check(chart.GetComponent<Renderer>().sharedMaterial.shader.name ==
@@ -204,15 +208,17 @@ public sealed class V5PlayerProbe : MonoBehaviour
             ulong completed = (ulong)Field(lease, "Pairs");
             object transport = Field(lease, "Transport");
             Check((bool)Field(transport, "Resolve4x") == msaa, "transport profile");
-            if (sessionReset && !requested && draws == 6)
+            int resetAt = recovery ? 63 : 3;
+            if (sessionReset && !requested && draws == 2 * resetAt)
             {
-                // The third Stage ran last LateUpdate. Neither managed retirement
+                // Stage ran last LateUpdate. Neither managed retirement
                 // nor another prediction can run until this Update returns.
                 object pending = Field(transport, "current");
-                Check(pairs == 2 && completed == 2 && (int)Property(transport, "LastSerial") == 3 &&
+                Check(pairs == resetAt - 1 && completed == (ulong)pairs &&
+                      (int)Property(transport, "LastSerial") == resetAt &&
                       RequestReset(pending) && !RequestReset(pending), "reset admission");
                 requested = true;
-                Debug.Log("UGEVR_MONO reset pending=3 duplicate=refused");
+                Debug.Log("UGEVR_MONO reset pending=" + resetAt + " duplicate=refused");
             }
             if (boundary != 0 && pairs == boundary && draws == 2 * (boundary + 1) && !rejected)
             {
@@ -223,18 +229,24 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 Check((int)retired.Invoke(null, new object[] { stale }) == -1, "stale retirement accepted");
                 if (sessionReset) Check(!RequestReset(stale), "old generation reset accepted");
                 rejected = true;
+                if (recovery)
+                    Debug.Log("UGEVR_MONO rebound posted=" + oldSerial + " stale=refused oldReset=refused released=1");
             }
             if (completed == (ulong)pairs) return;
             ++pairs;
             Check(completed == (ulong)pairs && draws == pairs * 2, "pair order");
             object id = Field(transport, "current");
             object frame = Field(id, "Frame");
-            string receipt = "";
-            if (msaa)
+            if (recovery)
             {
-                CheckRetiredEyes(transport);
-                receipt = " 128x64 serial=" + pairs + " view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1";
+                ulong generation = pairs <= 60 ? 1UL : pairs <= 63 ? 2UL : 3UL;
+                if (pairs == 1) deviceEpoch = (ulong)Field(id, "Epoch");
+                Check(deviceEpoch != 0 && (ulong)Field(id, "Epoch") == deviceEpoch &&
+                      (ulong)Field(id, "Revision") == generation && (ulong)Field(frame, "Generation") == generation &&
+                      (ulong)Field(frame, "Number") == completed &&
+                      (long)Field(frame, "DisplayTime") == 123456789L + (pairs - 1) * 11111111L, "recovery identity");
             }
+            string receipt = "";
             if (boundary != 0)
             {
                 int serial = (int)Property(transport, "LastSerial");
@@ -249,14 +261,26 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 }
                 receipt = " " + targets[0].width + "x" + targets[0].height + " serial=" + serial;
             }
+            if (msaa)
+            {
+                CheckRetiredEyes(transport);
+                if (!recovery) receipt = " 128x64 serial=" + pairs;
+                receipt += " view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1";
+            }
             Debug.Log("UGEVR_MONO pair " + Field(frame, "Generation") + " " + Field(frame, "Number") + " " +
                 Field(frame, "DisplayTime") + " " + Field(id, "Revision") + " " + Field(id, "Epoch") + receipt);
             if (targetLoss && pairs == boundary) LoseRightEye();
-            if (sessionReset && pairs == boundary)
+            if (recovery && pairs == 61)
+            {
+                Check(posted && rejected && oldSerial == 60, "resize proof");
+                boundary = resetAt;
+                posted = rejected = false;
+            }
+            if (sessionReset && pairs == resetAt)
             {
                 Check(requested && targets[0].IsCreated() && targets[1].IsCreated() &&
                     !RequestReset(stale), "reset before retirement");
-                Debug.Log("UGEVR_MONO reset retired=3 both=created");
+                Debug.Log("UGEVR_MONO reset retired=" + resetAt + " both=created");
             }
             if (pairs != (boundary != 0 ? boundary + 3 : 48)) return;
             injector.enabled = false;
@@ -277,7 +301,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         Camera.onPreRender -= Observe;
         if (why == null) Debug.Log("UGEVR_MONO pass draws=" + draws + " restored=1 closed=1" +
             (boundary != 0 ? " stalePosted=" + oldSerial + " staleRejected=1 released=1" : "") +
-            (sessionReset ? " oldReset=refused" : "") + (msaa ? " released=1" : ""));
+            (sessionReset ? " oldReset=refused" : "") + (msaa && !recovery ? " released=1" : ""));
         else Debug.LogError("UGEVR_MONO refused=" + why);
         Application.Quit(why == null ? 0 : 1);
     }

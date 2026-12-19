@@ -22,10 +22,12 @@ SESSION = "v5-mono-session-reset"
 SESSION_SWITCH = "-v5FixtureSessionReset"
 MSAA = "v5-mono-msaa4x"
 MSAA_SWITCH = "-v5FixtureMSAA4x"
+RECOVERY = "v5-mono-msaa4x-recovery"
+RECOVERY_SWITCH = "-v5FixtureMSAA4xRecovery"
 MSAA_OPTION = "-ugevrOpenXRV5MSAA4x"
 SHADER = "Project/Assets/Resolve4x.shader"
 PROFILE_ARGS = {"v5-mono": [], RESIZE: [SWITCH], LOSS: [LOSS_SWITCH], SESSION: [SESSION_SWITCH],
-                MSAA: [MSAA_SWITCH]}
+                MSAA: [MSAA_SWITCH], RECOVERY: [RECOVERY_SWITCH]}
 
 
 def inventory(folder):
@@ -36,7 +38,7 @@ def inputs(root, expected):
     info = load(root / "preflight.json", expected)
     files = info["files"]
     require(info["profile"] in PROFILE_ARGS and LOADER in files, "Wrong profile")
-    require((SHADER in files) == (info["profile"] == MSAA), "Wrong shader profile")
+    require((SHADER in files) == (info["profile"] in (MSAA, RECOVERY)), "Wrong shader profile")
     if SHADER in files:
         require(digest(HERE / "Resolve4x.shader") == files[SHADER], "Shader drift")
     require({k for k in files if k.startswith("Scripted/")} == {LOADER}, "Unexpected loader inputs")
@@ -88,16 +90,16 @@ def check_player(player, info, before=None):
 
 def commands(root, info):
     project = root / "Work"
-    msaa = info["profile"] == MSAA
+    msaa = info["profile"] in (MSAA, RECOVERY)
     return dict(editor=[info["editor"], "-batchmode", "-quit", "-projectPath", str(project), "-buildTarget",
-                        "Win64", "-executeMethod", "BuildV5Player.Build", *([MSAA_SWITCH] if msaa else [])],
+                        "Win64", "-executeMethod", "BuildV5Player.Build", *(PROFILE_ARGS[info["profile"]] if msaa else [])],
                 player=[str(project / "Player/V5Mono.exe"), "-force-d3d12", "-screen-fullscreen", "0",
                         "-screen-width", "640", "-screen-height", "480",
                         *PROFILE_ARGS[info["profile"]], MSAA_OPTION if msaa else "-ugevrOpenXRV5", str(root / LOADER)])
 
 
-def verify(log, proof, resize=False, loss=False, session=False, msaa=False):
-    require(sum((resize, loss, session, msaa)) <= 1, "Mixed profiles")
+def verify(log, proof, resize=False, loss=False, session=False, msaa=False, recovery=False):
+    require(sum((resize, loss, session, msaa, recovery)) <= 1, "Mixed profiles")
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -109,6 +111,32 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False):
     native = proof.splitlines()
     boundary = 3 if loss or session else 60 if resize else 0
     count = boundary + 3 if boundary else 48
+    if recovery:
+        count = 66
+        # Positions are expressed in completed pairs, before the next pair.
+        def extract(rows, events):
+            output = []
+            index = 0
+            for completed in range(count + 1):
+                markers = events.get(completed, [])
+                require(rows[index:index+len(markers)] == markers, f"Recovery order after {completed}")
+                index += len(markers)
+                require(index < len(rows), "Incomplete recovery")
+                output.append(rows[index])
+                index += 1
+            require(index == len(rows), "Unexpected recovery rows")
+            return output
+
+        pairs = extract(pairs, {
+            60: ["UGEVR_MONO rebound posted=60 stale=refused oldReset=refused released=1"],
+            62: ["UGEVR_MONO reset pending=63 duplicate=refused"],
+            63: ["UGEVR_MONO reset retired=63 both=created",
+                 "UGEVR_MONO rebound posted=63 stale=refused oldReset=refused released=1"]})
+        native = extract(native, {
+            0: ["session created=1 retired=0"],
+            60: ["session retired=60 128x64 CCLS", "session created=2 retired=60"],
+            63: ["session retired=63 256x128 CCLSCLS", "session created=3 retired=63"],
+            66: ["session retired=66 256x128 CCLSCLSCLS"]})
     if loss:
         require(len(pairs) == 8 and pairs[3] == "UGEVR_MONO loss retired=3 right=lost left=created",
                 "Missing isolated target loss")
@@ -131,26 +159,38 @@ def verify(log, proof, resize=False, loss=False, session=False, msaa=False):
         end += f" stalePosted={boundary} staleRejected=1 released=1"
     if session:
         end += " oldReset=refused"
+    close = "close CCLSCLSI" if boundary else "close CCLSI"
+    if recovery:
+        end += " stalePosted=63 staleRejected=1 released=1 oldReset=refused"
+        close = "close CCLSCLSCLSI"
     require(len(pairs) == len(native) == count+1 and pairs[-1] == end and
-            native[-1] == ("close CCLSCLSI" if boundary else "close CCLSI"), "Missing ordered shutdown")
+            native[-1] == close, "Missing ordered shutdown")
     binding = None
     for n in range(1, count+1):
         time = 123456789 + (n - 1) * 11111111
         generation = 2 if boundary and n > boundary else 1
-        pixels, size = (32768, "256x128") if resize and n > boundary else (8192, "128x64")
+        if recovery:
+            generation = 1 if n <= 60 else 2 if n <= 63 else 3
+        large = (resize or recovery) and n > 60
+        pixels, size = (32768, "256x128") if large else (8192, "128x64")
         suffix = f" {size} serial={n}" if boundary else ""
         row = f"pair {n} {time} {pixels} {pixels}"
-        if msaa:
-            suffix = f" 128x64 serial={n} view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1"
-            row += " resolved=256,256 rgba=63,0,189,255"
+        if msaa or recovery:
+            mixed = 1024 if large else 256
+            suffix = f" {size} serial={n} view=R8G8B8A8_UNorm samples=4 bindMS=1 owner=1"
+            row += f" resolved={mixed},{mixed} rgba=63,0,189,255"
         match = re.fullmatch(rf"UGEVR_MONO pair {generation} {n} {time} (\d+) (\d+){suffix}", pairs[n-1])
         require(match and native[n-1] == row, "Stereo mismatch " + str(n))
         values = [int(v) for v in match.groups()]
         if not binding:
             binding = values
-        expected = [generation, binding[1]] if boundary or msaa else binding
+        expected = [generation, binding[1]] if boundary or msaa or recovery else binding
         require(values == expected and all(0 < v < 2**64 for v in values), "Binding drift")
     result = dict(status="passed", pairs=count, draws=count*2, binding=binding, restored=True, drained=True, dispatch="scripted")
+    if recovery:
+        result.update(profile=RECOVERY, samples=4, view="R8G8B8A8_UNorm", resolvedPerEye=[256, 1024, 1024],
+                      firstResizedPair=61, firstRecreatedPair=64, replacement=values, stalePosted=[60, 63],
+                      staleRejected=True, oldResetRejected=True, released=True)
     if msaa:
         result.update(profile=MSAA, samples=4, view="R8G8B8A8_UNorm", resolvedPerEye=256, released=True)
     if resize:
@@ -176,7 +216,7 @@ def outcome(root, stage, identity, args):
         require((root / PROOF).is_file(), "Missing loader receipt")
         player = args["player"]
         return verify(log, (root / PROOF).read_text(), resize=SWITCH in player, loss=LOSS_SWITCH in player,
-                      session=SESSION_SWITCH in player, msaa=MSAA_SWITCH in player)
+                      session=SESSION_SWITCH in player, msaa=MSAA_SWITCH in player, recovery=RECOVERY_SWITCH in player)
     except ValueError as error:
         return dict(result, reason=str(error))
 

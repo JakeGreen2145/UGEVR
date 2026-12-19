@@ -16,7 +16,8 @@ const UINT& width = imageWidth;
 const UINT& height = imageHeight;
 UINT64 privateDone;
 UINT pixels[2], resolved[2];
-bool sampleProof;
+bool sampleProof, recovery;
+UINT sessionWidth, sessionHeight;
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
     const auto scale = width / 128;
@@ -59,8 +60,13 @@ bool Requested(const wchar_t* flag) {
 unsigned created;
 XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info, XrSession* out) {
     const auto result = Create(i, info, out);
-    if (result == XR_SUCCESS) sampleProof = Requested(L"-v5FixtureMSAA4x");
-    if (result == XR_SUCCESS && proof && Requested(L"-v5FixtureSessionReset")) {
+    if (result != XR_SUCCESS) return result;
+    recovery = Requested(L"-v5FixtureMSAA4xRecovery");
+    sampleProof = recovery || Requested(L"-v5FixtureMSAA4x");
+    // Views can change the recommendation before the old session closes.
+    sessionWidth = width;
+    sessionHeight = height;
+    if (proof && (recovery || Requested(L"-v5FixtureSessionReset"))) {
         fprintf(proof, "session created=%u retired=%llu\n", ++created, tag.number);
         fflush(proof);
     }
@@ -71,7 +77,7 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
     if (i != instance || system != 9 || type != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
         capacity != 2 || !out || !count) return XR_ERROR_VALIDATION_FAILURE;
     *count = 2;
-    if (tag.number == 60 && Requested(L"-v5FixtureResize")) {
+    if (tag.number == 60 && (recovery || Requested(L"-v5FixtureResize"))) {
         imageWidth = 256;
         imageHeight = 128;
     }
@@ -86,7 +92,10 @@ bool deferred;
 XrResult RecordPair() {
     if (!proof || negotiation::invalid || privateDone != 1 || pixels[0] != width * height || pixels[1] != width * height)
         return XR_ERROR_VALIDATION_FAILURE;
-    if (sampleProof && (width != 128 || height != 64 || resolved[0] != 256 || resolved[1] != 256))
+    const UINT scale = recovery && tag.number >= 60 ? 2 : 1;
+    const UINT mixed = 256 * scale * scale;
+    if (sampleProof && (width != 128 * scale || height != 64 * scale ||
+                        resolved[0] != mixed || resolved[1] != mixed))
         return XR_ERROR_VALIDATION_FAILURE;
     fprintf(proof, "pair %llu %lld %u %u", ++tag.number, display, pixels[0], pixels[1]);
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
@@ -126,8 +135,8 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
     device.Reset();
     sessionPolls = phase = 0;
     negotiation::trace += 'S';
-    if (proof && (Requested(L"-v5FixtureTargetLoss") || Requested(L"-v5FixtureSessionReset"))) {
-        fprintf(proof, "session retired=%llu %ux%u %s\n", tag.number, width, height, negotiation::trace.c_str());
+    if (proof && (recovery || Requested(L"-v5FixtureTargetLoss") || Requested(L"-v5FixtureSessionReset"))) {
+        fprintf(proof, "session retired=%llu %ux%u %s\n", tag.number, sessionWidth, sessionHeight, negotiation::trace.c_str());
         fflush(proof);
     }
     return XR_SUCCESS;
@@ -141,7 +150,7 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
     if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0) &&
-        (!Requested(L"-v5FixtureSessionReset") || tag.number == 2)) {
+        (recovery ? tag.number == 62 : !Requested(L"-v5FixtureSessionReset") || tag.number == 2)) {
         deferred = true;
         return true;
     }
