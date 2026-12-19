@@ -120,7 +120,9 @@ def desktop_size(folder, resized):
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
                  resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False,
-                 test_tracking_disable=False, observe_outer_aa=False, hmd_profile=None):
+                 test_tracking_disable=False, observe_outer_aa=False, hmd_profile=None, driver_admission=None):
+        self.driver_admission = driver_admission
+        self.launch_attempted = False
         self.hmd_profile = hmd_profile
         require(not observe_outer_aa or game == "OuterWilds", "Anti-aliasing observation requires Outer Wilds")
         self.observe_outer_aa = observe_outer_aa
@@ -245,7 +247,12 @@ class Smoke:
             args.extend(["--game-arg", value])
         self.stage("save isolation")
         self.details["saveIsolation"] = smoke_saves.account(self.game).verify(self.base.name)
+        self.stage("driver admission")
+        self.command("powershell.exe", "-NoProfile", "-File", ROOT/"scripts/SmokeDriverInventory.ps1",
+                     "-Phase", "Check", "-RunDirectory", self.base, "-Headset", self.hmd_profile or "canted",
+                     "-ExpectedHash", self.driver_admission)
         self.stage("launch")
+        self.launch_attempted = True
         receipt = self.command(self.controller, *args, timeout=155)
         (self.folder/"receipt.yaml").write_text(receipt, encoding="utf8")
         record = yaml.safe_load(receipt)
@@ -352,7 +359,11 @@ class Smoke:
                         self.desktop_mode("restore", "restored")
                 finally:
                     self.stage("controller stop")
-                    self.stop(baseline)
+                    if self.launch_attempted or self.folder.exists():
+                        self.stop(baseline)
+                    else:
+                        require(not self.folder.exists() and hashes(baseline) == baseline, "Unexpected deployment")
+                        self.details["restored"] = True
                     active.unlink()
                     self.cleaning = False
                     self.details["stage"] = stage
@@ -412,6 +423,7 @@ class Smoke:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", choices=GAMES)
+    parser.add_argument("--driver-admission", required=True)
     parser.add_argument("--hmd-profile", choices=hmd_profiles.IDS)
     parser.add_argument("--pause-comparison", action="store_true")
     parser.add_argument("--measure-timing", action="store_true")

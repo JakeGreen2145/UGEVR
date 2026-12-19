@@ -100,6 +100,6 @@ foreach ($line in $lines) {
 if (!$active -or ($RequireExit -and !$exited)) { throw 'Incomplete simulator inventory.' }
 [pscustomobject]@{
     serverVersion=$serverVersion; serverPid=$ServerPid; config=$Config; runtime=$Runtime; log=$Log; logSha256=$digest
-    loadedDrivers=@('unityvrtest'); driverPath=$Driver; serial=$serial; gracefulExit=$exited
+    logBytes=$length; loadedDrivers=@('unityvrtest'); driverPath=$Driver; serial=$serial; gracefulExit=$exited
     openXRBindingVerified=$false
 }
