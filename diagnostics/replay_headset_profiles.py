@@ -20,7 +20,7 @@ BUILD_NAMES = ("driver_unityvrtest.dll", "VRProbe.exe", "VRProbe.dll")
 HAND_LAYOUT = [dict(model=f"DIAGNOSTIC SIMULATED {side}", axes=[2, 3, 0]) for side in ("LEFT", "RIGHT")]
 DIGEST = r"[0-9a-f]{64}"
 RUN = r"openvr-[0-9a-f]{32}"
-LOG_PREFIX = rb"[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d{2}:\d{2}:\d{2}\.\d{3} \[Info\] - "
+LOG_PREFIX = rb"([A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d{4} \d{2}:\d{2}:\d{2}\.\d{3}) \[Info\] - "
 
 
 def digest(raw):
@@ -57,11 +57,12 @@ def decode(raw):
     return result
 
 
-def replay_inventory(folder, profile, expected):
+def replay_inventory(folder, profile, expected, connection_local):
     script = REPO / "scripts/SmokeDriverInventory.ps1"
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-File", script, "-Phase", "Replay",
-         "-RunDirectory", folder, "-Headset", profile, "-ExpectedHash", expected],
+         "-RunDirectory", folder, "-Headset", profile, "-ExpectedHash", expected,
+         "-ProfileConnectionLocal", connection_local],
         capture_output=True, timeout=30,
     )
     require(result.returncode == 0, "Private server inventory replay failed: "
@@ -97,8 +98,13 @@ def check_connection(log, before, after, executable, pid):
     # VRProbe later, outside this admitted readback window.
     pattern = (rb"New Connect message from " + re.escape(str(executable).encode("utf-8"))
                + rb" \(VRApplication_Background\) \(Args: \) " + str(pid).encode("ascii") + rb" *")
-    require(count_records(log, pattern) == count_records(log[before:after], pattern) == 1,
+    matches = re.compile(LOG_PREFIX + pattern, re.IGNORECASE)
+    in_window = [match[1].decode("ascii") for line in log[before:after].splitlines()
+                 if (match := matches.fullmatch(line))]
+    require(count_records(log, pattern) == len(in_window) == 1,
             "Expected exactly one accepted probe connection inside the same-run admission window")
+    weekday, month, day, year, clock = in_window[0].split()
+    return f"{weekday} {month} {day.zfill(2)} {year} {clock}"
 
 
 def replay_run(root, run, build, rows, fingerprint):
@@ -144,8 +150,8 @@ def replay_run(root, run, build, rows, fingerprint):
     require(verify(rows[profile], fingerprint, snapshot) == observed, "Recomputed optical/input observation differs")
     require(snapshot.get("controllerLayout") == HAND_LAYOUT, "Unexpected diagnostic controller layout")
 
-    isolation = replay_inventory(folder, profile, proof_hash)
-    require(isolation == proof["driverIsolation"] == receipt["driverIsolation"] and
+    isolation = proof["driverIsolation"]
+    require(isolation == receipt["driverIsolation"] and
             isolation["run_id"] == isolation["session"] == run and isolation["profile"] == profile and
             type(isolation["server_pid"]) is int and isolation["server_pid"] > 0, "Unrelated isolated server proof")
     log_path = folder / "logs/vrserver.txt"
@@ -153,7 +159,14 @@ def replay_run(root, run, build, rows, fingerprint):
     log = read("logs/vrserver.txt", 64 * 1024 * 1024)
     require(digest(log) == isolation["server_log_sha256"], "Audited final server log changed")
     executable = root.parent / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
-    check_connection(log, before["bytes"], after["bytes"], executable, pid)
+    connection_local = check_connection(log, before["bytes"], after["bytes"], executable, pid)
+    audit = replay_inventory(folder, profile, proof_hash, connection_local)
+    require(audit["driverIsolation"] == isolation, "Unrelated isolated server proof")
+    connected = utc(audit["connectionUtc"])
+    # SteamVR writes milliseconds. An event in the start millisecond may have
+    # occurred after process creation even if the printed value is earlier.
+    require(started.replace(microsecond=started.microsecond // 1000 * 1000) <= connected <= sampled,
+            "Probe connection falls outside the process-to-sample interval")
     monitor = before["identity"]["monitor_pid"]
     server_identity = process_identity(before["identity"], "vrserver", isolation["server_pid"])
     monitor_identity = process_identity(before["identity"], "vrmonitor", monitor)
@@ -161,7 +174,7 @@ def replay_run(root, run, build, rows, fingerprint):
     require(count_records(log, quit_marker) == count_records(log[after["bytes"]:], quit_marker) == 1,
             "Missing same-monitor shutdown")
     return dict(run=run, observed=observed, controllerLayout=snapshot["controllerLayout"],
-                probePid=pid, probeStartedUtc=client["startedUtc"],
+                probePid=pid, probeStartedUtc=client["startedUtc"], connectionUtc=audit["connectionUtc"],
                 server=server_identity, monitor=monitor_identity,
                 probeSha256=proof["receipt"], inventorySha256=proof_hash,
                 serverLogSha256=isolation["server_log_sha256"], elapsedMs=receipt["elapsedMs"])

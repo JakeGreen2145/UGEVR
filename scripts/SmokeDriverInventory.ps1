@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$RunDirectory,
     [Parameter(Mandatory)][ValidateSet('quest3','quest2','quest3s','index','frame','canted')]$Headset,
     [string]$ExpectedHash,
-    [hashtable]$RefusalBoot
+    [hashtable]$RefusalBoot,
+    [string]$ProfileConnectionLocal
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
@@ -23,6 +24,9 @@ $stack=$run -cmatch '^unity-stack-[a-f0-9]{32}$'
 if ((Split-Path $folder -Parent) -ne $root -or
     ($stack -and $Headset -cne 'canted') -or
     (!$gameplay -and !$stack -and $run -cnotmatch '^openvr-[a-f0-9]{32}$')) { throw 'Unexpected smoke directory' }
+$profileProbe=!$gameplay -and !$stack
+if ($PSBoundParameters.ContainsKey('ProfileConnectionLocal') -and
+    ($Phase -ne 'Replay' -or !$profileProbe -or !$ProfileConnectionLocal)) { throw 'Unexpected profile connection timestamp' }
 function Get-SmokeHash($Path) {
     $item=Get-Item -LiteralPath $Path
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked evidence $Path" }
@@ -95,6 +99,7 @@ if ($Phase -in 'Admit','Check','BeforeStop') {
         throw 'Simulator inputs changed'
     }
     $identity.driverHash=$policy.DriverHash
+    if ($profileProbe) { $identity.logTimeZone=[TimeZoneInfo]::Local.Id }
     foreach ($name in 'vrmonitor','vrserver','vrcompositor') {
         $processes=@(Get-Process -Name $name)
         $process=$processes[0]
@@ -186,7 +191,7 @@ $isolation=[ordered]@{run_id=$run;profile=$Headset;session=$session;server_pid=$
 $receipt=if ($gameplay -or $stack) { 'session\receipt.yaml' } else { 'probe.json' }
 $record=[ordered]@{driverIsolation=$isolation;admission=(Get-SmokeHash $first);check=(Get-SmokeHash $last)
     shutdown=(Get-SmokeHash $shutdown);receipt=(Get-SmokeHash (Join-Path $folder $receipt))}
-if (!$gameplay -and !$stack -and (Test-Path -LiteralPath (Join-Path $folder 'probe-client.json'))) {
+if ($profileProbe -and (Test-Path -LiteralPath (Join-Path $folder 'probe-client.json'))) {
     $record.probeClient=Get-SmokeHash (Join-Path $folder 'probe-client.json')
 }
 if ($gameplay) {
@@ -203,4 +208,17 @@ if ($Phase -eq 'Complete') {
 }
 if ((Get-SmokeHash $proof) -cne $ExpectedHash -or
     (Get-Content -LiteralPath $proof -Raw).Trim() -cne $json) { throw 'Inventory proof mismatch' }
+if ($ProfileConnectionLocal) {
+    if (!$record.probeClient -or !$before.identity.logTimeZone) { throw 'Missing admitted profile log time zone' }
+    $culture=[Globalization.CultureInfo]::InvariantCulture
+    $format='ddd MMM dd yyyy HH:mm:ss.fff'
+    $local=[datetime]::MinValue
+    if (![datetime]::TryParseExact($ProfileConnectionLocal,$format,$culture,[Globalization.DateTimeStyles]::None,[ref]$local) -or
+        $local.ToString($format,$culture) -cne $ProfileConnectionLocal) { throw 'Invalid profile connection timestamp' }
+    $zone=[TimeZoneInfo]::FindSystemTimeZoneById($before.identity.logTimeZone)
+    if ($zone.IsAmbiguousTime($local) -or $zone.IsInvalidTime($local)) { throw 'Ambiguous or invalid profile connection local time' }
+    $connectionUtc=[TimeZoneInfo]::ConvertTimeToUtc($local,$zone).ToString('o',$culture)
+    [ordered]@{driverIsolation=$isolation;connectionUtc=$connectionUtc} | ConvertTo-Json -Depth 4 -Compress
+    return
+}
 $isolation | ConvertTo-Json -Compress

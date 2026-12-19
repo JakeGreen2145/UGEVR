@@ -23,7 +23,11 @@ The command reads artifacts only. It recomputes optics, controller roles and
 diagnostic layout from each raw probe snapshot. It replays the existing server
 inventory audit for the exact log and verifies the successful background
 client's path and PID between the admission and final client checkpoints.
-Probe UTC time must fall within that process's lifetime. The ordinary shutdown
+Probe UTC time must fall within that process's lifetime. Replay converts the
+server's local connection time using the Windows time zone recorded at
+admission. It refuses unknown zones and ambiguous or nonexistent DST times.
+The connection must be between the process start, rounded down to the log's
+millisecond precision, and the snapshot sample. The ordinary shutdown
 probe runs after the client checkpoint and cannot satisfy this test. The
 final log must show a graceful exit following a quit request by the admitted
 monitor. Each result binds three binary hashes, the snapshot and its successful

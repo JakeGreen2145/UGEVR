@@ -43,8 +43,8 @@ class HeadsetReplay(unittest.TestCase):
         self.seal(f)
         return f
 
-    def connect(self, pid):
-        return PREFIX + f"New Connect message from {self.probe} (VRApplication_Background) (Args: ) {pid} \n"
+    def connect(self, pid, timestamp="Fri Dec 18 2026 22:09:48.200"):
+        return f"{timestamp} [Info] - New Connect message from {self.probe} (VRApplication_Background) (Args: ) {pid} \n"
 
     def seal(self, f, *, client_log=None, final_suffix=None, extra_driver=""):
         def put(name, record):
@@ -61,7 +61,8 @@ class HeadsetReplay(unittest.TestCase):
                         registry=replay.digest((f.folder / "openvrpaths.vrpath").read_bytes()),
                         bootstrap=replay.digest((f.folder / "bootstrap-settings.json").read_bytes()),
                         driverHash=replay.digest(self.driver.read_bytes()), vrmonitor=dict(pid=99, started=str(f.boot_ticks)),
-                        vrserver=dict(pid=88, started=str(f.boot_ticks)), vrcompositor=dict(pid=77, started=str(f.boot_ticks)))
+                        vrserver=dict(pid=88, started=str(f.boot_ticks)), vrcompositor=dict(pid=77, started=str(f.boot_ticks)),
+                        logTimeZone="Eastern Standard Time")
         isolation = dict(run_id=f.run, profile=f.profile, session=f.run, server_pid=88,
                          config=str(f.folder / "config"), runtime=str(f.runtime), driver=str(self.driver),
                          server_log=str(f.log), server_log_sha256=replay.digest(final))
@@ -164,6 +165,28 @@ class HeadsetReplay(unittest.TestCase):
                 self.one(f)
         self.seal(f, client_log=self.connect(904) + f.connection)
         self.assertEqual(self.one(f)["probePid"], f.pid)
+
+    def test_connection_must_be_during_probe_to_sample_interval(self):
+        f = self.fixtures[0]
+        for timestamp in ("Fri Dec 18 2026 22:09:47.999", "Fri Dec 18 2026 22:09:48.501"):
+            with self.subTest(timestamp=timestamp):
+                self.seal(f, client_log=self.connect(f.pid, timestamp))
+                with self.assertRaisesRegex(ValueError, "outside the process-to-sample interval"):
+                    self.one(f)
+        f.client["startedUtc"] = "2026-12-19T03:09:48.2009000Z"
+        self.seal(f)
+        self.assertEqual(self.one(f)["connectionUtc"], "2026-12-19T03:09:48.2000000Z")
+
+    def test_ambiguous_invalid_and_malformed_local_connections(self):
+        f = self.fixtures[0]
+        for timestamp in ("Sun Nov  1 2026 01:30:00.000", "Sun Mar  8 2026 02:30:00.000"):
+            with self.subTest(timestamp=timestamp):
+                self.seal(f, client_log=self.connect(f.pid, timestamp))
+                with self.assertRaisesRegex(ValueError, "Ambiguous or invalid profile connection local time"):
+                    self.one(f)
+        self.seal(f, client_log=self.connect(f.pid, "Mon Dec 18 2026 22:09:48.200"))
+        with self.assertRaisesRegex(ValueError, "Invalid profile connection timestamp"):
+            self.one(f)
 
     def test_final_inventory_and_shutdown_are_audited(self):
         f = self.fixtures[0]
