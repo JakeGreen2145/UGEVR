@@ -54,6 +54,8 @@ The new rows share the existing bounded metadata pass. The five-argument excepti
 
 ## Retained examples
 
+See the [four installed player inventories](il2cpp-candidate-inventory.md) for the limits of evidence from builds shipped without generated interop wrappers.
+
 The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the original `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. They predate the grouped checks. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
 
 | Observation | Camera | Graphics |
