@@ -1,5 +1,6 @@
 """Exercise refusal and build evidence paths with inert files only."""
 import tempfile
+import hashlib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,24 @@ class Evidence(unittest.TestCase):
     def test_missing_module(self, launch):
         with self.assertRaisesRegex(SystemExit, "Missing IL2CPP variation"):
             probe.build(self.root, self.editor)
+        launch.assert_not_called()
+
+    def test_verified_buffer_survives_path_replacement(self, launch):
+        for name, raw in (("player.log", b"original"), ("build.json", b'{"original":true}')):
+            path = self.root / name
+            path.write_bytes(raw)
+            expected = hashlib.sha256(raw).hexdigest()
+            read = Path.read_bytes
+
+            def replace(item):
+                data = read(item)
+                item.write_bytes(b"replacement")
+                return data
+
+            with patch.object(Path, "read_bytes", replace):
+                self.assertEqual(replay.bound_bytes(path, expected, "changed"), raw)
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                replay.bound_bytes(path, expected, "changed")
         launch.assert_not_called()
 
     def test_changed_player(self, launch):

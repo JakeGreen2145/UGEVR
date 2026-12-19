@@ -99,18 +99,22 @@ def adapter_evidence(root, build, log):
                 generated_markers=list(METHODS), observed="eight_readbacks_then_cleanup_ok_and_drain")
 
 
+def bound_bytes(path, expected, error):
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == expected, error)
+    return raw
+
+
 def replay(folder, *, adapter=False):
     root = folder.parent
     run = json.loads((folder / "run.json").read_bytes())
     require(type(run.get("exit")) is int and run["exit"] == 0 and "timeout" not in run,
             "Unsuccessful player exit")
     log = folder / "player.log"
-    require(digest(log) == run["log"], "Player log changed")
+    trace = bound_bytes(log, run["log"], "Player log changed").decode("utf-8", errors="replace")
 
     def bound(file, expected):
-        path = root / file
-        require(digest(path) == expected, f"Changed {file}")
-        return json.loads(path.read_bytes())
+        return json.loads(bound_bytes(root / file, expected, f"Changed {file}"))
 
     build = bound("build.json", run["build"])
     inputs = bound("inputs.json", build["inputs"])
@@ -130,7 +134,6 @@ def replay(folder, *, adapter=False):
             "Staged inputs differ from build")
     require(run["arguments"] == [str(player / EXE), "-batchmode", "-nographics", "-logFile", str(log)],
             "Run path or arguments changed")
-    trace = log.read_text(encoding="utf-8", errors="replace")
     verify(trace)
     result = dict(evidence="controlled-il2cpp-camera", build=run["build"],
                   gameAssembly=files["GameAssembly.dll"], callbacks=8, generations=4)
