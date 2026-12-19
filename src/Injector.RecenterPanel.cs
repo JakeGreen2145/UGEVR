@@ -95,7 +95,7 @@ public partial class Injector
     ControlledPanelPlacement panelPlacement;
     ulong panelGeneration, panelRecoveryFrame;
     long panelOrigin, panelSource, panelEditRevision;
-    double panelTime;
+    double panelTime, panelDistanceMeters, panelScale;
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
 
     void OnApplicationFocus(bool focused)
@@ -157,10 +157,18 @@ public partial class Injector
     // One explicitly selected placement for the lifetime of this registration.
     public bool OpenControlledPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement)
     {
+        return OpenControlledPanel(reader, placement, placement == ControlledPanelPlacement.Wrist ? .12 : 1, 1);
+    }
+
+    // Geometry belongs to this registration and never changes the game HUD.
+    public bool OpenControlledPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement,
+        double distanceMeters, double scale)
+    {
         if (Thread.CurrentThread != panelThread || reader == null || panelReader != null ||
             readingPanel || reader.GetInvocationList().Length != 1 || !PanelEligible()) return false;
         if (placement != ControlledPanelPlacement.Fixed && placement != ControlledPanelPlacement.HeadFollow &&
             placement != ControlledPanelPlacement.Wrist) return false;
+        if (!(distanceMeters >= .05 && distanceMeters <= 5) || !RecenterPanel.ValidScale(scale)) return false;
         if (!RecenterPanelStereo.Supported)
         {
             Logger.LogWarning("CONTROLLED_PANEL unavailable: Unlit/Texture missing or unsupported.");
@@ -169,6 +177,8 @@ public partial class Injector
         panelTime = InputClock();
         panelGeneration = generation;
         panelPlacement = placement;
+        panelDistanceMeters = distanceMeters;
+        panelScale = scale;
         panelReader = reader;
         return true;
     }
@@ -298,7 +308,7 @@ public partial class Injector
         {
             var placementPose = panelPlacement == ControlledPanelPlacement.Wrist ? pointer.Wrist : head;
             if (!placementPose.HasValue || !RecenterPanel.TryPlace(placementPose.Value,
-                panelPlacement == ControlledPanelPlacement.Wrist ? .12 : 1, out anchor))
+                panelDistanceMeters, out anchor))
             {
                 SuspendPanelTracking();
                 return;
@@ -308,7 +318,8 @@ public partial class Injector
         panelTime = InputClock();
         if (!panel.Visible)
         {
-            if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor, panelSuspended, panelEditingPlacement)) ResetPanel();
+            if (!panel.OpenAt((long)generation, pointer.Source, (long)frameId, anchor,
+                panelSuspended, panelEditingPlacement, panelScale)) ResetPanel();
             else panelSuspended = false;
             return;
         }
@@ -325,7 +336,7 @@ public partial class Injector
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 var placement = action == PanelAction.PreviewFixed ? ControlledPanelPlacement.Fixed : ControlledPanelPlacement.HeadFollow;
-                if (placement != panelPlacement && RecenterPanel.TryPlace(head, 1, out anchor))
+                if (placement != panelPlacement && RecenterPanel.TryPlace(head, panelDistanceMeters, out anchor))
                 {
                     panelPlacement = placement;
                     panel.Move(anchor);
