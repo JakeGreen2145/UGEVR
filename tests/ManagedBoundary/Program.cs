@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--screen-camera-hud")
+        {
+            ScreenCameraHudChecks.Run(Assert);
+            Console.WriteLine("Screen-camera HUD checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--overlay-presentation")
         {
             OverlayPresentationChecks.Run(Assert);
@@ -135,6 +141,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        ScreenCameraHudChecks.Run(Assert);
         OverlayPresentationChecks.Run(Assert);
         TaaHistoryChecks.Run(Assert);
         GameCompatibilityChecks.Run(Assert);
