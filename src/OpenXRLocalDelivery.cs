@@ -34,8 +34,58 @@ namespace Ugevr
         Binding current;
         bool dispatching, failed, closed;
 
+        // One explicit observer, scoped to one binding. Its failure must never
+        // turn an accepted player event into a refusal or block player cleanup.
+        internal sealed class Observation : IDisposable
+        {
+            readonly Binding binding;
+            readonly Action<OpenXRLocalEvent> accepted;
+            readonly Action closed;
+
+            internal Observation(Binding binding, Action<OpenXRLocalEvent> accepted, Action closed)
+            {
+                this.binding = binding;
+                this.accepted = accepted;
+                this.closed = closed;
+            }
+
+            internal void Notify(OpenXRLocalEvent input)
+            {
+                try { accepted(input); }
+                catch { Dispose(); }
+            }
+
+            public void Dispose()
+            {
+                var owner = binding.Owner;
+                owner.CheckThread();
+                if (binding.Observer != this) return;
+                binding.Observer = null;
+                bool previous = owner.dispatching;
+                bool wasBound = binding.Bound;
+                owner.dispatching = true;
+                try { closed(); }
+                catch { /* Observer cleanup is isolated from player ownership. */ }
+                finally {
+                    owner.dispatching = previous;
+                    // A final observer callback can disable the player.
+                    if (!previous && wasBound && !binding.Bound) owner.Cancel(binding);
+                }
+            }
+        }
+
+        internal IDisposable Observe(Binding binding, Action<OpenXRLocalEvent> accepted, Action closedCallback)
+        {
+            CheckThread();
+            if (accepted == null || closedCallback == null || dispatching || current != binding ||
+                binding.DeviceId != 0 || binding.Admitted || binding.Observer != null || !binding.Eligible())
+                throw new InvalidOperationException("Expected an unobserved OpenXR binding before admission");
+            return binding.Observer = new Observation(binding, accepted, closedCallback);
+        }
+
         internal sealed class Binding : IDisposable
         {
+            internal Observation Observer;
             internal readonly OpenXRLocalDelivery Owner;
             internal readonly IOpenXRLocalPlayer Player;
             internal readonly Func<bool> Eligible;
@@ -158,6 +208,8 @@ namespace Ugevr
                 binding.Dispose();
                 throw;
             } finally {
+                // Copy the original controls without any recipient-only offer tokens.
+                if (binding == current && binding.Observer != null) binding.Observer.Notify(binding.Last);
                 dispatching = false;
                 // A component may disable itself or the injector inside AcceptOpenXR.
                 if (binding != current) Cancel(binding);
@@ -166,6 +218,7 @@ namespace Ugevr
 
         void Cancel(Binding binding)
         {
+            if (binding.Observer != null) binding.Observer.Dispose();
             if (!binding.Admitted) return;
             binding.Admitted = false;
             var last = binding.Last;

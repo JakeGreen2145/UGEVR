@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net35;net10.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../actions/UGEVR.Actions.csproj" />
+    <Compile Include="../../local/LocalActionBridge.cs" />
+    <Compile Include="../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalDelivery.cs" />
+    <Compile Include="../../../src/OpenXRLocalFeedback.cs" Condition="Exists('../../../src/OpenXRLocalFeedback.cs')" />
+  </ItemGroup>
+</Project>

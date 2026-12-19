@@ -46,6 +46,13 @@ namespace UGEVR.Actions
         public ActionEvent Event;
         public ActionButtons Buttons;
         public double MoveX, MoveY, LookX, LookY, Trigger;
+
+        public static ActionSnapshot Create(ActionOrigin origin)
+        {
+            return new ActionSnapshot {
+                Size = (uint)Marshal.SizeOf(typeof(ActionSnapshot)), Version = Abi.Version, Origin = origin
+            };
+        }
     }
 
     internal static class Abi
