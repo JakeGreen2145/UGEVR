@@ -24,6 +24,31 @@ class Replay(unittest.TestCase):
         (self.root / "player.log").write_text("\n".join(rows))
         verify.replay(self.root)
 
+    def test_mono_log_suffix(self):
+        padded = [row + " " for row in self.rows]
+        self.check(padded)
+        for i, row in enumerate(self.rows):
+            mixed = self.rows.copy()
+            mixed[i] = padded[i]
+            self.check(mixed)
+            for suffix in ("  ", "\t", "\t ", " \t", "\u00a0", "\v", " extra"):
+                with self.subTest(index=i, suffix=suffix), self.assertRaises(ValueError):
+                    mixed[i] = row + suffix
+                    self.check(mixed)
+
+    def test_padded_marker_integrity(self):
+        rows = [row + " " for row in self.rows]
+        for before, after in (("approval=unused", "approval=granted"),
+                              ("first=unique approval", "first=unique  approval"),
+                              ("unused=destroyed", "unused=live"),
+                              ("stale=refused", "stale=accepted"),
+                              ("calls=1", "calls=2")):
+            with self.subTest(change=after), self.assertRaises(ValueError):
+                self.check([row.replace(before, after) for row in rows])
+        for changed in (rows[::-1], rows[1:], rows + rows[-1:]):
+            with self.assertRaises(ValueError):
+                self.check(changed)
+
     def test_order(self):
         rows = self.rows
         for i in range(len(rows)):

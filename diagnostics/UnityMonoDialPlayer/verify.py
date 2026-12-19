@@ -38,7 +38,10 @@ def replay(root):
     if receipt["before"] != identities(root):
         raise ValueError("Mono player inputs changed")
     log = (root / "player.log").read_text(encoding="utf-8-sig")
-    messages = [line[len(PREFIX):] for line in log.splitlines() if line.startswith(PREFIX)]
+    # Unity 2019.4 Mono can append one ASCII space to Debug.Log output.
+    # read_text normalizes CRLF. Other whitespace is part of the evidence.
+    messages = [line[len(PREFIX):].removesuffix(" ")
+                for line in log.split("\n") if line.startswith(PREFIX)]
     if messages != EXPECTED or any(item in log for item in ("SIMULATED", "Exception:", "UGEVR_DIAL ")):
         raise ValueError("Expected exact Mono replacement and cleanup trace")
 
