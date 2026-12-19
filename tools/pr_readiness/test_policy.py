@@ -1,11 +1,9 @@
 import dataclasses
-import hashlib
-import json
 from pathlib import Path
-import sys
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+from tools.validation_queue.publisher import digest
 
 from . import policy, replay
 
@@ -13,15 +11,6 @@ HEAD = "dd199f914683a4f89f8061af29945fe66d351fd1"
 BASE = "39fb02d3c9ff05be1689d62a2a51de481f588c30"
 DOC = "c722c65fbc54d0cb3d68d609547fc4a27039d7f3"
 PARENT = "b358eba1d7142d4d252ebceb129dde0660e99674"
-
-
-def digest(body):
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def fixture_verify(receipt, expected, *, trusted, revoked):
-    return (all(receipt[k] == v for k, v in expected.items())
-            and trusted.get(digest(receipt)) == (1, 2, 3) and digest(receipt) not in revoked)
 
 
 class Shadow(unittest.TestCase):
@@ -39,17 +28,6 @@ class Shadow(unittest.TestCase):
                         app_id=1, installation_id=2, repository_id=3)
             self.proofs[kind] = policy.Proof(BASE, "a"*64, 1, scope, body)
             self.trusted[digest(body)] = (1, 2, 3)
-        # Exercise the real publisher when integrated. The standalone branch has no
-        # trust provider and uses a test double only inside this fixture.
-        try:
-            from tools.validation_queue.publisher import verify
-        except ModuleNotFoundError as error:
-            if error.name != "tools.validation_queue.publisher":
-                raise
-            stub = SimpleNamespace(verify=fixture_verify)
-            mock = patch.dict(sys.modules, {"tools.validation_queue.publisher": stub})
-            mock.start()
-            self.addCleanup(mock.stop)
 
     def report(self):
         return policy.evaluate(self.subject, self.paths, self.results, self.proofs,
@@ -69,25 +47,79 @@ class Shadow(unittest.TestCase):
         self.assertEqual(self.report()["reasons"], ["REVIEW_REQUIRED"])
 
     def test_forward_docs_only_base(self):
-        self.assertTrue(policy.compatible(PARENT, DOC, self.paths))
-        self.assertFalse(policy.compatible(PARENT, DOC, ["docs/openxr-edge-occlusion.md"]))
-        self.assertFalse(policy.compatible(DOC, PARENT, self.paths))
-        self.assertFalse(policy.compatible(BASE, HEAD, self.paths))
+        self.assertTrue(policy.compare_base_reuse(PARENT, DOC, self.paths))
+        self.assertFalse(policy.compare_base_reuse(PARENT, DOC, ["docs/openxr-edge-occlusion.md"]))
+        self.assertFalse(policy.compare_base_reuse(DOC, PARENT, self.paths))
+        self.assertFalse(policy.compare_base_reuse(BASE, HEAD, self.paths))
 
-    def test_shadow_base_exception_is_not_manual_parity(self):
+    def test_recorded_shadow_divergence_now_requires_rebind(self):
+        old = "5657675a0c35259326fbef2553ea21386c6e49df"
+        current = "da706ed6982aabd3ff8318c7d1f366ff2b416d39"
+        self.subject = dataclasses.replace(self.subject, base=current)
+        for kind, proof in self.proofs.items():
+            receipt = dict(proof.receipt, base=old)
+            self.proofs[kind] = dataclasses.replace(proof, base=old, receipt=receipt)
+            self.trusted[digest(receipt)] = (1, 2, 3)
+        context = policy.compare_base_reuse(old, current, self.paths)
+        self.assertEqual(context["paths"], {"docs": ["docs/isolated-boot-check.md"]})
+        report = self.report()
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["reasons"], ["REBIND_REQUIRED"])
+        self.assertEqual(report["desktop"], "rebind_required")
+        self.assertEqual(report["review"], "rebind_required")
+
+    def test_docs_drift_requires_rebind_even_after_optional_comparison(self):
         self.paths = ["docs/another.md"]
         self.subject = dataclasses.replace(self.subject, base=DOC)
         original = self.proofs["review"]
         body = dict(original.receipt, base=PARENT)
         self.proofs["review"] = dataclasses.replace(original, base=PARENT, receipt=body)
         self.trusted = {digest(body): (1, 2, 3)}
-        report = self.report()
-        self.assertTrue(report["ready"])
-        self.assertEqual(report["base_comparisons"], {"review": dict(
+        with patch.object(policy, "git", side_effect=AssertionError):
+            report = self.report()
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["reasons"], ["REBIND_REQUIRED"])
+        self.assertEqual(report["review"], "rebind_required")
+        self.assertEqual(policy.compare_base_reuse(PARENT, DOC, self.paths), dict(
             previous_base=PARENT, current_base=DOC, paths={"docs": ["docs/openxr-edge-occlusion.md"]},
-            manual="rebind_required", shadow="base_compatible", parity=False)})
-        self.revoked.add(digest(body))
+            authoritative=False, rebind_required=True))
+        self.assertEqual(self.report(), report)
+        self.assertIsNone(policy.compare_base_reuse(PARENT, DOC, ["unknown/new"]))
+
+    def test_fresh_authorities_can_reattest_unchanged_desktop_artifacts(self):
+        self.subject = dataclasses.replace(self.subject, base=PARENT)
+        for kind, proof in self.proofs.items():
+            old = dict(proof.receipt, base=PARENT)
+            self.proofs[kind] = dataclasses.replace(proof, base=PARENT, receipt=old)
+            self.trusted[digest(old)] = (1, 2, 3)
+        self.assertTrue(self.report()["ready"])
+        self.subject = dataclasses.replace(self.subject, base=DOC)
+        self.assertEqual(self.report()["desktop"], "rebind_required")
+        self.assertEqual(self.report()["review"], "rebind_required")
+
+        prior = self.proofs["desktop"]
+        self.proofs["desktop"] = dataclasses.replace(prior, base=DOC)
+        self.assertEqual(self.report()["desktop"], "invalid")  # Relabelled request only.
+        fresh = dict(prior.receipt, base=DOC)
+        self.proofs["desktop"] = dataclasses.replace(prior, base=DOC, receipt=fresh)
+        self.assertEqual(self.report()["desktop"], "invalid")  # No independent pin.
+        self.trusted[digest(fresh)] = (1, 2, 3)
+        self.assertEqual(self.report()["desktop"], "passed")
+        self.assertFalse(self.report()["ready"])  # Review still stale.
+
+        review = self.proofs["review"]
+        approved = dict(review.receipt, base=DOC, attempt=2, request_sha256="d"*64,
+                        evidence_sha256=["e"*64])
+        self.proofs["review"] = policy.Proof(DOC, "d"*64, 2, "review", approved)
+        self.trusted[digest(approved)] = (1, 2, 3)
+        self.assertTrue(self.report()["ready"])
+        self.assertTrue(self.report()["ready"])  # Same fresh receipt, no extra run.
+        self.revoked.add(digest(fresh))
         self.assertFalse(self.report()["ready"])
+        self.revoked.clear()
+        self.subject = dataclasses.replace(self.subject, dependencies={"fixture": HEAD})
+        self.assertEqual(self.report()["desktop"], "invalid")
+        self.assertEqual(self.report()["review"], "invalid")
 
     def test_unsafe_names_block_even_with_good_proof(self):
         for path in ("docs/C:/absolute.md", "docs/control\n.md", "docs/../escape.md",
@@ -102,7 +134,7 @@ class Shadow(unittest.TestCase):
         self.assertEqual(policy.category("docs/ordinary file.md"), "docs")
         self.assertEqual(policy.category("diagnostics/UnityAlternatingEyes/README.md"), "runtime")
         with patch.object(policy, "changes", return_value=["docs/C:/absolute.md"]):
-            self.assertFalse(policy.compatible(PARENT, DOC, []))
+            self.assertFalse(policy.compare_base_reuse(PARENT, DOC, ['docs/other.md']))
 
     def test_exact_subject(self):
         original = self.subject
