@@ -19,6 +19,7 @@ class ActionHostContract
     [DllImport("openxr_loader")] static extern void ProbeFailActionCleanup();
     [DllImport("openxr_loader")] static extern void ProbeFailActionSync();
     [DllImport("openxr_loader")] static extern void ProbeExpectCustomBindings();
+    [DllImport("openxr_loader")] static extern IntPtr ProbeSuggestedPath(uint row);
     static void CheckSelection()
     {
         const string option = "-ugevrActionBindings=v1/";
@@ -52,6 +53,15 @@ class ActionHostContract
     {
         bool revoke = args.Length > 0 && args[0] == "revoke-bindings";
         bool bound = revoke || (args.Length > 0 && args[0] == "bindings");
+        if (args.Length > 0 && args[0] == "wrong-game") {
+            try { new Injector(null).Select(false, "none"); }
+            catch (InvalidOperationException refusal) {
+                if (refusal.Message != "Expected one paired action binding for the configured game") throw;
+                Console.WriteLine("PASS refused wrong game before starting host");
+                return;
+            }
+            throw new Exception("Accepted peer profile");
+        }
         if (bound) CheckSelection();
         var seed = EyeAt(124);
         var refused = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ActionDevice.dll"), seed, 28);
@@ -186,5 +196,12 @@ class ActionHostContract
                 lines[8] == "closed recipients=1", "sync failure cleanup");
         }
         Console.WriteLine("OPENXR_ACTION native syncs={0} poses={1} spaces={2}", syncs,poses,spaces);
+        if (bound) {
+            var selection = injector.Selection;
+            Console.WriteLine("OPENXR_BINDING game={0} touch={1} index={2}", selection.GameId, selection.Touch, selection.Index);
+            for (uint row = 0; row < 24; ++row)
+                Console.WriteLine("OPENXR_BINDING row={0} path={1}", row, Marshal.PtrToStringAnsi(ProbeSuggestedPath(row)));
+            Check(ProbeSuggestedPath(24) == IntPtr.Zero, "extra native binding");
+        }
     }
 }

@@ -143,17 +143,6 @@ internal static class Program
 
     private static void Main(string[] args)
     {
-        if (args is ["--host-selection"]) {
-            var temp = Directory.CreateTempSubdirectory("ugevr-host-selection-");
-            try {
-                var store = new OpenXRBindingStore(new ProfileStore(temp.FullName, "steam:1001"));
-                store.Save(Touch, Global, Left, new("y/click", true));
-                store.Save(OpenXRProfile.Index, Personal, Right, new("b/click", true));
-                Console.WriteLine(store.CreateLaunchArgument("steam:1001"));
-            }
-            finally { temp.Delete(true); }
-            return;
-        }
         var inspect = Marshal.GetDelegateForFunctionPointer<Inspect>(
             NativeLibrary.GetExport(NativeLibrary.Load(args[0]), "InspectBindings"));
         if (args.Length == 3 && args[2] is "override" or "removed" or "reset") {

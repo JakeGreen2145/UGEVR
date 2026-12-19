@@ -84,20 +84,24 @@ function Test-ActionProcess {
     $guardEnd = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('if ($InjectorArchive -or $ArchiveSha256)') }
     if (!$guardEnd) { throw 'Missing archive guard' }
     $guards = [scriptblock]::Create($ast.Extent.Text.Substring(0,$guardEnd.Extent.StartOffset) + 'return [bool]$ActionClient')
-    $opt = @{ LocalActionClient=$true; RunPlayer=$true; InjectorArchive='fixture'; ArchiveSha256='fixture' }
-    if (!(& $guards @opt)) { throw 'Missing scripted action custody' }
-    foreach ($key in 'ActionClient','MatchedDepth','SessionLoss','FocusCycle','ResizeCycle','RestartCycle',
-        'EdgeOcclusion','PoseClient','ColorSpace','LocalSpace','RunPlayer','InjectorArchive','ArchiveSha256') {
-        $mixed = $opt.Clone()
-        if ($opt.ContainsKey($key)) { $mixed.Remove($key) }
-        elseif ($key -eq 'ColorSpace') { $mixed[$key] = 'Linear' }
-        elseif ($key -eq 'LocalSpace') { $mixed[$key] = 'change' }
-        else { $mixed[$key] = $true }
-        try { & $guards @mixed | Out-Null } catch {
-            if ($_.Exception.Message -match '^(Choose either|Matched depth requires|Use ActionClient only)') { continue }
-            throw
+    foreach ($mode in 'LocalActionClient','BindingClient') {
+        $opt = @{ RunPlayer=$true; InjectorArchive='fixture'; ArchiveSha256='fixture' }
+        $opt[$mode] = $true
+        if (!(& $guards @opt)) { throw 'Missing scripted action custody' }
+        foreach ($key in 'ActionClient','LocalActionClient','BindingClient','MatchedDepth','SessionLoss','FocusCycle','ResizeCycle','RestartCycle',
+            'EdgeOcclusion','PoseClient','ColorSpace','LocalSpace','RunPlayer','InjectorArchive','ArchiveSha256') {
+            if ($key -eq $mode) { continue }
+            $mixed = $opt.Clone()
+            if ($opt.ContainsKey($key)) { $mixed.Remove($key) }
+            elseif ($key -eq 'ColorSpace') { $mixed[$key] = 'Linear' }
+            elseif ($key -eq 'LocalSpace') { $mixed[$key] = 'change' }
+            else { $mixed[$key] = $true }
+            try { & $guards @mixed | Out-Null } catch {
+                if ($_.Exception.Message -match '^(Choose either|Matched depth requires|Use ActionClient only)') { continue }
+                throw
+            }
+            throw "Accepted $mode with altered $key"
         }
-        throw "Accepted local component mode with altered $key"
     }
     foreach ($name in 'Get-ActionStartUtc','Invoke-ProbeProcess') {
         $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
@@ -285,16 +289,45 @@ try {
         if ($LASTEXITCODE) { throw 'Scripted host failed' }
         $lines | Set-Content trace.log
         & $oracle -Log trace.log
-        $selection = @(& dotnet run --project "$repo/tests/OpenXRBindings" -c Release -p:NuGetAudit=false -- --host-selection |
-            Where-Object { $_ -clike '-ugevrActionBindings*' })
-        if ($LASTEXITCODE -or $selection.Count -ne 1 -or $selection[0] -cne '-ugevrActionBindings=v1/steam:1001/5/a') {
-            throw 'Controller did not resolve the expected global and personal bindings'
+        $private = New-Item -ItemType Directory -Path (Join-Path $root.FullName 'selection')
+        try {
+            & dotnet build "$repo/controller/UGEVR.Controller" -c Release -p:NuGetAudit=false -o "$private/controller" -v:q
+            if ($LASTEXITCODE) { throw 'Private controller build failed' }
+            $selection = & "$repo/diagnostics/UnityOpenXR/SelectBindings.ps1" -Controller "$private/controller/UGEVR.Controller.dll" -Stage "$private/test"
+        } finally {
+            if ($private.Parent.FullName -ne $root.FullName -or $private.Name -ne 'selection') { throw 'Unexpected selection stage' }
+            Remove-Item -LiteralPath $private.FullName -Recurse -Force
         }
-        $bound = @(& .\Contract.exe bindings -ugevrPairedActions $selection[0])
+        & .\Contract.exe wrong-game -ugevrPairedActions ($selection.Replace('1001','1002'))
+        if ($LASTEXITCODE) { throw 'Expected rejection for a different player' }
+        $bound = @(& .\Contract.exe bindings -ugevrPairedActions $selection)
         if ($LASTEXITCODE) { throw 'Custom binding suggestions failed' }
         $bound | Set-Content bindings.log
-        & $oracle -Log bindings.log
-        & .\Contract.exe revoke-bindings -ugevrPairedActions $selection[0] | Out-Null
+        & $oracle -Log bindings.log -BindingClient
+        foreach ($custom in $true,$false) {
+            $wrong = if ($custom) { 'trace.log' } else { 'bindings.log' }
+            try { & $oracle -Log $wrong -BindingClient:$custom | Out-Null }
+            catch { if ($_.Exception.Message -eq 'Wrong recording binding mode') { continue }; throw }
+            throw 'Accepted a recording from the other mode'
+        }
+        $reader = "$repo/diagnostics/UnityOpenXR/ReadBindings.ps1"
+        & $reader -Log bindings.log
+        $markers = @($bound | Where-Object { $_ -cmatch '^OPENXR_BINDING ' } | ForEach-Object { $_ + ' ' })
+        $markers | Set-Content bindings.log
+        & $reader -Log bindings.log | Out-Null
+        function Assert-RejectedBinding([string[]]$trace) {
+            $trace | Set-Content bindings.log
+            try { & $reader -Log bindings.log | Out-Null }
+            catch { if ($_.Exception.Message -match '^(Unexpected binding marker|Missing or extra binding markers)') { return }; throw }
+            throw 'Accepted incorrect binding evidence'
+        }
+        Assert-RejectedBinding $lines
+        Assert-RejectedBinding $markers[0..23]
+        Assert-RejectedBinding ($markers + $markers[0])
+        foreach ($key in '1001','touch=5','index=10','y/click','b/click','squeeze/value','left/input') {
+            Assert-RejectedBinding ($markers.Replace($key,'changed'))
+        }
+        & .\Contract.exe revoke-bindings -ugevrPairedActions $selection | Out-Null
         if ($LASTEXITCODE) { throw 'Held binding revocation failed' }
         Write-Output 'PASS game-bound action suggestions and sticky cancellation'
         $unity = @($lines | Where-Object { $_ -cmatch '^OPENXR_ACTION ' } | ForEach-Object { $_ + ' ' })

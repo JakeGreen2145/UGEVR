@@ -143,6 +143,7 @@ public partial class Injector : UnityEngine.Behaviour
         DeliverPairedActions(pass);
     }
     internal bool LocalSelected { get { return localActions; } }
+    internal OpenXRActionSelection Selection { get { return actionSelection; } }
 }
 
 internal sealed class LocalPlayerContract
