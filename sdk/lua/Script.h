@@ -20,6 +20,8 @@ public:
     double result() const { return result_; }
     uint64_t generation() const { return generation_; }
     uint64_t frame() const { return frame_; }
+    // Host maintenance only, between protected calls.
+    bool step_gc() noexcept;
     // Called only inside the protected Lua invocation.
     bool push_settings(lua_State*) const;
     void settings(bool invert, int gain, int offset) noexcept {
