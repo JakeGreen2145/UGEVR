@@ -216,6 +216,36 @@ false. This tests cooperative replies and software timing only, including
 cached gamepad input. It does not intercept game rumble commands or establish
 Unity gameplay, runtime origin readiness or physical vibration.
 
+### Filter commands addressed to a source
+
+Use the three-argument `RecordFeedback` when one component receives motor
+commands for multiple slots. Choose the expected destination after selecting
+input. Use `OpenXRLocalSource.OpenXR` with ID zero for the paired mapper,
+or `OpenXRLocalSource.Gamepad` with the selected positive device ID.
+
+~~~csharp
+// After input.SelectGamepad(this, pairedDeviceId)
+feedback = input.RecordFeedback(this, OpenXRLocalSource.Gamepad, pairedDeviceId);
+
+// During AcceptOpenXR, with the originating command's own address
+var result = feedback.StageRumble(this, next, commandSource, commandDeviceId, low, high);
+~~~
+
+Registration rejects a mismatched address. In this mode the unaddressed
+`TryRumble` always returns false. A current callback gets `WrongSource` for
+a mismatched command and `Unsupported` for nonfinite levels on the correct
+source. Neither consumes the offer, stops a hand or renews a deadline.
+`Refused` covers a stale or duplicate offer, peer or wrong thread. Only
+`Staged` can commit after callback acceptance. The same clamps, frequencies
+and duration apply to both registration modes.
+
+The adapter must supply the real command address, discard pending commands
+on cancellation and register again on handoff. Copying the current input
+address onto an unrelated command defeats filtering. This cooperative API
+does not authenticate the game or discover which device originated a command.
+The software test switches from slot 42 to 43 and back, reuses frame and
+sequence numbers, and checks independent low, high and mixed pulses.
+
 ### Consume feedback with a software host
 
 The selected player can give one local host a software output for the left

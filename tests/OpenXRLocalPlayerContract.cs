@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using Ugevr;
 using UnityEngine;
 using Host = Ugevr.OpenXRD3D11Host;
+using Rumble = Ugevr.OpenXRLocalRumbleResult;
 
 namespace UnityEngine
 {
@@ -210,7 +211,11 @@ internal sealed class LocalPlayerContract
         if (mode == "switch" || mode == "pad" || mode == "disable" || mode == "menu-held") {
             Refuses(() => other.RecordFeedback(peer));
             Refuses(() => local.RecordFeedback(peer));
-            feedback = local.RecordFeedback(player);
+            if (mode == "pad" || mode == "switch") {
+                Refuses(() => local.RecordFeedback(player, OpenXRLocalSource.Gamepad, 43));
+                feedback = mode == "pad" ? local.RecordFeedback(player, OpenXRLocalSource.Gamepad, 42)
+                                          : local.RecordFeedback(player, OpenXRLocalSource.OpenXR, 0);
+            } else feedback = local.RecordFeedback(player);
             consumer = feedback.OpenSoftwareHost(player, OpenXRLocalHands.Both);
             Refuses(() => local.RecordFeedback(player));
             player.During = Reply;
@@ -221,8 +226,15 @@ internal sealed class LocalPlayerContract
     {
         var input = player.Events[player.Events.Count-1];
         Check(!feedback.TryRumble(peer, input, 1, 1), "peer feedback");
-        Check(feedback.TryRumble(player, input, .25f, .75f) == (input.Phase == OpenXRLocalPhase.Sample),
-              "feedback outside a selected sample");
+        if (mode == "pad" || mode == "switch") {
+            var source = mode == "pad" ? OpenXRLocalSource.Gamepad : OpenXRLocalSource.OpenXR;
+            int id = mode == "pad" ? 42 : 0;
+            Check(!feedback.TryRumble(player, input, 1, 1), "address bypass");
+            Check(feedback.StageRumble(player, input, source, id, .25f, .75f) ==
+                  (input.Phase == OpenXRLocalPhase.Sample ? Rumble.Staged : Rumble.Refused), "addressed reply");
+            Check(feedback.StageRumble(player, input, source, id, 1, 1) == Rumble.Refused, "duplicate addressed reply");
+        } else Check(feedback.TryRumble(player, input, .25f, .75f) == (input.Phase == OpenXRLocalPhase.Sample),
+                     "feedback outside a selected sample");
         Check(!feedback.TryRumble(player, input, 1, 1), "duplicate feedback");
         if (input.Phase == OpenXRLocalPhase.Cancelled)
             Check(feedback.Closed && consumer.Closed && consumer.Left.Intensity == 0 &&
@@ -296,6 +308,7 @@ internal sealed class LocalPlayerContract
                     held.Phase == OpenXRLocalPhase.Sample && held.West && held.South && !held.East &&
                     held.MoveY == -.4 && held.LookX == .3 && held.Trigger == .6, "mixed gamepad and VR controls");
                 local.SelectOpenXR(player);
+                Refuses(() => local.RecordFeedback(player, OpenXRLocalSource.Gamepad, 42));
             }
             Check(player.Events.Count == (sample < 3 ? 0 : sample == 3 ? 1 : 3), "gamepad event count");
             if (sample >= 4) CheckCancelled(player, OpenXRLocalSource.Gamepad);
@@ -304,6 +317,7 @@ internal sealed class LocalPlayerContract
         if (mode == "switch" && sample == 4) {
             Check(player.Held, "expected held XR");
             local.SelectGamepad(player, 42);
+            Refuses(() => local.RecordFeedback(player, OpenXRLocalSource.OpenXR, 0));
             CheckCancelled(player, OpenXRLocalSource.OpenXR);
             Check(local.Bound && player.Reads == 0, "eager device read");
             return;
@@ -415,7 +429,7 @@ internal sealed class LocalPlayerContract
         Check(Route.Receipts.Length == 0, "simultaneous recording route");
         if (mode.StartsWith("menu-")) Console.WriteLine("PASS local ownership " + mode);
         CheckLifetime();
-        if (mode == "pad") { CheckGamepad(); CheckFeedback(); CheckFeedbackHost(); }
+        if (mode == "pad") { CheckGamepad(); CheckFeedback(); CheckFeedbackHost(); CheckAddressedFeedback(); }
         Console.WriteLine("PASS local component admission, accepted native pair, peer isolation and neutral release");
     }
 
@@ -424,6 +438,89 @@ internal sealed class LocalPlayerContract
     {
         CheckFeedback();
         CheckFeedbackHost();
+        CheckAddressedFeedback();
+    }
+
+    static void CheckAddressedFeedback()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var receiver = new Player();
+        var peer = new Player();
+        const OpenXRLocalSource gamepad = OpenXRLocalSource.Gamepad;
+        var pair = new ActionPair { Generation=1, Profile=1 };
+        long time = 0;
+        OpenXRLocalEvent old = new OpenXRLocalEvent();
+        OpenXRLocalFeedback retired = null;
+        // Reuse the first slot after an intervening handoff. Device IDs alone
+        // cannot authorize a stale callback, even with an identical sequence.
+        foreach (int id in new [] {42, 43, 42}) {
+            var link = slot.Bind(receiver, () => true);
+            link.DeviceId = id;
+            Refuses(() => link.RecordAddressedFeedback(receiver, OpenXRLocalSource.OpenXR, id));
+            Refuses(() => link.RecordAddressedFeedback(receiver, gamepad, 0));
+            var recorder = link.RecordAddressedFeedback(receiver, gamepad, id, () => time);
+            var host = recorder.OpenSoftwareHost(receiver, OpenXRLocalHands.Both);
+            int commandId = id;
+            float low = 2, high = -1;
+            var expected = Rumble.Staged;
+            receiver.During = () => {
+                var e = receiver.Events[receiver.Events.Count-1];
+                if (e.Phase == OpenXRLocalPhase.Cancelled) {
+                    Check(host.Closed && host.Right.Stops == 1 && host.Left.Stops == 2, "late handoff stop");
+                    return;
+                }
+                if (e.Phase == OpenXRLocalPhase.Admitted) return;
+                Check(recorder.StageRumble(peer, e, gamepad, id, 1, 1) == Rumble.Refused &&
+                      recorder.StageRumble(receiver, old, gamepad, id, 1, 1) == Rumble.Refused &&
+                      recorder.StageRumble(receiver, e, OpenXRLocalSource.OpenXR, id, 1, 1) == Rumble.WrongSource &&
+                      !recorder.TryRumble(receiver, e, 1, 1), "source, slot or offer bypass");
+                if (retired != null)
+                    Check(retired.StageRumble(receiver, e, gamepad, id, 1, 1) == Rumble.Refused, "retired recorder");
+                Check(recorder.StageRumble(receiver, e, gamepad, commandId, low, high) == expected, "motor conversion");
+                if (old.Frame == 0) old = e;
+            };
+            Action<int> submit = frame => {
+                var cached = Pad(frame, false);
+                cached.DeviceId = id;
+                receiver.Cached = cached;
+                pair.Number = (ulong)frame;
+                slot.UseOpenXR(pair, 0, frame);
+                slot.UseOpenXR(pair, 0, frame);
+            };
+            for (int frame=1; frame<=3; ++frame) submit(frame);
+            Check(recorder.Accepted == 0 && !host.TryConsume(), "played during fresh admission");
+            submit(4);
+            Check(host.TryConsume() && host.Left.Intensity == 1 && host.Left.FrequencyHz == 80 &&
+                  host.Right.Pulses == 0, "left clamp");
+            time += 20;
+            commandId = id == 42 ? 43 : 42;
+            low = 0; high = 1;
+            expected = Rumble.WrongSource;
+            submit(5);
+            Check(!host.TryConsume() && host.Left.Intensity == 1 && host.Right.Pulses == 0, "wrong slot stop or pulse");
+            commandId = id;
+            expected = Rumble.Unsupported;
+            high = float.NaN;
+            submit(6);
+            Check(!host.TryConsume() && host.Left.Intensity == 1, "partly converted invalid channels");
+            expected = Rumble.Staged;
+            high = .375f;
+            submit(7);
+            Check(host.Left.Stops == 1 && host.TryConsume() && host.Right.Intensity == .375f &&
+                  host.Right.FrequencyHz == 160, "right pattern");
+            time += 99;
+            Check(host.Right.Intensity == .375f, "early expiry");
+            ++time;
+            Check(host.Right.Intensity == 0 && host.Right.Stops == 0, "expiry or stale refresh");
+            low = .625f; high = 3;
+            submit(8);
+            Check(host.TryConsume() && host.Left.Intensity == .625f && host.Right.Intensity == 1 &&
+                  recorder.Accepted == 3 && !host.ActuatorAvailable, "final pair");
+            link.Dispose();
+            Check(host.Closed && host.Left.Stops == 2 && host.Right.Stops == 1 && !host.TryConsume(), "slot handoff");
+            retired = recorder;
+        }
+        Console.WriteLine("PASS addressed feedback, slot reuse, independent channels and deadlines");
     }
 
     static void CheckFeedbackHost()
