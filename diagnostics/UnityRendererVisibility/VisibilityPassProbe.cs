@@ -13,6 +13,7 @@ public sealed class VisibilityPassProbe
     readonly Material casterMaterial, receiverMaterial;
     readonly Camera left, right, shadow, additional;
     readonly Texture2D pixels;
+    Light shadowLight;
 
     sealed class Rig
     {
@@ -55,15 +56,16 @@ public sealed class VisibilityPassProbe
         QualitySettings.shadows = ShadowQuality.All;
         QualitySettings.shadowDistance = 20;
         QualitySettings.shadowCascades = 0;
-        var light = new GameObject("Visibility shadow control").AddComponent<Light>();
-        light.type = LightType.Directional;
-        light.transform.rotation = Quaternion.LookRotation(new Vector3(2, -1, 0));
-        light.intensity = 1;
-        light.shadows = LightShadows.Hard;
-        light.cullingMask = (1 << Objects) | (1 << Receiver);
-        light.shadowBias = .02f;
-        light.shadowNormalBias = 0;
-        light.shadowNearPlane = .1f;
+        Require(UnityEngine.Object.FindObjectsOfType<Light>().Length == 0, "fixture owns the only light");
+        shadowLight = new GameObject("Visibility shadow control").AddComponent<Light>();
+        shadowLight.type = LightType.Directional;
+        shadowLight.transform.rotation = Quaternion.LookRotation(new Vector3(2, -1, 0));
+        shadowLight.intensity = 1;
+        shadowLight.shadows = LightShadows.Hard;
+        shadowLight.cullingMask = (1 << Objects) | (1 << Receiver);
+        shadowLight.shadowBias = .02f;
+        shadowLight.shadowNormalBias = 0;
+        shadowLight.shadowNearPlane = .1f;
         var floor = Cube("Receiver", null, Receiver, new Vector3(0, -.05f, 0),
                          new Vector3(8, .1f, 6), receiverMaterial);
         floor.shadowCastingMode = ShadowCastingMode.Off;
@@ -96,15 +98,15 @@ public sealed class VisibilityPassProbe
         Mark("reload refused");
         ColorCapture(left, "reload_fallback_left");
         Approve(host, roots);
-        Require(host.Render(roots, AuthoringVisibilityPass.EyeColor, delegate
+        Require(RenderEyes(host, roots, delegate
         {
             Require(fresh.Body.forceRenderingOff && !fresh.Sibling.forceRenderingOff, "wrong color scope target");
             Require(host.Render(roots, AuthoringVisibilityPass.Shadow, Forbidden) ==
                     AuthoringRendererResult.Overlap &&
                     host.Render(roots, AuthoringVisibilityPass.Additional, Forbidden) ==
                     AuthoringRendererResult.Overlap, "nested pass admitted");
-            ColorCapture(left, "hidden_left");
-            ColorCapture(right, "hidden_right");
+            Capture(left, "hidden_left", true);
+            Capture(right, "hidden_right", true);
         }) == AuthoringRendererResult.Rendered, "approved pair refused");
         Mark("pair complete");
         OrdinaryCaptures(host, roots, fresh, "after");
@@ -113,9 +115,9 @@ public sealed class VisibilityPassProbe
         var injected = new ApplicationException("intentional incomplete pair");
         try
         {
-            host.Render(roots, AuthoringVisibilityPass.EyeColor, delegate
+            RenderEyes(host, roots, delegate
             {
-                ColorCapture(left, "fault_left");
+                Capture(left, "fault_left", true);
                 throw injected;
             });
             throw new InvalidOperationException("fault did not propagate");
@@ -213,10 +215,29 @@ public sealed class VisibilityPassProbe
         return view;
     }
 
-    void ColorCapture(Camera camera, string name) { Capture(camera, name, true); }
+    AuthoringRendererResult RenderEyes(AuthoringProfileVisibility host, GameObject[] roots, Action draw)
+    {
+        var result = AuthoringRendererResult.Disabled;
+        WithoutShadowLight(() => result = host.Render(roots, AuthoringVisibilityPass.EyeColor, draw));
+        return result;
+    }
+
+    void ColorCapture(Camera camera, string name)
+    {
+        WithoutShadowLight(() => Capture(camera, name, true));
+    }
+
+    void WithoutShadowLight(Action render)
+    {
+        Require(shadowLight.isActiveAndEnabled, "fixture shadow light was not restored");
+        shadowLight.enabled = false;
+        try { render(); }
+        finally { shadowLight.enabled = true; }
+    }
 
     void Capture(Camera camera, string name, bool objectIds)
     {
+        Require(objectIds != shadowLight.isActiveAndEnabled, "capture has the wrong shadow light state");
         if (objectIds) camera.RenderWithShader(unlit, "");
         else camera.Render();
         var previous = RenderTexture.active;

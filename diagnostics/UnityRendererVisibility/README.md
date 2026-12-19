@@ -25,8 +25,11 @@ store. The fixture re-creates the approved root in the same scene and
 starts a new explicit host. It does not launch a second process or
 exercise scene-unload scheduling.
 
-The eye pair is captured in one color-only borrow. Both eyes have distinct
-clear colors and projections. An ordinary lit camera observes a shadow
+The eye pair is captured in one color-only borrow. The fixture owns the only
+light and disables it before entering the borrow. Its state is restored in
+`finally`, including after an incomplete eye pair. Each capture asserts
+the expected light state before it renders. Both eyes have distinct clear
+colors and projections. An ordinary lit camera observes a shadow
 cast onto a ground receiver after restoration. A separate camera captures
 object IDs with the fixture's unlit shader. The baseline, caster-off
 sensitivity control and recovered shadow are separate captures. Non-color
