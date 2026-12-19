@@ -27,7 +27,8 @@ throw. Clients must catch their own exceptions and return a nonzero code.
   Every versioned structure uses byte size and exact ABI version 1. A larger
   buffer is accepted and only the known prefix is written.
 - Construct the publisher on the frame owner thread. Start, publish, stop and
-  destroy there. Publish once at `UGEVR_PHASE_POSE_READY` after validation, before
+  destroy there. Keep the publisher alive until every active `publish()` call
+  returns. Never destroy it inside a callback. Publish once at `UGEVR_PHASE_POSE_READY` after validation, before
   recentering and eye composition. Supply the existing nonzero generation and
   frame, and a converted `RigidPose` in tracking metres (+X right, +Y up, +Z
   forward) with normalized XYZW rotation. No sampling or conversion occurs here.
