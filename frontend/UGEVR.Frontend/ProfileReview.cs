@@ -34,6 +34,7 @@ internal static partial class Program
             var change = plan[field + "_pending"] == "true" ? plan[field + "_apply"] : "unchanged";
             var label = field switch
             {
+                "spectator_mode" => "Rendering.Spectator",
                 "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
                 "render_scale" => "Rendering.RenderScale",
                 _ => field.Replace('_', '.')
