@@ -580,7 +580,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend review-components --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--select native|managed|lua]");
             Console.WriteLine("UGEVR.Frontend revoke-component --storage-root PATH --game-id ID --archive PATH.zip --component native|managed|lua");
             Console.WriteLine("UGEVR.Frontend convert-uevr-profile --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip");
-            Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE|--reset true]");
+            Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE | [--setting KEY] --reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
             Console.WriteLine("UGEVR.Frontend launch --session-dir NEW --exe PATH <explicit launch options>");
             Console.WriteLine("UGEVR.Frontend launch --prepared true --provider-exe PATH --session-dir NEW --exe PLAYER");

@@ -142,6 +142,14 @@ $profileArgs = @('edit-profile', '--storage-root', 'X:\Profiles', '--game-id', '
 
 Each edit shows the selected file, stored value, effective value before and after the edit, and the confirmation text. Enter cancels. A reset removes only the named key from the selected layer. The global layer affects every game in the store. A higher-priority value can mask an edit.
 
+The setting list includes each supported field's type, built-in default, effective source and application phase. To review clearing all overrides in one scope, omit `--setting` and supply `--reset true`:
+
+```powershell
+& $ui @profileArgs --reset true
+```
+
+The preview lists every stored override in that scope and the effective value before and after for the selected game. Confirm with `RESET ALL personal <revision>` or `RESET ALL global <revision>` as displayed. A global reset clears overrides for the entire store. After confirmation, the store checks the preview while holding the global, personal and shared writer locks. A busy writer or changed preview requires another review. An empty scope requires no write.
+
 The frontend rechecks the preview before saving. The controller checks the selected layer revision under its write lock. Other layers can change independently. Saving does not change a running session. Use the review command below to apply eligible live settings or restart for settings such as camera smoothing.
 
 ## Review saved settings

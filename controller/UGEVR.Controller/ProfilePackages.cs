@@ -127,7 +127,7 @@ internal static partial class ProfilePackages
         return package.Components == null ? null : Hash(bytes);
     }
 
-    static FileStream LockShared(ProfileStore store)
+    internal static FileStream LockShared(ProfileStore store)
     {
         var lockPath = Path.Combine(store.GameDirectory, "shared.lock");
         ProfileStore.CheckPath(lockPath);

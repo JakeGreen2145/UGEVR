@@ -12,6 +12,7 @@ public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
     IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision);
+public sealed record ProfileResetEntry(string Key, string Stored, ProfileValue Before, ProfileValue After);
 
 public static class ProfileModel
 {
@@ -214,6 +215,36 @@ public sealed class ProfileStore
         return (layer.Revision, layer.Values.GetValueOrDefault(key), before, after);
     }
 
+    public (long Revision, ProfileResetEntry[] Entries) PreviewReset(string scope)
+    {
+        _ = ScopeFile(scope);
+        var (global, shared, personal, _, _) = ReadLayers(null, null);
+        var layer = scope == "global" ? global : personal;
+        if (layer.Values.Count == 0) return (layer.Revision, []);
+        if (layer.Revision == long.MaxValue) throw new InvalidOperationException("Profile revision exhausted.");
+        var before = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal));
+        var after = ProfileModel.Resolve(("global", scope == "global" ? Empty() : global), ("shared", shared),
+            ("personal", scope == "personal" ? Empty() : personal));
+        return (layer.Revision, layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new ProfileResetEntry(pair.Key, pair.Value, before[pair.Key], after[pair.Key])).ToArray());
+    }
+
+    public long ResetReviewedScope(string scope, long expectedRevision, IReadOnlyList<ProfileResetEntry> expectedEntries)
+    {
+        var file = ScopeFile(scope);
+        // Match the existing settings and shared-package writers. Acquire in
+        // this order for either editable scope and keep every lease through publication.
+        using var global = LockScope(ScopeFile("global"));
+        using var personal = LockScope(ScopeFile("personal"));
+        using var shared = ProfilePackages.LockShared(this);
+        var current = PreviewReset(scope);
+        if (current.Revision != expectedRevision || !current.Entries.SequenceEqual(expectedEntries))
+            throw new IOException("Profile changed during review. Review again.");
+        if (current.Entries.Length == 0) return current.Revision;
+        CheckPath(file);
+        return WriteLayer(file, current.Revision, new Dictionary<string, string>(StringComparer.Ordinal));
+    }
+
     (ProfileLayer Global, ProfileLayer Shared, ProfileLayer Personal, ProfileLayer Session,
         Dictionary<string,string> Metadata) ReadLayers(string? sessionFile, string? build)
     {
@@ -238,15 +269,28 @@ public sealed class ProfileStore
         if (expectedRevision < 0) throw new ArgumentException("Expected revision cannot be negative.");
         if (key != null) _ = ProfileModel.Validate(key, value ?? ProfileModel.Settings.GetValueOrDefault(key)?.DefaultValue ?? "");
         if (!reset && (key == null || value == null)) throw new ArgumentException("Saving a setting requires --setting and --value.");
-        var file = ScopeFile(scope); CheckPath(file); Directory.CreateDirectory(Path.GetDirectoryName(file)!); CheckPath(file);
-        CheckPath(file + ".lock");
-        using var lease = new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var file = ScopeFile(scope);
+        using var lease = LockScope(file);
         CheckPath(file); var old = Read(file);
         if (old.Revision != expectedRevision) throw new InvalidOperationException("Stale profile edit; read the current scope revision first.");
         var values = new Dictionary<string, string>(old.Values, StringComparer.Ordinal);
         if (reset) { if (key == null) values.Clear(); else values.Remove(key); }
         else values[key!] = ProfileModel.Validate(key!, value!);
-        long next = checked(old.Revision + 1);
+        return WriteLayer(file, old.Revision, values);
+    }
+
+    static FileStream LockScope(string file)
+    {
+        CheckPath(file);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        CheckPath(file);
+        CheckPath(file + ".lock");
+        return new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    static long WriteLayer(string file, long revision, IReadOnlyDictionary<string, string> values)
+    {
+        long next = checked(revision + 1);
         FlatYaml.AtomicText(file, ProfileModel.Serialize(new(next, values)));
         return next;
     }
