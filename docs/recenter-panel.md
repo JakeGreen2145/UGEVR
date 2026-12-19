@@ -21,6 +21,12 @@ values apply only to that open, persist through brief moving-placement
 tracking recovery, and do not change either session placement preferences
 or game HUD geometry. Close and reopen explicitly to change them.
 
+The managed stereo fixture uses the same authored rays at several distances
+and scales, including a ray that moves between the Close control, the button
+gap and an off-panel miss. It checks both eyes' corners and gameplay HUD
+camera state at each hit, including after the viewer moves while the panel
+stays fixed. This checks geometry with stand-ins for Unity graphics.
+
 ## Preview and apply the default placement
 
 With the same opt-in and exclusive reader, a trusted host can explicitly call
