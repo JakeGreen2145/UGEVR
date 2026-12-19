@@ -39,6 +39,36 @@ Opening requires a neutral sample before a press can start. Fixed placement reti
 
 Releasing over the same uninterrupted target closes the panel and requests recenter or dismissal. Only successful `PoseCommands.ApplyShortcut` establishes a tracking change. It uses the latest valid head and retains the existing 250 ms shortcut expiry.
 
+## Opt-in menu entry
+
+A controlled host on the same Built-in Mono OpenVR route can call
+`BindControlledPanelMenu(reader, reserved)` on the Unity thread instead of
+opening the panel directly. Select `ControlledPanelMenuButtons.Keyboard`,
+`StickClick` or both. Binding reserves only those software levels and does
+not open the panel. Pass `settings: true` to toggle the placement editor
+instead of the recenter panel. Outside the pointer callback, supply absolute
+levels and a strictly increasing sequence to the returned object's `Sample`
+before delivering that tick to
+the host's cooperative gameplay sink. Deliver only the returned levels.
+The adapter never reads the OS keyboard or a controller, and the host must
+own these controls before any game consumer receives them.
+
+One valid neutral sample arms one toggle edge. Holding either reserved
+control, including pressing the other while held, does not toggle again
+until both reserved controls are released. An edge opens with the current
+session default or dismisses that menu's open panel without applying a
+held pointer gesture. The binding cannot close a directly opened panel.
+Reserved levels remain suppressed during invalid samples and until the
+binding ends. Revoke or clear held source levels before handing control
+back to any other recipient.
+
+Report input ownership, focus and tracking each sample, call `Cancel()`
+when samples stop, and dispose on teardown. A stale sequence, context loss
+or injector tracking loss cancels the menu-owned panel and requires valid
+neutral input again. A new render generation requires a new binding.
+Physical bindings, long-press gestures and persistence of open state are
+outside this route.
+
 ## Stereo presentation
 
 The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hit coordinates. The 600 by 200 image spans 0.6 by 0.2 meters. Hit testing and both eyes use the same accepted panel pose for the frame. The stereo draw also uses the raw tracking head and the scene pair's captured eye-to-head translations, rotations and asymmetric frusta. Game scale, camera motion and game recenter offsets do not move the anchor. The injector draws after scene and borrowed UI restoration, before native handoff. A temporary depth surface keeps game geometry from hiding the controls. It restores the active target, matrices, culling and sRGB write state and releases temporary depth. Close disposes the material and texture. A drawing exception aborts handoff through the existing failure and drain path.

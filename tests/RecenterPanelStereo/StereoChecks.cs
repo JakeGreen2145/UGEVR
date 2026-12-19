@@ -87,6 +87,7 @@ public partial class Injector
                 Material.last.destroyed && Material.last.mainTexture.destroyed,"close and dispose");
         }
         Check(!OpenControlledPanel(read),"default off");
+        Check(BindControlledPanelMenu(read,ControlledPanelMenuButtons.Keyboard)==null,"menu binding defaults off");
         panelThread=Thread.CurrentThread;
         Check(!Task.Run(()=>OpenControlledPanel(read)).Result,"foreign thread");
         ViewmodelPass.BuiltIn=false;
@@ -349,6 +350,102 @@ public partial class Injector
             session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed, "explicit open overrides preference without saving");
         CloseControlledPanel(read);
         CheckStatus();
+        CheckMenuEntry();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
+
+        void CheckMenuEntry()
+        {
+            const ControlledPanelMenuButtons keyboard = ControlledPanelMenuButtons.Keyboard;
+            const ControlledPanelMenuButtons stick = ControlledPanelMenuButtons.StickClick;
+            const ControlledPanelMenuButtons both = keyboard | stick;
+            const ControlledPanelMenuButtons neutral = ControlledPanelMenuButtons.None;
+            var gameplay = new System.Collections.Generic.List<string>();
+            var observed = new System.Collections.Generic.List<string>();
+            sample.Aim=head;
+            sample.Down=false;
+            using var menu = BindControlledPanelMenu(read,both);
+            Check(menu!=null && BindControlledPanelMenu(read,both)==null,"one owned menu binding");
+            Check(Task.Run(() =>
+            {
+                try { menu.Sample(1,keyboard,true,true,true); return false; }
+                catch (InvalidOperationException) { return true; }
+            }).Result,"foreign thread cannot route menu input");
+            ulong sequence=0;
+            void Feed(string tag,ControlledPanelMenuButtons buttons,bool local=true,bool focused=true,bool tracked=true)
+            {
+                var forwarded=menu.Sample(++sequence,buttons,local,focused,tracked);
+                if(forwarded!=neutral) gameplay.Add(tag+"="+forwarded);
+                observed.Add(tag+"="+(menuPanelOpen?"open":"closed"));
+            }
+            Feed("initial-held",keyboard);
+            Feed("neutral",neutral);
+            Feed("open-key",keyboard);
+            Step();
+            Check(panel.Visible && GL.vertices.Count==8,"owned key opens the existing stereo panel");
+            Feed("held-both",both);
+            Feed("stick-tail",stick);
+            Feed("rearm",neutral);
+            Feed("close-stick",stick);
+            Closed();
+            Feed("close-tail",stick);
+            Feed("rearm-again",neutral);
+            Feed("open-both",both);
+            Step();
+            PointAt(200,100);
+            Step();
+            sample.Down=true;
+            Step();
+            Check(panel.Pressed==PanelAction.Recenter,"menu loss interrupts a real pending recenter press");
+            var appliedBeforeLoss=Logger.applied;
+            Feed("ownership-loss",keyboard,local:false);
+            Closed();
+            Check(Logger.applied==appliedBeforeLoss,"cancelling menu input never applies the held action");
+            sample.Down=false;
+            Feed("held-recovery",keyboard);
+            Feed("release",neutral);
+            Feed("open-after-loss",stick);
+            Step();
+            OnApplicationFocus(false);
+            Closed();
+            Feed("held-after-focus",stick);
+            Feed("focus-neutral",neutral);
+            Feed("open-for-tracking-loss",keyboard);
+            Step();
+            Step(ETrackingResult.Running_OutOfRange);
+            Closed();
+            Feed("held-after-tracking",keyboard);
+            Feed("ready-for-stale",neutral);
+            Check(menu.Sample(sequence,stick,true,true,true)==neutral && !menuPanelOpen,"stale edge is suppressed");
+            Feed("held-after-stale",stick);
+            Check(string.Join(" ",observed)=="initial-held=closed neutral=closed open-key=open held-both=open stick-tail=open "+
+                "rearm=open close-stick=closed close-tail=closed rearm-again=closed open-both=open ownership-loss=closed "+
+                "held-recovery=closed release=closed open-after-loss=open held-after-focus=closed focus-neutral=closed "+
+                "open-for-tracking-loss=open held-after-tracking=closed ready-for-stale=closed held-after-stale=closed",
+                "exact independent menu state trace");
+            Check(gameplay.Count==0,"independent gameplay sink got no reserved levels");
+
+            Check(OpenControlledPanel(read),"direct open can still use the existing route");
+            Feed("direct-neutral",neutral);
+            Feed("direct-menu-attempt",stick);
+            Check(!menuPanelOpen && panelReader==read,"menu never claims or closes a direct open");
+            menu.Dispose();
+            Check(panelReader==read,"disposing menu preserves direct open");
+            CloseControlledPanel(read);
+
+            using var keyboardOnly = BindControlledPanelMenu(read,keyboard,settings:true);
+            Check(keyboardOnly!=null,"single-source binding");
+            var control=keyboardOnly.Sample(1,stick,true,true,true);
+            if(control!=neutral) gameplay.Add("unreserved="+control);
+            Check(string.Join(" ",gameplay)=="unreserved=StickClick","gameplay observer sees unreserved control");
+            Check(keyboardOnly.Sample(2,keyboard,true,true,true)==neutral,"settings entry reserves the key");
+            Step();
+            Check(menuPanelOpen && panel.EditingPlacement,"explicit settings route opens through the same gate");
+            keyboardOnly.Cancel();
+            Closed();
+            ++generation;
+            Check(keyboardOnly.Sample(3,neutral,true,true,true)==neutral &&
+                keyboardOnly.Sample(4,keyboard,true,true,true)==neutral && !menuPanelOpen,
+                "generation change prevents reopen");
+        }
     }
 }
