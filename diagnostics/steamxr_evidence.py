@@ -84,14 +84,18 @@ def check_key(key):
     integer(key["pid"], 1, 2**31 - 1)
 
 
+def eye_word(key, eye):
+    label = f"{key['generation']}:{key['frame']}:{key['predictedDisplayTime']}:{eye}"
+    return int(digest(label.encode("ascii"))[:4], 16)
+
+
 def check_visibility(key, eyes):
     """Check compositor-side RGB8 samples, in top-left row-major order."""
     check_key(key)
     require(type(eyes) is dict and set(eyes) == {"L", "R"}, "missing eye")
     patterns = set()
     for eye, samples in eyes.items():
-        label = f"{key['generation']}:{key['frame']}:{key['predictedDisplayTime']}:{eye}"
-        word = int(digest(label.encode("ascii"))[:4], 16)
+        word = eye_word(key, eye)
         require(word not in (0, 65535) and word not in patterns, "ambiguous stimulus")
         patterns.add(word)
         require(type(samples) is list and len(samples) == 16, "incomplete grid")
