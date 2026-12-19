@@ -40,3 +40,37 @@ already built. Replay verifies snapshot hashes, player receipts and saved
 selector fields. The sameTools field compares current frontend and
 controller binaries to the recorded hashes. Logs, CLI transcripts, load
 responses and source fingerprints remain in the local evidence folder.
+
+## Optional disposable camera operations
+
+Use `--run-operations` instead of `--run-player` for one combined snapshot
+and camera operations player. A separate fixture component resolves the
+Camera on ApprovedCamera and explicitly approves five known commands.
+The desktop confirmation still selects the child renderer. It grants no
+permission to change the camera. Only this fixture approves operations.
+
+Each actual LateUpdate previews a command for the following Unity frame.
+The fixture attempts execution before approval, checks queued and duplicate
+approval, and verifies early refusal without mutation. On the scheduled
+frame it checks the status and engine state and requires repeated execution
+to be stale. The irreversible projection reset uses a disposable camera
+with a deliberately skewed projection. The fixture compares the complete
+matrix against its original value. No game camera or injection is involved.
+
+Run `unity-selection-23a3cc031f8a4be9a23477d840eb9f64` on main 6878683
+queued the first command on frame 1 and observed these outcomes.
+
+| Frame | Operation | Observed |
+| --- | --- | --- |
+| 2 | SetMask | 5 to 17 |
+| 3 | RestoreMask | 17 to 5 |
+| 4 | SetMask | 5 to 33 |
+| 5 | RestoreMask after competing write | ExternalChange preserved 65 and retired restoration |
+| 6 | ResetProjection | Original matrix restored, mask still 65 |
+
+Assembly-CSharp.dll SHA-256 was
+`dc58c24a526c39fb0423d984e4eef07af4a4cad76d47a352069d14852908ed63`.
+Build took 18.471 s, player 5.526 s and replay with prebuilt desktop tools
+0.651 s. The player exited 0. Replay requires the ordered frame records
+and the original snapshot checks. The verifier cannot independently
+observe Unity state after the player exits.
