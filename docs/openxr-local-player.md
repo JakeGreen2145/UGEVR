@@ -110,6 +110,25 @@ stick deadzones. For a paired gamepad with a South button and no pressure
 axis, explicitly select `OpenXRLocalConfirmSource.SouthButton` instead.
 This follows `South` directly and never manufactures pressure.
 
+To choose different digital thresholds, use this call in place of
+`MapConfirm` before admission.
+
+~~~csharp
+input.MapTriggerConfirm(this, pressAt: 0.625, releaseBelow: 0.375);
+~~~
+
+In this example, 0.625 presses Confirm. A held press stays active at 0.375
+and releases below it. After release, pressure must return to 0.02 or less
+before another press. The receiver still gets the same proportional
+`Trigger` values. These thresholds affect only local Confirm.
+
+Both values must be finite and satisfy
+`0.02 < releaseBelow < pressAt <= 1`. Invalid values leave the existing
+selection unchanged. A binding can have only one Confirm mapping across
+button, trigger and vector choices. Replacement bindings start unmapped.
+Calling `MapConfirm` with `RightTrigger` on a new binding uses the original
+0.8 and 0.6 thresholds.
+
 Read `next.ConfirmSource` and `next.Confirm` in `AcceptOpenXR`. Count a press
 only on a `Sample` that changes Confirm from false to true. Use Confirm once
 for that game action, since the underlying controls remain available.
