@@ -1,4 +1,5 @@
 using System;
+using System.Collections.ObjectModel;
 using System.Threading;
 using UnityEngine;
 
@@ -85,6 +86,61 @@ namespace Ugevr
             if (Thread.CurrentThread != thread || busy)
                 throw new InvalidOperationException("Detach on the Unity thread outside the synchronous operation.");
             ClearApproval();
+        }
+
+        // The host supplies an explicit set of live owners. No discovery, storage
+        // reads or callbacks run during preview or confirmation.
+        public sealed class DetachPreview
+        {
+            public const int MaxTargets = 32;
+            public ReadOnlyCollection<AuthoringHandle> Targets { get; }
+            readonly RebindingVisualAttachment[] owners;
+            readonly Thread thread;
+            bool consumed;
+
+            internal DetachPreview(Thread thread, RebindingVisualAttachment[] owners, AuthoringHandle[] targets)
+            {
+                this.thread = thread;
+                this.owners = owners;
+                Targets = Array.AsReadOnly(targets);
+            }
+
+            public AuthoringStatus Confirm()
+            {
+                if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+                if (consumed) return AuthoringStatus.Stale;
+                consumed = true;
+                for (int i = 0; i < owners.Length; i++)
+                {
+                    if (owners[i].busy) return AuthoringStatus.Disabled;
+                    if (!ReferenceEquals(owners[i].attached, Targets[i])) return AuthoringStatus.Stale;
+                }
+                foreach (var owner in owners) owner.ClearApproval();
+                return AuthoringStatus.Complete;
+            }
+        }
+
+        public static AuthoringStatus PreviewDetach(RebindingVisualAttachment[] owners, out DetachPreview preview)
+        {
+            preview = null;
+            if (owners == null || owners.Length == 0) return AuthoringStatus.InvalidScope;
+            if (owners.Length > DetachPreview.MaxTargets) return AuthoringStatus.LimitExceeded;
+            var thread = Thread.CurrentThread;
+            var scope = (RebindingVisualAttachment[])owners.Clone();
+            var targets = new AuthoringHandle[scope.Length];
+            for (int i = 0; i < scope.Length; i++)
+            {
+                var owner = scope[i];
+                if (owner == null) return AuthoringStatus.InvalidScope;
+                if (owner.thread != thread) return AuthoringStatus.WrongThread;
+                if (owner.busy || owner.attached == null) return AuthoringStatus.Disabled;
+                var target = owner.attached;
+                for (int j = 0; j < i; j++)
+                    if (ReferenceEquals(target.Target, targets[j].Target)) return AuthoringStatus.Ambiguous;
+                targets[i] = target;
+            }
+            preview = new DetachPreview(thread, scope, targets);
+            return AuthoringStatus.Complete;
         }
 
         public AuthoringStatus InspectSavedCalibration(GameObject[] approvedRoots, AuthoringHandle approvedTarget,

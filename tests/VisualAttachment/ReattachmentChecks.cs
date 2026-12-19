@@ -142,6 +142,62 @@ static class ReattachmentChecks
         catch (ApplicationException error) when (ReferenceEquals(error, failure)) { }
         Check(respawnSaved == (rt.localPosition, rt.localRotation, rt.hasChanged) &&
               faultOwner.InspectTarget(roots, out _) == AuthoringStatus.Disabled, "draw fault restores and retires");
+        CheckDetachScope(reviewed);
         Console.WriteLine("Scene-safe visual reattachment checks passed");
+    }
+
+    static void CheckDetachScope(string reviewed)
+    {
+        var thread = Thread.CurrentThread;
+        var root = new GameObject("Root");
+        var roots = new[] { root };
+        int reads = 0;
+        RebindingVisualAttachment Attach(string name)
+        {
+            var leaf = Mesh(root);
+            leaf.name = name;
+            var selector = new AuthoringSelector("Map", new[] { "Root", name });
+            var snapshot = reviewed.Replace("path_1: \"Mesh\"", $"path_1: \"{name}\"");
+            var owner = new RebindingVisualAttachment(thread, snapshot, Game, Build, selector,
+                1, 2, 3, VisualSource.RightGrip, () => { ++reads; return snapshot; });
+            Renew(owner);
+            return owner;
+        }
+
+        void Renew(RebindingVisualAttachment owner) =>
+            Check(owner.InspectTarget(roots, out var candidate) == AuthoringStatus.Unique &&
+                  owner.ConfirmTarget(roots, candidate) == AuthoringStatus.Unique, "renew exact batch target");
+
+        var first = Attach("First");
+        var second = Attach("Second");
+        var unrelated = Attach("Unrelated");
+        var scope = new[] { first, second };
+        Check(RebindingVisualAttachment.PreviewDetach(new[] { first, first }, out _) == AuthoringStatus.Ambiguous,
+            "duplicate target refused");
+        Check(RebindingVisualAttachment.PreviewDetach(new RebindingVisualAttachment[33], out _) ==
+              AuthoringStatus.LimitExceeded, "detach work is bounded");
+        Check(RebindingVisualAttachment.PreviewDetach(scope, out var stale) == AuthoringStatus.Complete,
+            "preview the exact selected live scope");
+        second.Detach();
+        Renew(second);
+        Check(stale.Confirm() == AuthoringStatus.Stale &&
+              first.TryRender(roots, 1, Sample(1), () => { }, out _), "stale approval leaves other owners attached");
+
+        int before = reads;
+        Check(RebindingVisualAttachment.PreviewDetach(scope, out var confirmed) == AuthoringStatus.Complete &&
+              confirmed.Targets.Count == 2 && confirmed.Targets[0].Selector.Path[1] == "First" &&
+              confirmed.Targets[1].Selector.Path[1] == "Second", "inspect exact displayed scope");
+        scope[0] = unrelated;
+        Check(Task.Run(confirmed.Confirm).GetAwaiter().GetResult() == AuthoringStatus.WrongThread &&
+              confirmed.Confirm() == AuthoringStatus.Complete && confirmed.Confirm() == AuthoringStatus.Stale &&
+              reads == before, "one-shot confirmation uses copied scope and avoids storage");
+        Action forbidden = () => throw new InvalidOperationException("detached target drew");
+        Check(!first.TryRender(roots, 2, Sample(2), forbidden, out var firstStatus) &&
+              firstStatus == AuthoringStatus.Disabled &&
+              !second.TryRender(roots, 2, Sample(2), forbidden, out var secondStatus) &&
+              secondStatus == AuthoringStatus.Disabled &&
+              unrelated.TryRender(roots, 2, Sample(2), () => { }, out _), "only approved scope stops rendering");
+        Renew(first);
+        Check(first.TryRender(roots, 2, Sample(2), () => { }, out _), "saved state remains available after detach");
     }
 }

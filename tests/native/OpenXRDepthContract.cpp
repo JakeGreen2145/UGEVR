@@ -1,12 +1,13 @@
 #include "OpenXRScriptedStereo.h"
 #include <cmath>
+#include <d3dcompiler.h>
 
 namespace {
 auto depth = reinterpret_cast<XrSwapchain>(uintptr_t{5});
 struct Fixture {
     Warp warp;
     ComPtr<Texture> colors[2], buffers[2], colorImage, depthImages[2];
-    bool useDepth = false, reverse = true, reclip = false;
+    bool useDepth = false, reverse = true, reclip = false, cutoff = false;
     float expectedScale = 1;
     struct Sample { double raw, meters; } samples[2][7][13]{};
     int waits = 0;
@@ -92,7 +93,7 @@ XrResult WaitPair(XrSwapchain chain, const XrSwapchainImageWaitInfo* info) {
 // The scripted loader knows the target distances in meters from its own
 // timeline. Never derive the reference from the submitted layer or camera.
 bool MovedPlane() { return test->reclip && predicted > timeBase + 1; }
-float NearMeters() { return MovedPlane() ? .5f : .25f; }
+float NearMeters() { return MovedPlane() || (test->cutoff && predicted == timeBase + 1) ? .5f : .25f; }
 float FarMeters() { return MovedPlane() ? 8.f : 12.f; }
 
 void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
@@ -109,6 +110,7 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
     D3D11_MAPPED_SUBRESOURCE map{};
     Check(SUCCEEDED(warp.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map)), "readback");
     const auto& fov = views[eye].fov;
+    unsigned visible = 0;
     for (unsigned y = 0; y < 7; ++y) {
         auto row = reinterpret_cast<const uint32_t*>(static_cast<BYTE*>(map.pData) + y * map.RowPitch);
         for (unsigned x = 0; x < 13; ++x) {
@@ -116,6 +118,20 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
             double u = (x + .5) / 13, v = (y + .5) / 7;
             double dx = (1 - u) * std::tan(fov.angleLeft) + u * std::tan(fov.angleRight);
             double dy = (1 - v) * std::tan(fov.angleUp) + v * std::tan(fov.angleDown);
+            if (test->cutoff) {
+                // Independent intersection in metres with z = .2625 - .25*x.
+                const double z = (.2625 - .25 * views[eye].pose.position.x) / (1 + .25 * dx);
+                const bool inside = z >= NearMeters();
+                if (inside) ++visible;
+                if (!isDepth) {
+                    Check(row[x] == (inside ? 0xffffffffu : 0u), "near cutoff color silhouette");
+                } else if (inside) {
+                    test->samples[eye][y][x] = {(row[x] & 0xffffff) / 16777215.0, z};
+                } else {
+                    Check((row[x] & 0xffffff) == (test->reverse ? 0u : 0xffffffu), "clipped depth stays clear");
+                }
+                continue;
+            }
             // The replacement owner sees a closer plane but the same physical
             // clip range. Old pixels must fail even if frame IDs repeat.
             const bool closer = MovedPlane() || test->mode == "recovered-forward" || test->mode == "recovered-reversed";
@@ -133,11 +149,14 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
         }
     }
     warp.context->Unmap(staging.Get(), 0);
+    if (test->cutoff)
+        Check(NearMeters() == .5f ? visible == 0 : visible > 0 && visible < 13 * 7,
+            "geometry hidden at baseline and straddling adjusted plane");
 }
 
 XrResult ReleasePair(XrSwapchain chain, const XrSwapchainImageReleaseInfo* info) {
     Check(chain == color || chain == depth, "release identity");
-    if (test->expectedScale != 1 || test->reclip || test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
+    if (test->expectedScale != 1 || test->cutoff || test->reclip || test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
         if (test->mode.find("float") == 0) {
             UINT count = 1;
             D3D11_VIEWPORT vp{};
@@ -170,8 +189,9 @@ XrResult EndPair(XrSession s, const XrFrameEndInfo* info) {
                 z->farZ == test->expectedScale * (test->reverse ? NearMeters() : FarMeters()), "composition depth mapping");
             // Use the actual end-frame endpoints with pixels retained before release.
             // The raw raster and color checks above always use the unscaled scene.
-            if (test->expectedScale != 1) {
+            if (test->expectedScale != 1 || test->cutoff) {
                 for (const auto& row : test->samples[eye]) for (const auto& sample : row) {
+                    if (test->cutoff && !sample.meters) continue; // cleared pixel
                     double meters = 1 / ((1 - sample.raw) / z->nearZ + sample.raw / z->farZ);
                     Check(sample.meters > 0 && std::abs(meters - sample.meters * test->expectedScale) < .0002,
                         "submitted metric distance from D24 and composition endpoints");
@@ -224,9 +244,11 @@ extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     if (test->mode == "original-forward" || test->mode == "original-reversed" ||
         test->mode == "recovered-forward" || test->mode == "recovered-reversed") test->expectedScale = 1.25f;
     test->useDepth = test->mode != "default" && test->mode != "unavailable" && test->mode != "format";
+    test->cutoff = test->mode == "cutoff-reversed" || test->mode == "cutoff-forward";
     test->reclip = test->mode == "reclip" || test->mode == "reclip-forward";
     test->reverse = test->mode != "forward" && test->mode != "float-typed" && test->mode != "reclip-forward" &&
-        test->mode != "half-forward" && test->mode != "original-forward" && test->mode != "recovered-forward";
+        test->mode != "half-forward" && test->mode != "original-forward" && test->mode != "recovered-forward" &&
+        test->mode != "cutoff-forward";
     offered = {expectedFormat};
     if (test->mode != "format") offered.push_back(DXGI_FORMAT_D24_UNORM_S8_UINT);
     test->colorImage = test->warp.Make(Color(2), 10);
@@ -254,6 +276,69 @@ extern "C" __declspec(dllexport) Texture* TextureFor(int index, Texture** z) {
     int eye = index == 2 ? 1 : 0;
     *z = test->buffers[eye].Get();
     return test->colors[eye].Get();
+}
+// Send an uncut quad through the D3D11 clipper. Both eyes see the same
+// game-space plane at two units per metre. No pixel mask or depth upload.
+extern "C" __declspec(dllexport) void DrawCutoff(int index, float eyeX, float l, float r,
+    float b, float t, float n, float f, int reversed) {
+    Check(test->cutoff && (index == 0 || index == 1), "cutoff target");
+    auto& device = test->warp.device;
+    auto& context = test->warp.context;
+    constexpr char shader[] = R"(
+        cbuffer Quad : register(b0) { float4 corners[4]; };
+        float4 VS(uint i : SV_VertexID) : SV_Position { return corners[i]; }
+        float4 PS() : SV_Target { return float4(1,1,1,1); }
+    )";
+    ComPtr<ID3DBlob> vs, ps;
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    Check(SUCCEEDED(D3DCompile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vs, nullptr)) &&
+        SUCCEEDED(D3DCompile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &ps, nullptr)) &&
+        SUCCEEDED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertex)) &&
+        SUCCEEDED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &pixel)), "cutoff shaders");
+    float corners[4][4]{};
+    for (unsigned i = 0; i < 4; ++i) {
+        const float x = (i & 1) ? 1.f : -2.f;
+        const float y = (i & 2) ? -2.f : 2.f;
+        const float z = .525f - .25f * x;
+        corners[i][0] = (2 * n * (x - eyeX) - (r + l) * z) / (r - l);
+        corners[i][1] = (2 * n * y - (t + b) * z) / (t - b);
+        corners[i][2] = reversed ? n * (f - z) / (f - n) : f * (z - n) / (f - n);
+        corners[i][3] = z;
+    }
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = sizeof(corners);
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    D3D11_SUBRESOURCE_DATA data{corners, 0, 0};
+    ComPtr<ID3D11Buffer> quad;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depthView;
+    D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    view.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    D3D11_DEPTH_STENCIL_DESC rule{};
+    rule.DepthEnable = TRUE;
+    rule.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    rule.DepthFunc = reversed ? D3D11_COMPARISON_GREATER : D3D11_COMPARISON_LESS;
+    ComPtr<ID3D11DepthStencilState> state;
+    Check(SUCCEEDED(device->CreateBuffer(&desc, &data, &quad)) &&
+        SUCCEEDED(device->CreateRenderTargetView(test->colors[index].Get(), nullptr, &target)) &&
+        SUCCEEDED(device->CreateDepthStencilView(test->buffers[index].Get(), &view, &depthView)) &&
+        SUCCEEDED(device->CreateDepthStencilState(&rule, &state)), "cutoff attachments");
+    D3D11_VIEWPORT viewport{0, 0, 13, 7, 0, 1};
+    const float black[4]{};
+    context->ClearRenderTargetView(target.Get(), black);
+    context->ClearDepthStencilView(depthView.Get(), D3D11_CLEAR_DEPTH, reversed ? 0.f : 1.f, 0);
+    context->OMSetRenderTargets(1, target.GetAddressOf(), depthView.Get());
+    context->OMSetDepthStencilState(state.Get(), 0);
+    context->RSSetViewports(1, &viewport);
+    context->VSSetConstantBuffers(0, 1, quad.GetAddressOf());
+    context->VSSetShader(vertex.Get(), nullptr, 0);
+    context->PSSetShader(pixel.Get(), nullptr, 0);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    context->Draw(4, 0);
+    context->ClearState(); // private fixture device
 }
 extern "C" __declspec(dllexport) void DrawEye(int index, const uint32_t* rgba, const uint32_t* raw) {
     auto& warp = test->warp;

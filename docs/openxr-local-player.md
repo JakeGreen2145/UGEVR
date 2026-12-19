@@ -300,6 +300,21 @@ The release frame cannot contribute to the three fresh neutral samples.
 Discard the player's cached gamepad state on cancellation. Menu navigation
 and input outside this cooperating injector remain the game's responsibility.
 
+## Two-stick receiver trace
+
+Run `powershell -NoProfile -File scripts/Test-OpenXRActionHost.ps1 -ConfirmOnly`
+to trace the cooperative receiver with synthetic Touch and Index pairs.
+The trace uses the default 0.2 radius and exercises both normal and mirrored
+mapper assignments. Each accepted sample logs Move and Look together.
+
+Both sticks reach each signed axis extreme. With simultaneous inputs of
+(0.3, 0.4) and (-1, 0.75), the expected outputs are (0.225, 0.3) and
+(-0.8, 0.6) respectively. Each stick clips independently to the unit
+circle. A repeated diagonal stays held, either stick can return to rest
+independently, and finally all four axes must equal zero before cancellation.
+The trace checks the managed receiver only. It does not exercise a game
+or expose a new handedness setting.
+
 ## Offline evidence
 
 Run `scripts/Test-OpenXRActionHost.ps1` and `scripts/Test-OpenXRActions.ps1`.
