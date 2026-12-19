@@ -22,7 +22,7 @@
     "isolated-boot": {"resource": "singleton", "argv": [], "paths": ["scripts/Invoke-IsolatedBootCheck.ps1"], "held": true},
     "links": {"resource": "repo", "argv": ["@links"], "paths": ["*.md"], "held": false},
     "mount": {"resource": "repo", "argv": ["python", "-B", "tests/CameraMount/run.py"], "paths": ["src/CameraMount.cs", "tests/CameraMount/*"], "held": false},
-    "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/LocalActionObserver.cs"], "held": false},
+    "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs"], "held": false},
     "openxr-depth": {"resource": "gpu", "argv": [], "paths": [], "held": false},
     "pointer": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UguiPointer.test_verify"], "paths": ["diagnostics/UguiPointer/*", "adapters/UguiPointer/*", "tests/UguiPointer/*"], "held": false},
     "policy": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tools.pr_readiness.test_policy", "tools.pr_readiness.test_single_app", "tools.pr_readiness.test_routing"], "paths": ["tools/pr_readiness/*", ".github/workflows/*", "tools/validation_queue/publisher/*"], "held": false},

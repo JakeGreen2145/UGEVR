@@ -47,13 +47,12 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
-    def test_local_action_observer_requires_player_only_for_live_component(self):
+    def test_local_action_observer_requires_player_for_executable_inputs(self):
         folder = "diagnostics/UnityOpenXR/"
-        for name in ("BuildLocalActionObserver.ps1", "ReadLocalActions.ps1"):
-            route = r.plan(subject(folder + name))
-            self.assertEqual(route["route"], "repo")
-            self.assertIn("actions-offline", route["tests"])
-        for paths in (["LocalActionObserver.cs"],
+        route = r.plan(subject(folder + "ReadLocalActions.ps1"))
+        self.assertEqual(route["route"], "repo")
+        self.assertIn("actions-offline", route["tests"])
+        for paths in (["LocalActionObserver.cs"], ["BuildLocalActionObserver.ps1"],
                       ["LocalActionObserver.cs", "ReadLocalActions.ps1", "BuildLocalActionObserver.ps1"]):
             change = subject(*(folder + name for name in paths))
             route = r.plan(change)
