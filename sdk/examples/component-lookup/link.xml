@@ -1,0 +1,11 @@
+<linker>
+  <assembly fullname="Assembly-CSharp">
+    <type fullname="UGEVR.Examples.ComponentProbe" preserve="all"/>
+    <type fullname="UGEVR.Examples.ProbeDial" preserve="all"/>
+    <type fullname="UGEVR.Examples.DialLookup" preserve="all"/>
+    <type fullname="UGEVR.Examples.DialScenario" preserve="all"/>
+    <type fullname="Ugevr.AuthoringBrowser" preserve="all"/>
+    <type fullname="Ugevr.AuthoringHandle" preserve="all"/>
+    <type fullname="Ugevr.AuthoringSelector" preserve="all"/>
+  </assembly>
+</linker>
