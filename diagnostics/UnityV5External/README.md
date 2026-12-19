@@ -13,8 +13,10 @@ inventory is in `docs/openxr-steamvr-collector.md` at OpenXR candidate
 records the D3D12 inputs to that inventory. Neither staging nor replay
 authorizes a player build, a driver change or an external session.
 
-The 16 paths in `08c95b31...9fc96e6` require **triage** under the deployed
-`08c95b31` catalog. This is a path assessment before PR binding. The
+The 16 external-scene paths in `61ce754...65f06f5` require **triage**
+under the deployed `60a67865` catalog. This comparison includes the
+optional physics reference from #557 in both trees. Recheck against
+the actual merge base before admission. The
 per-path rule in `routing._plan` rejects empty matches and matches limited
 to syntax and integrity, even when other files select functional suites.
 
@@ -30,6 +32,26 @@ The other eight paths select `controller`, `integrity`, `links`, `syntax`,
 cannot exercise the external loader. Obtain trusted coverage for the
 eight paths above and recompute the exact plan before submission. Keep
 external delivery a separate obligation even if the scripted check passes.
+
+## Controlled validation order
+
+1. Run the offline checks below on the exact candidate. Preserve the
+   package, compiled scene references and test outcomes. The shader
+   still requires the controlled player build.
+2. For a separately approved `v5-mono` regression, follow the
+   [Mono runbook](../UnityV5Mono/Validation.md) with the **default**
+   single-sample profile, its own private loader and a fresh stage.
+   Require 48 ordered pairs, 96 draws, 8192 correct pixels per eye,
+   restoration, release, ordered `CCLSI` closure, independent replay,
+   zero numeric exits and no remaining owned processes. Keep this
+   entire stage separate from the external overlay.
+3. Keep the external attempt outside the runnable queue until the
+   observer and isolation requirements below are demonstrated and a
+   distinct grant covers the exact loader, runtime, driver, collector,
+   client and cleanup plan. Require one exclusive lease throughout.
+   Refuse any ambiguous session or adapter, lost events, changed
+   selection, missing stereo witness or unconfirmed shutdown. Record
+   a refusal even if the application itself exited successfully.
 
 ## Offline preparation
 
