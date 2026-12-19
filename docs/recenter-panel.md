@@ -21,6 +21,21 @@ values apply only to that open, persist through brief moving-placement
 tracking recovery, and do not change either session placement preferences
 or game HUD geometry. Close and reopen explicitly to change them.
 
+### Opt-in wrist gaze activation
+
+A trusted host can explicitly call `ArmControlledWristPanel(reader)` with
+its dedicated pointer and tracked wrist pose. The injector waits for the
+standing-space head's forward ray to intersect the wrist panel and for a
+valid neutral pointer sample. It uses head direction as a gaze proxy and
+does not poll an eye tracker. The normal explicit Wrist placement call is
+unchanged.
+
+Aiming away after opening retires the registration and clears any held
+gesture before it can fire, including on the release frame. Invalid or
+lost wrist tracking also retires the watch. Looking back alone cannot
+reopen it. The host must arm it again and supply a neutral sample. No
+automatic device activation or gameplay input forwarding is added.
+
 ## Preview and apply the default placement
 
 With the same opt-in and exclusive reader, a trusted host can explicitly call

@@ -98,7 +98,7 @@ public partial class Injector
     long panelOrigin, panelSource, panelEditRevision;
     double panelTime, panelDistanceMeters, panelScale;
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
-    bool panelNavigation;
+    bool panelNavigation, panelWristGaze;
 
     void OnApplicationFocus(bool focused)
     {
@@ -175,6 +175,15 @@ public partial class Injector
         return OpenControlledPanel(reader, placement, placement == ControlledPanelPlacement.Wrist ? .12 : 1, 1);
     }
 
+    // Watch only a trusted host's wrist pose. The raw tracking head supplies
+    // the gaze ray; nothing is read from a controller or eye-tracking device.
+    public bool ArmControlledWristPanel(ReadControlledPanelPointer reader)
+    {
+        if (!OpenControlledPanel(reader,ControlledPanelPlacement.Wrist)) return false;
+        panelWristGaze=true;
+        return true;
+    }
+
     // Geometry belongs to this registration and never changes the game HUD.
     public bool OpenControlledPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement,
         double distanceMeters, double scale)
@@ -211,6 +220,7 @@ public partial class Injector
         panelReader = null;
         panelEditingPlacement = false;
         panelNavigation = false;
+        panelWristGaze = false;
         panelSuspended = false;
         panelRecoveryFrame = 0;
         panelRecoverySubmitted = false;
@@ -230,7 +240,8 @@ public partial class Injector
     void SuspendPanelTracking()
     {
         if (panelReader == null) return;
-        if (menuPanelOpen || panelEditingPlacement || panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
+        if (menuPanelOpen || panelEditingPlacement || panelWristGaze ||
+            panelPlacement == ControlledPanelPlacement.Fixed || panelGeneration != generation ||
             !PanelFresh(InputClock()) || !PanelRegistrationEligible() || poseCommands.HasShortcut)
         {
             ResetPanel();
@@ -335,6 +346,20 @@ public partial class Injector
             }
         }
         if (panelSuspended && pointer.Down) return;
+        if (panelWristGaze)
+        {
+            if (!RecenterPanel.TryRayPixel(anchor,RecenterPanel.PixelsPerMeter/panelScale,head,out _,out _))
+            {
+                if (panel.Visible) ResetPanel();
+                else panelTime=InputClock();
+                return;
+            }
+            if (!panel.Visible && pointer.Down)
+            {
+                panelTime=InputClock();
+                return;
+            }
+        }
         panelTime = InputClock();
         if (!panel.Visible)
         {

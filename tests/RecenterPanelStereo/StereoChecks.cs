@@ -350,10 +350,67 @@ public partial class Injector
             session.AppliedPanelPlacement == ControlledPanelPlacement.Fixed, "explicit open overrides preference without saving");
         CloseControlledPanel(read);
         CheckStatus();
+        CheckWristGaze();
         CheckMenuEntry();
         CheckGeometry();
         CheckPlacementNavigation();
         Console.WriteLine("PASS controlled panel stereo, placement, recovery, settings preview/apply/rollback, pointer and cleanup");
+
+        void CheckWristGaze()
+        {
+            var originBefore=origin.Center;
+            var yawBefore=origin.Yaw;
+            var countBefore=session.CameraShortcutCount;
+            var appliedBefore=Logger.applied;
+            var savedHead=head;
+            var away=new RigidPose(new Position(0,0,0),Orientation.Identity);
+            var gazing=new RigidPose(away.Position,Orientation.Yaw(Math.Atan2(.45,.52)));
+            sample.Wrist=new RigidPose(new Position(.45,0,.4),Orientation.Identity);
+            sample.Aim=away;
+            sample.Down=false;
+            head=away;
+            Check(ArmControlledWristPanel(read) && !ArmControlledWristPanel(read),"explicit exclusive wrist activation");
+            for(int i=0;i<30;i++) Step();
+            Check(panelReader==read && !panel.Visible && GL.vertices.Count==0,"watching off wrist does not draw or expire fresh feed");
+
+            head=gazing;
+            sample.Down=true;
+            Step();
+            Check(!panel.Visible && GL.vertices.Count==0,"held input cannot gaze-open the wrist panel");
+            sample.Down=false;
+            Step();
+            Check(panel.Visible && GL.vertices.Count==8 && Math.Abs(panel.Anchor.Position.X-.45)<1e-8 &&
+                Math.Abs(panel.Anchor.Position.Z-.52)<1e-8,"neutral gaze opens at the tracked wrist");
+            foreach(bool releaseOnLookAway in new[]{false,true})
+            {
+                PointAt(200,100);
+                Step();
+                sample.Down=true;
+                Step();
+                Check(panel.Pressed==PanelAction.Recenter,"owned wrist panel captured primary press");
+                head=away;
+                if (releaseOnLookAway) sample.Down=false;
+                Step();
+                Closed();
+                Check(panelStereo==null,"look-away retires stereo resources immediately");
+                head=gazing;
+                sample.Down=false;
+                Step();
+                Closed();
+
+                Check(ArmControlledWristPanel(read),"explicit wrist rearm after look-away");
+                Step();
+                Check(panel.Visible,"fresh neutral gaze can reopen");
+            }
+            sample.Wrist=null;
+            Step();
+            Closed();
+            Check(!poseCommands.HasShortcut && Logger.applied==appliedBefore &&
+                session.CameraShortcutCount==countBefore && origin.Center.Equals(originBefore) && origin.Yaw.Equals(yawBefore),
+                "look-away and wrist loss retire without changing gameplay tracking");
+            head=savedHead;
+            sample.Aim=head;
+        }
 
         void CheckPlacementNavigation()
         {
