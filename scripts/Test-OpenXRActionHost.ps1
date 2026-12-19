@@ -1,7 +1,9 @@
-param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$FeedbackOnly)
+param([string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion, [switch]$FeedbackOnly, [switch]$ConfirmOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 [void]$PSBoundParameters.Remove("FeedbackOnly")
+[void]$PSBoundParameters.Remove("ConfirmOnly")
+if ($ConfirmOnly -and $FeedbackOnly) { throw 'Select only one managed contract' }
 $root = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 $hostDir = Join-Path $root.FullName 'host'
 $loaderDir = Join-Path $root.FullName 'probe'
@@ -235,12 +237,23 @@ function Build-ActionContract([string]$Entry) {
         'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
         'OpenXRLocalInput','OpenXRLocalFeedback','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
     $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
+    $managed += "$repo\tests\OpenXRLocalConfirmContract.cs"
     $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
     & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:$Entry /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
     if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
 }
 
 try {
+    if (!$FeedbackOnly) {
+        $confirmDir = New-Item -ItemType Directory -Path (Join-Path $root.FullName 'confirm')
+        Push-Location $confirmDir.FullName
+        try {
+            Build-ActionContract 'LocalConfirmContract'
+            & .\Contract.exe
+            if ($LASTEXITCODE) { throw 'Managed confirm mapping failed' }
+        } finally { Pop-Location }
+        if ($ConfirmOnly) { return }
+    }
     if ($FeedbackOnly) {
         [void](New-Item -ItemType Directory -Path $hostDir)
         Push-Location $hostDir
