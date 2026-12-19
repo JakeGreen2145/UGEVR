@@ -439,6 +439,29 @@ camera restoration and `close CCLSI`. This negative control is confined
 to WARP. A player run requires separate authorization, the usual 48-pair
 proof and the cleanup requirements below.
 
+### Retained upright result (#507)
+
+On 19 December 2026, `v5-mono-upright-262cb15` attempt 1 passed on
+`262cb1578e7632d74a3578909cde10b581ab5c87` against frozen base
+`f6381cc514a7abf0363667ab7c0ef0cdea28cb42`. The private Unity 2019.4.31f1
+Win64 Mono D3D12 player completed 48 single-sample `-Upright` pairs
+across four poses (96 draws). Every pair reported
+`chart=upper-right gpuY=positive winding=restored`. Both 128×64 eyes
+matched all 8,192 pixels directly on every pair, with `reverseDiff=64,64`.
+Independent replay confirmed `rowZero=positiveY`, restoration, target
+release and ordered drain (`CCLSI`).
+
+Editor, player, observer and replay exited zero. Two cleanup snapshots
+found no remaining owned processes. The earlier `2032260` attempt remains
+failed. This observation covers only the private scripted upright profile.
+Default rendering, 4× MSAA and external compositor output were outside it.
+
+| Retained evidence | SHA-256 |
+|---|---|
+| Preflight | `db6cb40e7f9fa9e694d8cab9f21ac62bdc44bec0e785a78a99592e0eaf4d03a0` |
+| Run | `179b60fc5a5441131bd3332f2ce6a05872bba25cd037e11afd8f46f6da0d2cb8` |
+| Individual record digest | `cf331d53d6a280a37ee2552b71e7f3fa0596b02fcc989fb81c2e742c65e1323a` |
+
 ## Exclusive validator after separate authorization and lease claim
 
 Authorize the BepInEx overlay with its pinned Doorstop winhttp.dll only for
