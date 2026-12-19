@@ -1,0 +1,52 @@
+[
+  {
+    "pr": 288,
+    "head_ref": "trial/app-review-canary",
+    "path": "docs/agents/review-trial.md",
+    "heads": [
+      "c5942118a8d1641d68d4958a0de84795f9ea84f8"
+    ],
+    "evidence_sha256": [
+      "7e621a40c91c89c4c3542414967e979dcb00b34307c2e8f1bb84929072d41508"
+    ]
+  },
+  {
+    "pr": 299,
+    "head_ref": "trial/app-gate-v2",
+    "path": "docs/agents/review-trial.md",
+    "heads": [
+      "f72aa4324dfca0ca92d3cfead9233dcbbf2fd317",
+      "6c007709b29cc64b5b84dfad1b720a7bf4fc5f1f"
+    ],
+    "evidence_sha256": [
+      "a10274d0104eee72ea0725402ca7c5ad3345514d49c6bbf04dd0dfcc1503bfa4",
+      "dfbdb77d1bdaaf524f978aff817d46597a8d1ce17b86d52d3dccf437d688ecca"
+    ]
+  },
+  {
+    "pr": 306,
+    "head_ref": "trial/two-check-proof-v1",
+    "path": "docs/agents/review-trial-two-check.md",
+    "heads": [
+      "4330f95469209c092518945518ba5c06d79a99db"
+    ],
+    "evidence_sha256": [
+      "378742827f695f3a7d3f210e18e82325abd6ef111e1194b98cbcd328a46d3409",
+      "1e1948f76aaac58c40f6ba9a496069297de76b070ddc535de2deac1ddc71e002",
+      "da0952f413c8805914cff625b619506afde56f46277bae0c7601b63e41fa5969",
+      "7eb5b0f5a93b7610acb234ad738e19a571d51cc566720bce74bb212bd7b7623f"
+    ]
+  },
+  {
+    "pr": 308,
+    "head_ref": "trial/two-check-proof-v2",
+    "path": "docs/agents/review-trial-two-check-v2.md",
+    "heads": [
+      "d544c50aa300ff013419a88d70bb1ff4db942515"
+    ],
+    "evidence_sha256": [
+      "7840196a3a33c4866b0fa8442938b79bcf9d7ba0adda2bd17a33eacb4ab0b3a1",
+      "916b94bbeea27837b872955a991a96cb66af3e8d6db2658c00f83c14be939d7b"
+    ]
+  }
+]
