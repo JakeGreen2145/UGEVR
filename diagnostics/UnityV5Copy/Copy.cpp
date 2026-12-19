@@ -2,6 +2,9 @@
 #include <IUnityGraphicsD3D12.h>
 #include <wrl/client.h>
 #include <mutex>
+#ifdef UGEVR_V5_PLAYER
+#include "../UnityV5Player/Hooks.h"
+#endif
 
 using Microsoft::WRL::ComPtr;
 using namespace v5copy;
@@ -127,9 +130,15 @@ bool Record() {
 
 void UNITY_INTERFACE_API Render(int id, void* token) {
     std::lock_guard lock(guard);
+#ifdef UGEVR_V5_PLAYER
+    const bool accepted = probe::Delivered();
+#endif
     if (!job.outstanding || id != eventId || token != job.token) return;
     job.outstanding = false;
     job.result = Result::Failed;
+#ifdef UGEVR_V5_PLAYER
+    if (!accepted) return;
+#endif
     if (job.canceled || stopped) return;
     if (!Current()) {
         Invalidate();
@@ -144,6 +153,9 @@ void UNITY_INTERFACE_API Render(int id, void* token) {
     job.completion = fence;
     job.result = Result::Uncertain;
     job.value = binding->ExecuteCommandList(job.list.Get(), 2, job.states);
+#ifdef UGEVR_V5_PLAYER
+    probe::Submitted(before, job.value);
+#endif
     if (job.value <= before || job.value == UINT64_MAX || !Current()) {
         Invalidate();
         return;
@@ -156,6 +168,9 @@ Result Collect(Eyes* output) {
     if (job.result == Result::Uncertain) return Result::Uncertain;
     if (job.result == Result::Pending) {
         const auto done = job.completion->GetCompletedValue();
+#ifdef UGEVR_V5_PLAYER
+        probe::Observed(done);
+#endif
         if (done == UINT64_MAX || FAILED(job.owner->GetDeviceRemovedReason())) {
             job.result = Result::Uncertain;
             Invalidate();
@@ -217,7 +232,11 @@ bool V5Drain(bool shutdown) {
     return !job.token;
 }
 
+#ifdef UGEVR_V5_PLAYER
+void probe::Initialize(IUnityInterfaces* unity) {
+#else
 void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
+#endif
     if (module || !unity || !unity->GetInterface) return;
     auto* gfx = unity->Get<IUnityGraphics>();
     if (!gfx || !gfx->GetRenderer || !gfx->RegisterDeviceEventCallback ||

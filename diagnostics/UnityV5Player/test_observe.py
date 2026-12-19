@@ -1,0 +1,96 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import observe
+
+LOG = """Initialize engine version: 2019.4.31f1 (bd5abf232a62)
+Version: Direct3D 12.0 [level 12.1]
+UGEVR_V5 pass frames=4 cleanup=1 epoch=1 boot=24 render=24 marker=24 callbacks=1 left=13x7,28,1 right=13x7,28,1 before=2 submitted=8 completed=8 take=3 privateFence=1 matched=91,91 drained=1
+"""
+
+
+class ProbeTests(unittest.TestCase):
+    def test_log(self):
+        self.assertEqual(observe.verify(LOG)["submitted"], 8)
+        self.assertEqual(observe.verify(LOG.replace(",28,", ",27,"))["format"], 27)
+        for old, new in [
+                ("Direct3D 12", "Direct3D 11"), ("bd5abf232a62", "other"), ("frames=4", "frames=121"),
+                ("epoch=1", "epoch=0"), ("render=24", "render=25"), ("marker=24", "marker=0"),
+                ("callbacks=1", "callbacks=2"), ("right=13x7,28", "right=13x7,27"),
+                ("before=2", "before=8"), ("submitted=8", "submitted=0"), ("completed=8", "completed=7"),
+                ("completed=8", "completed=18446744073709551615"), ("take=3", "take=6"),
+                ("privateFence=1", "privateFence=0"), ("matched=91,91", "matched=91,90"),
+                ("drained=1", "drained=0"), ("cleanup=1", "cleanup=31"),
+                ("pass", "refused"), ("pass", "pass\n"), ("UGEVR_V5", "unknown")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                observe.verify(LOG.replace(old, new))
+        for extra in ("NullReferenceException: failed", "D3D12 ERROR: resource state", LOG.splitlines()[-1]):
+            with self.assertRaises(ValueError):
+                observe.verify(LOG + extra)
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.editor = self.root / "editor.exe"
+        self.editor.write_bytes(b"editor")
+        files = {}
+        for name in (*observe.SOURCES, observe.PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((observe.HERE / path.name).read_bytes() if name in observe.SOURCES else b"input")
+            files[name] = observe.digest(path)
+        self.sha = observe.save(self.root / "preflight.json", dict(editor=observe.VERSION,
+            probe="v5-player", editorHash=observe.digest(self.editor), editorPath=str(self.editor),
+            inputs=files, submitted=False))
+
+    def fake_run(self, args, cwd, timeout):
+        log = Path(args[-1])
+        if log.name == "editor.log":
+            for name in (observe.EXE, "UnityPlayer.dll", "UnityV5PlayerProbe_Data/Managed/Assembly-CSharp.dll",
+                         "UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll"):
+                path = self.root / "Player" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"input")
+            log.write_text("editor")
+        else:
+            log.write_text(LOG)
+        return type("Result", (), dict(returncode=0))
+
+    def test_preflight(self):
+        with patch("subprocess.run") as run:
+            for path in (self.root / "Assets/extra.cs", self.editor, self.root / observe.PLUGIN):
+                original = path.read_bytes() if path.exists() else None
+                path.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    observe.observe(self.root, self.sha, self.editor)
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+            run.assert_not_called()
+
+    def test_once_and_replay(self):
+        with patch("subprocess.run", side_effect=self.fake_run) as run:
+            observe.observe(self.root, self.sha, self.editor)
+            with self.assertRaises(ValueError):
+                observe.observe(self.root, self.sha, self.editor)
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual(observe.replay(self.root, self.sha)["completed"], 8)
+        with self.assertRaises(ValueError):
+            observe.replay(self.root, "0" * 64)
+        for name in ("editor-request.json", "editor.log", "player-request.json", "player.log",
+                     "player-exit.json", "build.json", "Player/UnityPlayer.dll",
+                     "Player/UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll"):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                observe.replay(self.root, self.sha)
+            path.write_bytes(original)
+
+
+if __name__ == "__main__":
+    unittest.main()
