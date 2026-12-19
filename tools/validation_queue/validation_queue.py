@@ -670,6 +670,8 @@ def execute(state, args):
         row = state["requests"][identifier]
         record_preparation(state, row, preparation, now)
         row["admission"] = binding
+        if getattr(args, "authority_checked_at", None):
+            row["admission_checked_at"] = args.authority_checked_at
         return {"created": True, "item": view(state, row)}
     if command == "import-history":
         historical = read(args.file)
@@ -749,6 +751,10 @@ def execute(state, args):
         if authority is not None or row.get("admission"):
             require(authority is not None and row.get("admission"), "current exclusive admission is required")
             require(not row["attempts"], "exclusive admission permits one attempt; use a fresh reviewed request")
+            if admitted_at := row.get("admission_checked_at"):
+                checked_at = getattr(args, "authority_checked_at", None)
+                require(nonempty(checked_at) and datetime.fromisoformat(checked_at) > datetime.fromisoformat(admitted_at),
+                        "claim requires a new original authority observation after admission")
             preparation = dict(state["preparations"][identifier])
             preparation.pop("recorded_at")
             require(authority(row["request"], preparation, timestamp()) == row["admission"],
