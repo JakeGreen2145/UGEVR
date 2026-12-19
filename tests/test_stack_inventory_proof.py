@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from diagnostics.stack_inventory_proof import PROOF, verify
+from diagnostics.stack_inventory_producer import publish
 
 
 @unittest.skipUnless(shutil.which("powershell.exe"), "Requires Windows PowerShell")
@@ -58,6 +59,27 @@ class StackInventoryProof(unittest.TestCase):
     def test_complete_exact_log_qualifies(self):
         self.retain(self.records)
         self.assertTrue(self.verify()[0])
+
+    def test_publish_only_after_matching_full_proof(self):
+        self.retain(self.records)
+        (self.base / PROOF).unlink()
+        (self.base / "launch.yaml").write_bytes(self.launch_bytes)
+        (self.base / "session").mkdir()
+        (self.base / "session" / "receipt.yaml").write_bytes(self.launch_bytes)
+        (self.base / "result.json").write_text(json.dumps(dict(run=self.base.name, restored=True)))
+        (self.base / "shutdown.json").write_text(json.dumps(dict(self.stop, GracefulExit=True)))
+        fields = {key: val for key, val in self.proof.items()
+                  if key not in ("schema", "client_run_id", "player_pid", "launch_sha256")}
+        completed = self.base / "stack-completed-inventory.json"
+        completed.write_text(json.dumps(dict(driverIsolation=dict(fields, server_log_sha256="f"*64))))
+        with self.assertRaisesRegex(ValueError, "digest"):
+            publish(self.base)
+        self.assertFalse((self.base / PROOF).exists())
+        completed.write_text(json.dumps(dict(driverIsolation=fields)))
+        publish(self.base)
+        self.assertTrue(self.verify()[0])
+        with self.assertRaises(FileExistsError):
+            publish(self.base)
 
     def test_mixed_and_incomplete_logs_refused(self):
         mixed = self.records[:4] + [self.records[2].replace("unityvrtest", "SlimeVR")] + self.records[4:]

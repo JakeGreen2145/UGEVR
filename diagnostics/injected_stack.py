@@ -1,6 +1,6 @@
 """Bounded controller session for the disposable Unity stack player."""
+import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +14,7 @@ import yaml
 from .measure_simulated_eyes import audit
 from .run_smoke import ROOT, PROBE, check_deployed_files, package_identity, verify_restored_payload
 from .smoke_scenarios import capture, require
+from .stack_inventory_producer import check_admission
 
 
 def verify_temporal(log, frames, cameras):
@@ -180,12 +181,10 @@ def verify(folder, log, universal=False, overlay=False, hd=False, temporal=False
     return metrics
 
 
-def run(name, package, universal=False, overlay=False, hd=False):
+def run(name, package, universal=False, overlay=False, hd=False, *, admission_hash):
     require(re.fullmatch("unity-stack-[0-9a-f]{32}", name), "Invalid stack run")
-    settings = json.loads((Path(os.environ["VR_CONFIG_PATH"])/"steamvr.vrsettings").read_bytes())
-    require(settings["steamvr"]["forcedDriver"] == "unityvrtest" and settings["driver_unityvrtest"]["cantedEyes"],
-            "Expected isolated canted simulator")
     base = ROOT/"evidence"/name
+    check_admission(base, admission_hash)
     folder = base/"session"
     root = ROOT/"build"/name/"Player"
     exe = root/"Stack.exe"
@@ -222,6 +221,7 @@ def run(name, package, universal=False, overlay=False, hd=False):
         args += ["--game-arg", arg]
     start = time.monotonic()
     try:
+        check_admission(base, admission_hash)
         launch = command("launch.yaml", args, 105)
         require(launch["state"] == "active" and Path(launch["executable"]) == exe, "Unexpected launch")
         (folder/"receipt.yaml").write_bytes((base/"launch.yaml").read_bytes())
@@ -240,6 +240,7 @@ def run(name, package, universal=False, overlay=False, hd=False):
                         and int(resumed["submitted_pairs"]) > int(resumed["pairs_at_ack"]),
                         "No new stereo pair after restart")
             time.sleep(.5)
+            check_admission(base, admission_hash)
             probe = command(f"session/probe-stack-{i}.json", [PROBE], 8)
             require(probe["valid"] and probe["focusProcess"] == probe["lastRenderer"] == int(launch["process_id"])
                     and probe["serial"] == "unityvr-diagnostic-simulated-hmd-001", "Unexpected headset or renderer")
@@ -268,8 +269,15 @@ if __name__ == "__main__":
                          result.get("highDefinition", False), result.get("temporal", False),
                          require_wait=result.get("requireWait", "poseWaitAtLastCapture" in result.get("metrics", {})))
         print(json.dumps(dict(scope="recorded frames", metrics=metrics)))
-    elif len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ("--universal", "--universal-overlay", "--high-definition")):
-        run(sys.argv[1], Path(sys.argv[2]), sys.argv[-1] in ("--universal", "--universal-overlay"),
-            sys.argv[-1] == "--universal-overlay", sys.argv[-1] == "--high-definition")
     else:
-        raise SystemExit("Use --replay RUN or launch via Test-UnityCameraStack.ps1 -Package")
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("run")
+        parser.add_argument("package", type=Path)
+        parser.add_argument("--admission-hash", required=True)
+        options = parser.add_mutually_exclusive_group()
+        options.add_argument("--universal", action="store_true")
+        options.add_argument("--universal-overlay", action="store_true")
+        options.add_argument("--high-definition", action="store_true")
+        cli = parser.parse_args()
+        run(cli.run, cli.package, cli.universal or cli.universal_overlay, cli.universal_overlay,
+            cli.high_definition, admission_hash=cli.admission_hash)

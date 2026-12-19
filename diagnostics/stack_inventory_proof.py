@@ -27,10 +27,11 @@ def hex_digest(value):
     return isinstance(value, str) and re.fullmatch("[a-fA-F0-9]{64}", value)
 
 
-def verify(base, launch, launch_bytes, stop):
+def verify(base, launch, launch_bytes, stop, *, raw=None):
     """Return a public reason without exposing the proof's private paths."""
     try:
-        raw = read_local(base, base / PROOF, 16384)
+        if raw is None:
+            raw = read_local(base, base / PROOF, 16384)
     except FileNotFoundError:
         return False, "No retained simulator-only inventory proof."
     except (OSError, ValueError):

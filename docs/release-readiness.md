@@ -63,3 +63,14 @@ qualification flag and reason without the private paths.
 Historical runs without contemporaneous proof remain eligible for historical
 replay only. See the [driver isolation audit](driver-isolation-audit.md) for
 the mixed-driver examples and their retained observations.
+
+Future packaged stack runs capture this receipt automatically. The shared
+inventory helper verifies private startup before the stack worker runs.
+The worker rechecks admission before preparing deployment, before launch
+and before each observation probe. After verified player restoration and
+graceful SteamVR shutdown, the wrapper checks the completed log and publishes
+the stack receipt only after the offline consumer accepts its player binding.
+Owned shutdown runs only after a fresh inventory check because it uses an
+idle probe. An unaudited runtime, including after partial startup or refused
+admission, stays untouched for authorized recovery. Preserve the private
+evidence if shutdown or the final inventory check fails. This sequence requires separate authorization to launch SteamVR.
