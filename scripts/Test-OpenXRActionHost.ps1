@@ -7,7 +7,108 @@ $hostDir = Join-Path $root.FullName 'host'
 $loaderDir = Join-Path $root.FullName 'probe'
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
+
+function Test-ActionProcess {
+    # Exercise the production function without running the Unity staging script.
+    $tokens = $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile(
+        "$PSScriptRoot\Test-UnityOpenXRProbe.ps1", [ref]$tokens, [ref]$errors)
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -eq 'Invoke-ProbeProcess' }, $false)
+    if ($errors -or !$fn) { throw 'Missing probe process function' }
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $ActionClient = $true
+    $run = $root.Name
+    $project = $root.FullName
+    $player = (New-Item -ItemType Directory "$project\synthetic player").FullName
+    $exe = "$player\Probe.exe"
+    @'
+using System;
+using System.IO;
+using System.Threading;
+class SyntheticChild {
+    static int Main(string[] args) {
+        string log = args[3];
+        if (args[2] != "-logFile" || !File.Exists(log + ".intent.json")) return 101;
+        if (args[0] != "exit") {
+            using (var gate = EventWaitHandle.OpenExisting(args[0]))
+                if (!gate.WaitOne(15000)) return 102;
+        }
+        File.WriteAllText(log, "natural exit");
+        return int.Parse(args[1]);
+    }
+}
+'@ | Set-Content "$player\Child.cs" -Encoding ASCII
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$exe" "$player\Child.cs"
+    if ($LASTEXITCODE) { throw 'Synthetic child compilation failed' }
+    $editor = "$player\Editor.exe"
+    Copy-Item $exe $editor
+    foreach ($code in 0,17) {
+        $script:canRemove = $true
+        $log = "$player\normal-$code.log"
+        $result = Invoke-ProbeProcess $exe @('exit',"$code") $log 10
+        $receipt = Get-Content "$log.outcome.json" -Raw | ConvertFrom-Json
+        if ($result -isnot [int] -or $result -ne $code -or $receipt.exitCode -ne $code -or
+            $receipt.status -ne 'exited' -or $script:canRemove -ne ($code -eq 0)) { throw 'Wrong numeric exit' }
+    }
+    $logs = (New-Item -ItemType Directory "$project\logs").FullName
+    $script:canRemove = $true
+    [void](Invoke-ProbeProcess $editor @('exit','0') "$logs\editor.log" 10)
+    [void](Invoke-ProbeProcess $exe @('exit','0') "$logs\player.log" 10)
+    'fixture' | Set-Content "$logs\LogOutput.log","$logs\distribution.yaml"
+    $pin = $ast.Find({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and
+        $n.Extent.Text.StartsWith('if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth)') }, $false)
+    $pinEvidence = [scriptblock]::Create($pin.Extent.Text)
+    $report = @{ passed = $true }
+    . $pinEvidence
+    if (!$report.passed -or $report.logs.Count -ne 10) { throw 'Incomplete action evidence' }
+    Remove-Item -LiteralPath "$logs\player.log.owned.json"
+    . $pinEvidence
+    if ($report.passed -or $report.failure -notlike '*player.log.owned.json') { throw 'Accepted missing ownership' }
+    foreach ($phase in 'editor','player') {
+        $gateName = [guid]::NewGuid().ToString('N')
+        $gate = [Threading.EventWaitHandle]::new($false, 'ManualReset', $gateName)
+        $log = "$player\$phase.log"
+        $file = if ($phase -eq 'editor') { $editor } else { $exe }
+        $script:canRemove = $true
+        $child = $null
+        try {
+            try {
+                Invoke-ProbeProcess $file @($gateName,'23') $log 0
+                throw 'Continued after timeout'
+            } catch {
+                if ($_.Exception.Message -notlike 'Action probe timed out.*') { throw }
+            }
+            try {
+                Invoke-ProbeProcess $exe @('exit','0') "$log.later" 10
+                throw 'Launched after timeout'
+            } catch {
+                if ($_.Exception.Message -notlike 'Previous action process unresolved*') { throw }
+            }
+            $owned = Get-Content "$log.owned.json" -Raw | ConvertFrom-Json
+            $timeout = Get-Content "$log.outcome.json" -Raw | ConvertFrom-Json
+            $child = [Diagnostics.Process]::GetProcessById($owned.pid)
+            # Retain a query handle before releasing the synthetic child's gate.
+            [void]$child.Handle
+            if ($script:canRemove -or $timeout.status -ne 'timeout' -or $timeout.pid -ne $owned.pid -or
+                $owned.path -ne $child.MainModule.FileName -or $owned.path -ne $file -or
+                $owned.startUtc -ne $child.StartTime.ToUniversalTime().ToString('o') -or
+                $owned.project -ne $project -or $owned.log -ne $log -or $owned.run -ne $run -or
+                (Test-Path "$log.later.intent.json")) { throw 'Timeout lost ownership or continued' }
+            [void]$gate.Set()
+            if (!$child.WaitForExit(10000) -or $child.ExitCode -ne 23 -or
+                (Get-Content $log -Raw) -ne 'natural exit') { throw "Wrong natural exit for $phase ($($child.ExitCode))" }
+        } finally {
+            [void]$gate.Set()
+            if ($child) { $child.Dispose() }
+            $gate.Dispose()
+        }
+    }
+    Write-Output 'PASS passive editor/player timeouts, owned natural exits and numeric results'
+}
+
 try {
+    Test-ActionProcess
     & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -IncludeActions -IncludePoseSdk -Tools $tools -OutputDirectory $hostDir
     & (Join-Path $PSScriptRoot 'Build-OpenXRProbeLoader.ps1') -ActionClient -OutputDirectory $loaderDir @PSBoundParameters
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }

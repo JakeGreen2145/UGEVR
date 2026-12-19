@@ -64,6 +64,40 @@ $canRemove = $true
 
 function Invoke-ProbeProcess($file, $options, $log, $seconds) {
     $working = if ($file -eq "$player\Probe.exe") { $player } else { $project }
+    if ($ActionClient) {
+        # Keep the stage on any uncertainty, including failure to persist ownership.
+        if (!$script:canRemove) { throw 'Previous action process unresolved or failed. Keep lease.' }
+        $script:canRemove = $false
+        $path = (Resolve-Path -LiteralPath $file).ProviderPath
+        $record = [ordered]@{ run = $run; path = $path; project = $project; log = $log; seconds = $seconds }
+        $record | ConvertTo-Json | Out-File -LiteralPath "$log.intent.json" -Encoding UTF8 -NoClobber
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = $path
+        $start.WorkingDirectory = $working
+        $start.Arguments = ($options + @('-logFile', ('"' + $log + '"'))) -join ' '
+        $start.UseShellExecute = $false
+        $start.WindowStyle = 'Hidden'
+        $start.CreateNoWindow = $true
+        $child = [Diagnostics.Process]::Start($start)
+        try {
+            $record.pid = $child.Id
+            $record.startUtc = $child.StartTime.ToUniversalTime().ToString('o')
+            $record | ConvertTo-Json | Out-File -LiteralPath "$log.owned.json" -Encoding UTF8 -NoClobber
+            if (!$child.WaitForExit($seconds * 1000)) {
+                $record.status = 'timeout'
+                $record | ConvertTo-Json | Out-File -LiteralPath "$log.outcome.json" -Encoding UTF8 -NoClobber
+                throw "Action probe timed out. Keep lease and reconcile PID $($child.Id) using $log.owned.json. Retained $project"
+            }
+            $record.exitCode = $child.ExitCode
+            if ($record.exitCode -isnot [int]) { throw "Missing numeric exit for $log" }
+            $record.status = 'exited'
+            $record | ConvertTo-Json | Out-File -LiteralPath "$log.outcome.json" -Encoding UTF8 -NoClobber
+            $script:canRemove = $record.exitCode -eq 0
+            return $record.exitCode
+        } finally {
+            $child.Dispose()
+        }
+    }
     $process = Start-Process -FilePath $file -WorkingDirectory $working -WindowStyle Hidden -PassThru -ArgumentList (
         $options + @('-logFile', ('"' + $log + '"')))
     if (!$process.WaitForExit($seconds * 1000)) {
@@ -284,10 +318,20 @@ try {
             $report.passed = $false
         }
     }
-    if ($EdgeOcclusion -or $MatchedDepth) {
+    if ($ActionClient -or $EdgeOcclusion -or $MatchedDepth) {
         $report.logs = [ordered]@{}
-        foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
+        $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
+        if ($ActionClient) {
+            foreach ($phase in 'editor','player') {
+                $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
+            }
+        }
+        foreach ($name in $names) {
             if (Test-Path -LiteralPath "$logs\$name") { $report.logs[$name] = (Get-FileHash -LiteralPath "$logs\$name").Hash }
+            elseif ($ActionClient -and $report.passed) {
+                $report.passed = $false
+                $report.failure = "Missing action evidence $name"
+            }
         }
     }
     if ($InjectorArchive) { $report.archiveSha256 = $ArchiveSha256 }

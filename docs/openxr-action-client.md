@@ -57,6 +57,22 @@ session, installation, SteamVR, runtime registration or hardware is required.
 Stop on first refusal and retain the evidence directory. Confirm zero residual
 processes. Preserve the independently recorded archive and result.json hashes.
 
+For this mode the editor (240 seconds) and player (90 seconds) have passive
+timeouts. Retain and hash the process receipts alongside the logs. For each
+of `editor.log` and `player.log`, the runner writes `.intent.json` before
+launch, then `.owned.json` with the PID and UTC creation time from the new
+process handle before waiting. Both identify the exact executable, run,
+project and log. Require matching `.outcome.json` records with status
+`exited` and numeric exit code zero for both processes on success.
+
+On timeout the runner records `timeout`, retains the project and fails.
+Do not launch another process, force termination or retry. Keep the lease
+while reconciling the PID, UTC creation time and executable against the
+owned record and the project and log arguments against the launch intent.
+Check descendants and independent cleanup before release. Missing receipts,
+PID reuse or uncertain ownership require escalation with the lease held.
+A later natural exit does not turn a timeout into a pass.
+
 For offline replay set $dir to the retained evidence directory, $pin and
 $resultPin to the respective independent hashes.
 
@@ -67,6 +83,21 @@ $r = Get-Content "$dir/result.json" -Raw | ConvertFrom-Json
 if (!$r.passed -or !$r.actions -or $r.archiveSha256 -ne $pin -or $r.run -ne (Split-Path $dir -Leaf)) { throw 'Wrong run' }
 foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
     if ((Get-FileHash "$dir/$name").Hash -ne $r.logs.$name) { throw "Changed $name" }
+}
+foreach ($phase in 'editor','player') {
+    foreach ($part in 'intent','owned','outcome') {
+        $name = "$phase.log.$part.json"
+        if ((Get-FileHash "$dir/$name").Hash -ne $r.logs.$name) { throw "Changed $name" }
+    }
+    $intent = Get-Content "$dir/$phase.log.intent.json" -Raw | ConvertFrom-Json
+    $owned = Get-Content "$dir/$phase.log.owned.json" -Raw | ConvertFrom-Json
+    $end = Get-Content "$dir/$phase.log.outcome.json" -Raw | ConvertFrom-Json
+    foreach ($key in 'run','path','project','log','seconds') {
+        if (!$intent.$key -or $intent.$key -ne $owned.$key -or $owned.$key -ne $end.$key) { throw "Changed $key" }
+    }
+    if ($end.run -ne $r.run -or $owned.pid -le 0 -or $end.pid -ne $owned.pid -or
+        !$owned.startUtc -or $end.startUtc -ne $owned.startUtc -or $end.status -ne 'exited' -or
+        ($end.exitCode -isnot [int] -and $end.exitCode -isnot [long]) -or $end.exitCode -ne 0) { throw "Invalid $phase" }
 }
 $frames = & ./scripts/Read-UnityOpenXRProbe.ps1 -Injected -Log "$dir/player.log" -ExitCode $r.exitCode
 if (!$frames.passed) { throw $frames.failure }
