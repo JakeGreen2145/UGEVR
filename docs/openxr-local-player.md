@@ -185,6 +185,37 @@ Offline menu checks cover nested holds, wrong-thread release, capture during
 a callback or a pending pair, cancellation refusal and fresh readmission.
 The earlier controlled player result below did not exercise menu capture.
 
+## Record cooperative feedback in software
+
+After binding or selecting a source, the selected component can opt in once
+with `feedback = input.RecordFeedback(this)` on the Unity thread. Store the
+returned `OpenXRLocalFeedback` for that selection. Inside `AcceptOpenXR`
+the component may answer a `Sample` with its own two motor values.
+
+~~~csharp
+if (next.Phase == OpenXRLocalPhase.Sample && next.West && !State.West)
+    feedback.TryRumble(this, next, 0.25f, 0.75f);
+~~~
+
+A true return stages one reply to the current sample. Both the exact receiver
+and the current event are required, including the selected source and device.
+Peer, stale, duplicate, off-thread, nonfinite and out-of-callback requests
+return false. Admission and cancellation cannot request feedback. The
+recorder commits only after the player accepts and remains eligible.
+
+Read `Left` (low motor, 80 Hz) and `Right` (high motor, 160 Hz) on the
+Unity thread. Each snapshot reports intensity and pulse and explicit stop
+counts. Positive values clamp at one and replace that hand's pulse for
+100 ms. Nonpositive values stop only an active hand. Expiry needs no update
+and does not count as an explicit stop. Menu capture, source change, unbind
+or detected ownership loss discards staged work and stops both active hands
+before cancellation. A new binding needs its own opt-in and neutral admission.
+
+The sealed recorder has no device backend. `ActuatorAvailable` is always
+false. This tests cooperative replies and software timing only, including
+cached gamepad input. It does not intercept game rumble commands or establish
+Unity gameplay, runtime origin readiness or physical vibration.
+
 ## Controlled component delivery
 
 The [scripted Mono D3D11 player](https://github.com/JakeGreen2145/UGEVR/pull/360)

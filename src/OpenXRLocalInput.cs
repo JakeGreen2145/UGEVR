@@ -28,6 +28,12 @@ namespace Ugevr
 
         public bool Bound { get { return binding != null && binding.Bound; } }
 
+        public OpenXRLocalFeedback RecordFeedback(MonoBehaviour player)
+        {
+            if (binding == null) throw new InvalidOperationException("No selected local player");
+            return binding.RecordFeedback(player as IOpenXRLocalPlayer);
+        }
+
         public void Bind(Injector source, MonoBehaviour player)
         {
             var sink = player as IOpenXRLocalPlayer;

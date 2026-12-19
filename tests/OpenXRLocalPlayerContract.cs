@@ -144,6 +144,7 @@ internal sealed class LocalPlayerContract
     readonly Injector injector;
     readonly string mode;
     IDisposable menu;
+    OpenXRLocalFeedback feedback;
     internal readonly OpenXRActionRoute Route;
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -205,6 +206,23 @@ internal sealed class LocalPlayerContract
             local.SelectGamepad(player, 42);
             Refuses(() => local.SelectGamepad(player, 42));
         }
+        if (mode == "switch" || mode == "pad" || mode == "disable" || mode == "menu-held") {
+            Refuses(() => other.RecordFeedback(peer));
+            Refuses(() => local.RecordFeedback(peer));
+            feedback = local.RecordFeedback(player);
+            Refuses(() => local.RecordFeedback(player));
+            player.During = Reply;
+        }
+    }
+
+    void Reply()
+    {
+        var input = player.Events[player.Events.Count-1];
+        Check(!feedback.TryRumble(peer, input, 1, 1), "peer feedback");
+        Check(feedback.TryRumble(player, input, .25f, .75f) == (input.Phase == OpenXRLocalPhase.Sample),
+              "feedback outside a selected sample");
+        Check(!feedback.TryRumble(player, input, 1, 1), "duplicate feedback");
+        if (input.Phase == OpenXRLocalPhase.Cancelled) Check(feedback.Closed, "late feedback cleanup");
     }
 
     internal void BeforeFrame(int sample)
@@ -219,8 +237,10 @@ internal sealed class LocalPlayerContract
         if (sample != 4) return;
         if (mode == "menu-held") {
             player.During = () => {
-                player.During = null;
+                Reply();
+                player.During = Reply;
                 menu = injector.CaptureLocalInputForMenu();
+                Check(feedback.Closed && feedback.Accepted == 0, "menu committed a staged reply");
                 Check(!local.Bound && player.Held, "expected deferred cancellation");
             };
         }
@@ -378,14 +398,84 @@ internal sealed class LocalPlayerContract
 
     internal void CheckClosed()
     {
+        if (feedback != null)
+            Check(feedback.Closed && feedback.Accepted == (mode == "menu-held" ? 0 : 1) &&
+                  feedback.Left.Intensity == 0 && feedback.Right.Intensity == 0, "feedback outlived selection");
         local.Unbind();
         CheckFrame(8);
         Refuses(() => local.Bind(injector, player));
         Check(Route.Receipts.Length == 0, "simultaneous recording route");
         if (mode.StartsWith("menu-")) Console.WriteLine("PASS local ownership " + mode);
         CheckLifetime();
-        if (mode == "pad") CheckGamepad();
+        if (mode == "pad") { CheckGamepad(); CheckFeedback(); }
         Console.WriteLine("PASS local component admission, accepted native pair, peer isolation and neutral release");
+    }
+
+    static void CheckFeedback()
+    {
+        var slot = new OpenXRLocalDelivery();
+        var receiver = new Player();
+        var pair = new ActionPair { Generation=1, Number=3, DisplayTime=30, Profile=1 };
+        var zero = new OwnedDualPadState();
+        long time = 0;
+        var link = slot.Bind(receiver, () => true);
+        var output = link.RecordFeedback(receiver, () => time);
+        slot.Publish(pair, 0, zero);
+        float low = 1.5f, high = -1;
+        OpenXRLocalEvent previous = new OpenXRLocalEvent();
+        receiver.During = () => {
+            var input = receiver.Events[receiver.Events.Count-1];
+            if (input.Phase != OpenXRLocalPhase.Sample) {
+                Check(output.Closed && output.Left.Intensity == 0 && output.Right.Intensity == 0,
+                    "cancel before feedback stop");
+                return;
+            }
+            var wrong = input;
+            wrong.DeviceId++;
+            Check(!output.TryRumble(receiver, wrong, 1, 1) && !output.TryRumble(receiver, previous, 1, 1) &&
+                  !output.TryRumble(receiver, input, float.NaN, 1) &&
+                  !output.TryRumble(receiver, input, 1, float.PositiveInfinity), "unowned or malformed feedback");
+            bool accepted = true;
+            var worker = new System.Threading.Thread(() => accepted = output.TryRumble(receiver, input, 1, 1));
+            worker.Start();
+            worker.Join();
+            Check(!accepted && output.TryRumble(receiver, input, low, high), "feedback thread");
+            previous = input;
+        };
+        Action send = () => { ++pair.Number; slot.Publish(pair, 0, zero); };
+        send();
+        Check(!output.ActuatorAvailable && !output.TryRumble(receiver, previous, 1, 1) &&
+              output.Left.Intensity == 1 && output.Left.FrequencyHz == 80 && output.Right.Pulses == 0, "left clamp");
+        time = 50;
+        low = 0; high = .625f;
+        send();
+        Check(output.Left.Stops == 1 && output.Left.Intensity == 0 && output.Right.FrequencyHz == 160,
+              "hand isolation");
+        time = 149;
+        Check(output.Right.Intensity == .625f, "short pulse");
+        ++time;
+        Check(output.Right.Intensity == 0 && output.Right.Stops == 0, "missing expiry");
+        low = .25f;
+        send();
+        slot.Revoke(); // Same path as a menu capture outside the callback.
+        link.Dispose();
+        Check(output.Accepted == 3 && output.Left.Stops == 2 && output.Right.Stops == 1, "duplicate or missing stop");
+        var old = output;
+        receiver.During = null;
+        link = slot.Bind(receiver, () => true);
+        output = link.RecordFeedback(receiver, () => time);
+        slot.Publish(pair, 0, zero);
+        receiver.During = () => {
+            var input = receiver.Events[receiver.Events.Count-1];
+            if (input.Phase == OpenXRLocalPhase.Sample)
+                Check(!old.TryRumble(receiver, input, 1, 1) && !output.TryRumble(receiver, previous, 1, 1) &&
+                      output.TryRumble(receiver, input, 1, 1), "stale binding");
+        };
+        receiver.RefuseSample = true;
+        Refuses(send);
+        Check(output.Closed && output.Accepted == 0 && output.Left.Pulses == 0 && output.Right.Pulses == 0,
+              "feedback committed after refusal");
+        Console.WriteLine("PASS selected software hands, clamp, expiry, refusal and cancellation");
     }
 
     static void CheckGamepad()
