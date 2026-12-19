@@ -41,7 +41,7 @@ Use a clean test copy of a game you own. **A copied game can still write to your
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.
 
-For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) transfer build-specific settings while preserving personal calibration. [Support bundles](docs/support-bundle.md) let you preview diagnostic summaries before exporting a local ZIP.
+For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) let you review build-specific settings before import and preserve personal calibration. [Support bundles](docs/support-bundle.md) let you preview diagnostic summaries before exporting a local ZIP.
 
 ## Experimental work
 
@@ -49,6 +49,7 @@ For longer-lived setups, the [installation manager](docs/persistent-installation
 | --- | --- | --- |
 | Unity rendering | [Controlled Unity 2019 players](docs/compatibility-matrix.md) exercised Built-in, URP 7 and HDRP 7 with Mono, D3D11 and OpenVR. | Verify additional games, engine versions and render pipelines. IL2CPP injection is unavailable. |
 | OpenXR | A [Unity 2019 D3D11 player](docs/openxr-probe-loader.md) passed baseline rendering, focus loss, session restart and eye target replacement with a scripted loader. Each run verified eight stereo pairs and clean shutdown. | Verify automatic recovery, color handling, game integration and at least two real OpenXR runtime families. |
+| Extension SDK | An independently compiled C client read head poses from a [controlled native host](sdk/README.md). | Connect the publisher to the injector frame loop. |
 | Direct3D 12 | The [Unity plugin and managed scheduler](docs/unity-d3d12-plugin.md) passed scripted callback, stereo copy and resource lifetime checks on CPU WARP. | Verify live Unity queue ordering, resource transitions and compositor submission. |
 
 OpenXR and D3D12 are outside the default game path. The [compatibility matrix](docs/compatibility-matrix.md) tracks 24 combinations of scripting backend, pipeline, graphics API and VR runtime. Three have controlled player evidence.
