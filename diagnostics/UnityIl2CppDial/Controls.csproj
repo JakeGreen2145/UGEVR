@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <StartupObject>Controls</StartupObject>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="BuildDial.cs;DialPlayer.cs" />
+    <Compile Include="../../src/AuthoringBrowser.cs;../../src/AuthoringSelector.cs;../../tests/Authoring/Surface.cs" />
+    <Compile Include="../../sdk/examples/component-lookup/*.cs" Exclude="../../sdk/examples/component-lookup/ComponentProbe.cs" />
+  </ItemGroup>
+</Project>
