@@ -135,16 +135,31 @@ namespace Ugevr.Turning
 
             Position head = motor.ComposedHeadPosition;
             double beforeYaw = motor.BodyYawRadians;
+            if (!UnityPosition(head) || !UnityPosition(motor.BodyPosition) || !Finite(beforeYaw))
+                return Result(TurnStatus.Unavailable);
+
             motor.ApplyYaw(yaw);
-            Position pivot = head - motor.ComposedHeadPosition;
+            Position afterYawHead = motor.ComposedHeadPosition;
+            RequireUnityPosition(afterYawHead);
+            Position pivot = head - afterYawHead;
             pivot.Y = 0;
             Position beforeSweep = motor.BodyPosition;
+            RequireUnityPosition(beforeSweep);
+            RequireUnityPosition(pivot);
+            RequireFinite(motor.BodyYawRadians - beforeYaw);
             if (pivot.X != 0 || pivot.Z != 0) motor.SweepPivot(pivot);
-            Position acceptedPivot = motor.BodyPosition - beforeSweep;
+            Position afterSweep = motor.BodyPosition;
+            Position acceptedPivot = afterSweep - beforeSweep;
             double deltaYaw = motor.BodyYawRadians - beforeYaw;
+            RequireUnityPosition(afterSweep);
+            RequireFinite(acceptedPivot);
+            RequireFinite(deltaYaw);
             // Rebasing can rotate the existing roomscale view correction.
             motor.RebaseRoomscaleAndInvalidateContact(tick);
-            Position correction = head - motor.ComposedHeadPosition;
+            Position rebasedHead = motor.ComposedHeadPosition;
+            RequireUnityPosition(rebasedHead);
+            Position correction = head - rebasedHead;
+            RequireUnityPosition(correction);
             motor.TranslateTrackingAnchor(correction);
             armed = mode == TurnMode.Smooth;
             return new TurnResult
@@ -157,6 +172,29 @@ namespace Ugevr.Turning
                 AnchorCorrection = correction
             };
         }
+
+        static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        static bool Finite(Position value) => Finite(value.X) && Finite(value.Y) && Finite(value.Z);
+        static bool UnityPosition(Position value) => Math.Abs(value.X) <= float.MaxValue
+            && Math.Abs(value.Y) <= float.MaxValue && Math.Abs(value.Z) <= float.MaxValue;
+
+        static void RequireUnityPosition(Position value)
+        {
+            if (!UnityPosition(value)) throw InvalidMotorState();
+        }
+
+        static void RequireFinite(Position value)
+        {
+            if (!Finite(value)) throw InvalidMotorState();
+        }
+
+        static void RequireFinite(double value)
+        {
+            if (!Finite(value)) throw InvalidMotorState();
+        }
+
+        static InvalidOperationException InvalidMotorState() =>
+            new InvalidOperationException("Turning motor produced invalid geometry after mutation. Retire the binding.");
 
         static TurnResult Result(TurnStatus status) => new TurnResult { Status = status };
     }

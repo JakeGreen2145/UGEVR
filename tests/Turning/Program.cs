@@ -11,13 +11,15 @@ static class Program
     {
         public Position BodyPosition { get; private set; }
         public double BodyYawRadians { get; private set; }
-        public Position ComposedHeadPosition => BodyPosition + Anchor + ViewCorrection +
+        public Position ComposedHeadPosition => ReadHead != null ? ReadHead() :
+            BodyPosition + Anchor + ViewCorrection +
             new Position(Math.Cos(BodyYawRadians), 1.7, -Math.Sin(BodyYawRadians));
+        public Func<Position> ReadHead;
         public Position Anchor;
         public Position ViewCorrection;
         public double SweepFraction = 1;
         public double YawFraction = 1;
-        public int YawCalls, SweepCalls, ContactInvalidations, RoomscaleSweeps;
+        public int YawCalls, SweepCalls, AnchorWrites, ContactInvalidations, RoomscaleSweeps;
         readonly HorizontalRoomscale roomscale = new HorizontalRoomscale();
 
         public void ApplyYaw(double radians)
@@ -32,7 +34,11 @@ static class Program
             BodyPosition += displacement * SweepFraction;
         }
 
-        public void TranslateTrackingAnchor(Position displacement) => Anchor += displacement;
+        public void TranslateTrackingAnchor(Position displacement)
+        {
+            AnchorWrites++;
+            Anchor += displacement;
+        }
 
         public void RebaseRoomscaleAndInvalidateContact(ulong tick)
         {
@@ -56,7 +62,51 @@ static class Program
         Pivot(1, 1);
         Pivot(0, 0.5);
         AdmissionAndSnap();
+        InvalidMotorGeometry();
         Console.WriteLine("Turning consumer checks passed.");
+    }
+
+    static void InvalidMotorGeometry()
+    {
+        var turn = new LocalTurning();
+        var motor = new Motor { ReadHead = () => new Position(double.NaN, 0, 0) };
+        Step(turn, motor, 1, 0);
+        Check(Step(turn, motor, 2, 1).Status == TurnStatus.Unavailable, "invalid initial observation");
+        Check(motor.YawCalls == 0 && motor.SweepCalls == 0 && motor.AnchorWrites == 0,
+            "invalid initial observation permits no writes");
+        motor.ReadHead = null;
+        Check(Step(turn, motor, 3, 1).Status == TurnStatus.WaitingForNeutral, "invalid initial state disarms");
+
+        Step(turn, motor, 4, 0);
+        motor.ReadHead = () => new Position(motor.YawCalls == 0 ? float.MaxValue : -float.MaxValue, 0, 0);
+        ExpectMotorFault(() => Step(turn, motor, 5, 1));
+        Check(motor.YawCalls == 1 && motor.SweepCalls == 0 && motor.AnchorWrites == 0,
+            "overflowed pivot stopped before sweep");
+        motor.ReadHead = null;
+        Check(Step(turn, motor, 6, 1).Status == TurnStatus.WaitingForNeutral, "motor fault disarms");
+
+        Step(turn, motor, 7, 0);
+        motor.ReadHead = () => motor.ContactInvalidations == 0
+            ? new Position(motor.YawCalls == 1 ? 1 : 0, 0, 0)
+            : new Position(0, double.PositiveInfinity, 0);
+        ExpectMotorFault(() => Step(turn, motor, 8, 1));
+        Check(motor.SweepCalls == 1 && motor.ContactInvalidations == 1 && motor.AnchorWrites == 0,
+            "invalid post-rebase head stopped before anchor write");
+        motor.ReadHead = null;
+        Check(Step(turn, motor, 9, 1).Status == TurnStatus.WaitingForNeutral, "no held retry after rebase fault");
+    }
+
+    static void ExpectMotorFault(Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("Retire the binding"))
+        {
+            return;
+        }
+        throw new InvalidOperationException("Expected an explicit turning motor fault.");
     }
 
     static void Pivot(double sweepFraction, double yawFraction)
