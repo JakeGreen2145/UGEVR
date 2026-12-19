@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,6 +30,32 @@ class RegistryTests(unittest.TestCase):
                 observe.verify(text, 0)
         with self.assertRaises(ValueError):
             observe.verify(LOG, 1)
+
+    def test_request_replacement(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = root / "player-request.json"
+
+            def substitute(*args, **kwargs):
+                request.write_text("[]")
+                return observe.subprocess.CompletedProcess([], 0)
+
+            with patch.object(observe.subprocess, "run", substitute):
+                observe.run_once(root, "player", ["test"], root, 1)
+            receipt = root / "player-exit.json"
+            expected = observe.load(receipt, observe.digest(receipt))["request"]
+            with self.assertRaisesRegex(ValueError, "Changed player-request"):
+                observe.load(request, expected)
+
+    def test_manifest_replacement(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "build.json"
+            identity = observe.save(path, {"files": {}})
+            self.assertEqual(observe.digest(path), identity)
+            path.write_text('{"files": {"other": "changed"}}')
+            for supplied in (identity, "", None):
+                with self.assertRaises(ValueError):
+                    observe.load(path, supplied)
 
     def test_plugin_drift(self):
         with TemporaryDirectory() as directory:

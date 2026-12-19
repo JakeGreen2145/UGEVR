@@ -6,6 +6,10 @@ This standalone native adapter has no plugin entry point or shared build registr
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-UnityD3D12Adapter.ps1
 ```
 
+## Controlled player boundary
+
+The [Windows x64 registry probe](../diagnostics/UnityD3D12/README.md) observed v5 present and v6 and v7 absent in a Unity 2019.4.31f1 Mono player running Direct3D 12. This excludes the direct v7 path on that build. The probe never called the D3D12 interfaces. Engine-scheduled copies through v5 require their own state and completion evidence.
+
 ## Interface source and distribution
 
 The runner downloads [IUnityInterface.h, IUnityGraphics.h and IUnityGraphicsD3D12.h](https://github.com/Unity-Technologies/NativeRenderingPlugin/tree/522254181faf188efa8b50c3e3bf6fce720b26e4/PluginSource/source/Unity) into a temporary directory, checks each SHA-256 before compilation and removes them afterward. Use those same headers on the compiler include path for separate builds. The [versioned declaration](https://github.com/Unity-Technologies/NativeRenderingPlugin/blob/522254181faf188efa8b50c3e3bf6fce720b26e4/PluginSource/source/Unity/IUnityGraphicsD3D12.h) supplies the GUID, calling conventions, field layout and event flags. Only an exact v7 lookup succeeds. There is no inference from player version, v6 cast or fallback queue.
