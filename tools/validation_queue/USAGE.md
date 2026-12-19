@@ -40,6 +40,9 @@ unfinished inputs and held scope outside new submissions.
    `plan_sha256`, `test_id`, `request_sha256`, `preparation_sha256`,
    `attempt`, `issued_at`, `expires_at`, `author`, `reviewer` and
    `review_sha256`, `assignment_source`, `review_source` and `approval_source`.
+   `review_sha256` is the canonical SHA-256 of `actor` set to the reviewer,
+   `decision` set to `approved`, and `plan_sha256` set to the exact plan digest.
+   The original review source separately pins its exact message bytes.
    The file is an untrusted transport. The dispatcher gets the canonical
    admission digest from the authenticated decision channel, independently
    rechecks those original sources and current revocations, then uses
@@ -50,7 +53,8 @@ unfinished inputs and held scope outside new submissions.
    Worker submissions cannot choose the authority location or test classification.
 3. After rechecking conflicts, exact inputs and current original authority, the
    sole validator uses `claim --id <id> --jit-confirmed --admission-sha256 <trusted-digest> --authority-checked-at <UTC-time> --repo <checkout> --worker <name>`.
-   Both authority observations must be current within two minutes of the operation.
+   Both authority observations must follow grant issuance and be within two
+   minutes of the operation. The claim requires a new observation after admission.
    The CLI rechecks authority and artifact digests under the shared lock.
    Preserve first divergence, result, replay and cleanup. Keep the token local.
    A submitted ID permits one attempt.

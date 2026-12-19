@@ -551,10 +551,12 @@ def authorize_admission(directory, spec, preparation, now, expected_digest, chec
                                 (approval["issued_at"], approval["expires_at"], now))
     require(issued.utcoffset() == expires.utcoffset() == timezone.utc.utcoffset(None) and
             issued <= current < expires, "exclusive authorization is not current")
+    require(checked >= issued, "original authority check predates the grant")
     require(nonempty(approval["author"]) and nonempty(approval["reviewer"]) and
-            approval["author"] != approval["reviewer"] and
-            re.fullmatch(r"[0-9a-f]{64}", approval["review_sha256"]),
+            approval["author"] != approval["reviewer"],
             "independent authenticated review is required")
+    review = {"actor": approval["reviewer"], "decision": "approved", "plan_sha256": approval["plan_sha256"]}
+    require(approval["review_sha256"] == canonical_digest(review), "review projection differs from approved plan")
     # The deployed CLI and routing package must come from a protected checkout.
     root = Path(__file__).resolve().parents[2]
     def run_git(*args):

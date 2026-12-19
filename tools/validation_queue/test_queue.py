@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from argparse import Namespace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 if __package__:
@@ -203,7 +203,8 @@ class QueueTests(unittest.TestCase):
             "plan_sha256": "b" * 64, "test_id": "stored-attachment-d3d11",
             "request_sha256": canonical_digest(spec), "preparation_sha256": canonical_digest(preparation),
             "attempt": 1, "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
-            "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64,
+            "author": "author", "reviewer": "reviewer", "review_sha256": canonical_digest({
+                "actor": "reviewer", "decision": "approved", "plan_sha256": "b" * 64}),
             **self.admission_sources(),
         }
         (authority / "changed-mode.json").write_text(json.dumps(approval))
@@ -265,7 +266,8 @@ class QueueTests(unittest.TestCase):
                     "test_id": "stored-attachment-d3d11", "request_sha256": canonical_digest(spec),
                     "preparation_sha256": canonical_digest(preparation), "attempt": 1,
                     "issued_at": "2000-01-01T00:00:00+00:00", "expires_at": "2999-01-01T00:00:00+00:00",
-                    "author": "author", "reviewer": "reviewer", "review_sha256": "c" * 64,
+                    "author": "author", "reviewer": "reviewer", "review_sha256": canonical_digest({
+                        "actor": "reviewer", "decision": "approved", "plan_sha256": canonical_digest(plan)}),
                     **self.admission_sources()}
         (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": plan["catalog_sha256"]}))
         record = authority / "interop.json"
@@ -294,6 +296,14 @@ class QueueTests(unittest.TestCase):
         wrong_source = {**approval, "review_source": {**approval["review_source"], "thread_id": "author"}}
         record.write_text(json.dumps(wrong_source))
         self.assertIn("exact reviewer", call(*admit, *trust(wrong_source), code=1)["error"])
+        wrong_review = {**approval, "review_sha256": "f" * 64}
+        record.write_text(json.dumps(wrong_review))
+        self.assertIn("review projection", call(*admit, *trust(wrong_review), code=1)["error"])
+        current = datetime.now(timezone.utc)
+        newer_grant = {**approval, "issued_at": current.isoformat()}
+        record.write_text(json.dumps(newer_grant))
+        self.assertIn("predates the grant", call(*admit, *trust(newer_grant, (current - timedelta(seconds=30)).isoformat()),
+                                                code=1)["error"])
         record.write_text(json.dumps(approval))
         self.assertIn("stale", call(*admit, *trust(checked_at="2000-01-01T00:00:00+00:00"), code=1)["error"])
         exclusions = policy / "trial_exclusions.json"
