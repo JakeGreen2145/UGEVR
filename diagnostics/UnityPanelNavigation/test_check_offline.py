@@ -23,15 +23,16 @@ class OfflineChecks(unittest.TestCase):
 
             check_offline.check_fixture_sources(fixture, [known, added])
 
-    def test_staged_ui_and_vr_modules_match_reference_compile(self):
+    def test_staged_imgui_ui_and_vr_modules_match_reference_compile(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             packages = stage / "Project/Packages"
             packages.mkdir(parents=True)
             manifest = packages / "manifest.json"
             project = check_offline.ROOT / check_offline.RUNTIME_PROJECT
-            expected = {"com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}
+            expected = {"com.unity.modules.imgui": "1.0.0", "com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}
             for dependencies in ({}, {"com.unity.modules.vr": "1.0.0"},
+                                 {name: version for name, version in expected.items() if name != "com.unity.modules.imgui"},
                                  dict(expected, **{"com.unity.modules.vr": "2.0.0"}),
                                  dict(expected, **{"com.unity.xr.management": "4.0.0"})):
                 with self.subTest(dependencies=dependencies):

@@ -1,6 +1,6 @@
 # I44 controlled panel navigation player fixture
 
-The private Unity 2019.4.31f1 Built-in Mono scene feeds authored navigation samples directly to the production `RecenterPanel` and renders with `RecenterPanelStereo`, the production texture and production eye projection. The fixture uses independent RGB24 D3D11 targets and managed stereo calibration with parallel eyes, asymmetric horizontal frusta and a 64 mm baseline. The built-in VR module supplies the `XRSettings` API for the runtime refusal check, and the built-in UI module supplies the Canvas APIs for display transitions. The editor disables legacy VR in the private project, and the fixture imports no XR loader, game, injector bootstrap or native VR binding.
+The private Unity 2019.4.31f1 Built-in Mono scene feeds authored navigation samples directly to the production `RecenterPanel` and renders with `RecenterPanelStereo`, the production texture and production eye projection. The fixture uses independent RGB24 D3D11 targets and managed stereo calibration with parallel eyes, asymmetric horizontal frusta and a 64 mm baseline. The built-in VR module supplies the `XRSettings` API for the runtime refusal check, and the built-in UI module supplies the Canvas APIs for display transitions. The built-in IMGUI module supplies the desktop repaint control. The editor disables legacy VR in the private project, and the fixture imports no XR loader, game, injector bootstrap or native VR binding.
 
 The trace covers a held direction at open, neutral rearm, directional focus, staged preview, Back rollback, source-token loss, held Submit on reopen, Apply and focus from the committed choice. An independent replay expects exact trace rows and compares both eyes for panel geometry, four button states, unchanged background outside the panel and byte-identical hidden frames. The scenario compares caller GL state across each draw and checks texture retirement after the deferred destruction frame.
 
@@ -50,6 +50,35 @@ and canvas snapshots, restored graphics state and deferred cleanup. This
 controlled case exercises the GL and Unity camera/UI paths. It does not call
 the injector's native submission or measure compositor cadence.
 
+## Overlay extraction and presentation extension
+
+The extension retains the original traces and images and adds eight RGB24
+pairs. Two ordinary camera renders establish per-pose baselines with no
+green screen-overlay marker. The captured pairs use the production
+screen-overlay borrow, placement state and opacity lease. A 30 cm lateral
+head translation shifts the fixed 1.5 m panel by 80 pixels in each eye.
+The head-follow panel stays at its original per-eye coordinates. Replay
+checks each eye against the authored frusta, tests an opaque and half-alpha
+green interior over black, and requires zero opacity to reproduce the
+ordinary eye image byte for byte.
+
+The magenta screen-camera Canvas and cyan world-space Canvas are positive
+controls for ordinary rendering. Replay expects their full masks to match
+the corresponding unborrowed eye and compares all pixels outside the
+captured HUD footprint. The fixture observes an actual desktop IMGUI
+repaint with a blue marker and expects no such repaint during the new manual
+eye renders or blue marker in those captures. That tests exclusion of this
+desktop IMGUI route. It does not demonstrate a general IMGUI extraction
+adapter, screen-camera or world-canvas extraction, UI-only textures, or
+native game compositor submission. The supported path exercised here borrows
+a screen-overlay Canvas into the eye scene. Camera and world Canvas pixels
+come from ordinary rendering.
+
+The new paired-pixel assertions have synthetic replay controls. Actual
+Unity blending, canvas rendering and geometry for this extension await
+separate authorized player qualification. The earlier 73-image result
+remains bound to its original fixture revision.
+
 ## Offline commands
 
 Run the combined check from the clean fixture checkout after any desktop compiler pause ends.
@@ -68,7 +97,7 @@ python -B -m unittest discover -s diagnostics/UnityPanelNavigation -p test_verif
 powershell -NoProfile -File diagnostics/UnityPanelNavigation/Stage.ps1 -Destination X:/private/new-panel-navigation-stage
 ```
 
-Staging copies the complete compile inventory from a clean checkout and records the revision and source hashes. It does not invoke Unity. The offline check requires the same built-in UI and VR modules in the staged manifest and reference compile. The Python tests use authored pixels and include hidden-frame mutation, crossed eye, wrong preview, HUD or world marker loss, and unrestored stereo negatives.
+Staging copies the complete compile inventory from a clean checkout and records the revision and source hashes. It does not invoke Unity. The offline check requires the same built-in IMGUI, UI and VR modules in the staged manifest and reference compile. The Python tests use authored pixels and include hidden-frame mutation, crossed eye, wrong preview, HUD or world marker loss, and unrestored stereo negatives.
 
 The original `panel-navigation-3922e87` attempt failed before the fixture compiled because the validator launched a different editor command. Its successor `panel-navigation-3922e87-r1` used the correct command and failed with CS1069 because the staged manifest omitted the built-in VR module. Neither attempt reached the panel player or yielded paired pixels.
 

@@ -74,6 +74,16 @@ returned
 restored
 """
 DISPLAY_PAIRS = ("stereo", "hud-hidden", "flat", "stereo-moved", "flat-moved", "returned")
+HUD_PAIRS = (
+    "ordinary-open", "ordinary-moved", "fixed-open", "fixed-moved",
+    "follow-open", "follow-moved", "follow-half", "follow-zero",
+)
+HUD_ROUTE_TRACE = """root-screen-overlay-borrowed
+screen-camera-unborrowed
+world-space-unborrowed
+imgui-desktop-repaint-only
+alpha-and-canvas-restored
+"""
 GREEN = bytes((0, 255, 0))
 CYAN = bytes((0, 255, 255))
 YELLOW = bytes((255, 255, 0))
@@ -155,6 +165,21 @@ def color_pixels(image, color):
     return offsets
 
 
+def check_outside_hud(reference, image, bounds):
+    left, bottom, right, top = bounds
+    left, right = max(0, left - 2) * 3, min(WIDTH, right + 2) * 3
+    for y in range(HEIGHT):
+        row = y * WIDTH * 3
+        end = row + WIDTH * 3
+        if bottom - 2 <= y < top + 2:
+            equal = (reference[row:row + left] == image[row:row + left] and
+                     reference[row + right:end] == image[row + right:end])
+        else:
+            equal = reference[row:end] == image[row:end]
+        if not equal:
+            raise ValueError("Pixels changed outside the captured HUD footprint")
+
+
 def check_hud_visibility(stereo, hidden):
     hud = color_bounds(stereo, GREEN)
     if hud is None or color_bounds(hidden, GREEN) is not None:
@@ -165,19 +190,7 @@ def check_hud_visibility(stereo, hidden):
 
     # The exact green interior defines the HUD footprint. A two-pixel border
     # admits raster edges without ignoring differences elsewhere in the eye.
-    left, bottom, right, top = hud
-    left, right = max(0, left - 2) * 3, min(WIDTH, right + 2) * 3
-    for y in range(HEIGHT):
-        row = y * WIDTH * 3
-        end = row + WIDTH * 3
-        if bottom - 2 <= y < top + 2:
-            equal = (stereo[row:row + left] == hidden[row:row + left] and
-                     stereo[row + right:end] == hidden[row + right:end])
-        else:
-            equal = stereo[row:end] == hidden[row:end]
-        if not equal:
-            raise ValueError("Pixels changed outside the captured HUD footprint")
-
+    check_outside_hud(stereo, hidden, hud)
 
 def check_flat_eye(image, mono, eye):
     # Independent projection of a 1.8 m, 4:3 plane 2 m ahead with
@@ -228,17 +241,80 @@ def check_display_frames(read):
         check_flat_eye(flat, mono, eye)
 
 
+def check_hud_presentation(read):
+    for eye in range(2):
+        ordinary, moved, fixed_open, fixed_moved, follow_open, follow_moved, half, zero = (
+            read(f"{case}-{eye}.rgb") for case in HUD_PAIRS
+        )
+        if any(len(image) != WIDTH * HEIGHT * 3 for image in
+               (ordinary, moved, fixed_open, fixed_moved, follow_open, follow_moved, half, zero)):
+            raise ValueError("Wrong HUD presentation RGB24 length")
+        if any(color_pixels(image, bytes((0, 0, 255))) for image in
+               (ordinary, moved, fixed_open, fixed_moved, follow_open, follow_moved, half, zero)):
+            raise ValueError("Desktop IMGUI marker leaked into the eyes")
+        for baseline in (ordinary, moved):
+            if color_bounds(baseline, GREEN) is not None:
+                raise ValueError("Captured HUD leaked into ordinary eye rendering")
+            if not color_pixels(baseline, CYAN) or not color_pixels(baseline, bytes((255, 0, 255))):
+                raise ValueError("Ordinary camera or world UI marker missing")
+        if color_pixels(ordinary, CYAN) == color_pixels(moved, CYAN):
+            raise ValueError("Authored head motion did not move world UI")
+        # Parallel frusta have 400 pixels per unit slope, with +/-32 mm
+        # eye offsets. A centered 0.2 m marker is 1.5 m from the eye.
+        center_x = (480 + 400 * .032 / 1.5, 320 - 400 * .032 / 1.5)[eye]
+        for baseline, frame, expected_x in (
+            (ordinary, fixed_open, center_x), (moved, fixed_moved, center_x - 80),
+            (ordinary, follow_open, center_x), (moved, follow_moved, center_x),
+        ):
+            bounds = color_bounds(frame, GREEN)
+            if bounds is None:
+                raise ValueError("Borrowed HUD marker missing")
+            x0, y0, x1, y1 = bounds
+            if (abs((x0 + x1) / 2 - expected_x) > 2 or abs((y0 + y1) / 2 - 300) > 2 or
+                    abs(x1 - x0 - 400 * .2 / 1.5) > 3 or abs(y1 - y0 - 300 * .2 / 1.5) > 3):
+                raise ValueError("Wrong fixed or following HUD eye geometry")
+            if any(color_pixels(frame, color) != color_pixels(baseline, color)
+                   for color in (CYAN, bytes((255, 0, 255)))):
+                raise ValueError("Camera or world UI changed during HUD capture")
+            check_outside_hud(baseline, frame, bounds)
+        bounds = color_bounds(follow_moved, GREEN)
+        if zero != moved:
+            raise ValueError("Zero-opacity HUD changed the ordinary eye")
+        check_outside_hud(moved, half, bounds)
+        x0, y0, x1, y1 = bounds
+        for y in range(y0 + 2, y1 - 2):
+            for x in range(x0 + 2, x1 - 2):
+                if pixel(moved, x, y) != b"\0\0\0":
+                    raise ValueError("HUD opacity patch overlaps ordinary scene content")
+                red, green, blue = pixel(half, x, y)
+                if red != 0 or blue != 0 or not 126 <= green <= 129:
+                    raise ValueError("Wrong half-opacity HUD blend")
+
+
+def verify_hud_presentation(directory):
+    expected = {"route-trace.txt"} | {f"{case}-{eye}.rgb" for case in HUD_PAIRS for eye in range(2)}
+    if directory.is_symlink() or not directory.is_dir() or {
+        file.name for file in directory.iterdir()
+    } != expected or any(not file.is_file() or file.is_symlink() for file in directory.iterdir()):
+        raise ValueError("Unexpected HUD presentation evidence inventory")
+    if (directory / "route-trace.txt").read_text() != HUD_ROUTE_TRACE:
+        raise ValueError("HUD presentation route or restoration trace mismatch")
+    check_hud_presentation(lambda filename: (directory / filename).read_bytes())
+
+
 def verify_display(directory):
     expected = {"mono.rgb", "display-trace.txt"} | {
         f"{case}-{eye}.rgb" for case in DISPLAY_PAIRS for eye in range(2)
     }
     if directory.is_symlink() or not directory.is_dir() or {
         file.name for file in directory.iterdir()
-    } != expected or any(not file.is_file() or file.is_symlink() for file in directory.iterdir()):
+    } != expected | {"hud-presentation"} or any(
+            not (directory / name).is_file() or (directory / name).is_symlink() for name in expected):
         raise ValueError("Unexpected display-transition evidence inventory")
     if (directory / "display-trace.txt").read_text() != DISPLAY_TRACE:
         raise ValueError("Display-transition refusal or restoration trace mismatch")
     check_display_frames(lambda filename: (directory / filename).read_bytes())
+    verify_hud_presentation(directory / "hud-presentation")
 
 
 def verify(root):

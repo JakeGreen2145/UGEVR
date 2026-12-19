@@ -9,6 +9,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
 {
     const int Width = 800, Height = 600;
     public Shader PanelShader;
+    public Shader HudBlendShader;
     readonly RecenterPanel panel = new RecenterPanel();
     readonly RigidPose head = new RigidPose(new Position(0, 0, 0), Orientation.Identity);
     ControlledPanelPlacement applied, preview;
@@ -18,9 +19,25 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     Action checkDisplayCleanup;
     string output;
     long frame;
+    int imguiPaints;
+
+    void OnGUI()
+    {
+        if (Event.current.type!=EventType.Repaint) return;
+        Color previous=GUI.color;
+        try
+        {
+            GUI.color=Color.blue;
+            GUI.DrawTexture(new Rect(16,16,48,48),Texture2D.whiteTexture);
+            imguiPaints++;
+        }
+        finally { GUI.color=previous; }
+    }
 
     IEnumerator Start()
     {
+        // Observe a real desktop IMGUI repaint before any manual eye render.
+        for (int i=0;i<4 && imguiPaints==0;i++) yield return null;
         bool captured = false;
         try { Capture(); captured = true; }
         catch (Exception error) { Debug.LogException(error); Application.Quit(1); }
@@ -102,7 +119,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             Snapshot(trace, optics, "committed-focus", PanelAction.None);
         }
         Injector.RunOwnedPlacement(eyes, head, output, CapturePair);
-        checkDisplayCleanup=FlatDisplayScenario.Run(eyes,PanelShader,output);
+        checkDisplayCleanup=FlatDisplayScenario.Run(eyes,PanelShader,HudBlendShader,output,() => imguiPaints);
         CheckModules();
     }
 
