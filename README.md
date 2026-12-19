@@ -8,9 +8,11 @@ UGEVR adds stereoscopic rendering and head tracking to flat-screen Unity games. 
 
 ## What works today
 
+**SteamVR validation is on hold.** The [driver audit](docs/driver-isolation-audit.md) found both the simulator and SlimeVR loaded in all ten gameplay sessions. The table reports historical gameplay checks. Neither game has a verified simulator-only matrix.
+
 The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Steam Frame. Each result applies to the tested game build, injector package and scripted route. It does not qualify a newer package or the corresponding physical headset.
 
-| Game and Unity version | Simulated gameplay | Evidence |
+| Game and Unity version | Historical gameplay checks | Evidence |
 | --- | --- | --- |
 | Firewatch · 2017.4.40f1 | **5 of 5** profiles | [Package `795ad9e`](docs/simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) passed 25 stereo checkpoints across the five runs. |
 | Outer Wilds · 2019.4.39f1 | **5 of 5** profiles | [Package `d0e1882`](docs/simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) passed [25 stereo checkpoints](docs/software-status.md#headset-coverage) with ordered shutdown enabled and disposable saves on every run. |

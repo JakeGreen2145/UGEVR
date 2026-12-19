@@ -1,5 +1,7 @@
 # Software evidence through a280630
 
+> **SteamVR validation hold.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all five named diagnostic sessions, ten gameplay runs and three example stack sessions. These historical results do not establish driver isolation. Use offline replay only until the isolation controls are verified.
+
 This archive preserves the December run details. See the [current dashboard](software-status.md) for subsequent integration.
 
 **18 December 2026 · software checkpoint through `a280630`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed all five simulated profiles on package `d0e1882`. Sustained 90 Hz remains unproven.

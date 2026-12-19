@@ -1,10 +1,12 @@
 # UGEVR software status
 
-18 December 2026. Two games passed simulated gameplay on Windows x64, Unity Mono, D3D11 and OpenVR. Each used a different pinned package. Current main requires fresh evidence before inheriting either result. Physical verification is deferred.
+18 December 2026. Two games reached simulated gameplay on Windows x64, Unity Mono, D3D11 and OpenVR. Each used a different pinned package. Current main requires fresh evidence before inheriting either result. Physical verification is deferred.
 
 [Validation queue](../tools/validation_queue/USAGE.md) tracks reviewed commits, prerequisites, expected runtime, acceptance criteria, priority and results. Authors and reviewers coordinate directly. One validator runs controlled players and simulations. The [contributor build](contributor-build.md) reproduced 13 of 14 outputs across two desktop paths. The native PDB differed. The exporter separates public files from private symbols and verifies the matching manifests. The [ZIP readiness report](release-readiness.md) checks which stack results apply to a specific archive.
 
 ## Headset coverage
+
+**SteamVR hold.** All ten gameplay runs loaded both unityvrtest and SlimeVR. Pass means the historical scenario checks succeeded. Zero runs establish driver isolation. See [18 retained server logs](driver-isolation-audit.md) for the audit and revalidation requirements.
 
 | Game and distribution | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
 |---|---|---|---|---|---|
@@ -34,5 +36,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | Display and performance | [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations. | Verify desktop output in games, sustained 90 Hz, effect quality and repeatable release builds. |
 
 ## Current work
+
+The [offline timeline](retained-timeline.md) supports reviewing retained evidence. [Manual Lua registration](../sdk/lua/Injector.md) passed on the compiled bridge with a controlled host. Live script delivery remains open.
 
 Current work includes [SteamVR OpenXR isolation](openxr-steamvr-preflight.md), repeated D3D12 eye rendering, [isolated panel controls](../diagnostics/RecenterPanelValidation/README.md) and connecting the [offline Lua example](../sdk/lua/Offline.md) to the injector. One validation worker runs Unity, games and VR serially. Keep [controlled evidence](compatibility-matrix.md), named gameplay receipts and physical observations separate. See [#24](https://github.com/JakeGreen2145/UGEVR/issues/24) and the [coverage map](wayfinder/spec-coverage.md) for the full scope.
