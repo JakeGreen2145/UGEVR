@@ -174,3 +174,20 @@ file or host mutation functions. A script error, unknown field, expired read
 or nonfinite result ends delivery. These limits do not sandbox untrusted code
 or enforce a wall-clock deadline. Only synthetic desktop delivery is tested.
 No Unity player, package activation, runtime input or device is started.
+
+## Host settings panel
+
+In a trusted editor between frames, call
+`registration.EditSettings(new SettingsPanel(Console.In, Console.Out).Draw, out error)`
+on the owner thread of a settings-enabled registration. The example
+[text panel](../examples/lua-actions/SettingsPanel.cs) shows the profile and
+file, offers an invert toggle, integer gain and millimetre offset, and requires
+an explicit `save`. Dismissal returns null and leaves storage untouched.
+Keep blocking console input outside any frame loop.
+
+The host checks approval before displaying values and again before saving.
+The existing store refuses conflicting file changes. Lua keeps its activation
+snapshot and receives no editor or file API. Reload or reopen with the same
+approved source to see changes. The disposable example reopens a 200% inverted
+gain, checks that 0.75 becomes −1.5, then revokes approval during an edit
+and verifies the record remains unchanged and delivery stops.

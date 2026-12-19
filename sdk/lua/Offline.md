@@ -22,6 +22,25 @@ The executable links Lua core and lauxlib statically. Include the Lua copyright
 and [MIT license](https://www.lua.org/license.html) from the archive's
 doc/readme.html when redistributing. No unpublished assemblies are needed.
 
+## Synthetic stereo fault isolation
+
+`-Tests` builds and runs [stereo.exe](Stereo.cpp) with `--approved-fixture`.
+The switch enables only fixed example chunks. Each subscription has its own
+Lua state and pose publisher. One frame owner sends the same sample to both,
+then uses one copied height for a pair of eye records 64 mm apart.
+
+Each trace identifies the script, frame and protected callback nanoseconds.
+Successful calls also report time spent on one explicit Lua GC step for that
+state. Automatic collection during a call remains in callback time. The
+combined soft limit is checked after both intervals. It cannot preempt a call
+or guarantee frame latency. The instruction hook and heap cap remain active.
+
+Three cases fault the first subscription on frame two with a Lua error,
+an instruction overrun or a zero time allowance for deterministic expiry.
+The failed subscription stays detached. Its peer must still deliver all five
+pairs, including the fault frame. These are synthetic records without rendered
+pixels, runtime scheduling, device input or access to user profiles.
+
 ## Activation and results
 
 No arguments or `--off` leaves the client disabled. Startup explicitly opts in

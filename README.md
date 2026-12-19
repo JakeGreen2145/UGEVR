@@ -8,7 +8,7 @@ UGEVR adds stereoscopic rendering and head tracking to flat-screen Unity games. 
 
 ## What works today
 
-**The simulated gameplay passes below still count for the tested builds.** The [driver audit](docs/driver-isolation-audit.md) found both the simulator and SlimeVR in all ten sessions. The audit alone does not require a repeat matrix. Retest affected scenarios when the software changes. New SteamVR sessions remain on hold pending verified automatic shutdown. The [latest boot](docs/isolated-boot-check.md#isolated-boot-at-7798e8c) shut down gracefully, but the controller-binding process IDs disagreed during cleanup.
+**The simulated gameplay passes below still count for the tested builds.** The [driver audit](docs/driver-isolation-audit.md) found both the simulator and SlimeVR in all ten sessions. The audit alone does not require a repeat matrix. Retest affected scenarios when the software changes. Simulated SteamVR clients are [eligible for individual admission](docs/software-status.md#headset-coverage). The [latest boot](docs/isolated-boot-check.md#isolated-boot-at-7798e8c) shut down gracefully, but the controller-binding process IDs disagreed during cleanup.
 
 The five simulation profiles are Quest 3, Quest 2, Quest 3S, Valve Index and Steam Frame. Each result applies to the tested game build, injector package and scripted route. It does not qualify a newer package or the corresponding physical headset.
 

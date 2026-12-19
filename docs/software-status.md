@@ -11,7 +11,11 @@
 
 **Retained results.** The five diagnostic passes, ten gameplay passes and three stack results remain valid for the tested builds. The [driver audit](driver-isolation-audit.md) recorded both unityvrtest and SlimeVR. These sessions do not prove exclusive driver loading. Retest affected scenarios when changes warrant it. The audit alone requires no replacement runs.
 
-**New SteamVR sessions remain on hold.** The [7798e8c boot](isolated-boot-check.md#isolated-boot-at-7798e8c) reached automatic quit with identical pre-quit log snapshots. The server exited gracefully, but the verifier rejected a controller-binding alias cleared under a different process ID. The [shutdown reader](isolated-boot-check.md#isolated-boot-at-7798e8c) now names both PIDs in this refusal. Replaying the retained log still fails. Both renderers disconnected. Independent cleanup checks found no owned processes or shared capture changes. Client testing still requires a boot that shuts down automatically under the same isolation and capture safeguards. See [earlier shutdown attempts](#earlier-shutdown-attempts).
+**SteamVR admission reopened on 19 December.** Under [Option A on #24](https://github.com/JakeGreen2145/UGEVR/issues/24#issuecomment-7872699271), simulated SteamVR sessions and external OpenXR clients using SteamVR on current main are eligible for individual review and an exclusive lease. The stale Firewatch calibration request for `e956c17` was retired. No new client result is implied.
+
+The [7798e8c boot](isolated-boot-check.md#isolated-boot-at-7798e8c) loaded only `unityvrtest` and quit automatically in 71 seconds. Both sibling `vrwebhelper` renderers disconnected. No owned processes remained. Global settings, registry, pose, driver and all 7,668 shared capture entries were unchanged. The strict verifier still rejects the controller-binding alias because different renderer PIDs assigned and cleared it. The [earlier shutdown attempts](#earlier-shutdown-attempts) retain their original outcomes.
+
+Verify exclusive simulator loading before client activity and again at shutdown. Keep shared capture suppressed under [#284](https://github.com/JakeGreen2145/UGEVR/issues/284) and [#303](https://github.com/JakeGreen2145/UGEVR/pull/303), check clean shutdown and account for every owned process. Gameplay requires pinned disposable saves and verified restoration. Do not uninstall SlimeVR or poll physical hardware.
 
 | Simulated gameplay checks | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
 |---|---|---|---|---|---|
@@ -187,7 +191,7 @@ The [session view](console-frontend.md#check-unity-callback-progress) shows Unit
 
 The [Lua action example](../sdk/lua/Actions.md) checks script approval at load and before each callback. Readers expire after one invocation, even when cancellation arrives on the same frame. Offline tests covered revocation and resource limits on both managed runtimes. The example uses synthetic input and requires explicit activation. Its limits do not sandbox untrusted code.
 
-An approved Lua action script can receive a [read-only snapshot of profile settings](../sdk/lua/Actions.md#opt-into-a-read-only-settings-snapshot). The offline example changed the displayed travel from 25 mm to -40 mm after reload. Revocation cleared the display without another Lua callback.
+An approved Lua action script can receive a [read-only snapshot of profile settings](../sdk/lua/Actions.md#opt-into-a-read-only-settings-snapshot). The offline example changed the displayed travel from 25 mm to -40 mm after reload. Revocation cleared the display without another Lua callback. The [host settings panel](../sdk/lua/Actions.md#host-settings-panel) rechecks approval before showing values and again before saving. A typed edit survives reopening a disposable profile. Only the host writes the settings.
 
 To [replace an action script](../sdk/lua/Actions.md#replace-an-active-script), the host must stop the old subscription before preparing a new binding. An unconfirmed stop blocks replacement. If the new script fails its approval check after the stop, the old script stays stopped.
 
@@ -253,7 +257,7 @@ Offline [pointer checks](ugui-pointer.md#contract) verified cancellation when th
 
 [Keyboard and controller navigation](ugui-pointer.md#optional-keyboard-or-controller-navigation) uses explicit links inside one selected canvas. Offline checks covered submit, cancel and loss of focus or tracking. The host must provide neutral input before taking selection again.
 
-[Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
+[Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [arm the wrist panel](recenter-panel.md#opt-in-wrist-gaze-activation) to open when the head points at it and both pointer buttons are neutral. Looking away cancels a pending press. The managed fixture also checked panel hit locations and HUD camera state as the viewer moved. Head direction serves as a gaze proxy. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
 
 The [desktop controller](session-controller.md#controlled-panel-placement) shares the fixed and head-follow choices with the panel. It requires a current session and rejects stale or pending commands. Moving panels hide on tracking loss. Recovery requires a successful scene submission after tracking returns and a neutral pointer within 250 ms.
 
@@ -297,7 +301,7 @@ A [material override](material-scope.md) can require the approved slot count and
 
 [Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check.
 
-The [object browser](object-authoring.md#inspect-the-selected-camera) can inspect a selected camera on the Unity thread. It reports active and enabled state, projection mode, render depth and culling mask. The offline fixture rejects stale or ambiguous selections without returning partial data.
+The [object browser](object-authoring.md#inspect-the-selected-camera) can inspect a selected camera on the Unity thread. It reports active and enabled state, projection mode, render depth and culling mask. The offline fixture rejects stale or ambiguous selections without returning partial data. The [Transform inspector](object-authoring.md#inspect-a-transform-or-socket) reports local and world poses. Managed checks compared both with independent values as the parent moved and rotated.
 
 With explicit approval, the browser [exports up to 64 field declarations](object-authoring.md#export-the-selected-components-field-declarations) from a selected component. It returns public instance field names and types without reading values or invoking getters.
 
@@ -322,6 +326,8 @@ The [reset fixture](https://github.com/JakeGreen2145/UGEVR/pull/366) at `4a67075
 [Spectator output](spectator.md) integrated. Earlier player verified 12 readbacks. [Timing studies](simulator-feedback.md#end-of-frame-pose-wait) cover selected configurations.
 
 The controller can preview a [shadow distance cap](session-controller.md#preview-a-scene-shadow-distance-cap) at the declared tracking scale. Its [visibility preview](session-controller.md#preview-scene-visibility-settings) separates per-eye frustum selection from occlusion culling. Both previews are read-only.
+
+A [managed visibility test](injector-session-protocol.md) moved a simulated occluder across ten instances over 35 stereo pairs. With a one-frame-old visibility mask, the default settings missed 144 visible instances. Using the eye culling matrix reduced misses to 12. Disabling occlusion as well reduced misses to zero while increasing submissions from 272 to 420. These counts measure simulated draw work. GPU time remains unmeasured.
 
 Run `UGEVR eye-clip-controls` to [preview the effective near and far limits](session-controller.md#preview-the-near-and-far-planes-together) in game units at the declared tracking scale. The preview rejects a collapsed range. Its precision estimate does not measure image quality.
 
