@@ -10,8 +10,8 @@ import sys
 
 from stereo import REPO, camera, digest, inventory, require
 
-ISSUE = "UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndData(System.IntPtr,System.Int32,System.IntPtr)"
-EXECUTE = "UnityEngine.Graphics::ExecuteCommandBuffer(UnityEngine.Rendering.CommandBuffer)"
+from generated_core import ISSUE, EXECUTE, definitions, evidence
+
 IMPORTS = {
     "UGEVR.OpenXR.dll": tuple("UgevrXr11" + s for s in
         ("Event", "Create", "Tick", "Take", "Queue", "QueueLinearRGBA8", "Stop", "Read", "Release")),
@@ -25,6 +25,7 @@ def generated(app, core):
     anchor = re.search(r"^IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR void CooperativeStereo_KeepSchedulerBindings_m"
                        r"[0-9A-F]+ \([^\n]*\)\n\{\n(.*?)^\}", app, re.M | re.S)
     require(anchor, "Missing generated scheduler retention method")
+    index = definitions([core], ["System.Void " + s for s in (ISSUE, EXECUTE)])
     for signature, method in ((ISSUE, "CommandBuffer_IssuePluginEventAndData"),
                               (EXECUTE, "Graphics_ExecuteCommandBuffer")):
         declaration = re.search(r"^// System.Void " + re.escape(signature) +
@@ -32,17 +33,9 @@ def generated(app, core):
         require(declaration, "Missing managed wrapper " + signature)
         symbol = declaration[1]
         require(re.search(r"^\s*" + symbol + r"\(", anchor[1], re.M), "Missing retained call " + signature)
-        body = re.search(r"^IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR void " + symbol +
-                         r" \([^\n]*\)\n\{\n(.*?)^\}", core, re.M | re.S)
-        require(body, "Missing AOT implementation " + signature)
-        if signature == ISSUE:
-            require(re.search(r"CommandBuffer_IssuePluginEventAndDataInternal_m[0-9A-F]+\(", body[1]),
-                    "Missing internal event dispatch")
-            icall = ISSUE.replace("Data(", "DataInternal(")
-            target = core
-        else:
-            icall, target = signature, body[1]
-        require('il2cpp_codegen_resolve_icall ("' + icall + '")' in target, "Missing engine call " + icall)
+        key = "System.Void " + signature
+        require(index.get(key) and index[key][0] == symbol, "Missing AOT implementation " + signature)
+        require(evidence(index, key) == "engine_dispatch_marker", "Missing engine call " + signature)
     for library, names in IMPORTS.items():
         for name in names:
             require(f'il2cpp_codegen_resolve_pinvoke<PInvokeFunc>(IL2CPP_NATIVE_STRING("{library}"), "{name}",'

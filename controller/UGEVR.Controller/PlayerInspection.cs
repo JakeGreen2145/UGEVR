@@ -28,7 +28,10 @@ internal sealed class InspectionBudget
 internal sealed class InspectionRefusal(string code) : Exception(code) { public string Code { get; } = code; }
 internal sealed record ManagedFileFacts(string AssemblyName, string AssemblyVersion, string ModuleMvid,
     bool IlOnly, bool Requires32Bit, bool Prefers32Bit, string[] PipelineReferences, string[] VersionAttributes,
-    string[] EngineMethods);
+    string[] EngineMethods)
+{
+    internal InteropMethod[]? InteropMethods { get; init; }
+}
 internal sealed record PeFileFacts(string Machine, string MachineCode, string Format, string ImageKind,
     string[] RetainedExportNames, string[] FixedProductVersions, ManagedFileFacts? Managed);
 internal sealed record ArtifactFacts(string Path, string Role, string State, long? Length = null,
@@ -36,7 +39,7 @@ internal sealed record ArtifactFacts(string Path, string Role, string State, lon
 internal sealed record EvidenceVersion(string Artifact, string Source, string Value, string? Family, string? ReleaseTag);
 
 // Reads data from one opened file. It never loads an assembly or native module.
-internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget)
+internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget, bool inspectInterop = false)
 {
     static readonly HashSet<string> ExportMarkers = new(StringComparer.Ordinal)
     { "UnityMain", "mono_get_root_domain", "mono_runtime_invoke", "mono_thread_attach", "mono_jit_init_version", "il2cpp_domain_get", "il2cpp_runtime_invoke", "il2cpp_thread_attach" };
@@ -212,7 +215,10 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget)
         var flags = pe.PEHeaders.CorHeader.Flags;
         return new(identity, assembly.Version.ToString(), reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString("D"),
             flags.HasFlag(CorFlags.ILOnly), flags.HasFlag(CorFlags.Requires32Bit), flags.HasFlag(CorFlags.Prefers32Bit), references.ToArray(), versions.ToArray(),
-            identity == "UnityEngine.CoreModule" ? EngineAdapterFacts.Methods(reader, budget) : []);
+            identity == "UnityEngine.CoreModule" ? EngineAdapterFacts.Methods(reader, budget) : [])
+        {
+            InteropMethods = inspectInterop && identity == "UnityEngine.CoreModule" ? InteropInspection.Read(pe, reader, budget) : null
+        };
     }
 }
 
@@ -272,7 +278,7 @@ internal sealed class PlayerInspection
                 budget.Check(read);sha.AppendData(buffer.AsSpan(0,read));
             }
             hash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-            var parser = new PlayerFileReader(stream, budget);PeFileFacts? pe = null;int? metadata = null;
+            var parser = new PlayerFileReader(stream, budget, role == "interop_wrapper_candidate");PeFileFacts? pe = null;int? metadata = null;
             if (format == "pe") pe = parser.Pe();else if (format == "il2cpp") metadata = parser.Il2CppHeader();
             var after = new FileInfo(path);
             if (stream.Length != originalLength || after.Length != originalLength || after.LastWriteTimeUtc != originalTime) throw new InspectionRefusal("file_changed_during_inspection");
