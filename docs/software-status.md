@@ -84,7 +84,9 @@ Five-profile gameplay above. [Optional HDR suppression](session-controller.md#di
 
 The optional [D3D11 depth multiplier](openxr-d3d11-depth.md) defaults to 1. At 1.25, a surface decoded at 2 metres represents 2.5 metres. The adjustment scales the submitted depth endpoints and leaves the camera projection, tracking scale and IPD unchanged. Nondefault scaling has offline WARP coverage only.
 
-The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly. Forwarding saved overrides to the player remains open.
+The [Touch and Index resolver](https://github.com/JakeGreen2145/UGEVR/pull/426) at `9ed046b` selected per-game overrides ahead of global and built-in bindings in offline tests. A separate scripted D3D11 player used the packaged defaults. Replay verified eight stereo pairs, 18 ordered action markers and two neutral cancellations. The player exited cleanly.
+
+The [per-game binding probe](https://github.com/JakeGreen2145/UGEVR/pull/440) at `7987b25` used the packaged controller to select Touch mask 5 and Index mask 10 for `steam:1001`. The private D3D11 loader recorded all 24 expected suggestion paths. Replay confirmed eight stereo pairs, nine syncs, two neutral cancellations and a clean drain. The disposable project was removed. An external OpenXR runtime can choose different bindings.
 
 [Scripted Unity player](openxr-probe-loader.md) passed baseline, focus, restart and resize. The [packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Build a85896f separately rendered before and after one scripted session loss, then drained on a second loss.
 
