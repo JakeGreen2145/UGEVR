@@ -18,6 +18,27 @@ internal static partial class Program
             throw new IOException("The receiver is in a different or unverifiable process.");
     }
 
+    // An invited snapshot selects one desktop. It is never proof that the
+    // process is still alive or that its receiver will accept a command.
+    private static void SelectInvitation(string file, Dictionary<string,string> session)
+    {
+        string path = ChartFiles.Absolute(file);
+        ChartFiles.CheckPath(path);
+        var receipt = FlatYaml.Read(path);
+        if (receipt.GetValueOrDefault("state") != "invited" ||
+            receipt.GetValueOrDefault("receiver_confirmed") != "true" ||
+            receipt.GetValueOrDefault("process_identity") != "matched" ||
+            receipt.GetValueOrDefault("cleanup_complete") != "false")
+            throw new InvalidOperationException("Select a confirmed invitation from wait-invitation.");
+        string[] identity = ["chart_sha256", "receiver_sha256", "executable", "run_id",
+                             "process_id", "process_start_utc_ticks", "mode", "owned_process"];
+        if (receipt.Count != identity.Length + 4)
+            throw new InvalidOperationException("Incomplete or unexpected invitation fields.");
+        foreach (string key in identity)
+            if (!receipt.TryGetValue(key, out var value) || value != session.GetValueOrDefault(key))
+                throw new InvalidOperationException("Stale invitation. Select the exact running desktop.");
+    }
+
     private static async Task<int> ChartConnection(string operation, Options options, string root,
         Dictionary<string,string> session, Func<Dictionary<string,string>> read)
     {
@@ -38,7 +59,9 @@ internal static partial class Program
                 if (session["run_id"] != expected || session["executable"] != exe ||
                     session.GetValueOrDefault("receiver_sha256") != ChartFiles.Receiver)
                     throw new IOException("Stale or replaced desktop invitation.");
-                if (session["state"] != "prepared") break;
+                if (session["state"] == "running") break;
+                if (session["state"] != "prepared")
+                    throw new IOException("Desktop invitation window closed. Check status and prepare a fresh session.");
                 if (session["process_id"] != "0" || session["process_start_utc_ticks"] != "0")
                     throw new IOException("Inconsistent prepared desktop identity.");
                 try { await Task.Delay(50, token); }
@@ -49,7 +72,13 @@ internal static partial class Program
                 session = read();
             }
         }
-        else if (status) options.Allow("session-dir");
+        else if (!restart && options.Has("invitation"))
+        {
+            options.Allow("session-dir", "invitation");
+            SelectInvitation(options.Required("invitation"), session);
+        }
+        else if (status && !options.Has("expected-run-id") && !options.Has("process-id") &&
+                 !options.Has("process-start-utc-ticks")) options.Allow("session-dir");
         else
         {
             if (restart)
@@ -146,7 +175,14 @@ internal static partial class Program
                     if (await Send(Verb.Status) != State.Invited)
                         throw new IOException("Replacement did not retain a fresh invitation.");
             }
-            var initial = await Send(attach ? Verb.Attach : Verb.Detach);
+            // A selected desktop stop can only request the same cooperative
+            // detach as the original command. Never signal or exit the player.
+            var initial = await Send(operation switch
+            {
+                "attach" or "restart-attach" => Verb.Attach,
+                "stop" or "detach" => Verb.Detach,
+                _ => throw new ArgumentException("Unknown receiver command.")
+            });
             if (initial != (attach ? State.Starting : State.Draining))
                 throw new IOException("Unexpected command acknowledgement.");
             bool submitted = false;
