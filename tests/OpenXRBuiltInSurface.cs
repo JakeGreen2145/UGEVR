@@ -34,6 +34,8 @@ namespace UnityEngine.Rendering
 
 namespace UnityEngine
 {
+    enum ColorSpace { Gamma, Linear, Uninitialized }
+    static class QualitySettings { internal static ColorSpace activeColorSpace = ColorSpace.Linear; }
     static class SystemInfo { public static int maxTextureSize = 8192; public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
     static class Graphics
     {
@@ -177,7 +179,7 @@ namespace Ugevr
         internal static int takes;
         internal static bool available, drained, failed, refuseRelease;
         internal static string loaderPath;
-        internal OpenXRD3D11Host(string loader, IntPtr device, int format)
+        internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene)
         {
             loaderPath = loader;
             if (loader != "test")

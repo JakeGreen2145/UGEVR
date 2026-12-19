@@ -39,6 +39,8 @@ namespace Ugevr
         const string Library = "UGEVR.OpenXR.dll";
         [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
         static extern IntPtr UgevrXr11Create(string path, IntPtr texture, int format);
+        [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr UgevrXr11CreateLinearScene(string path, IntPtr texture);
         [DllImport(Library)] static extern IntPtr UgevrXr11Event();
         [DllImport(Library)] static extern int UgevrXr11Tick(IntPtr token);
         [DllImport(Library)] static extern int UgevrXr11Take(IntPtr token, out Handoff.Prediction prediction);
@@ -51,12 +53,13 @@ namespace Ugevr
         readonly IntPtr token;
         readonly IntPtr callback;
 
-        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat)
+        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat, bool linearScene = false)
         {
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
             callback = UgevrXr11Event();
-            token = UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
+            token = linearScene && dxgiFormat == 28 ? UgevrXr11CreateLinearScene(trustedLoader, deviceTexture)
+                                                   : UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
             if (token == IntPtr.Zero) throw new InvalidOperationException("D3D11 host creation refused");
         }
 

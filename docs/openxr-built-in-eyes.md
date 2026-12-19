@@ -30,7 +30,8 @@ is one perspective desktop camera with a full color or skybox clear.
    within a generation. Session restart and a [timed LOCAL change](openxr-d3d11-session.md#timed-local-space-changes) start a new one.
    The first selected valid pair allocates two dedicated depth-backed,
    linear ARGB32 targets at the predicted dimensions. The requested DXGI
-   format is 28. Only native validation can establish actual typed storage.
+   format is 28. Linear projects allow a [negotiated sRGB conversion](openxr-d3d11-host.md)
+   if 28 is absent. Native validation checks the actual resource storage.
 4. Inspect LastPass, Submitted, Skipped, Calibrated, Stopping, Failure and
    Drained. Counts describe returned scheduling results. Use
    `owner.Read(out status)` for the [native snapshot](openxr-d3d11-host.md),

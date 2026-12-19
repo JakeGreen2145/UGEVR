@@ -29,8 +29,8 @@ public:
     bool Load(const wchar_t* path) {
         return GetCurrentThreadId() == owner && instance.Load(path);
     }
-    bool CreateSession(ID3D11Device* device, DXGI_FORMAT format) {
-        return GetCurrentThreadId() == owner && instance.CreateSession(device, format);
+    bool CreateSession(ID3D11Device* device, DXGI_FORMAT format, bool linearScene = false) {
+        return GetCurrentThreadId() == owner && instance.CreateSession(device, format, linearScene);
     }
     bool Poll();
     const D3D11Instance& Instance() const noexcept { return instance; }
