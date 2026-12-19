@@ -780,17 +780,34 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), rows)
 
     def check_optics(self, tests):
-        for mode in ("markers", "upright", "flip-right", "flip-both", "winding-loss", "winding-throw"):
+        for mode in ("markers", "upright", "bias", "flip-right", "flip-both", "winding-loss", "winding-throw"):
             folder = tests / mode
             folder.mkdir()
             loader = folder / "openxr_loader.dll"
             loader.write_bytes((tests / loader.name).read_bytes())
             upright = mode != "markers"
             flag = "-v5FixtureUpright" if upright else "-v5FixtureOptics"
-            check = subprocess.run([str(tests / "ManagedChecks.exe"), str(loader), mode, flag],
+            command = [str(tests / "ManagedChecks.exe"), str(loader), "upright" if mode == "bias" else mode, flag]
+            if mode == "bias":
+                command.append("-warpBias")
+            check = subprocess.run(command,
                                    cwd=tests, capture_output=True, text=True, timeout=60)
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
             expected = optics_evidence(upright)[1].splitlines()
+            if mode == "bias":
+                # All ten markers translate exactly one row, with opposing
+                # signs. Dropping the vertical principal point fails here.
+                actual = (folder / "loader.receipt").read_text().splitlines()
+                self.assertEqual(len(actual), 50)
+                self.assertEqual(actual[-2:], ["cancel 656790117", "close CCLSI"])
+                for row, original in zip(actual[:48], expected):
+                    tokens = original.split()
+                    for j in range(6, 16):
+                        first, count = tokens[j].split(":")
+                        tokens[j] = f"{int(first) + (128 if j < 11 else -128)}:{count}"
+                    self.assertEqual(row.split()[:-1], tokens[:-1])
+                    self.assertRegex(row.split()[-1], r"^reverseDiff=[1-9]\d*,[1-9]\d*$")
+                continue
             if mode in ("winding-loss", "winding-throw"):
                 expected = ["cancel 123456789", "close CCLSI"]
             elif mode == "flip-both":

@@ -428,6 +428,9 @@ establish row orientation.
 
 The offline WARP harness models Unity's render-target Y reversal. Flipping
 both eyes must reproduce the original first-pair refusal and close cleanly.
+An additional WARP-only FOV bias moves every marker down exactly one row
+on the left and up one on the right without changing its area. This checks
+the off-axis projection term as well as the vertical scale.
 Winding interference and a render exception must cancel before staging and
 restore the original culling state. The harness also flips only the right eye's rendered spans
 on pair three. Require two accepted pairs, full direct agreement on the

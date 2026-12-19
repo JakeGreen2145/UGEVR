@@ -19,7 +19,7 @@ UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
 UINT gridWidth, white[2], leftEdge[2], rightEdge[2];
 UINT sessionWidth, sessionHeight;
-bool optics, upright;
+bool optics, upright, warpBias;
 UINT reverseDiff[2];
 struct Marker { UINT first, count; };
 Marker markers[2][5];
@@ -35,7 +35,10 @@ XrResult XRAPI_CALL LocateMarkers(XrSession s, const XrViewLocateInfo* info, XrV
         out[i].pose = {{0, side * sinf(angle), 0, side * cosf(angle)}, {side * half, 0, 0}};
         const float shift = i ? .015625f : -.03125f;
         const float top = i ? .484375f : .5f;
-        out[i].fov = {atanf(shift - 1), atanf(shift + 1), atanf(top), -atanf(top)};
+        // Move the principal point down one pixel on the left and up one
+        // on the right without changing focal length. WARP control only.
+        const float bias = warpBias ? -side * top / 32 : 0;
+        out[i].fov = {atanf(shift - 1), atanf(shift + 1), atanf(top + bias), atanf(-top + bias)};
         views[i] = out[i]; // End compares the submitted views to this snapshot.
     }
     return XR_SUCCESS;
@@ -136,6 +139,7 @@ XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info,
     const auto result = Create(i, info, out);
     if (result != XR_SUCCESS) return result;
     upright = Requested(L"-v5FixtureUpright");
+    warpBias = upright && GetModuleHandleW(L"WarpHost.dll") && Requested(L"-warpBias");
     optics = upright || Requested(L"-v5FixtureOptics");
     recovery = Requested(L"-v5FixtureMSAA4xRecovery");
     sampleProof = recovery || Requested(L"-v5FixtureMSAA4x");
