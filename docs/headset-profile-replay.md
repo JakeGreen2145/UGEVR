@@ -47,10 +47,14 @@ powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1 -Profile quest3
 After the independent inventory check, one-shot mode watches the private
 server log for both simulator hand activation completions and waits for five
 seconds after the later completion. This passive readiness phase has a
-10-second deadline and opens no OpenVR client. After a fresh strict ownership
+10-second deadline and opens no OpenVR client. If readiness times out, only
+the original unattempted boot token can enter guarded pre-client shutdown,
+after rechecking the staged inputs and inventory. Cleanup failure is reported
+separately and preserves the readiness refusal. After a fresh strict ownership
 and readiness check, it starts one background VRProbe with no arguments.
 The process wait observes that original probe for at most 12 seconds. Timeout is terminal
-even if the process exits later. On timeout or unproven client ownership,
+even if the process exits later. On process timeout, ambiguous start or
+unproven client ownership,
 preserve the private session and evidence for the authorized operator. The
 runner does not kill, retry, start a second client, or switch shutdown routes.
 

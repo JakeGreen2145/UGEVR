@@ -30,6 +30,9 @@ function Set-Content($LiteralPath,$Encoding) {
 }
 function Start-Sleep($Seconds,$Milliseconds) {
     if ($case -eq 'pose') { [IO.File]::WriteAllText("$sandbox/diagnostics/test-hmd-driver/pose.txt",'changed') }
+    if ($Milliseconds -and $case -like 'oneshot-readiness*') {
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+    }
 }
 function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOutput,[switch]$PassThru) {
     if ($FilePath -eq 'fake-housekeeping.exe') {
@@ -42,6 +45,7 @@ function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOut
     } elseif ($FilePath -like '*VRProbe.exe') {
         if ($Case -like 'oneshot-*' -and $ArgumentList) { throw 'One-shot probe had arguments' }
         $events.Add('probe')
+        if ($case -eq 'oneshot-spawn') { throw 'Ambiguous process start' }
         $renderer=[int]($case -eq 'oneshot-renderer')
         [IO.File]::WriteAllText($RedirectStandardOutput,(@{valid=$true;hands=@($true,$true)
             serial='unityvr-diagnostic-simulated-hmd-001';focusProcess=0;lastRenderer=$renderer
@@ -87,6 +91,15 @@ function Assert-Route($Runner,$Case,$Expected) {
     if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ne $savedSkip) { throw 'Housekeeping suppression leaked out of the profile runner' }
     if (($events -join ',') -cne $Expected -or $failed -ne ($Case -notin 'success','oneshot-success')) {
         throw "$Runner $Case got $events expected $Expected failed=$failed $reason $out"
+    }
+    if ($Case -like 'oneshot-readiness*' -and $reason -cne 'Simulator hands did not settle before the one-shot readback deadline.') {
+        throw "Original readiness failure lost: $reason"
+    }
+    if ($Case -eq 'oneshot-spawn') {
+        $owned=[AppDomain]::CurrentDomain.GetData('UGEVR.Refusal.'+('a'*32))
+        if ($reason -cne 'Ambiguous process start' -or !$owned.ReadbackAttempted) {
+            throw 'Ambiguous process start did not leave attempted state.'
+        }
     }
     if ($Runner -eq 'profiles' -and $Case -in 'nopin','badpin') {
         $expectedReason=if ($Case -eq 'nopin') {
@@ -162,7 +175,9 @@ if ($case -eq 'partial') { throw 'Failed after token' }
 '@
     Write-Fixture 'scripts/RefusedHeadset.ps1' @'
 function Read-BootLog($Boot) { @{Text="test`n"} }
-function Test-ProfileDeviceReadiness($Content,$MonitorTicks,$ObservedTicks) { return $true }
+function Test-ProfileDeviceReadiness($Content,$MonitorTicks,$ObservedTicks) {
+    return $case -notlike 'oneshot-readiness*'
+}
 function Get-BootSnapshot($Boot) {
     if ($Boot.ProfileReadback) {
         $events.Add('lifecycle')
@@ -209,8 +224,12 @@ if ($Phase -eq 'Complete') { @{driverIsolation=@{}; inventorySha256='fixture'} }
     Write-Fixture 'scripts/Stop-RefusedTestHeadset.ps1' @'
 param($Boot)
 if ($Boot.Key -ne ('UGEVR.Refusal.'+('a'*32))) { throw 'Wrong boot' }
+$owned=[AppDomain]::CurrentDomain.GetData($Boot.Key)
+[AppDomain]::CurrentDomain.SetData($Boot.Key,$null)
+if (!$owned -or $owned.ReadbackAttempted) { throw 'Expected the unattempted original boot' }
+if ($case -like 'oneshot-readiness*' -and !$owned.ReadinessTimedOut) { throw 'Missing readiness timeout proof' }
 $events.Add('refuse')
-if ($case -eq 'unowned') { throw 'Unknown owner' }
+if ($case -in 'unowned','oneshot-readiness-cleanup') { throw 'Unknown owner' }
 @{GracefulExit=$true;ServerLog="$session/logs/vrserver.txt"}
 '@
     Write-Fixture 'scripts/Stop-IsolatedTestHeadset.ps1' @'
@@ -240,6 +259,9 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles pose 'start,Admit,refuse'
     Assert-Route profiles afterpose 'start,Admit,Check,probe'
     Assert-Route profiles oneshot-matrix ''
+    Assert-Route profiles oneshot-readiness 'start,Admit,Check,Check,refuse'
+    Assert-Route profiles oneshot-readiness-cleanup 'start,Admit,Check,Check,refuse'
+    Assert-Route profiles oneshot-spawn 'start,Admit,Check,snapshot,probe'
     Assert-Route profiles oneshot-timeout 'start,Admit,Check,snapshot,probe'
     Assert-Route profiles oneshot-renderer 'start,Admit,Check,snapshot,probe'
     Assert-Route profiles oneshot-life 'start,Admit,Check,snapshot,probe,lifecycle'

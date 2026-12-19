@@ -9,12 +9,15 @@ param(
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/RefusedHeadset.ps1"
 $owned=[AppDomain]::CurrentDomain.GetData($Boot.Key)
-if (!$owned -or $owned.ReadbackAttempted) { throw 'Missing or spent one-shot boot capability' }
+if (!$owned -or $owned.ReadbackAttempted -or $owned.ReadinessTimedOut) { throw 'Missing or spent one-shot boot capability' }
 $readyDeadline=[Diagnostics.Stopwatch]::StartNew()
 do {
     $log=Read-BootLog $owned
     if (Test-ProfileDeviceReadiness $log.Text $owned.MonitorTicks ([DateTime]::UtcNow.Ticks)) { break }
-    if ($readyDeadline.Elapsed.TotalSeconds -ge 10) { throw 'Simulator hands did not settle before the one-shot readback deadline.' }
+    if ($readyDeadline.Elapsed.TotalSeconds -ge 10) {
+        $owned.ReadinessTimedOut=$true
+        throw 'Simulator hands did not settle before the one-shot readback deadline.'
+    }
     Start-Sleep -Milliseconds 200
 } while ($true)
 $before=Get-BootSnapshot $owned

@@ -46,11 +46,13 @@ try {
             $admission=& $inventory -Phase Admit -RunDirectory $folder -Headset $target -RefusalBoot $boot
             if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
             if ($OneShot) {
+                # Only a timeout marked by the owned capability can reopen the
+                # pre-client route after beginning one-shot preparation.
+                $attempted=$true
                 $checking=$true
                 Assert-ProfileInputs $folder
                 & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
                 $checking=$false
-                $attempted=$true
                 $readback=& "$PSScriptRoot/Invoke-OneShotProfileReadback.ps1" -Probe $probe -Snapshot $snapshot -Boot $boot `
                     -ExpectedInputSha256 $pins.inputSha256
                 $client=[ordered]@{pid=$readback.Id;startedUtc=$readback.StartedUtc;exitedUtc=$readback.ExitedUtc
@@ -90,7 +92,22 @@ try {
             if($LASTEXITCODE){throw "Readback failed for $id"}
             $client | ConvertTo-Json -Compress | Set-Content -LiteralPath "$folder/probe-client.json" -Encoding utf8
         } finally {
-            if ($boot.Key -and !($attempted -and $checking) -and (!$OneShot -or !$attempted -or $readback)) {
+            $readinessTimedOut=$false
+            if ($OneShot -and $boot.Key -and $attempted -and !$checking -and !$readback) {
+                $owned=[AppDomain]::CurrentDomain.GetData($boot.Key)
+                $readinessTimedOut=$owned -and $owned.ReadinessTimedOut -and !$owned.ReadbackAttempted
+            }
+            if ($readinessTimedOut) {
+                # A cleanup refusal must not mask the original readiness timeout.
+                try {
+                    Assert-ProfileInputs $folder
+                    & $inventory -Phase Check -RunDirectory $folder -Headset $target -ExpectedHash $admission
+                    $stop=& "$PSScriptRoot/Stop-SmokeHeadset.ps1" -Boot $boot -ClientAttempted $false
+                    $stop | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$folder/shutdown.json" -Encoding utf8
+                } catch {
+                    Write-Warning "Readiness timeout cleanup refused. Preserve the private session evidence. $($_.Exception.Message)" -WarningAction Continue
+                }
+            } elseif ($boot.Key -and !($attempted -and $checking) -and (!$OneShot -or !$attempted -or $readback)) {
                 if ($attempted) { Assert-ProfileInputs $folder }
                 $stopOptions=@{Boot=$boot;ClientAttempted=$attempted;RunDirectory=$folder;Headset=$target;Admission=$admission}
                 if ($readback) { $stopOptions.ProfileReadback=$readback }
