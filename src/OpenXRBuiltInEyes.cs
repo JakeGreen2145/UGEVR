@@ -190,6 +190,11 @@ namespace Ugevr
                 Retire(ref right);
                 Retire(ref left);
                 Retire(ref bootstrap);
+                Host.Status final;
+                // INT_MIN means the native owner never acquired an instance.
+                // A failed destroy retains the loader and poisons this domain.
+                if (!scheduler.Read(out final) || (final.DestroyInstance != 0 && final.DestroyInstance != int.MinValue))
+                    throw new InvalidOperationException("OpenXR instance destruction unconfirmed. Restart the player. Result=" + final.DestroyInstance);
                 reservation.Release();
                 Drained = true;
                 return true;

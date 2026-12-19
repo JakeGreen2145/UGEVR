@@ -7,6 +7,8 @@ try {
         src\CameraOffset.cs src\TrackingMath.cs src\EyeProjection.cs src\EngineCallbacks.cs src\CameraLifetime.cs src\RenderActivity.cs `
         tests\OpenXRBuiltInSurface.cs tests\OpenXRBuiltInEyesContract.cs
     if ($LASTEXITCODE) { throw 'Eye producer compilation failed.' }
+    & $exe destroy-failure
+    if ($LASTEXITCODE) { throw 'Failed destruction released exclusive ownership.' }
     & $exe
     if ($LASTEXITCODE) { throw 'Eye producer checks failed.' }
 } finally {

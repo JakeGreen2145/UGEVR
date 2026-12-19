@@ -154,7 +154,8 @@ namespace Ugevr
     {
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained }
-        internal struct Status { internal Phase State; internal int Tick; }
+        internal struct Status { internal Phase State; internal int Tick, DestroyInstance; }
+        internal static int destroyInstance;
         int tick;
         internal static Xr.Prediction sample;
         internal static int takes;
@@ -176,7 +177,7 @@ namespace Ugevr
             return true;
         }
         internal bool Read(out Status status)
-        { status = new Status { Tick = tick, State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
+        { status = new Status { Tick = tick, DestroyInstance = destroyInstance, State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running }; return true; }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
         internal bool Release() { return drained && !refuseRelease; }
     }
