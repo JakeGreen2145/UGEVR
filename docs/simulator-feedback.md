@@ -1,5 +1,7 @@
 # Simulator feedback
 
+> **SteamVR validation hold.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all five named diagnostic sessions, ten gameplay runs and three example stack sessions. These historical results do not establish driver isolation. Use offline replay only until the isolation controls are verified.
+
 Use the cheapest check that exercises the change. A passed smoke test covers its route only. Physical evidence is deferred under [#30](https://github.com/JakeGreen2145/UGEVR/issues/30). Software milestones proceed independently.
 
 ## Five simulated headset profiles
