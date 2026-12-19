@@ -50,11 +50,12 @@ public partial class Injector
     {
         if (pairedActions && !stopXR) openXR.EnablePairedActions(localActions);
     }
-    internal OpenXRLocalDelivery.Binding BindLocalActions(IOpenXRLocalPlayer player, Func<bool> eligible)
+    internal bool HasLocalActionOwner() { return localActions && OwnsOpenXR(); }
+    internal OpenXRActionRoute RequireLocalActionRoute()
     {
-        if (!localActions || !OwnsOpenXR() || pumpingXR || openXR == null || openXR.ActionRoute == null)
+        if (!HasLocalActionOwner() || pumpingXR || openXR == null || openXR.ActionRoute == null)
             throw new InvalidOperationException("No available local OpenXR action owner");
-        return openXR.ActionRoute.Bind(player, eligible);
+        return openXR.ActionRoute;
     }
     partial void CheckLocalActionOwner()
     {

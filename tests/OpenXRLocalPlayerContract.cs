@@ -106,13 +106,23 @@ public partial class Injector : UnityEngine.Behaviour
 
 internal sealed class LocalPlayerContract
 {
-    sealed class Player : MonoBehaviour, IOpenXRLocalPlayer
+    sealed class Player : MonoBehaviour, IOpenXRLocalPlayer, IOpenXRLocalGamepad
     {
         internal readonly List<OpenXRLocalEvent> Events = new List<OpenXRLocalEvent>();
         internal Action During;
         internal bool RefuseSample, RefuseCancel;
         internal bool Held;
         internal int NormalReleases;
+        internal int Reads;
+        internal LocalGamepadSample Cached;
+        internal Action DuringRead;
+        public bool TryGetLocalGamepad(out LocalGamepadSample sample)
+        {
+            ++Reads;
+            if (DuringRead != null) DuringRead();
+            sample = Cached;
+            return true;
+        }
         bool receiving;
         public bool AcceptOpenXR(OpenXRLocalEvent input)
         {
@@ -132,7 +142,7 @@ internal sealed class LocalPlayerContract
     readonly Player player = new Player(), peer = new Player();
     readonly OpenXRLocalInput local = new OpenXRLocalInput(), other = new OpenXRLocalInput();
     readonly Injector injector;
-    readonly bool disable;
+    readonly string mode;
     internal readonly OpenXRActionRoute Route;
 
     static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -147,9 +157,9 @@ internal sealed class LocalPlayerContract
                e.LookX == 0 && e.LookY == 0 && e.Trigger == 0;
     }
 
-    internal LocalPlayerContract(Host host, bool disable)
+    internal LocalPlayerContract(Host host, string mode)
     {
-        this.disable = disable;
+        this.mode = mode;
         injector = new Injector(host);
         local.gameObject = player.gameObject;
         other.gameObject = peer.gameObject;
@@ -172,10 +182,29 @@ internal sealed class LocalPlayerContract
         Check(local.Bound && player.Events.Count == 0, "startup tick stole local registration");
         Refuses(() => other.Bind(injector, peer));
         other.Unbind();
+        Refuses(() => local.SelectGamepad(peer, 42));
+        Refuses(() => local.SelectGamepad(player, 0));
+        Refuses(() => local.SelectOpenXR(player));
+        if (mode == "pad" || mode == "return") {
+            local.SelectGamepad(player, 42);
+            Refuses(() => local.SelectGamepad(player, 42));
+        }
+    }
+
+    static LocalGamepadSample Pad(int frame, bool held)
+    {
+        return new LocalGamepadSample {
+            DeviceId = 42, UnityFrame = frame, Sequence = (ulong)frame,
+            State = new OwnedDualPadState {
+                Pad = new OwnedPadState { Added=true, Enabled=true, ButtonDown=held, Y=held ? -.4 : 0 },
+                LookX = held ? .3 : 0, RightTrigger = held ? .6 : 0, SouthDown=held
+            }
+        };
     }
 
     internal void Submit(OpenXRD3D11Handoff.Frame frame)
     {
+        player.Cached = Pad(Time.frameCount, Time.frameCount == 4);
         injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, frame);
         injector.Pass(OpenXRD3D11Scheduler.Pass.Pending, frame);
     }
@@ -183,6 +212,37 @@ internal sealed class LocalPlayerContract
     internal void CheckFrame(int sample)
     {
         Check(peer.Events.Count == 0 && !other.Bound, "peer received local input");
+        if (mode == "return") {
+            if (sample == 1) local.SelectOpenXR(player);
+            Check(player.Reads == 1 && player.Events.Count == 0, "replayed pre-switch neutral or held XR");
+            return;
+        }
+        if (mode == "pad") {
+            Check(player.Reads == Math.Min(sample,4), "read more than once or after revocation");
+            if (sample == 4) {
+                var held = player.Events[1];
+                Check(held.Source == OpenXRLocalSource.Gamepad && held.DeviceId == 42 && held.GamepadSequence == 4 &&
+                    held.Phase == OpenXRLocalPhase.Sample && held.West && held.South && !held.East &&
+                    held.MoveY == -.4 && held.LookX == .3 && held.Trigger == .6, "mixed gamepad and VR controls");
+                local.SelectOpenXR(player);
+            }
+            Check(player.Events.Count == (sample < 3 ? 0 : sample == 3 ? 1 : 3), "gamepad event count");
+            if (sample >= 4) CheckCancelled(player, OpenXRLocalSource.Gamepad);
+            return;
+        }
+        if (mode == "switch" && sample == 4) {
+            Check(player.Held, "expected held XR");
+            local.SelectGamepad(player, 42);
+            CheckCancelled(player, OpenXRLocalSource.OpenXR);
+            Check(local.Bound && player.Reads == 0, "eager device read");
+            return;
+        }
+        if (mode == "refuse-switch" && sample == 4) {
+            player.RefuseCancel = true;
+            Refuses(() => local.SelectGamepad(player, 42));
+            CheckCancelled(player, OpenXRLocalSource.OpenXR);
+            return;
+        }
         Check(player.Events.Count == Math.Min(3, Math.Max(0, sample - 2)), "admission or stale delivery");
         if (sample == 3) {
             var e = player.Events[0];
@@ -196,7 +256,7 @@ internal sealed class LocalPlayerContract
                   Math.Abs(e.MoveX - .5) < .0001 && e.MoveY == 0 && e.LookX == 0 &&
                   Math.Abs(e.LookY + .25) < .0001 && e.West && e.East && !e.South &&
                   !e.Start && e.Trigger == .75, "accepted mapped controls");
-            if (disable) {
+            if (mode == "disable") {
                 player.isActiveAndEnabled = false;
                 injector.CheckOwner();
                 player.isActiveAndEnabled = true;
@@ -211,6 +271,24 @@ internal sealed class LocalPlayerContract
         }
     }
 
+    static void CheckCancelled(Player target, OpenXRLocalSource source)
+    {
+        var e = target.Events[target.Events.Count-1];
+        Check(e.Phase == OpenXRLocalPhase.Cancelled && Neutral(e) && e.Source == source &&
+              e.DeviceId == (source == OpenXRLocalSource.Gamepad ? 42 : 0) &&
+              e.GamepadSequence == (source == OpenXRLocalSource.Gamepad ? 4UL : 0UL) &&
+              target.NormalReleases == 0 && !target.Held, "wrong source cancellation");
+    }
+
+    internal void CheckFailedSwitch()
+    {
+        Refuses(() => local.Bind(injector, player));
+        Refuses(Route.Close);
+        Refuses(Route.Close);
+        Check(!local.Bound && player.Reads == 0 && player.Events.Count == 3, "unconfirmed takeover");
+        Console.WriteLine("PASS refused cancellation blocks source change and cleanup confirmation");
+    }
+
     internal void CheckClosed()
     {
         local.Unbind();
@@ -218,7 +296,53 @@ internal sealed class LocalPlayerContract
         Refuses(() => local.Bind(injector, player));
         Check(Route.Receipts.Length == 0, "simultaneous recording route");
         CheckLifetime();
+        if (mode == "pad") CheckGamepad();
         Console.WriteLine("PASS local component admission, accepted native pair, peer isolation and neutral release");
+    }
+
+    static void CheckGamepad()
+    {
+        foreach (var fault in new [] { "device", "frame", "sequence", "axis", "trigger", "disabled", "unbind", "normal" }) {
+            var slot = new OpenXRLocalDelivery();
+            var receiver = new Player();
+            var link = slot.Bind(receiver, () => true);
+            link.DeviceId = 42;
+            link.LastUnityFrame = 0;
+            var pair = new ActionPair { Generation=2, Profile=2 };
+            for (int i=0; i<=7; ++i) {
+                pair.Number = (ulong)i+1;
+                pair.DisplayTime = i+100;
+                // One neutral, held interruption, then three fresh neutral pairs.
+                var next = Pad(i, i == 2 || i == 6);
+                if (i == 7) {
+                    switch (fault) {
+                    case "device": next.DeviceId++; break;
+                    case "frame": --next.UnityFrame; break;
+                    case "sequence": --next.Sequence; break;
+                    case "axis": next.State.LookY = Double.NaN; break;
+                    case "trigger": next.State.RightTrigger = 1.1; break;
+                    case "disabled": next.State.Pad.Enabled = false; break;
+                    case "unbind": receiver.DuringRead = link.Dispose; break;
+                    }
+                }
+                receiver.Cached = next;
+                Check(!slot.UseOpenXR(pair, 1, i) && !slot.UseOpenXR(pair, 1, i), "unexpected fallback");
+                Check(receiver.Reads == i && receiver.Events.Count == Math.Max(0,i-4), "duplicate or premature delivery");
+            }
+            var admission = receiver.Events[0];
+            var last = receiver.Events[2];
+            Check(admission.Phase == OpenXRLocalPhase.Admitted && admission.GamepadSequence == 5 &&
+                Neutral(admission) && receiver.Events[1].West && Neutral(last), "gamepad neutral gate");
+            if (fault == "normal")
+                Check(link.Bound && last.Phase == OpenXRLocalPhase.Sample && receiver.NormalReleases == 1,
+                      "legitimate release missing");
+            else
+                Check(!link.Bound && last.Phase == OpenXRLocalPhase.Cancelled && last.DeviceId == 42 &&
+                      last.GamepadSequence == 6 && last.Frame == 7 && receiver.NormalReleases == 0,
+                      "failed gamepad loss " + fault);
+            slot.Close();
+        }
+        Console.WriteLine("PASS deliberate local gamepad selection, fresh samples, duplicate suppression and cancellation");
     }
 
     static void CheckLifetime()

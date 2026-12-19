@@ -82,7 +82,7 @@ namespace Ugevr
             epoch = copiedEpoch;
             generation = frame.Generation;
             profile = copied.Profile;
-            if (state != 1 || (local != null && !local.Ready)) return;
+            if (state != 1 || (local != null && !local.UseOpenXR(copied, epoch, UnityEngine.Time.frameCount))) return;
             deliveredTime = copied.DisplayTime * 1e-9;
             gameplay.Consume(copied);
             if (gameplay.Refusal != null) throw new InvalidOperationException(gameplay.Refusal);
