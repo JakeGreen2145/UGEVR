@@ -104,5 +104,13 @@ instance destruction. The fixture and loader stay outside the distribution.
 Use `Test-OpenXRD3D11Scheduler.ps1` to run both suites with one host build.
 Checks cover readback, skipped and missed frames, wrong-thread events,
 replacement, late callbacks, setup failure and independent teardown results.
-Unity command ordering, live loaders and runtimes, physical output, camera
-conversion, device replacement and automatic recovery remain unverified.
+
+The host contract also creates two distinct WARP devices on the same
+adapter. A replacement bootstrap with the old swapchain must report
+XR_ERROR_GRAPHICS_DEVICE_INVALID at image initialization and request
+a device restart before issuing a prediction. With replacement images,
+a retired callback cannot consume the current ticket. An old right eye
+causes an empty end and leaves both destination slices untouched. A fresh
+pair then passes stereo readback. This is explicit device replacement
+under scripted dispatch. It does not simulate GPU removal, Unity graphics
+device recreation or automatic runtime recovery.

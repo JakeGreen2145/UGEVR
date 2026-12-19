@@ -9,6 +9,8 @@ class HostContract
     const string Library = "UgevrTestFixture.dll";
     static readonly string Loader = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll");
     [DllImport(Library)] static extern void Setup(out IntPtr left, out IntPtr right);
+    [DllImport(Library)] static extern void NewDevice(out IntPtr left, out IntPtr right);
+    [DllImport(Library)] static extern void ReplaceImages();
     [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
     [DllImport(Library)] static extern void Fault(string value);
     [DllImport(Library)] static extern void Finish();
@@ -115,6 +117,45 @@ class HostContract
         Check(next.Release());
         delayed();
         Verify("", 0, 1);
+
+        // Bootstrap a different WARP device, initially with the previous
+        // device's swapchain. No frame or generation may escape.
+        IntPtr oldRight = right;
+        NewDevice(out left, out right);
+        next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Read(out status) && status.State == Host.Phase.Failed && status.Generation == 0 &&
+            status.RequiredRestart == Host.Restart.Device && status.Failure == -38 &&
+            !next.Take(out p) && !next.Tick(Issue));
+        Verify("CPABS", 0, 1);
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Read(out status) && status.State == Host.Phase.Drained &&
+            status.DestroyColor == 0 && status.DestroySpace == 0 && status.DestroySession == 0 &&
+            status.DestroyInstance == 0 && next.Release());
+        Verify("I", 0, 1);
+
+        ReplaceImages();
+        next = new Host(path, left, 28);
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Take(out p) && p.Id.Generation == 3 && next.Submit(Issue, p.Id, left, oldRight));
+        late(); // same ticket, retired owner
+        Verify("CPWL", 1, 0);
+        pending();
+        Check(next.Read(out status) && status.LastOutcome == Host.Outcome.WriteFailed);
+        Verify("AwRs", 0, 0); // neither destination slice changed
+        Check(next.Tick(Issue));
+        pending();
+        Check(next.Take(out p) && p.Id.Generation == 3 && next.Submit(Issue, p.Id, left, right));
+        pending();
+        Check(next.Read(out status) && status.LastOutcome == Host.Outcome.Submitted);
+        Verify("PWLAwRE", 0, 1);
+        Check(next.Stop(Issue));
+        pending();
+        Check(next.Release());
+        Verify("ABSI", 0, 1);
 
         // The wait fails before a write. The empty end then loses the instance.
         // Report the original refusal and escalate restart independently.
