@@ -64,7 +64,8 @@ function Assert-Route($Runner,$Case,$Expected) {
     try {
         if ($Runner -eq 'profiles') {
             $expectedPins=if ($Case -eq 'badpin') { '0'*64 } else { (& "$scripts/Get-HeadsetProfileInputPins.ps1").inputSha256 }
-            $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins
+            if ($Case -eq 'nopin') { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 }
+            else { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins }
         } else {
             $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox
             $report=$out | ConvertFrom-Json
@@ -105,6 +106,15 @@ try {
         'Get-HeadsetProfileInputPins.ps1','Invoke-BitmapHousekeeping.ps1') {
         $source=Get-Content -LiteralPath "$PSScriptRoot/$name" -Raw
         Write-Fixture "scripts/$name" ($source.Replace('Local\UGEVR-Smoke',('Local\'+(Split-Path $sandbox -Leaf))))
+    }
+    $manifestPath="$sandbox/staging.json"
+    $stage=& "$scripts/Get-HeadsetProfileInputPins.ps1" -ManifestPath $manifestPath
+    if ((Get-FileHash -LiteralPath $manifestPath).Hash -ne $stage.inputSha256) { throw 'Manifest was not hashed as retained' }
+    $duplicateRefused=$false
+    try { $null=& "$scripts/Get-HeadsetProfileInputPins.ps1" -ManifestPath $manifestPath }
+    catch [IO.IOException] { $duplicateRefused=$true }
+    if (!$duplicateRefused -or (Get-FileHash -LiteralPath $manifestPath).Hash -ne $stage.inputSha256) {
+        throw 'Staging manifest overwrite was not refused'
     }
     Write-Fixture 'scripts/Use-IsolatedTestHeadset.ps1' @'
 param([hashtable]$RefusalBoot)
@@ -169,6 +179,7 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles first 'start,Admit,Check,refuse'
     Assert-Route profiles after 'start,Admit,Check,probe,Check'
     Assert-Route profiles badpin ''
+    Assert-Route profiles nopin ''
     Assert-Route profiles pose 'start,Admit,refuse'
     Assert-Route profiles afterpose 'start,Admit,Check,probe'
     Assert-Route game save 'start,Admit,prepare,restore,refuse'

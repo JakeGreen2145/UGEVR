@@ -10,14 +10,15 @@ and VRProbe at the exact reviewed revision, and verify that the driver's generat
 pose path points at the pinned checkout pose. Keep the driver, generated build,
 probe dependency directory, pose and resources immutable during acquisition.
 
-The staging command below reads files without starting any process. Retain its
-full result, verify it independently, and pass its lowercase digest as
-`$inputSha`. Separately retain the installed SteamVR 2.19.7 executable and
+The staging command below reads inputs without starting any process and writes
+their canonical manifest to a new private file. Verify the manifest and its
+digest independently, retain the exact bytes and pass its lowercase digest
+as `$inputSha`. Separately retain the installed SteamVR 2.19.7 executable and
 manifest hashes, registered driver paths, exact provider inventory and app
 manifest preflight for the authorized desktop.
 
 ```powershell
-.\scripts\Get-HeadsetProfileInputPins.ps1 | ConvertTo-Json -Depth 5
+.\scripts\Get-HeadsetProfileInputPins.ps1 -ManifestPath $privateInputManifest | ConvertTo-Json -Depth 5
 # Only the exclusive validator, after all gates and a successful claim.
 powershell.exe -NoProfile -File scripts/Test-HeadsetProfiles.ps1 -ExpectedInputSha256 $inputSha
 ```
@@ -53,10 +54,13 @@ five `openvr-*` directory names and the three path variables to the retained bui
 ```powershell
 python -B diagnostics/replay_headset_profiles.py --evidence-root ./evidence `
     --driver $retainedDriver --probe-exe $retainedProbeExe --probe-dll $retainedProbeDll `
-    --expected-input-sha256 $inputSha @runIds
+    --input-manifest $privateInputManifest --expected-input-sha256 $inputSha @runIds
 ```
 
-The command reads artifacts only. It recomputes optics, controller roles and
+The command reads artifacts only. It checks the canonical staged manifest
+against the independent expected digest and compares the retained binary
+hashes, replay profile definition, and each private chaperone to its entries.
+It recomputes optics, controller roles and
 diagnostic layout from each raw probe snapshot. It replays the existing server
 inventory audit for the exact log and verifies the successful background
 client's path and PID between the admission and final client checkpoints.

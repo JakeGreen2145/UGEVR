@@ -20,13 +20,24 @@ class HeadsetReplay(unittest.TestCase):
         self.probe = self.repo / "diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
         self.driver = self.repo / "diagnostics/test-hmd-driver/driver/bin/win64/driver_unityvrtest.dll"
         self.files = (self.driver, self.probe, self.probe.with_suffix(".dll"))
+        write(self.files[0], "fixture")
         write(self.files[1], "probe apphost fixture")
         write(self.files[2], "probe assembly fixture")
+        self.build = replay.reviewed_build(self.files)
+        staged_chaperone = self.repo / "staged-chaperone"
+        write(staged_chaperone, "private chaperone fixture")
+        pins = dict.fromkeys(replay.STAGED_PATHS, "b" * 64)
+        pins.update(zip(replay.STAGED_BUILD, self.build.values()))
+        pins[replay.CHAPERONE] = replay.digest(staged_chaperone.read_bytes())
+        for path in replay.PROFILE_DEFINITION:
+            pins[path] = replay.digest((ROOT / path).read_bytes())
+        self.manifest = self.repo / "staging.json"
+        self.manifest.write_bytes(json.dumps(pins, separators=(",", ":")).encode("ascii"))
+        self.input_hash = replay.digest(self.manifest.read_bytes())
         self.snapshots = json.loads((ROOT / "tests/fixtures/headset-profiles-v1.json").read_text())
         rows, self.fingerprint = replay.load()
         self.rows = {row["id"]: row for row in rows}
         self.fixtures = [self.make_run(index, profile) for index, profile in enumerate(replay.IDS, 1)]
-        self.build = replay.reviewed_build(self.files)
         self.runs = [fixture.run for fixture in self.fixtures]
 
     def make_run(self, index, profile):
@@ -39,7 +50,7 @@ class HeadsetReplay(unittest.TestCase):
         f.client = dict(pid=f.pid, startedUtc="2026-12-19T03:09:48.0000000Z",
                         exitedUtc="2026-12-19T03:09:49.0000000Z",
                         build="/".join(replay.reviewed_build(self.files).values()).upper(),
-                        inputSha256="a"*64, chaperoneSha256=replay.digest(
+                        inputSha256=self.input_hash, chaperoneSha256=replay.digest(
                             (f.folder / "config/chaperone_info.vrchap").read_bytes()))
         f.connection = self.connect(f.pid)
         f.shutdown_log = self.connect(200 + index) + PREFIX + "Process 99: vrmonitor has initiated a quit all\n" + f.exit
@@ -84,21 +95,24 @@ class HeadsetReplay(unittest.TestCase):
                                  driverIsolation=isolation, inventorySha256=put("steamvr-inventory.json", proof)))
 
     def audit(self, runs=None):
-        return replay.replay_matrix(self.root, self.runs if runs is None else runs, self.files)
+        return replay.replay_matrix(self.root, self.runs if runs is None else runs, self.files,
+                                    self.input_hash, self.manifest)
 
     def one(self, fixture):
         return replay.replay_run(self.root, fixture.run, self.build, self.rows, self.fingerprint)
 
     def test_five_named_profiles_one_build(self):
-        result = replay.replay_matrix(self.root, list(reversed(self.runs)), self.files, "a"*64)
+        result = self.audit(list(reversed(self.runs)))
         self.assertTrue(result["passed"])
         self.assertEqual(list(result["profiles"]), replay.IDS)
         self.assertEqual(result["buildSha256"], self.build)
 
     def test_expected_pins_persisted_policy_and_chaperone(self):
         f = self.fixtures[0]
-        with self.assertRaisesRegex(ValueError, "Different staged profile input hash"):
+        with self.assertRaisesRegex(ValueError, "retained staging manifest"):
             replay.replay_matrix(self.root, self.runs, self.files, "b"*64)
+        with self.assertRaisesRegex(ValueError, "staging manifest digest differs"):
+            replay.replay_matrix(self.root, self.runs, self.files, "b"*64, self.manifest)
         for name in ("steamvr.vrsettings", "chaperone_info.vrchap"):
             path = f.folder / "config" / name
             original = path.read_bytes()
@@ -115,6 +129,23 @@ class HeadsetReplay(unittest.TestCase):
         self.seal(f)
         with self.assertRaisesRegex(ValueError, "private configuration differs"):
             self.one(f)
+
+    def test_resealed_chaperones_cannot_reuse_expected_pin(self):
+        for f in self.fixtures:
+            path = f.folder / "config/chaperone_info.vrchap"
+            path.write_bytes(b"replacement shared by all five")
+            f.client["chaperoneSha256"] = replay.digest(path.read_bytes())
+            self.seal(f)
+        with self.assertRaisesRegex(ValueError, "Private chaperone differs from staging manifest"):
+            self.audit()
+
+    def test_staged_profile_definition_must_match(self):
+        pins = replay.decode(self.manifest.read_bytes())
+        pins[replay.PROFILE_DEFINITION[0]] = "a" * 64
+        self.manifest.write_bytes(json.dumps(pins, separators=(",", ":")).encode("ascii"))
+        self.input_hash = replay.digest(self.manifest.read_bytes())
+        with self.assertRaisesRegex(ValueError, "profile definition differs from staging manifest"):
+            self.audit()
 
     def test_missing_duplicate_and_reused_client(self):
         for runs in (self.runs[:-1], self.runs[:-1] + self.runs[:1], self.runs[:-1] + ["smoke-" + "a" * 32]):
@@ -149,7 +180,7 @@ class HeadsetReplay(unittest.TestCase):
                 original = file.read_bytes()
                 try:
                     file.write_bytes(original + b"changed")
-                    with self.assertRaisesRegex(ValueError, "Different driver/probe build"):
+                    with self.assertRaisesRegex(ValueError, "build differs from staging manifest"):
                         self.audit()
                 finally:
                     file.write_bytes(original)

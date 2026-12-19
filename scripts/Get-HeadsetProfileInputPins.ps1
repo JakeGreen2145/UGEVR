@@ -1,4 +1,5 @@
-# Read-only staging receipt for the named diagnostic headset profiles.
+# Read source files and optionally retain the canonical private staging manifest.
+param([string]$ManifestPath)
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 $driver='diagnostics/test-hmd-driver'
@@ -21,8 +22,15 @@ foreach ($path in $paths) {
 $sha=[Security.Cryptography.SHA256]::Create()
 try {
     $record=ConvertTo-Json -InputObject $pins -Compress
-    $fingerprint=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($record))).Replace('-','').ToLowerInvariant()
+    $bytes=[Text.Encoding]::UTF8.GetBytes($record)
+    $fingerprint=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
 } finally { $sha.Dispose() }
+if ($ManifestPath) {
+    $destination=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ManifestPath)
+    $stream=[IO.File]::Open($destination,'CreateNew','Write','None')
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+}
 [pscustomobject]@{
     inputSha256=$fingerprint
     files=$pins

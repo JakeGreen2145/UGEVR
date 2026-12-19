@@ -4,12 +4,13 @@ param(
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedInputSha256
 )
 $ErrorActionPreference='Stop'
+if (!$ExpectedInputSha256) { throw 'An independently staged profile input digest is required' }
 $repo=Split-Path $PSScriptRoot -Parent
 $probe="$repo/diagnostics/VRProbe/bin/Release/net10.0/VRProbe.exe"
 $pinReader="$PSScriptRoot/Get-HeadsetProfileInputPins.ps1"
 $pins=& $pinReader
 $build=$pins.build
-if ($ExpectedInputSha256 -and $ExpectedInputSha256 -ne $pins.inputSha256) { throw 'Profile staging pin mismatch' }
+if ($ExpectedInputSha256 -ne $pins.inputSha256) { throw 'Profile staging pin mismatch' }
 function Assert-ProfileInputs($Folder) {
     if ((& $pinReader).inputSha256 -cne $pins.inputSha256) { throw 'Pinned profile inputs changed' }
     if ($Folder -and (Get-FileHash -LiteralPath "$Folder/config/chaperone_info.vrchap" -Algorithm SHA256).Hash -ne $pins.chaperoneSha256) {

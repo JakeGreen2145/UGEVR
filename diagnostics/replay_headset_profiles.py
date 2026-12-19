@@ -17,6 +17,17 @@ else:
 
 REPO = Path(__file__).resolve().parents[1]
 BUILD_NAMES = ("driver_unityvrtest.dll", "VRProbe.exe", "VRProbe.dll")
+DRIVER_ROOT = "diagnostics/test-hmd-driver"
+PROBE_ROOT = "diagnostics/VRProbe/bin/Release/net10.0"
+STAGED_BUILD = (f"{DRIVER_ROOT}/driver/bin/win64/{BUILD_NAMES[0]}",
+                f"{PROBE_ROOT}/{BUILD_NAMES[1]}", f"{PROBE_ROOT}/{BUILD_NAMES[2]}")
+CHAPERONE = f"{DRIVER_ROOT}/chaperone_info.vrchap"
+PROFILE_DEFINITION = (f"{DRIVER_ROOT}/profiles.json", f"{DRIVER_ROOT}/driver/resources/input/legacy.json",
+                      f"{DRIVER_ROOT}/driver/resources/input/unityvrtest_profile.json")
+STAGED_PATHS = (*STAGED_BUILD, f"{PROBE_ROOT}/VRProbe.deps.json", f"{PROBE_ROOT}/VRProbe.runtimeconfig.json",
+                f"{PROBE_ROOT}/openvr_api.dll", f"{DRIVER_ROOT}/pose.txt", PROFILE_DEFINITION[0], CHAPERONE,
+                f"{DRIVER_ROOT}/driver/driver.vrdrivermanifest",
+                f"{DRIVER_ROOT}/driver/resources/settings/default.vrsettings", *PROFILE_DEFINITION[1:])
 HAND_LAYOUT = [dict(model=f"DIAGNOSTIC SIMULATED {side}", axes=[2, 3, 0]) for side in ("LEFT", "RIGHT")]
 DIGEST = r"[0-9a-f]{64}"
 RUN = r"openvr-[0-9a-f]{32}"
@@ -55,6 +66,20 @@ def decode(raw):
     result = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields, parse_constant=no_constant)
     require(isinstance(result, dict), "Expected a JSON object")
     return result
+
+
+def staged_inputs(manifest, expected, build):
+    path = Path(manifest).absolute()
+    raw = read_local(Path(path.anchor), path)
+    require(digest(raw) == expected, "Retained staging manifest digest differs")
+    pins = decode(raw)
+    require(tuple(pins) == STAGED_PATHS and all(isinstance(pin, str) and re.fullmatch(DIGEST, pin) for pin in pins.values())
+            and json.dumps(pins, separators=(",", ":")).encode("ascii") == raw, "Invalid canonical staging manifest")
+    require(all(pins[path] == build[name] for path, name in zip(STAGED_BUILD, BUILD_NAMES)),
+            "Retained driver/probe build differs from staging manifest")
+    require(all(pins[path] == digest(read_local(REPO, REPO / path)) for path in PROFILE_DEFINITION),
+            "Replay profile definition differs from staging manifest")
+    return pins
 
 
 def replay_inventory(folder, profile, expected, connection_local):
@@ -190,20 +215,27 @@ def replay_run(root, run, build, rows, fingerprint):
                 serverLogSha256=isolation["server_log_sha256"], elapsedMs=receipt["elapsedMs"])
 
 
-def replay_matrix(root, runs, files, expected_inputs=None):
+def replay_matrix(root, runs, files, expected_inputs=None, input_manifest=None):
     root = Path(root).absolute()
     require(root.name == "evidence", "Expected the original evidence directory")
     require(len(runs) == len(IDS) and len(set(runs)) == len(IDS) and all(re.fullmatch(RUN, run) for run in runs),
             "Expected five distinct named private profile runs")
     build = reviewed_build(files)
-    require(expected_inputs is None or re.fullmatch(DIGEST, expected_inputs), "Invalid expected profile input hash")
+    require((input_manifest is None) == (expected_inputs is None),
+            "Supply the retained staging manifest and its independently verified SHA-256 together")
+    expected = None
+    if input_manifest is not None:
+        require(re.fullmatch(DIGEST, expected_inputs), "Invalid expected profile input hash")
+        expected = staged_inputs(input_manifest, expected_inputs, build)
     profiles, fingerprint = load()
     rows = {row["id"]: row for row in profiles}
     results = {}
     for run in runs:
         try:
             record = replay_run(root, run, build, rows, fingerprint)
-            require(expected_inputs is None or record["inputSha256"] == expected_inputs, "Different staged profile input hash")
+            require(record["inputSha256"] == expected_inputs, "Missing or different staged profile input hash")
+            if expected is not None:
+                require(record["chaperoneSha256"] == expected[CHAPERONE], "Private chaperone differs from staging manifest")
             require(all((r["inputSha256"], r["chaperoneSha256"]) ==
                         (record["inputSha256"], record["chaperoneSha256"]) for r in results.values()),
                     "Mixed staged profile inputs")
@@ -218,7 +250,9 @@ def replay_matrix(root, runs, files, expected_inputs=None):
         except (KeyError, OSError, TypeError, ValueError, AttributeError, RecursionError, subprocess.SubprocessError) as exc:
             raise ValueError(f"{run}: {exc}") from exc
     require(reviewed_build(files) == build, "Build files changed during matrix replay")
-    return dict(passed=True, simulated=True, buildSha256=build, fingerprint=fingerprint,
+    if expected is not None:
+        require(staged_inputs(input_manifest, expected_inputs, build) == expected, "Staging manifest changed during replay")
+    return dict(passed=True, simulated=True, buildSha256=build, fingerprint=fingerprint, inputManifestSha256=expected_inputs,
                 profiles={profile: results[profile] for profile in IDS})
 
 
@@ -229,11 +263,12 @@ def main():
     parser.add_argument("--probe-exe", required=True)
     parser.add_argument("--probe-dll", required=True)
     parser.add_argument("--expected-input-sha256")
+    parser.add_argument("--input-manifest", type=Path)
     parser.add_argument("run", nargs=5)
     args = parser.parse_args()
     try:
         print(json.dumps(replay_matrix(args.evidence_root, args.run, (args.driver, args.probe_exe, args.probe_dll),
-                                       args.expected_input_sha256)))
+                                       args.expected_input_sha256, args.input_manifest)))
     except (ValueError, OSError) as exc:
         parser.exit(1, f"Headset matrix refused: {exc}\n")
 
