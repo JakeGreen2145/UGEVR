@@ -91,3 +91,35 @@ when all ownership evidence is intact. A missing server or compositor does
 not. The helper requests one graceful quit through the installed monitor.
 It never force-closes or retries. Process and log checks cannot atomically
 exclude a concurrent external launch, so desktop exclusivity is required.
+
+## Controlled boot and cleanup refusal at 084d8b4
+
+One leased boot used the case-exact private driver policy. SlimeVR
+remained installed. The initial audit recorded SteamVR 2.19.7, only
+unityvrtest and the expected simulated serial. The reviewed same-shell
+cleanup refused a new Steam client. The command exited 1 after
+30.03 s. No panel, probe, player or game ran.
+
+A separately authorized no-probe recovery verified the original runtime
+processes and the later Steam web helper's lineage to the existing
+Steam session. That helper did not appear in the private server's
+connection records. One quit through the matched monitor took 41.56 s.
+The server recorded graceful exit, the full log audit still found only
+unityvrtest, and no owned runtime process remained. Global settings,
+pose and checkout matched their original state. The queue recorded the
+original attempt as failed and released its lease after recovery.
+
+The full log is retained in evidence/openvr-78e03b337f654cf9b955f65d3e65dc88.
+Recovery receipts are under X:\isolated-boot-084d8b4-offline.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full vrserver.txt | f55da520ec3f244adc2b78f49a6359c8c9bb4c7a489177783b43e2bb2df6896c |
+| recovery-ownership.json | c0edc17682a45e5c842cc118e7e4822cd760ff2b49310ebe048830f35a1ba45f |
+| recovery-complete.json | 3ea33b87f2bba557e4a94e7e7a51d06b622038e4bdedbb2ff0f078537c34efc5 |
+| recovery-final-audit.json | 3873470c3cc1624d2cf01f1edf68c324f0101d649376b5baad5e62382b6e0333 |
+
+The observed loaded-driver inventory applies to this private boot.
+The reviewed same-shell cleanup path remains unverified for the observed
+helper churn. This evidence conveys no authorization for another boot
+or any simulator client.
