@@ -1,6 +1,6 @@
 # Private build only. The D3D11 object is never linked into the stand-in.
 [CmdletBinding()]
-param()
+param([switch]$Warp)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $tools = & "$root/scripts/Resolve-BuildTools.ps1" -SdkRoot "${env:ProgramFiles(x86)}\Windows Kits\10"
@@ -32,6 +32,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'CPU callback contract failed' }
     & python -I -S -B "$PSScriptRoot/CheckSynthetic.py"
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic stereo match failed' }
+    if ($Warp) {
+        & $tools.Compiler /nologo /std:c++17 /W4 /WX /EHsc /MD @includes "$PSScriptRoot/Warp.cpp" /FeWarp.exe /link @libs d3d11.lib
+        if ($LASTEXITCODE -ne 0) { throw 'Private WARP fixture compilation failed' }
+        & "$folder/Warp.exe"
+        if ($LASTEXITCODE -ne 0) { throw 'Private WARP transfer failed' }
+        & python -I -S -B "$PSScriptRoot/CheckWarp.py"
+        if ($LASTEXITCODE -ne 0) { throw 'Independent v5 evidence check failed' }
+    }
 } finally {
     Pop-Location
 }

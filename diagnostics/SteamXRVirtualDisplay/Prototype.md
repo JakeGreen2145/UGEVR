@@ -7,11 +7,13 @@ the diagnostic provider or the [server inventory](../../scripts/Assert-SteamVRDr
 
 Run `./diagnostics/SteamXRVirtualDisplay/Test.ps1` for an isolated x64 build.
 Each invocation uses a fresh directory under `build`. Keep the outputs private.
+The default stays CPU-only. The separate [WARP fixture](Warp.md) requires
+an explicit `-Warp` and runs only against generated software textures.
 
 | Part | How it is checked |
 | --- | --- |
 | [SelectedPresent](SelectedPresent.h) | Implements the vendored IVRVirtualDisplay_002. The CPU test calls through the actual interface. |
-| [D3D11 transfer](CompileOnly.cpp) | MSVC compiles one unlinked object. The script verifies that the readback method was emitted. No D3D11 operation is executed. |
+| [D3D11 transfer](Staging.h) | MSVC compiles one [unlinked object](CompileOnly.cpp). The script verifies that the readback method was emitted. The default check executes no D3D11 operations. |
 | [Stand-in](StandIn.cpp) | Only this translation unit is linked. The script checks the direct dependencies before running it. A memory buffer models the completed texture. |
 | [Synthetic reader](CheckSynthetic.py) | Decodes the packed raster against 48 synthetic projection keys using the [scene collector](../steamxr_collector_evidence.py). It refuses swapped eyes and a missing selected projection. |
 
@@ -26,7 +28,7 @@ but leave the first queued copy drainable. Take is single-use after callbacks
 return. The vsync clock belongs to the owner. Its counter, compositor ID and
 application frame number are distinct.
 
-The unlinked D3D11 path requires a preallocated staging texture on a dedicated
+The D3D11 path requires a preallocated staging texture on a dedicated
 immediate context. The borrowed texture must belong to that device, with
 one 2048 by 1024 BGRA8 UNORM surface, one sample and one mip. This is a
 specific hypothesis for the default flat layout. No format conversion,
