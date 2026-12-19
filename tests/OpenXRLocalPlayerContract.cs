@@ -9,10 +9,33 @@ using Host = Ugevr.OpenXRD3D11Host;
 namespace UnityEngine
 {
     public class DisallowMultipleComponent : Attribute {}
-    public class MonoBehaviour
+    public class Behaviour {}
+    public class GameObject
     {
-        public object gameObject = new object();
+        public GameObject(string name) {}
+        public T AddComponent<T>() where T : MonoBehaviour, new() { return new T { gameObject = this }; }
+    }
+    public class MonoBehaviour : Behaviour
+    {
+        public GameObject gameObject = new GameObject("stub");
+        protected static void Destroy(GameObject obj) {}
         public bool isActiveAndEnabled = true;
+    }
+    public static class Time { public static int frameCount; }
+    public static class Debug { public static void Log(string message) { Console.WriteLine(message); } }
+    public class RenderTexture {}
+    public class Camera
+    {
+        public string name = "UGEVR OpenXR eye";
+        public bool enabled = false;
+        public RenderTexture targetTexture;
+        public static event Action<Camera> onPreRender, onPostRender;
+        public static void Eye(RenderTexture target)
+        {
+            var camera = new Camera { targetTexture = target };
+            onPreRender(camera);
+            onPostRender(camera);
+        }
     }
     public static class Application { public static bool isFocused = true; }
 }
@@ -33,7 +56,7 @@ namespace Ugevr
     }
 }
 
-public partial class Injector
+public partial class Injector : UnityEngine.Behaviour
 {
     partial void SelectPairedActions(string loader);
     partial void StartPairedActions();

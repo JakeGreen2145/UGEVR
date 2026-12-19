@@ -36,6 +36,34 @@ failure, altered traces and eight ordered stereo readbacks. Use
 `scripts/Test-UnityOpenXRProbe.ps1` without switches compiles the observer
 against editor references without starting Unity.
 
+## Opt-in local component fixture
+
+`-LocalActionClient` selects a separate recipient for the same private
+scripted session. It excludes `-ActionClient` and all other probe variants.
+The runner compiles [the observer](../diagnostics/UnityOpenXR/LocalActionObserver.cs)
+against the packaged injector before starting Unity. A recording-only
+archive cannot satisfy this reference check. The disposable player alone
+gets `[Input] EnableOpenXRLocalPlayer = true`. The probe loads the observer
+outside the plugin directory and binds a cooperating MonoBehaviour on the
+same object as its OpenXRLocalInput. The peer lives on a separate object.
+Neither a cross-object bind nor a second registration may succeed.
+
+Each scheduled pair must match the two actual eye targets in left/right order
+within one Unity frame. The selected component checks the held state before and
+after each eye. The neutral admission follows pair three. The mapped sample
+follows pair four. Both eyes of pair five still see the held state until the
+commit observes scripted focus loss and restart. The revoked component must
+receive exactly one neutral cancellation with the original held sample's
+identity. No ordinary release, peer event or automatic rebind may occur.
+The second generation stays unbound through pair eight. An unfocused player
+must refuse the test. Do not override focus or simulate a physical device.
+
+The offline host test runs this same observer with simulated Unity callbacks
+and CPU WARP. It also challenges reversed eye targets, altered traces and mixed
+options. These checks cannot establish Unity callback timing. A separate
+authorized player run is required to establish component delivery in Unity.
+Neither route establishes Input System, shipped game or hardware consumption.
+
 ### Retained failure and offline replay
 
 Attempt 1 of `openxr-actions-4310366` remains **FAILED**. The harness at
@@ -99,6 +127,11 @@ $pin = (Get-FileHash -LiteralPath $archive).Hash
 & ./scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer -InjectorArchive $archive -ArchiveSha256 $pin -ActionClient
 ~~~
 
+For an independently authorized local component run, replace the final
+`-ActionClient` switch with `-LocalActionClient`. Run only the approved mode.
+Retain the observer DLL, source, builder, reader and initial private config
+hashes in `result.json`. All custody and cleanup requirements below apply.
+
 Use only the disposable Built-in D3D11 scene. No other cycle, controller
 session, installation, SteamVR, runtime registration or hardware is required.
 Stop on first refusal and retain the evidence directory. Confirm zero residual
@@ -127,13 +160,21 @@ if blocked. This failure requires independent reconciliation even after
 the runner returns. Never infer cleanup from a partial ownership record.
 
 For offline replay set $dir to the retained evidence directory, $pin and
-$resultPin to the respective independent hashes.
+$resultPin to the respective independent hashes. Set $recipient from the
+approved request to `recording` or `component`.
 
 ~~~powershell
 $ErrorActionPreference = 'Stop'
 if ((Get-FileHash "$dir/result.json").Hash -ne $resultPin) { throw 'Changed result' }
 $r = Get-Content "$dir/result.json" -Raw | ConvertFrom-Json
-if (!$r.passed -or !$r.actions -or $r.archiveSha256 -ne $pin -or $r.run -ne (Split-Path $dir -Leaf)) { throw 'Wrong run' }
+if (!$r.passed -or $r.archiveSha256 -ne $pin -or $r.run -ne (Split-Path $dir -Leaf)) { throw 'Wrong run' }
+if ($recipient -ceq 'component') {
+    if (!$r.localActions -or $r.actions) { throw 'Wrong component receipt' }
+    foreach ($name in 'LocalActionObserver.dll','dev.codex.unityvrinjector.cfg','LocalActionObserver.cs','BuildLocalActionObserver.ps1','ReadLocalActions.ps1') {
+        if ($r.binaries.$name -notmatch '^[a-f0-9]{64}$') { throw "Missing $name" }
+        if ($name -match '\.(cs|ps1)$' -and (Get-FileHash "./diagnostics/UnityOpenXR/$name").Hash -ne $r.binaries.$name) { throw "Changed $name" }
+    }
+} elseif ($recipient -cne 'recording' -or !$r.actions -or $r.localActions) { throw 'Wrong recording receipt' }
 foreach ($name in 'editor.log','player.log','LogOutput.log','distribution.yaml') {
     if ((Get-FileHash "$dir/$name").Hash -ne $r.logs.$name) { throw "Changed $name" }
 }
@@ -154,12 +195,20 @@ foreach ($phase in 'editor','player') {
 }
 $frames = & ./scripts/Read-UnityOpenXRProbe.ps1 -Injected -Log "$dir/player.log" -ExitCode $r.exitCode
 if (!$frames.passed) { throw $frames.failure }
-& ./scripts/Read-UnityOpenXRActions.ps1 -Log "$dir/player.log"
+if ($recipient -ceq 'component') {
+    $actual = & ./diagnostics/UnityOpenXR/ReadLocalActions.ps1 -Log "$dir/player.log"
+    foreach ($key in $actual.Keys) { if ($actual[$key] -ne $r.localActions.$key) { throw "Changed $key" } }
+    $actual
+} else {
+    & ./scripts/Read-UnityOpenXRActions.ps1 -Log "$dir/player.log"
+}
 ~~~
 
 Require exit zero, eight pixel-verified pairs ending at 88888888 ns, tick 10
 drained, four zero graphics destroys, one set attached and destroyed, nine syncs
 including the abandoned final prediction, 36 pose locations and four released
-action spaces. The independent reader checks the ordered Touch and Index
+action spaces. The component reader checks 14 ordered markers including
+the binding, three deliveries, eight pairs, drain and native counts.
+The recording reader checks the ordered Touch and Index
 samples, two distinct recipient admissions, exact mapped writes and one
 neutral cancellation and removal per recipient.

@@ -8,11 +8,66 @@ $loaderDir = Join-Path $root.FullName 'probe'
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
 
+function Test-LocalActionTrace([string[]]$Lines) {
+    $reader = "$repo\diagnostics\UnityOpenXR\ReadLocalActions.ps1"
+    $markers = @($Lines | Where-Object { $_ -match 'LOCAL_ACTION|OPENXR_ACTION' })
+    $Lines | Set-Content trace.log
+    & $reader -Log trace.log
+    $unity = @($markers | ForEach-Object { $_ + ' ' })
+    $unity | Set-Content trace.log
+    & $reader -Log trace.log | Out-Null
+    function Assert-LocalRefusal([string[]]$Changed) {
+        $Changed | Set-Content trace.log -Encoding UTF8
+        try { & $reader -Log trace.log | Out-Null } catch {
+            if ($_.Exception.Message -match '^(Unexpected local action marker|Incomplete or extra local action trace)') { return }
+            throw
+        }
+        throw 'Accepted altered local action trace'
+    }
+    Assert-LocalRefusal $markers[1..13]
+    Assert-LocalRefusal ($markers + $markers[7])
+    Assert-LocalRefusal ($markers + 'OPENXR_ACTION add recipient=1 generation=1')
+    $bad = $markers.Clone()
+    $bad[7],$bad[8] = $bad[8],$bad[7]
+    Assert-LocalRefusal $bad
+    $bad = $unity.Clone()
+    $bad[4] = $markers[4]
+    Assert-LocalRefusal $bad
+    Assert-LocalRefusal ($unity | ForEach-Object { $_ + ' ' })
+    Assert-LocalRefusal ($markers | ForEach-Object { $_ + "`t" })
+    foreach ($value in 'generation=2','peer=0','eyes=2','before=1','after=1','releases=0','trigger=0.75','frame=5','spaces=4') {
+        Assert-LocalRefusal ($markers.Replace($value,'invalid'))
+    }
+    Assert-LocalRefusal ($markers.Replace('Cancelled','Sample'))
+    Assert-LocalRefusal ($markers.Replace('peer=0','peer=1'))
+    Assert-LocalRefusal ($markers.Replace('Cancelled','cancelled'))
+    Write-Output 'PASS local component stereo, isolation, cancellation and receipt controls'
+}
+
 function Test-ActionProcess {
     # Exercise the production function without running the Unity staging script.
     $tokens = $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile(
         "$PSScriptRoot\Test-UnityOpenXRProbe.ps1", [ref]$tokens, [ref]$errors)
+    # Only evaluate the parameter guards, never the archive or launch code.
+    $guardEnd = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('if ($InjectorArchive -or $ArchiveSha256)') }
+    if (!$guardEnd) { throw 'Missing archive guard' }
+    $guards = [scriptblock]::Create($ast.Extent.Text.Substring(0,$guardEnd.Extent.StartOffset) + 'return [bool]$ActionClient')
+    $opt = @{ LocalActionClient=$true; RunPlayer=$true; InjectorArchive='fixture'; ArchiveSha256='fixture' }
+    if (!(& $guards @opt)) { throw 'Missing scripted action custody' }
+    foreach ($key in 'ActionClient','MatchedDepth','SessionLoss','FocusCycle','ResizeCycle','RestartCycle',
+        'EdgeOcclusion','PoseClient','ColorSpace','LocalSpace','RunPlayer','InjectorArchive','ArchiveSha256') {
+        $mixed = $opt.Clone()
+        if ($opt.ContainsKey($key)) { $mixed.Remove($key) }
+        elseif ($key -eq 'ColorSpace') { $mixed[$key] = 'Linear' }
+        elseif ($key -eq 'LocalSpace') { $mixed[$key] = 'change' }
+        else { $mixed[$key] = $true }
+        try { & $guards @mixed | Out-Null } catch {
+            if ($_.Exception.Message -match '^(Choose either|Matched depth requires|Use ActionClient only)') { continue }
+            throw
+        }
+        throw "Accepted local component mode with altered $key"
+    }
     foreach ($name in 'Get-ActionStartUtc','Invoke-ProbeProcess') {
         $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
             $n.Name -eq $name }, $false)
@@ -154,6 +209,7 @@ try {
             'OpenXRD3D11Host','OpenXRD3D11Handoff','OpenXRActionRoute','OpenXRLocalDelivery',
             'OpenXRLocalInput','Injector.OpenXRActions' | ForEach-Object { "$repo\src\$_.cs" }
         $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
+        $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
         & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:ActionHostContract /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
         if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
         $oracle = "$PSScriptRoot\Read-UnityOpenXRActions.ps1"
@@ -196,6 +252,9 @@ try {
             & .\Contract.exe $mode -ugevrPairedActions
             if ($LASTEXITCODE) { throw "Local action admission, isolation or cancellation failed in $mode" }
         }
+        $component = @(& .\Contract.exe component -ugevrPairedActions)
+        if ($LASTEXITCODE) { throw 'Local component delivery failed' }
+        Test-LocalActionTrace $component
     } finally { Pop-Location }
 } finally {
     $env:INCLUDE = $oldInclude

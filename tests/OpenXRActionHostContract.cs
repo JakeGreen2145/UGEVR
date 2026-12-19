@@ -33,7 +33,11 @@ class ActionHostContract
         Marshal.Release(seed);
         bool local = args.Length > 0 && (args[0] == "local" || args[0] == "disable");
         var recipient = local ? new LocalPlayerContract(host, args[0] == "disable") : null;
-        var route = local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
+        var injector = args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
+        var route = injector != null ? injector.Enable() : local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
+        var observe = injector != null ? LocalActionObserver.Attach(injector) : null;
+        var leftTarget = new UnityEngine.RenderTexture();
+        var rightTarget = new UnityEngine.RenderTexture();
         Host.Status status;
         Check(host.Tick(Issue) && host.Tick(Issue), "tick");
         bool syncFault = args.Length > 0 && args[0] == "sync";
@@ -50,6 +54,13 @@ class ActionHostContract
             ActionPair pair;
             ulong epoch;
             Check(OpenXRActionRoute.UgevrXr11ReadActions(host.ActionToken,ref wrong,out pair,out epoch)==0, "wrong id");
+            if (observe != null)
+            {
+                injector.CheckOwner();
+                ++UnityEngine.Time.frameCount;
+                UnityEngine.Camera.Eye(leftTarget);
+                UnityEngine.Camera.Eye(rightTarget);
+            }
             route.Capture(id);
             Check(OpenXRActionRoute.UgevrXr11ReadActions(host.ActionToken,ref id,out pair,out epoch)==0, "duplicate");
             var left = EyeAt(124+4*i);
@@ -57,7 +68,19 @@ class ActionHostContract
             Check(host.Submit(Issue,id,left,right) && host.Tick(Issue), "submit");
             Marshal.Release(left);
             Marshal.Release(right);
-            if (local) recipient.Submit(id);
+            if (observe != null)
+            {
+                injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, id);
+                if (i == 0)
+                {
+                    bool refusedOrder = false;
+                    try { observe(1, id.Generation, id.Number, (ulong)id.DisplayTime, rightTarget, leftTarget); }
+                    catch (InvalidOperationException ex) { refusedOrder = ex.Message == "Unexpected local action eye order"; }
+                    Check(refusedOrder, "accepted exchanged eyes");
+                }
+                observe((ulong)i + 1, id.Generation, id.Number, (ulong)id.DisplayTime, leftTarget, rightTarget);
+            }
+            else if (local) recipient.Submit(id);
             else route.Commit(id);
             if (local) recipient.CheckFrame(i + 1);
         }
@@ -66,7 +89,7 @@ class ActionHostContract
             Check(host.Read(out status) && status.State == Host.Phase.Failed && status.Failure == -2 &&
                 !host.Take(out stale), "failed sync published a frame");
         }
-        bool fault = args.Length > 0 && !syncFault && !local;
+        bool fault = args.Length > 0 && !syncFault && !local && observe == null;
         if (fault) {
             OpenXRD3D11Handoff.Prediction last;
             Check(host.Take(out last) && host.Skip(Issue,last.Id), "skip last prediction");
@@ -84,6 +107,11 @@ class ActionHostContract
             status.DestroySpace == 0 && status.DestroySession == 0 && status.DestroyInstance == 0 &&
             (syncFault ? status.Failure == -2 : fault ? status.Failure == -2 && Marshal.PtrToStringAnsi(status.FailedCall) == "action cleanup" :
              status.Failure == Int32.MinValue && status.FailedCall == IntPtr.Zero) && host.Release(), status.ToString());
+        if (observe != null)
+        {
+            Check(route.Receipts.Length == 0, "mixed recording and component");
+            observe(0,0,0,0,null,null);
+        }
         foreach (var line in route.Receipts) Console.WriteLine("OPENXR_ACTION " + line);
         ulong frames, valid, time;
         int error;
