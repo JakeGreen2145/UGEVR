@@ -24,18 +24,21 @@ def digest(path):
 
 
 def save(path, data):
-    with path.open("x", encoding="utf-8") as stream:
-        json.dump(data, stream, indent=2)
+    blob = json.dumps(data, indent=2).encode("utf-8")
+    with path.open("xb") as stream:
+        stream.write(blob)
+    return hashlib.sha256(blob).hexdigest()
 
 
 def read_bound(path, sha):
+    require(isinstance(sha, str) and len(sha) == 64, "Missing digest for " + path.name)
     data = path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == sha.lower(), "Changed " + path.name)
     return data
 
 
-def load(path, sha=None):
-    return json.loads(read_bound(path, sha) if sha else path.read_bytes())
+def load(path, sha):
+    return json.loads(read_bound(path, sha))
 
 
 def preflight(root, expected):
@@ -89,14 +92,14 @@ def verify(log, code):
 def run_once(root, name, command, cwd, limit):
     log = root / (name + ".log")
     args = [*map(str, command), "-logFile", str(log)]
-    save(root / (name + "-request.json"), args)
+    request = save(root / (name + "-request.json"), args)
     try:
         code = subprocess.run(args, cwd=cwd, timeout=limit).returncode
     except subprocess.TimeoutExpired:
         save(root / (name + "-exit.json"), dict(timeout=True))
         raise
     save(root / (name + "-exit.json"), dict(exit=code, log=digest(log) if log.exists() else None,
-         request=digest(root / (name + "-request.json"))))
+         request=request))
     require(code == 0, f"{name} exit {code}, inspect {log}")
 
 
@@ -117,14 +120,14 @@ def observe(root, expected, editor):
              "-buildTarget", "Win64", "-executeMethod", "BuildRegistry.Build"], root, 240)
     player = root / "Player"
     files = inventory(player, plugin)
-    save(root / "build.json", dict(preflight=expected.lower(), plugin=plugin, files=files,
+    identity = save(root / "build.json", dict(preflight=expected.lower(), plugin=plugin, files=files,
          editor=digest(root / "editor-exit.json")))
     run_once(root, "player", player_args(root), player, 60)
-    save(root / "run.json", dict(build=digest(root / "build.json"), player=digest(root / "player-exit.json")))
+    save(root / "run.json", dict(build=identity, player=digest(root / "player-exit.json")))
 
 
 def replay(root):
-    run = load(root / "run.json")
+    run = json.loads((root / "run.json").read_bytes())
     build = load(root / "build.json", run["build"])
     inputs = load(root / "preflight.json", build["preflight"])["inputs"]
     require(build["plugin"] == inputs[PLUGIN.replace("/", "\\")].lower() and
