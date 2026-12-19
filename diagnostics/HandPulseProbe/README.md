@@ -64,7 +64,7 @@ joint controller-state and pose checks. This separates client input modes
 without assuming the earlier legacy reads caused the missing origin.
 If the runtime loses either hand after manifest setup, refuses
 the action set or has no ready binding, the probe stops without retry or
-legacy fallback. Live compatibility remains unverified.
+legacy fallback. The observed runtime refusal is documented below.
 
 Capture stdout for the manifest path, step parameters, UTC results and
 first refusal, and stderr for startup and shutdown errors. The process
@@ -117,9 +117,27 @@ including after pose reads before binding validation and again before
 submission. A positive result stops the sequence with
 `reason=legacy_input_active`. Offline checks cover legacy mode before
 origin lookup, after both origins resolve and on the second update.
-These checks have no live result yet.
 
-Both clients exited 1 without submitting a pulse. Both servers exited
+The single isolated run at `8b26be2` (SteamVR 2.19.7,
+`openvr-1068c3f761634524857e8400ba146378`) removed legacy controller
+state reads. The driver, manifest and hand binding hashes matched the
+previous run. Only the simulated HMD and hands were present. Both hands
+bound at indices 1 and 2. The server loaded the hand binding at
+20:00:06.823 local time on December 18, 2026. Its missing binding warning
+named the separate HMD controller type. The client logged manifest setup
+at .892 and legacy classification at .893. The first admission check
+passed, so `IsUsingLegacyInput()` returned false after the state update.
+The first left request still failed at `binding_MissingOrigin` at .924,
+about 101 ms after the server loaded the file. Neither the right lookup
+nor the final submission gate ran. Shutdown was graceful in 41.23 s.
+
+Removing the legacy reads alone did not restore the origin. These logs
+cannot distinguish an unavailable vibration origin from a binding that
+was still pending. A useful next observation would be a read-only
+comparison of action binding info and origins for the same handles.
+Keep the exact identity checks even if a matching path is reported.
+
+All three clients exited 1 without submitting a pulse. All servers exited
 gracefully, recorded zero haptic events and failed the independent
 `--actions` replay with an incomplete trace. Keep the single-origin
 requirement. Loading a binding file alone cannot prove routing.
