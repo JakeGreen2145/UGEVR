@@ -134,6 +134,10 @@ namespace UGEVR.Pose
             return status;
         }
 
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+        // Unity must emit a reverse P/Invoke wrapper when compiling this client from source.
+        [AOT.MonoPInvokeCallback(typeof(Abi.Callback))]
+#endif
         private static int Dispatch(IntPtr user, IntPtr api, Abi.Handle handle)
         {
             PoseClient client = null;
