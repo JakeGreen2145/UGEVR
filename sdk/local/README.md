@@ -1,5 +1,8 @@
 # Observe accepted local OpenXR actions
 
+The observer is read-only. A selected player may separately authorize
+[pose-triggered software feedback](../examples/pose-feedback/README.md).
+
 A cooperating player can subscribe to its own OpenXR binding before neutral
 admission. The component has no SDK dependency. Compile [LocalActionBridge.cs](LocalActionBridge.cs)
 into the cooperating adapter with references to the assembly containing

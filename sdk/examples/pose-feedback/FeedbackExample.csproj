@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net35;net10.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../managed/UGEVR.Pose.csproj" />
+    <Compile Include="../OpenVrPoseRegistration.cs;../../local/PoseFeedback.cs;../local-actions/Stubs.cs" />
+    <Compile Include="../../../src/OpenXRLocalDelivery.cs;../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalFeedback.cs" />
+    <Compile Include="../../../src/OpenVrPoseHost.cs;../../../src/TrackingMath.cs;../../../src/CameraOffset.cs" />
+  </ItemGroup>
+</Project>
