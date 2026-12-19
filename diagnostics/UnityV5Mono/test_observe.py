@@ -780,19 +780,27 @@ class Package(unittest.TestCase):
                     self.assertEqual(proof.read_text().splitlines(), rows)
 
     def check_optics(self, tests):
-        for mode in ("markers", "upright", "bias", "flip-right", "flip-both", "winding-loss", "winding-throw"):
-            folder = tests / mode
+        for case in ("markers", "upright", "bias", "flip-right", "flip-both", "winding-loss", "winding-throw",
+                     "msaa-upright", "msaa-bias", "msaa-flip-right", "msaa-flip-both"):
+            folder = tests / case
             folder.mkdir()
             loader = folder / "openxr_loader.dll"
             loader.write_bytes((tests / loader.name).read_bytes())
+            mode = case.removeprefix("msaa-")
             upright = mode != "markers"
             flag = "-v5FixtureUpright" if upright else "-v5FixtureOptics"
-            command = [str(tests / "ManagedChecks.exe"), str(loader), "upright" if mode == "bias" else mode, flag]
+            command = [str(tests / "ManagedChecks.exe"), str(loader), case.replace("bias", "upright"), flag]
             if mode == "bias":
                 command.append("-warpBias")
             check = subprocess.run(command,
                                    cwd=tests, capture_output=True, text=True, timeout=60)
             self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            if case in ("msaa-upright", "msaa-bias"):
+                self.assertIn("PASS WARP upright 48 four-sample pairs, canceled 49 before submission",
+                              check.stdout.splitlines())
+            elif case.startswith("msaa-flip-"):
+                count = 1 if mode == "flip-both" else 3
+                self.assertIn(f"WARP four-sample submissions before refusal: {count}", check.stdout.splitlines())
             expected = optics_evidence(upright)[1].splitlines()
             if mode == "bias":
                 # All ten markers translate exactly one row, with opposing
