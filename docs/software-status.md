@@ -217,6 +217,8 @@ An opt-in host can [navigate the placement editor](recenter-panel.md#navigate-th
 
 The first [panel player check](https://github.com/JakeGreen2145/UGEVR/pull/472) at `3922e87` stopped after staging. The validator passed the Mono dial build method and the staging root to Unity instead of the panel build method and the staged `Project` directory. The editor exited with code 1. No player or replay ran, and cleanup found no remaining processes.
 
+A separate attempt used `BuildPanelNavigation.Build` and the correct staged project. Unity stopped at `PanelNavigationScenario.cs` with `CS1069`. The fixture reads `XRSettings`, but its staged project lacked the required `UnityEngine.VRModule` reference. Both-eye navigation and cancellation still need player verification.
+
 The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
 
 A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#opt-in-menu-entry) for the recenter panel or placement editor. Offline checks covered a held button at binding, opening once per press, dismissal and cancellation on loss of context. A new render generation needs a new binding. Long presses and saved open state remain open.
@@ -249,9 +251,11 @@ An author can [save separate selectors](object-authoring.md) for an attachment a
 
 The [headless IL2CPP dial player](../diagnostics/UnityIl2CppDial/README.md) at `7aa96da` retained the `Level` property and `Capture()` method. The approved call captured 37 once. Unloading the scene invalidated an unused approval. A replacement with the same selector rejected the old handle and accepted a fresh approval once. Replay verified nine events. This fixture preserves a known type explicitly. It does not establish access to stripped methods or other applications.
 
-The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. The corresponding Mono player check is still open.
+The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls.
 
-The first [Mono dial check](https://github.com/JakeGreen2145/UGEVR/pull/475) at `8b60ed7` failed replay. Staging, the editor and the player exited successfully. Each of the five expected log messages ended with one ASCII space, which the exact reader rejected. Cleanup found no remaining processes. The retained log alone does not establish a pass.
+The first [Mono dial check](https://github.com/JakeGreen2145/UGEVR/pull/475) at `8b60ed7` failed replay. Staging, the editor and the player exited successfully. Each of the five expected log messages ended with one ASCII space, which the exact reader rejected. Cleanup found no remaining processes. That attempt remains failed.
+
+A fresh headless Mono player at `1a5a319` passed all five replay checks. The reader now accepts the exact marker with or without one trailing ASCII space. Unloading the scene invalidated the unused approval. The replacement rejected the stale handle and captured level 37 once with fresh approval. Staging, build, player and replay all exited successfully.
 
 [Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated material slots. The [separate-pass player](../diagnostics/UnityRendererVisibility/README.md) at `e17c7ff` used its own controller build and a disposable profile. Replay checked 17 ordered 160 by 120 RGB frames on Built-in Mono D3D11. Only the selected body disappeared from the two eye images. The sibling stayed visible, and the shadow receiver and additional camera matched their baselines even after a color draw threw. Turning the caster off brightened the shadow region without changing the lit control.
 
