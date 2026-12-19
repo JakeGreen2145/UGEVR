@@ -71,6 +71,9 @@ checks all approved slot baselines before assigning any slot. A duplicate
 renderer, foreign lease, stale selection, or stale slot prevents the
 group draw. The draw runs once with the full set applied. Cleanup restores
 in reverse order using the same ownership checks as the single-slot scope.
+The set revalidates the exact typed handles and structural owners after all
+assignments and before drawing. A hierarchy change that makes an approved
+target ambiguous skips the draw and restores the original borrowed slots.
 An intervening edit to a borrowed slot is preserved and reported. Other
 slots, renderers and shared Material assets stay outside the override.
 

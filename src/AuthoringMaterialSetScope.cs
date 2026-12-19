@@ -108,8 +108,15 @@ namespace Ugevr
                 if (index == selected.Length)
                 {
                     for (int i = 0; i < selected.Length; i++)
+                    {
+                        GameObject owner;
+                        if (browser.Validate(roots, approval[i]) != AuthoringStatus.Unique ||
+                            browser.ValidateComponentOwner(roots, approval[i], renderers[i], out owner) !=
+                                AuthoringStatus.Unique)
+                            return AuthoringRendererResult.InvalidSelection;
                         if (!selected[i].HasReplacement(renderers[i], counts[i]))
                             return AuthoringRendererResult.StaleMaterialApproval;
+                    }
                     draw();
                     return AuthoringRendererResult.Rendered;
                 }
