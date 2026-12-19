@@ -199,6 +199,7 @@ class Program
     }
     static void ProjectionChecks()
     {
+        RuntimePacingChecks.Run(Assert);
         DelayedStereoChecks.Run(Assert);
         BinocularGridChecks.Run(Assert);
         EyeFarClipChecks.Run(Assert);

@@ -58,6 +58,7 @@ public partial class Injector : BaseUnityPlugin
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     bool earlyPose,mirrorQueued;
     int poseCompletionWaitMs;
+    RuntimePacing runtimePacing;
     int poseWaitAttempts,poseWaitHits;
     double poseWaitTotalMs;
     int poseRequestFrame;
@@ -266,10 +267,12 @@ public partial class Injector : BaseUnityPlugin
     void Awake()
     {
         bool disableEyeHdr;
+        bool requestPacing;
         try
         {
             var args=Environment.GetCommandLineArgs();
             disableEyeHdr=EyeHdrOverride.Requested(args);
+            requestPacing=RuntimePacing.Requested(args);
             eyeFarClip=EyeFarClipLimit.Parse(args);
         }
         catch(Exception error) { Logger.LogError(error); return; }
@@ -683,6 +686,13 @@ public partial class Injector : BaseUnityPlugin
             if (session.SpectatorMode != null)
                 SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
             poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
+            if(requestPacing)
+            {
+                runtimePacing=new RuntimePacing(poseCompletionWaitMs,
+                    ()=>Application.targetFrameRate, value=>Application.targetFrameRate=value,
+                    ()=>QualitySettings.vSyncCount, value=>QualitySettings.vSyncCount=value);
+                Logger.LogWarning("Runtime pacing requested. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
+            }
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
                 "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
             {
@@ -808,6 +818,12 @@ public partial class Injector : BaseUnityPlugin
     void Update()
     {
         if(!callbacks.Update()) return;
+        try
+        {
+            if(runtimePacing!=null && runtimePacing.Observe())
+                Logger.LogWarning("Runtime pacing yielded to a game edit until VR is re-enabled.");
+        }
+        catch(Exception error) { Fail(error); return; }
         ++updateCount;
         if (!quitting && inputProbe!=null) inputProbe.Tick(capturesEnabled,Application.isFocused,DateTime.UtcNow,Stopwatch.GetTimestamp());
         if(!quitting && engineInputExperiment!=null) engineInputExperiment.Tick(allowEngineInputExperiment && capturesEnabled,Application.isFocused,DateTime.UtcNow,Stopwatch.GetTimestamp());
@@ -1115,6 +1131,7 @@ public partial class Injector : BaseUnityPlugin
         }
         else if (active)
         {
+            ReleasePacing();
             CancelRewiredDiagnostic("session_disabled");
             active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut();
             CancelGamepadDiagnostic("session_disabled",true);
@@ -1157,6 +1174,7 @@ public partial class Injector : BaseUnityPlugin
             return true;
         }
         renderActivity.Interrupt();
+        if(runtimePacing!=null) runtimePacing.Suspend();
         BeginDrain();
         Logger.LogInfo("VR_TARGET_DRAIN generation="+generation+" intact="+intact+" next="+next.Width+"x"+next.Height);
         Publish(true);
@@ -1336,6 +1354,7 @@ public partial class Injector : BaseUnityPlugin
         }
         RigidPose head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
+        if(runtimePacing!=null) runtimePacing.OnValidPose();
         if (enablePoseHost)
         {
             if (PoseHost == null) PoseHost = new OpenVrPoseHost();
@@ -1828,6 +1847,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        if(runtimePacing!=null) runtimePacing.Suspend();
         if (disposition==PoseCallbackDisposition.RetryPose) SuspendPanelTracking();
         else ResetPanel();
         if(baseMotion!=null) baseMotion.Reset();
@@ -2040,6 +2060,11 @@ public partial class Injector : BaseUnityPlugin
         catch { getKeyDown=null; Logger.LogWarning("Legacy keyboard toggle is unavailable; use the session interface."); return false; }
     }
     void AcquireBackground() { if (!ownsBackground) { oldBackground=Application.runInBackground; Application.runInBackground=true; ownsBackground=true; } }
+    void ReleasePacing()
+    {
+        try { if(runtimePacing!=null) runtimePacing.Disable(); }
+        catch(Exception error) { Logger.LogError("Runtime pacing restoration failed: "+error); }
+    }
     void RestoreBackground() { if (ownsBackground) { if (Application.runInBackground) Application.runInBackground=oldBackground; ownsBackground=false; } }
     void Fail(Exception error)
     {
@@ -2047,6 +2072,7 @@ public partial class Injector : BaseUnityPlugin
     }
     void Fail(Exception error,bool initialization)
     {
+        ReleasePacing();
         Logger.LogError(error);
         if (session!=null)
         {
@@ -2101,6 +2127,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if(openXRRequested) { StopOpenXR(); return; }
         if(!callbacks.Suspend()) return;
+        ReleasePacing();
         if(cameras!=null) cameras.Clear();
         active=false;
         renderActivity.Interrupt();
@@ -2127,6 +2154,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if(openXRRequested) { StopOpenXR(); return; }
         if(!callbacks.Stop()) return;
+        ReleasePacing();
         quitting=true;
         ClosePoseHost();
         if(cameras!=null) cameras.Dispose();
