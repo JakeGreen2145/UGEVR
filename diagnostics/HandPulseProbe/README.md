@@ -15,18 +15,18 @@ dotnet build diagnostics/HandPulseProbe -c Release -p:NuGetAudit=false
 dotnet run --project diagnostics/HandPulseProbe/Checks -c Release -p:NuGetAudit=false
 ```
 
-The checks compile the same stimulus and validation code with a scripted
-IVRSystem table and temporary JSON files. They exclude the runtime entry
+The checks compile the same stimulus and validation code with scripted
+IVRSystem and IVRInput tables and temporary JSON files. They exclude the runtime entry
 point and native library.
 
 ## Separately authorized simulator use only
 
 Keep the Release build in its normal output directory in this checkout.
-The executable requires the single argument `--send-isolated-pattern`.
+The legacy mode requires the single argument `--send-isolated-pattern`.
 It expects an already running isolated server in the dedicated shell set up
 by `scripts/Use-IsolatedTestHeadset.ps1 -SimulateHands -RecordHandHaptics`
-without a named profile. Keep physical devices disconnected. The probe
-checks the server path and startup log before background initialization.
+without a named profile. Keep physical devices disconnected. Use a fresh isolated directory for each run. The probe
+checks the server path and requires exactly one matching startup in the log before background initialization.
 It pins the session and pair, checks settings and all OpenVR slots before
 each request, and rejects even disconnected slots with a device class.
 Only the diagnostic HMD and two role-matched hands with the haptic input
@@ -40,6 +40,31 @@ server. Sequential runtime reads cannot exclude changes after the last
 check, identify spoofed devices, or detect hardware outside OpenVR.
 Requested indicates a returned API call. Driver receipt, width translation
 and physical actuation each require independent evidence.
+
+## Finite action mode (separate authorization required)
+
+The single argument `--send-isolated-finite-actions` opts into production
+`OpenVrActionFeedback.Policy.FiniteWithoutCancellation` under the same
+server, settings, pair and inventory restrictions. The probe requests
+left 0.25 at 80 Hz, right 0.75 at 160 Hz, then left 0.5 at 80 Hz.
+Each request lasts 100 ms. Calls are spaced at least 150 ms from the
+previous return. A submitted pulse cannot be cancelled by this mode.
+
+Each process creates a fresh `probe-<guid>` directory under the isolated
+session and retains its action manifest and explicit `unityvrtest` binding
+there for inspection. It sets the manifest only for this client and updates
+only its own set. It never edits game bindings or registers an application.
+Both hand origins must resolve uniquely to the pinned sources and indices.
+If the runtime loses legacy pair visibility after manifest setup, refuses
+the action set or has no ready binding, the probe stops without retry or
+legacy fallback. Live compatibility remains unverified.
+
+Capture stdout for the manifest path, step parameters, UTC results and
+first refusal, and stderr for startup and shutdown errors. The process
+uses synthetic context IDs and compiles the same adapter contracts as the
+offline feedback checks. It does not acquire a Unity gamepad. Requested
+records API acceptance only. After shutdown use `python -m diagnostics.hand_trace --actions PATH_TO_VRSERVER_LOG`. Keep driver evidence separate from the
+legacy width trace and from any physical actuator observation.
 
 ## Isolated startup refusal
 
@@ -56,4 +81,4 @@ refused the incomplete trace. This run provides no pulse delivery evidence.
 The client now opens the live log read-only with `FileShare.ReadWrite`
 and checks the server identity before and after reading. The offline
 checks cover an active writer, wrong PID, wrong configuration and an
-exclusive lock. A new isolated run is required to verify live behavior.
+exclusive lock. The [subsequent legacy run](../test-hmd-driver/hand-haptics.md#observed-steamvr-translation) read the log and reached both hands. The driver changed all three durations.

@@ -9,5 +9,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)../../vendor/openvr_api.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../../src/OpenVrLegacyPairReader.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../../src/OpenVrPulseOutput.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../src/OpenVrActionFeedback.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../src/PublicOwnedGamepad.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../src/PublicOwnedGamepadFeedback.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/OwnedFeedback/Contracts.cs" />
   </ItemGroup>
 </Project>

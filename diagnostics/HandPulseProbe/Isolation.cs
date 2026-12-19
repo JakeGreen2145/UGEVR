@@ -27,9 +27,14 @@ internal sealed record Isolation(string Registry, string Runtime, string Config,
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var reader = new StreamReader(stream);
         string startup = $"startup with PID={pid}, config={Config},";
+        bool matched = false;
         while (reader.ReadLine() is string line)
-            if (line.Contains(startup, StringComparison.Ordinal)) return true;
-        return false;
+        {
+            if (!line.Contains("startup with PID=", StringComparison.Ordinal)) continue;
+            if (matched || !line.Contains(startup, StringComparison.Ordinal)) return false;
+            matched = true;
+        }
+        return matched;
     }
 
     public static Isolation ReadSession(string repo, Func<string, string> env)
