@@ -71,6 +71,21 @@ namespace UnityEngine.UI
             if (Leaf) results.Add(new RaycastResult { gameObject=Leaf,module=this });
         }
     }
+    public struct Navigation
+    {
+        public enum Mode { None, Automatic, Explicit }
+        public Mode mode;
+        public Selectable selectOnLeft, selectOnRight, selectOnUp, selectOnDown;
+    }
+    public sealed class Selectable : Object
+    {
+        public Selectable(GameObject target) { gameObject=target; }
+        public GameObject gameObject;
+        public Navigation navigation;
+        public bool isActiveAndEnabled=true, interactable=true;
+        public bool IsInteractable() => interactable;
+        public T GetComponentInParent<T>() where T : class => gameObject.GetComponentInParent<T>();
+    }
 }
 
 namespace UnityEngine.EventSystems
@@ -80,7 +95,24 @@ namespace UnityEngine.EventSystems
         public static EventSystem current;
         public bool isFocused=true, isActiveAndEnabled=true;
         public int pixelDragThreshold=5;
+        public bool alreadySelecting;
+        public GameObject currentSelectedGameObject;
+        public void SetSelectedGameObject(GameObject next)
+        {
+            if (alreadySelecting || next==currentSelectedGameObject) return;
+            alreadySelecting=true;
+            try
+            {
+                var data=new BaseEventData(this);
+                if (currentSelectedGameObject) ExecuteEvents.Execute(currentSelectedGameObject,data,"deselect");
+                currentSelectedGameObject=next;
+                if (next) ExecuteEvents.Execute(next,data,"select");
+            }
+            finally { alreadySelecting=false; }
+        }
     }
+    public enum MoveDirection { None, Left, Right, Up, Down }
+    public sealed class BaseEventData { public BaseEventData(EventSystem system) {} }
     public struct RaycastResult { public GameObject gameObject; public UI.GraphicRaycaster module; }
     public sealed class PointerEventData
     {
@@ -105,8 +137,14 @@ namespace UnityEngine.EventSystems
     {
         public const string pointerEnterHandler="enter", pointerExitHandler="exit", pointerDownHandler="down",
             initializePotentialDrag="init", beginDragHandler="begin", dragHandler="drag", pointerUpHandler="up",
-            pointerClickHandler="click", endDragHandler="end", scrollHandler="scroll", dropHandler="drop";
+            pointerClickHandler="click", endDragHandler="end", scrollHandler="scroll", dropHandler="drop",
+            submitHandler="submit", cancelHandler="cancel";
         public static Action<GameObject,PointerEventData,string> Record;
+        public static Action<GameObject,string> RecordNavigation;
+        public static void Execute(GameObject o,BaseEventData data,string kind)
+        {
+            if (o.Handles) RecordNavigation(o,kind);
+        }
         public static bool CanHandleEvent<T>(GameObject o) => typeof(T)==typeof(IDropHandler) ? o.AcceptsDrop : o.Handles;
         public static void Execute(GameObject o,PointerEventData data,string kind)
         {
