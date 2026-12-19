@@ -1,6 +1,7 @@
 # Called by the isolated headset and tracking scripts. Only the configured
 # workstation opts in. Keep the sweep and SteamVR shutdown independent of I/O.
 $ErrorActionPreference = 'Stop'
+if ($env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -ceq '1') { return }
 $profile = Join-Path $env:LOCALAPPDATA 'UGEVR'
 $config = Join-Path $profile 'raw-bmp-root.txt'
 if (!(Test-Path -LiteralPath $config -PathType Leaf)) { return }
