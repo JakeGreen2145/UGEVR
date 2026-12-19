@@ -17,7 +17,9 @@ OpenXRD3D11Handoff file supplies the existing value layout only. All public call
 except GL delivery belong on one non-reentrant Unity issuer thread.
 
 1. Load through Unity's plugin mechanism. Construct `V5RenderTransport(GL.IssuePluginEvent)`,
-   call Start once and wait for Initialized on later ticks. UnityPluginLoad only
+   call Start once on the Unity issuer and wait for Initialized on later ticks.
+   Start binds that thread permanently, even if Unity constructed the managed
+   object on a loading thread. UnityPluginLoad only
    captures the registry. The GL bootstrap owns device registration.
 2. Allocate two persistent distinct single-sample linear Built-in render textures
    with depth, no mipmaps and a nonzero revision. On the same issuer, the native host

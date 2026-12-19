@@ -22,7 +22,7 @@ namespace Ugevr
         [DllImport(Library)] static extern int V5Close(out IntPtr marker);
 
         readonly Action<IntPtr, int> issue;
-        readonly Thread issuer = Thread.CurrentThread;
+        Thread issuer;
         Identity current;
         bool started, stopping, closed;
         internal Identity Current { get { return current; } }
@@ -36,15 +36,21 @@ namespace Ugevr
 
         void Check(bool valid)
         {
-            if (Thread.CurrentThread != issuer || !valid)
+            if (Thread.CurrentThread != issuer)
+                throw new InvalidOperationException("Wrong v5 camera issuer thread");
+            if (!valid)
                 throw new InvalidOperationException("Invalid v5 camera transport state");
         }
 
         internal void Start()
         {
-            Check(!started && !stopping);
+            // A Unity field initializer can run on a loading thread. Claim the
+            // issuer exactly once, at the same boundary as the native owner.
+            if (Interlocked.CompareExchange(ref issuer, Thread.CurrentThread, null) != null)
+                throw new InvalidOperationException("V5 camera issuer already claimed");
             var boot = V5Boot();
-            Check(boot != IntPtr.Zero);
+            if (boot == IntPtr.Zero)
+                throw new InvalidOperationException("Native V5Boot refused bootstrap");
             started = true;
             issue(boot, 0);
         }

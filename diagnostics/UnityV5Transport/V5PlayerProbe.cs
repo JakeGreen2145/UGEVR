@@ -27,7 +27,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
     Camera desktop;
     RenderTexture left, right;
     int pairs, draws, ticks;
-    bool stopping, done, loaded;
+    bool stopping, done, bootIssued;
     string failure;
     float deadline;
     Matrix4x4 desktopView, desktopProjection, desktopCulling;
@@ -62,7 +62,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
             desktopProjection = desktop.projectionMatrix;
             desktopCulling = desktop.cullingMatrix;
             transport.Start();
-            loaded = true;
+            bootIssued = true;
             deadline = Time.realtimeSinceStartup + 20;
         }
         catch (Exception error) { End(error.Message); }
@@ -153,7 +153,7 @@ public sealed class V5PlayerProbe : MonoBehaviour
         done = true;
         Camera.onPreRender -= Observe;
         if (reason == null) Debug.Log("UGEVR_TRANSPORT pass draws=96 restored=1 " + Report());
-        else Debug.LogError("UGEVR_TRANSPORT refused=" + reason + " " + (loaded ? Report() : "unloaded"));
+        else Debug.LogError("UGEVR_TRANSPORT refused=" + reason + " " + (bootIssued ? Report() : "before-bootstrap-return"));
         Application.Quit(reason == null ? 0 : 1);
     }
 }
