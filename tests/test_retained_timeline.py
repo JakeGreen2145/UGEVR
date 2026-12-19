@@ -69,6 +69,27 @@ class RetainedTimeline(unittest.TestCase):
         self.assertNotIn(str(self.root), html)
         self.assertIn('default-src \'none\'', html)
 
+    def test_invalid_probes_preserve_verified_rows(self):
+        (self.folder / "probe-smoke-2.json").write_text("{", encoding="utf-8")
+        self.write("probe-smoke-3.json", None)
+        self.write("probe-smoke-4.json", [])
+        rows = collect(self.root, RUN)["rows"]
+        self.assertEqual(sum(row["source"] == "Event" for row in rows), 128)
+        self.assertTrue(any(row["source"] == "Capture" and row["elapsedMs"] == 22 for row in rows))
+        invalid = [row for row in rows if "missing or mismatched timing" in row["flags"]]
+        self.assertEqual(len(invalid), 3)
+        self.assertTrue(all(row["detail"] == {} for row in invalid))
+
+    def test_timing_requires_complete_numeric_tokens(self):
+        (self.folder / "process-stdout.log").write_text(
+            "PAIR_WALL generation=1 frame=22 eyesMs=1,25 restoreMs=2/3 ackMs=1.25\n",
+            encoding="utf-8")
+        wall, = [row for row in collect(self.root, RUN)["rows"] if row["source"] == "CPU wall"]
+        self.assertIsNone(wall["detail"]["eyesMs"])
+        self.assertIsNone(wall["detail"]["restoreMs"])
+        self.assertEqual(wall["detail"]["ackMs"], 1.25)
+        self.assertIn("timing gap", wall["flags"])
+
     def test_bad_correlation_and_stale_probe(self):
         self.capture["correlation"]["processId"] = 999
         self.write("UnityVR-evidence/capture-22.json", self.capture)

@@ -96,8 +96,14 @@ def log_rows(root, folder):
         kind, generation, frame, fields = match.groups()
         generation, frame = counter(int(generation)), counter(int(frame))
         key = kind, generation, frame
-        fields = dict(re.findall(r"(\w+)=(-?[0-9]+(?:\.[0-9]+)?)\b(?![.eE])", fields))
-        values = {name: float(fields[name]) if name in fields else None for name in TIMINGS[kind]}
+        values = dict.fromkeys(TIMINGS[kind])
+        keys = set()
+        for token in fields.split():
+            name, _, value = token.partition("=")
+            if name in values:
+                valid = name not in keys and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value)
+                values[name] = float(value) if valid else None
+                keys.add(name)
         flags = ["uncorrelated clock"]
         if key in seen:
             flags.append("repeated timing")
@@ -118,10 +124,14 @@ def compositor_rows(root, folder, pid):
         raise ValueError("Probe count exceeds viewer limit")
     rows, seen = [], set()
     for path in sorted(paths, key=lambda p: int(p.stem.rsplit("-", 1)[1])):
-        probe = json.loads(read_local(root, path))
+        raw = read_local(root, path)
         flags = ["uncorrelated compositor index"]
-        index = counter(probe.get("timing", {}).get("m_nFrameIndex")) if isinstance(probe.get("timing"), dict) else None
+        index = None
         try:
+            probe = json.loads(raw)
+            if not isinstance(probe, dict) or not isinstance(probe.get("timing"), dict):
+                raise ValueError("Invalid compositor timing record")
+            index = counter(probe["timing"].get("m_nFrameIndex"))
             if index is None or (seen and index <= max(seen)):
                 raise ValueError("Invalid or stale compositor index")
             sample = timing_sample(probe, pid, seen, "probe")
