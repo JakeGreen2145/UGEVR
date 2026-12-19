@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using Ugevr;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+static class NavigationChecks
+{
+    public static void Run()
+    {
+        var events=EventSystem.current=new EventSystem();
+        var canvas=new Canvas();
+        var other=new Canvas();
+        var a=new Selectable(new GameObject("A",canvas.transform.gameObject){Handles=true});
+        var b=new Selectable(new GameObject("B",canvas.transform.gameObject){Handles=true});
+        var foreign=new Selectable(new GameObject("X",other.transform.gameObject){Handles=true});
+        var links=new Navigation {mode=Navigation.Mode.Explicit,selectOnRight=b,selectOnUp=foreign};
+        a.navigation=links;
+        b.navigation=new Navigation {mode=Navigation.Mode.Explicit,selectOnLeft=a};
+        var trace=new List<string>();
+        Action<GameObject,string> callback=null;
+        ExecuteEvents.RecordNavigation=(target,kind) => {
+            trace.Add(target.Name+":"+kind);
+            callback?.Invoke(target,kind);
+        };
+        using var nav=new SyntheticUguiNavigation(events,canvas,a);
+        void Sample(MoveDirection direction=MoveDirection.None,bool submit=false,bool cancel=false,
+            bool tracked=true,bool focused=true,Canvas selected=null) =>
+            nav.Sample(selected ?? canvas,tracked,focused,direction,submit,cancel);
+        void Check(GameObject expectedSelection,string expected)
+        {
+            string actual=String.Join(" ",trace);
+            if (actual!=expected || events.currentSelectedGameObject!=expectedSelection)
+                throw new Exception("Navigation: "+actual+" != "+expected);
+            trace.Clear();
+        }
+
+        events.SetSelectedGameObject(foreign.gameObject);
+        Sample(); Sample(submit:true); nav.Cancel();
+        Check(foreign.gameObject,"X:select");
+        events.SetSelectedGameObject(null);
+        Sample(MoveDirection.Right);
+        Check(null,"X:deselect");
+        Sample(); Sample(MoveDirection.Up);
+        Check(a.gameObject,"A:select");
+        Sample(); Sample(MoveDirection.Right); Sample(MoveDirection.Left); Sample(submit:true);
+        Check(b.gameObject,"A:deselect B:select");
+        Sample(); Sample(submit:true); Sample(submit:true);
+        Check(b.gameObject,"B:submit");
+        Sample(); Sample(submit:true,cancel:true); Sample(cancel:true);
+        Check(b.gameObject,"");
+        Sample(); Sample(cancel:true); Sample(cancel:true);
+        Check(null,"B:cancel B:deselect");
+
+        a.navigation=new Navigation {mode=Navigation.Mode.Explicit,selectOnDown=b};
+        b.navigation=new Navigation {mode=Navigation.Mode.Explicit,selectOnUp=a};
+        Sample(); Sample(MoveDirection.Down); Sample(); Sample(MoveDirection.Up); nav.Cancel();
+        Check(null,"A:select A:deselect B:select B:deselect A:select A:deselect");
+        a.navigation=new Navigation {mode=Navigation.Mode.Automatic,selectOnRight=b};
+        Sample(); Sample(MoveDirection.Right); nav.Cancel();
+        Check(null,"A:select A:deselect");
+        a.navigation=links;
+
+        foreach (string loss in new[]{"tracking","focus","canvas","interactable","reparent"})
+        {
+            Sample(); Sample(MoveDirection.Right);
+            Check(b.gameObject,"A:select A:deselect B:select");
+            if (loss=="interactable") b.interactable=false;
+            if (loss=="reparent") b.gameObject.transform.parent=other.transform;
+            Sample(submit:true,tracked:loss!="tracking",focused:loss!="focus",selected:loss=="canvas"?other:canvas);
+            b.interactable=true;
+            b.gameObject.transform.parent=canvas.transform;
+            Sample(submit:true); Sample(submit:true);
+            Check(null,"B:deselect");
+            Sample(); Sample(submit:true); nav.Cancel();
+            Check(null,"A:select A:submit A:deselect");
+        }
+
+        Sample();
+        callback=(target,kind) => { if (kind=="deselect") a.navigation=default; };
+        Sample(MoveDirection.Right);
+        Check(null,"A:select A:deselect");
+        callback=null;
+        a.navigation=links;
+        Sample();
+        callback=(target,kind) => { if (kind=="select" && target==b.gameObject) nav.Cancel(); };
+        Sample(MoveDirection.Right);
+        Check(null,"A:select A:deselect B:select B:deselect");
+        callback=null;
+        Sample();
+        callback=(target,kind) => { if (kind=="submit") events.SetSelectedGameObject(foreign.gameObject); };
+        Sample(submit:true); nav.Cancel();
+        Check(foreign.gameObject,"A:select A:submit A:deselect X:select");
+        callback=null;
+        events.SetSelectedGameObject(null);
+        Sample(); nav.Dispose();
+        Check(null,"X:deselect A:select A:deselect");
+        Console.WriteLine("PASS explicit uGUI navigation, submit/cancel, focus and ownership loss, neutral rearm and foreign selection protection");
+    }
+}
