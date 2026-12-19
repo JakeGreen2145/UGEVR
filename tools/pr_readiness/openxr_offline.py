@@ -80,6 +80,15 @@ def v5_copy_warp():
 
 
 def run(name):
+    if name == "mono-dial-offline":
+        # The player controls call the base reference suite before compiling the driver.
+        return run_check("diagnostics/UnityMonoDialPlayer/Test.ps1", (), (
+            b"REFERENCE ONLY Mono component and unsupported branches compiled.",
+            b"SIMULATED Mono flow passed: opt-in, fresh approval, stale refusal and unload lifetime",
+            b"REFERENCE ONLY Mono driver and editor compiled.",
+            b"SIMULATED opt-in and driver cleanup passed.",
+            b"Mono dial replay controls passed.",
+        ))
     if name == "il2cpp-dial-offline":
         output = run_check("diagnostics/UnityIl2CppDial/Test.ps1", (), (
             b"REFERENCE ONLY player and editor sources compiled.",
