@@ -2,6 +2,8 @@ using System;
 
 namespace Ugevr
 {
+    public enum ControlledPanelPlacement { Fixed, HeadFollow, Wrist }
+
     internal enum PanelAction { None, Recenter, Close }
 
     // The host draws the same layout it points at. Origin is the panel center,
@@ -33,16 +35,34 @@ namespace Ugevr
 
         public bool Open(long trackingGeneration, long pointerId, long openingFrame, RigidPose head)
         {
+            RigidPose anchor;
+            if (!TryPlace(head, 1, out anchor)) { Close(); return false; }
+            return OpenAt(trackingGeneration, pointerId, openingFrame, anchor);
+        }
+
+        internal static bool TryPlace(RigidPose pose, double distance, out RigidPose anchor)
+        {
+            anchor=default(RigidPose);
+            if (!Valid(pose)) return false;
+            anchor=new RigidPose(pose.Position+pose.Rotation.Rotate(new Position(0,0,distance)),pose.Rotation);
+            return Valid(anchor);
+        }
+
+        internal bool OpenAt(long trackingGeneration, long pointerId, long openingFrame, RigidPose anchor,
+            bool neutralAlreadyObserved = false)
+        {
             Close();
-            if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(head)) return false;
-            Anchor=new RigidPose(head.Position+head.Rotation.Rotate(new Position(0,0,1)),head.Rotation);
+            if (trackingGeneration<=0 || pointerId<=0 || openingFrame<0 || !Valid(anchor)) return false;
+            Anchor=anchor;
             generation=trackingGeneration;
             source=pointerId;
             frame=openingFrame;
-            held=true; // Require a neutral sample even if the opening trigger is still down.
+            held=!neutralAlreadyObserved;
             Visible=true;
             return true;
         }
+
+        internal void Move(RigidPose anchor) { Anchor=anchor; }
 
         public static PanelAction AtPixel(int x,int y)
         {

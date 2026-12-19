@@ -1,0 +1,126 @@
+# Matched OpenXR depth on D3D11
+
+The packaged Mono injector accepts `-ugevrDepth` with the
+[standalone OpenXR option](openxr-d3d11-host.md). Use the injector and
+native host from the same distribution built with `-IncludeOpenXRHost`.
+The host negotiates the extension on the existing instance. An absent
+extension or missing D24 format leaves the session on color only.
+Once negotiated, a depth creation or transfer failure stops that generation.
+
+## Ownership and units
+
+Both color targets request their own single-sample 24-bit depth attachments.
+The native host checks both D3D11 descriptors. It copies D24/S8 directly.
+For matching D32 float inputs with or without stencil, typed or typeless,
+it copies each eye into private shader-readable storage and writes raw
+device Z through a D24 depth view. The conversion uses the system
+`d3dcompiler_47.dll`, reads each texel without filtering and restores
+the immediate context after executing a deferred command list. The host
+rejects mixed formats. Stencil values are outside the projection contract.
+The scheduler captures the attachment identities before either draw and
+checks both after each draw and at queue time. The handoff retains all four
+textures on a single ticket tagged with generation, frame and display time.
+The camera frusta and depth calibration use the same near and far planes.
+Divide game-space distances by units per meter. The standalone route uses
+one unit per meter. The offline chart exercises two.
+
+Each swapchain has two array slices and an independent acquisition index.
+Both waits must succeed on their first attempt to permit a projection.
+A timed-out image gets one bounded cleanup wait. Release waited images
+in reverse order when the session remains usable. A failed write or release
+suppresses the entire projection. The scripted loader accepts the empty
+end after both releases for teardown and marks the observation failed.
+With depth enabled, missing or unsuccessful destruction of either swapchain,
+space, session or instance leaves the host in `CleanupFailed`. This blocks
+native release, managed retirement and replacement.
+
+The host links one depth record to each located projection view with the
+same rect and slice. Device depth spans zero to one. On reversed Z, the
+distance at zero is the far clip and the distance at one is the near clip.
+The float path quantizes once to D24. This assumes an ordinary perspective draw
+whose depth attachment still describes the final color. Transparent objects,
+depth-discarding passes and spatial postprocessing need separate validation.
+
+## Offline checks
+
+Run from the repository root in Windows PowerShell.
+
+```powershell
+./scripts/Test-OpenXRDepth.ps1
+./scripts/Test-OpenXRProbeLoader.ps1
+./scripts/Test-UnityOpenXRProbe.ps1
+./scripts/Test-UnityOpenXRProbeReport.ps1
+```
+
+The first test substitutes the Unity surface and drives the production
+owner, scheduler, host and handoff through a private scripted loader on
+CPU WARP. It intersects rays from asymmetric views with a known plane
+and checks both waited arrays at release. It also covers capability fallback,
+stale resources, skipped frames, timeouts, loss, failed release and drain.
+The second test exercises the controlled player's loader with a moving
+marker and rejects swapped depth, stale depth, mixed formats and wrong reversal.
+The remaining commands compile the player sources and check receipt handling.
+
+## Retained failure at 4d57148
+
+The tick 2 write was refused before the empty `xrEndFrame`. The scripted
+loader rejected that end after both releases and then refused destruction
+of depth, color and session. The old `Drained` phase only recorded completion
+of the stop callback. The failed result and original package remain separate.
+The original log lacks source descriptors. An R32G8X24 typeless pair reproduced
+the same failure sequence on WARP, but the original player's backing format
+remains unknown. The host now reports source DXGI formats and a local write
+refusal independently of the XR call result.
+
+## Retained observations at b86dd8f
+
+The first player verified eight pairs with DXGI 19 on both inputs and D24
+output. The wrapper lost the numeric runner exit, so the attempt failed.
+The separate v2 attempt captured wrapper, runner and player exits of 1.
+The probe exceeded 360 desktop passes with no host snapshot available
+before drain. Cleanup reported tick 8 Submitted. Neither attempt passed
+all criteria.
+
+Only the matched-depth probe now synchronizes the render thread with a
+one-pixel readback after each injector pass, including startup. This prevents
+pending render work from consuming the desktop pass budget. Each submitted
+pair must complete at its scheduled frame and display time, with the next
+prediction issued, before the marker advances. The final empty prediction
+still drains on disable. This synchronization is for observation only and
+does not measure gameplay throughput.
+
+## Exclusive controlled player procedure
+
+Only the assigned validator may run the following command after review and
+separate queue admission for the exact commit and package. Use a clean
+disposable checkout, Unity 2019.4.31f1 (bd5abf232a62) with Windows Mono build
+support, the reviewed development ZIP and its recorded SHA-256. Allow 360
+seconds. Obtain explicit queue authorization for both the graphical D3D11
+editor build on its approved adapter and the standalone D3D11 WARP player
+with the private scripted loader. A null graphics device can strip the
+white marker's shader passes. The editor and player each check that
+`Unlit/Color` is supported and has at least one pass. The runner verifies
+the editor's device and pass record before it launches the player.
+
+```powershell
+./scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer -MatchedDepth -InjectorArchive $archive -ArchiveSha256 $sha256
+```
+
+Require a zero exit and a passing result under `evidence/unity-openxr-*`.
+Require one matching DXGI source record with `writeRefusal=none` before
+injector cleanup. Retain the eight `OPENXR_PROBE_DEPTH_PAIR` lines with
+their frame, display time and pass number. Prior authorizations are consumed.
+Any replacement needs independent review and explicit new authorization
+for its exact commit and package.
+Retain both engine revisions, both renderers and pass counts, the selected
+Microsoft WARP player device 1414:008c,
+package, binary, source and log hashes, distribution manifest and process
+cleanup outcome. The loader must verify eight released color/depth pairs,
+the moving cube at 0.395 m, clear background, reversed Z at 0.05 and 10 m,
+matching projection metadata and destruction of the depth swapchain before
+color. The final prediction drains empty at tick 10. Stop on the first
+discrepancy. This checks the scripted OpenXR route only.
+
+The earlier capture-only attempt at `68127f7` remains a receipt failure.
+Its corrected offline replay in `9c46eba` covered the capture chart.
+External compositor acceptance and physical display behavior remain open.

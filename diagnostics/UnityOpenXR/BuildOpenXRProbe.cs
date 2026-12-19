@@ -9,6 +9,9 @@ public static class BuildOpenXRProbe
     public static void Build()
     {
         var args = System.Environment.GetCommandLineArgs();
+        bool depth = System.Array.IndexOf(args, "-ugevrBuildDepth") >= 0;
+        if (depth && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+            throw new System.InvalidOperationException("Matched depth requires a graphical D3D11 editor.");
         int color = System.Array.IndexOf(args, "-ugevrBuildColor");
         if (color >= 0)
         {
@@ -19,6 +22,7 @@ public static class BuildOpenXRProbe
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var probe = new GameObject("OpenXR controlled probe").AddComponent<OpenXRProbe>();
         probe.shader = Shader.Find(color >= 0 ? "Hidden/UGEVR/ProbeColor" : "Unlit/Color");
+        if (depth) probe.CheckDepthShader();
         if (!probe.shader || !EditorSceneManager.SaveScene(scene, "Assets/Probe.unity"))
             throw new System.Exception("Cannot prepare controlled scene");
         const BuildTarget target = BuildTarget.StandaloneWindows64;
