@@ -26,6 +26,12 @@ omit the token.
 
 Follow [PR readiness and validation](../../docs/agents/pr-validation.md) for review and merge gates.
 
+The single App can publish separate review and validation decisions after the
+coordinator's rollout. Queue authorization and lease ownership still follow
+the steps below. For production desktop evidence, bind the actual verified
+portable artifacts and exact scoped desktop receipt to the current PR identity.
+The isolated Markdown trial supplies no desktop proof or runtime authorization.
+
 1. After independent review, the author sends the queue operator the PR, exact SHA and reviewer READY evidence, pinned prerequisites, runtime target, estimate, priority, runbook, acceptance criteria and expected retained and cleanup evidence.
 2. The queue operator verifies each prerequisite with the trusted merged CLI, records separate exact-SHA review, authorization and staging gates, and retires superseded work. Only the operator records authorization and notifies the exclusive validator. If review or authorization is withdrawn, revoke the affected gate and stop the run safely if one is active.
 3. The sole validator claims the authorized request in a clean pinned checkout and keeps the token local. Record the attempt, result, first divergence on failure, replay and cleanup evidence. Send the outcome to the author and queue operator. Send evidence PRs to an independent reviewer.
