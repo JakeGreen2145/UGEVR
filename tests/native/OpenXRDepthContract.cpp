@@ -7,6 +7,8 @@ struct Fixture {
     Warp warp;
     ComPtr<Texture> colors[2], buffers[2], colorImage, depthImages[2];
     bool useDepth = false, reverse = true, reclip = false;
+    float expectedScale = 1;
+    struct Sample { double raw, meters; } samples[2][7][13]{};
     int waits = 0;
     std::string mode;
     ULONG colorRefs = 0, depthRefs = 0;
@@ -117,6 +119,7 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
             double meters = ((MovedPlane() ? 1.5 : 2) - views[eye].pose.position.x * .25) / (1 + dx * .25 + dy * .125);
             if (isDepth) {
                 double raw = (row[x] & 0xffffff) / 16777215.0;
+                test->samples[eye][y][x] = {raw, meters};
                 double forward = test->reverse ? 1 - raw : raw;
                 double distance = 1 / ((1 - forward) / NearMeters() + forward / FarMeters());
                 Check(std::abs(distance - meters) < .0001, "depth eye, geometry, orientation and scale");
@@ -131,7 +134,7 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
 
 XrResult ReleasePair(XrSwapchain chain, const XrSwapchainImageReleaseInfo* info) {
     Check(chain == color || chain == depth, "release identity");
-    if (test->reclip || test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
+    if (test->expectedScale != 1 || test->reclip || test->mode == "forward" || test->mode == "reverse" || test->mode.find("float") == 0 || !test->useDepth) {
         if (test->mode.find("float") == 0) {
             UINT count = 1;
             D3D11_VIEWPORT vp{};
@@ -159,8 +162,18 @@ XrResult EndPair(XrSession s, const XrFrameEndInfo* info) {
             Check(z && z->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR && !z->next &&
                 z->subImage.swapchain == depth && z->subImage.imageArrayIndex == eye &&
                 !memcmp(&sub.imageRect, &z->subImage.imageRect, sizeof(XrRect2Di)) &&
-                z->minDepth == 0 && z->maxDepth == 1 && z->nearZ == (test->reverse ? FarMeters() : NearMeters()) &&
-                z->farZ == (test->reverse ? NearMeters() : FarMeters()), "composition depth mapping");
+                z->minDepth == 0 && z->maxDepth == 1 &&
+                z->nearZ == test->expectedScale * (test->reverse ? FarMeters() : NearMeters()) &&
+                z->farZ == test->expectedScale * (test->reverse ? NearMeters() : FarMeters()), "composition depth mapping");
+            // Use the actual end-frame endpoints with pixels retained before release.
+            // The raw raster and color checks above always use the unscaled scene.
+            if (test->expectedScale != 1) {
+                for (const auto& row : test->samples[eye]) for (const auto& sample : row) {
+                    double meters = 1 / ((1 - sample.raw) / z->nearZ + sample.raw / z->farZ);
+                    Check(sample.meters > 0 && std::abs(meters - sample.meters * test->expectedScale) < .0002,
+                        "submitted metric distance from D24 and composition endpoints");
+                }
+            }
         }
     }
     auto result = Project(s, info);
@@ -203,9 +216,12 @@ extern "C" __declspec(dllexport) XrResult ScriptedDestroy(XrInstance i) { return
 extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     test = new Fixture;
     test->mode = mode;
+    if (test->mode == "half-forward") test->expectedScale = .5f;
+    if (test->mode == "double-reverse") test->expectedScale = 2;
     test->useDepth = test->mode != "default" && test->mode != "unavailable" && test->mode != "format";
     test->reclip = test->mode == "reclip" || test->mode == "reclip-forward";
-    test->reverse = test->mode != "forward" && test->mode != "float-typed" && test->mode != "reclip-forward";
+    test->reverse = test->mode != "forward" && test->mode != "float-typed" && test->mode != "reclip-forward" &&
+        test->mode != "half-forward";
     offered = {expectedFormat};
     if (test->mode != "format") offered.push_back(DXGI_FORMAT_D24_UNORM_S8_UINT);
     test->colorImage = test->warp.Make(Color(2), 10);

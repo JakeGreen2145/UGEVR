@@ -123,12 +123,21 @@ static class DepthContract
     {
         Console.WriteLine(mode);
         SetupDepth(mode);
-        SystemInfo.usesReversedZBuffer = mode != "forward" && mode != "float-typed";
+        SystemInfo.usesReversedZBuffer = mode != "forward" && mode != "float-typed" && mode != "half-forward";
         RenderTexture.allocated.Clear();
         var source = new GameObject("desktop").AddComponent<Camera>();
         source.nearClipPlane = near;
         source.farClipPlane = far;
         Camera.during = Rasterize;
+        if (mode == "half-forward" || mode == "double-reverse")
+            Camera.during = eye => {
+                int index = RenderTexture.allocated.IndexOf(eye.targetTexture) - 1;
+                Check(Math.Abs(eye.transform.position.x - (index == 0 ? -.06 : .06)) < 1e-6 &&
+                    eye.nearClipPlane == .5f && eye.farClipPlane == 24 &&
+                    eye.projectionMatrix.n == .5f && eye.projectionMatrix.f == 24,
+                    "60 mm IPD, two units per meter and original projection clips");
+                Rasterize(eye);
+            };
         var owner = new OpenXRBuiltInOwner(Loader, () => true, units, true);
         Check(owner.Pump(source) == Pass.Tick, "initial tick");
         if (refusal != null)
@@ -242,6 +251,17 @@ static class DepthContract
     static void MetricChecks(string[] args)
     {
         const string option = "-ugevrDepthCheck=0.25,12,reversed";
+        if (args.Length == 3)
+        {
+            string mode = args[1].EndsWith(",forward") ? "half-forward" : "double-reverse";
+            Run(mode, "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
+            Run(mode, "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,
+                refusal:"generation changed", replace:true);
+            Run(mode, "CDPPWLAwadrREPWLsPWLsZABSI", Host.Outcome.Skipped,
+                refusal:"depth mismatch", changeClips:true);
+            Run("format", "CPPWLsPWLsABSI", Host.Outcome.Skipped, refusal:"check unavailable");
+            return;
+        }
         if (args[1].EndsWith(",forward"))
         {
             Run("forward", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
@@ -249,7 +269,13 @@ static class DepthContract
         }
         Check(OpenXRStartup.Loader(new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", option}) == Loader,
             "explicit metric option");
+        const string factor = "-ugevrDepthScale=2";
         foreach (var invalid in new[] {
+            new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", factor},
+            new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", option, factor, factor},
+            new[] {"player", "-ugevrDepth", option, factor},
+            new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", factor,
+                "-ugevrDepthCheck=1,200000000000000000000000000000000000000,reversed"},
             new[] {"player", "-ugevrDepth", option},
             new[] {"player", "-ugevrOpenXR", Loader, option},
             new[] {"player", "-ugevrOpenXR", Loader, "-ugevrDepth", option, option},
@@ -265,16 +291,28 @@ static class DepthContract
                 throw new Exception("accepted invalid depth check " + bad); }
             catch (ArgumentException) {}
         }
-        var check = DepthCorrespondence.Parse(args);
+        foreach (string bad in new[] {"", "-1", "0.4999", "2.001", "NaN", "Infinity", "1,1", "1e0"})
+        {
+            try { DepthCorrespondence.Parse(new[] {"-ugevrDepth", option, "-ugevrDepthScale=" + bad});
+                throw new Exception("accepted invalid depth scale " + bad); }
+            catch (ArgumentException) {}
+        }
+        var check = DepthCorrespondence.Parse(new[] {factor, "-ugevrDepth", option});
+        Check(check.SubmittedNear == .5f && check.SubmittedFar == 24, "depth scale before check");
         IntPtr l = new IntPtr(1), r = new IntPtr(2), dl = new IntPtr(3), dr = new IntPtr(4);
         var id = new OpenXRD3D11Handoff.Frame { Generation = 1, Number = 4, DisplayTime = 100 };
-        check.Bind(id, .25f, 12, true, l, r, dl, dr);
+        check.Bind(id, .25f, 12, true, l, r, dl, dr, 2);
         ++id.Number;
         ++id.DisplayTime;
-        check.Bind(id, .25f, 12, true, l, r, dl, dr);
+        check.Bind(id, .25f, 12, true, l, r, dl, dr, 2);
+        try { check.Bind(id, .25f, 12, true, l, r, dl, dr, 1); throw new Exception("accepted tracking scale drift"); }
+        catch (InvalidOperationException ex) { Check(ex.Message.Contains("tracking scale changed"), ex.Message); }
         ++id.Generation;
-        try { check.Bind(id, .25f, 12, true, l, r, dl, dr); throw new Exception("accepted new generation"); }
+        try { check.Bind(id, .25f, 12, true, l, r, dl, dr, 2); throw new Exception("accepted new generation"); }
         catch (InvalidOperationException ex) { Check(ex.Message.Contains("generation changed"), ex.Message); }
+        var reset = DepthCorrespondence.Parse(args);
+        reset.Bind(id, .25f, 12, true, l, r, dl, dr, 2);
+        Check(reset.SubmittedNear == .25f && reset.SubmittedFar == 12, "new owner restores identity");
 
         Run("reverse", "CDPPWLAwadrREPWLsZABSI", Host.Outcome.Submitted);
         const string skipped = "CDPPWLsPWLsZABSI";
@@ -294,7 +332,7 @@ static class DepthContract
 
     static void Main(string[] args)
     {
-        if (args.Length == 2 && args[1].StartsWith("-ugevrDepthCheck="))
+        if (args.Length >= 2 && args[1].StartsWith("-ugevrDepthCheck="))
         {
             MetricChecks(args);
             return;

@@ -214,6 +214,8 @@ async Task CheckDepthControls()
     Require(description.Code == 0 && Field(description.Output, "supported_route", route)
         && Field(description.Output, "depth_check_apply", "startup")
         && Field(description.Output, "depth_check_default", "off")
+        && Field(description.Output, "depth_scale_default", "1")
+        && Field(description.Output, "depth_scale_range", "0.5..2")
         && Field(description.Output, "verification_phase", "before_each_eye_pair")
         && Field(description.Output, "near_meters_type", "Meters")
         && Field(description.Output, "far_meters_type", "Meters")
@@ -226,9 +228,23 @@ async Task CheckDepthControls()
         Require(preview.Code == 0 && Field(preview.Output, "operation", "preview")
             && Field(preview.Output, "runtime_verified", "false")
             && Field(preview.Output, "depth_argument", "-ugevrDepth")
+            && Field(preview.Output, "submitted_near_meters", "0.25")
+            && !preview.Output.Contains("scale_argument:")
             && Field(preview.Output, "check_argument", "-ugevrDepthCheck=0.25,12," + direction),
             "preserve physical plane order for " + direction);
+        foreach (var (scale, near, far) in new[] { ("0.5", "0.125", "6"), ("1.250", "0.3125", "15"), ("2", "0.5", "24") })
+        {
+            var scaled = await Cli(["depth-controls", "--route", route, ..planes, "--direction", direction,
+                "--depth-scale", scale]);
+            Require(scaled.Code == 0 && Field(scaled.Output, "scale_argument", "-ugevrDepthScale=" + scale)
+                && Field(scaled.Output, "check_argument", "-ugevrDepthCheck=0.25,12," + direction)
+                && Field(scaled.Output, "submitted_near_meters", near) && Field(scaled.Output, "submitted_far_meters", far),
+                "independent depth adjustment " + scale + " " + direction);
+        }
     }
+    foreach (var invalid in new[] { "0.499", "2.001", "1e0", "NaN", "1,25", "-1" })
+        Require((await Cli(["depth-controls", "--route", route, ..planes, "--direction", "reversed",
+            "--depth-scale", invalid])).Code == 2, "reject depth scale " + invalid);
     foreach (var other in new[] { "openvr", "openxr-v5", "hosted-il2cpp" })
     {
         var unavailable = await Cli("depth-controls", "--route", other);
@@ -238,12 +254,17 @@ async Task CheckDepthControls()
         var denied = await Cli(["depth-controls", "--route", other, ..planes, "--direction", "forward"]);
         Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains("check_argument:"),
             "refuse depth on " + other);
+        Require((await Cli(["depth-controls", "--route", other, ..planes, "--direction", "forward",
+            "--depth-scale", "2"])).Code == 2, "refuse depth scale on " + other);
     }
     foreach (var bad in new string[][]
     {
         [..planes, "--direction", "forward"],
         ["--route", "unknown"],
         ["--route", route, ..planes],
+        ["--route", route, "--depth-scale", "2"],
+        ["--route", route, "--near-meters", "1", "--far-meters", "200000000000000000000000000000000000000",
+            "--direction", "forward", "--depth-scale", "2"],
         ["--route", route, "--direction", "forward"],
         ["--route", route, ..planes, "--direction", "auto"],
         ["--route", route, ..planes, "--direction", "forward", "--direction", "reversed"],
@@ -584,7 +605,8 @@ async Task CheckEyeControls()
     Task<(int Code, string Output)> Save(string value, string revision) =>
         Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key,
             "--value", value, "--expected-revision", revision]);
-    foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5", "-ugevrDepthCheck=0.25,12,reversed" })
+    foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5", "-ugevrDepthCheck=0.25,12,reversed",
+        "-ugevrDepthScale=1.25" })
     {
         var refused = await Launch("profile", "--game-arg", flag);
         Require(refused.Code == 2 && !Directory.Exists(refused.Directory) &&

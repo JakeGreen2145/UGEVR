@@ -30,6 +30,9 @@ try {
     foreach ($mapping in 'reversed','forward') {
         & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping"
         if ($LASTEXITCODE) { throw "Metric depth contract failed for $mapping." }
+        $scale = if ($mapping -eq 'forward') { '0.5' } else { '2' }
+        & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping" "-ugevrDepthScale=$scale"
+        if ($LASTEXITCODE) { throw "Depth scale contract failed for $mapping." }
     }
     foreach ($fault in 'cascade','color-fault','session-fault') {
         & .\Depth.exe -ugevrDepth $fault

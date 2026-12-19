@@ -71,6 +71,41 @@ sessions and the V5 Mono route reject this option. The hosted IL2CPP
 fixtures do not provide this control. The new check has offline scripted
 CPU WARP coverage only. The earlier #258 pilot used no metric check.
 
+## Adjust the depth distance convention
+
+Leave the multiplier at **1** unless a known-distance reference shows a
+consistent metric scale error. The optional multiplier changes how the
+compositor interprets distance. An incorrect value can introduce depth
+and color disagreement during reprojection.
+
+Preview a 1.25 multiplier for a reversed-Z camera with unadjusted source
+clips at 0.25 and 12 metres.
+
+```powershell
+.\scripts\UGEVR.ps1 depth-controls --route standalone-openxr-d3d11 --near-meters 0.25 --far-meters 12 --direction reversed --depth-scale 1.25
+```
+
+The preview gives submitted physical distances of 0.3125 and 15 metres.
+Use all three arguments alongside the standalone loader option.
+
+```text
+-ugevrDepth -ugevrDepthCheck=0.25,12,reversed -ugevrDepthScale=1.25
+```
+
+Supply one decimal multiplier from 0.5 through 2 at startup. The check must
+still describe the **original** camera planes. The scheduler first verifies
+the source calibration, then scales both depth endpoints together. It leaves
+the D24 samples, color, eye transforms, IPD, tracking units and camera
+projection unchanged. A surface originally decoded at 2 metres now decodes
+at 2.5 metres. For reversed Z the native layer still orders the endpoints
+by device value, with the farther distance at zero.
+
+Invalid or unrepresentable ranges are refused. A change in the bound
+tracking scale, clip calibration, direction, generation or attachments
+requires drain. Restart without `-ugevrDepthScale` to restore identity and
+keep the check. Remove both check and multiplier to restore ordinary depth
+negotiation. This adjustment has offline WARP coverage only.
+
 ## Ownership and units
 
 Both color targets request their own single-sample 24-bit depth attachments.
@@ -84,7 +119,7 @@ rejects mixed formats. Stencil values are outside the projection contract.
 The scheduler captures the attachment identities before either draw and
 checks both after each draw and at queue time. The handoff retains all four
 textures on a single ticket tagged with generation, frame and display time.
-The camera frusta and depth calibration use the same near and far planes.
+The camera frusta and unadjusted depth calibration use the same clip planes.
 Divide game-space distances by units per meter. The standalone route uses
 one unit per meter. The offline chart exercises two.
 
@@ -106,6 +141,12 @@ whose depth attachment still describes the final color. Transparent objects,
 depth-discarding passes and spatial postprocessing need separate validation.
 
 ## Offline checks
+
+The depth contract exercises 0.5 with forward Z and 2 with reversed Z.
+For each eye it compares the color and original D24 geometry with an
+independent ray/plane intersection, then decodes each retained depth sample
+using the endpoints observed at frame submission. The fixture also checks
+resource replacement, changed source calibration and reset with a fresh owner.
 
 Run from the repository root in Windows PowerShell.
 
