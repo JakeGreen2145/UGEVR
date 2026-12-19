@@ -39,6 +39,25 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_profile_cli_runs_against_a_fresh_release_build(self):
+        route = r.plan(subject("tests/test_profiles_cli.py"))
+        self.assertEqual(route["route"], "repo")
+        self.assertEqual(route["exclusive"], [])
+        self.assertLess(route["tests"].index("profile-build"), route["tests"].index("profile-cli"))
+        self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
+        self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
+
+    def test_v5_script_is_part_of_the_mono_loader(self):
+        script = "diagnostics/UnityV5Scripted/Script.cpp"
+        for paths in ((script,), (script, GPU)):
+            change = subject(*paths)
+            route = r.plan(change)
+            self.assertEqual(route["route"], "mixed")
+            self.assertIn("v5-mono-offline", route["tests"])
+            self.assertEqual(route["exclusive"], ["v5-mono"])
+            self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+        self.assertEqual(r.plan(subject("diagnostics/UnityV5Scripted/Other.cpp"))["route"], "triage")
+
     def test_stored_replay_exception_is_exact(self):
         probe, test = r.STORED_PROBE, r.STORED_TEST
         s = dict(subject(probe, test), pr=324, dependencies={})

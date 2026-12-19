@@ -15,6 +15,7 @@
     <Compile Include="../../../src/OpenXRD3D11Handoff.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartWire.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartConnection.cs" />
+    <Compile Include="../../../controller/UGEVR.Controller/HostedChart.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartRestart.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartFiles.cs" />
     <Compile Include="../../../controller/UGEVR.Controller/ChartReceipt.cs" />
