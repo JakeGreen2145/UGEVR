@@ -29,7 +29,7 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports UGEVR.OpenXR.dll
     if ($LASTEXITCODE) { throw 'Cannot inspect native host exports.' }
-    foreach ($name in 'EnableActions','ReadActions') {
+    foreach ($name in 'EnableActions','EnableBoundActions','ReadActions') {
         if ([bool]($exports -match ("\sUgevrXr11" + $name + "\s*$")) -ne [bool]$IncludeActions) {
             throw "Unexpected action export status UgevrXr11$name"
         }

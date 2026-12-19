@@ -16,6 +16,7 @@ namespace Ugevr
     {
         const string Library = "UGEVR.OpenXR.dll";
         [DllImport(Library)] static extern int UgevrXr11EnableActions(IntPtr token);
+        [DllImport(Library)] internal static extern int UgevrXr11EnableBoundActions(IntPtr token, uint touch, uint index);
         [DllImport(Library)] internal static extern int UgevrXr11ReadActions(IntPtr token, ref Frame id,
             out ActionPair pair, out ulong epoch);
 
@@ -33,9 +34,11 @@ namespace Ugevr
         Recipient active;
         internal string[] Receipts { get { return trace.ToArray(); } }
 
-        internal OpenXRActionRoute(IntPtr host, bool localPlayer = false)
+        internal OpenXRActionRoute(IntPtr host, bool localPlayer = false, OpenXRActionSelection selection = null)
         {
-            if (Marshal.SizeOf(typeof(ActionPair)) != 184 || UgevrXr11EnableActions(host) != 1)
+            if (Marshal.SizeOf(typeof(ActionPair)) != 184 || (selection == null
+                ? UgevrXr11EnableActions(host)
+                : UgevrXr11EnableBoundActions(host, selection.Touch, selection.Index)) != 1)
                 throw new InvalidOperationException("Scripted action opt-in refused");
             token = host;
             if (localPlayer) local = new OpenXRLocalDelivery();

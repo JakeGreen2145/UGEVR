@@ -106,6 +106,17 @@ public sealed record OpenXRProfileBindings(OpenXRProfile Profile, OpenXRBindingS
 
 public sealed class OpenXRBindingStore(ProfileStore store)
 {
+    // A single launch argument. Resolve again for every new process, never for a session replacement.
+    public string CreateLaunchArgument(string selectedGameId)
+    {
+        if (selectedGameId != store.GameId)
+            throw new ArgumentException("Binding store belongs to a different game.");
+        // Save and Reset share these locks. Always take both in profile order.
+        using var touch = Lock(OpenXRProfile.Touch, OpenXRBindingScope.Personal);
+        using var index = Lock(OpenXRProfile.Index, OpenXRBindingScope.Personal);
+        return $"-ugevrActionBindings=v1/{store.GameId}/{Resolve(OpenXRProfile.Touch).NativeFlags:x1}/{Resolve(OpenXRProfile.Index).NativeFlags:x1}";
+    }
+
     private string FileFor(OpenXRProfile profile, OpenXRBindingScope scope)
     {
         var directory = scope switch
