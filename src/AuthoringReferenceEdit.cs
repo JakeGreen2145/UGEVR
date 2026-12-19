@@ -124,7 +124,7 @@ namespace Ugevr
             busy = true;
             try
             {
-                var status = browser.Validate(roots, approved.Renderer);
+                var status = ValidateEndpoint(roots, approved.Record.Renderer, approved.Renderer);
                 if (status != AuthoringStatus.Unique) return Classify(status);
                 var renderer = (MeshRenderer)approved.Renderer.Target;
                 if (!ReferenceEquals(renderer.probeAnchor, approved.Anchor.Target))
@@ -151,9 +151,19 @@ namespace Ugevr
 
         AuthoringReferenceStatus Validate(GameObject[] roots, AuthoringReferencePreview preview)
         {
-            var status = browser.Validate(roots, preview.Renderer);
+            var status = ValidateEndpoint(roots, preview.Record.Renderer, preview.Renderer);
             if (status != AuthoringStatus.Unique) return Classify(status);
-            return Classify(browser.Validate(roots, preview.Anchor));
+            return Classify(ValidateEndpoint(roots, preview.Record.Anchor, preview.Anchor));
+        }
+
+        AuthoringStatus ValidateEndpoint(GameObject[] roots, AuthoringSelector selector, AuthoringHandle endpoint)
+        {
+            var status = browser.Validate(roots, endpoint);
+            if (status != AuthoringStatus.Unique) return status;
+            AuthoringHandle obj;
+            // A duplicate object may lack the selected component. The structural
+            // path still has to identify one object to apply a persisted reference.
+            return browser.Resolve(roots, selector, out obj);
         }
 
         static AuthoringReferenceStatus Classify(AuthoringStatus status)

@@ -37,8 +37,9 @@ static class ReferenceChecks
         var browser = new AuthoringBrowser(thread, true);
         AuthoringReferenceRecord current = reviewed;
         int storeReads = 0;
+        Action duringLoad = null;
         var edit = new AuthoringReferenceEdit(browser, thread, game, build,
-            () => { ++storeReads; return current; }, explicitlyEnabled: true);
+            () => { ++storeReads; duringLoad?.Invoke(); return current; }, explicitlyEnabled: true);
 
         Check(edit.Preview(roots, reviewed, out _) == S.WrongType, "wrong renderer type");
         mesh.Attached.Add(renderer);
@@ -78,6 +79,20 @@ static class ReferenceChecks
         root.scene = new("Map", 2);
         Check(edit.Apply(roots, command) == S.StaleIdentity && renderer.Writes == 0, "scene lifetime changed");
         root.scene = new("Map", 1);
+        var untypedDuplicate = new GameObject("Mesh");
+        command = Preview();
+        root.transform.Children.Add(untypedDuplicate);
+        int readsBeforeDuplicate = storeReads;
+        Check(edit.Apply(roots, command) == S.Ambiguous && renderer.Writes == 0 &&
+              storeReads == readsBeforeDuplicate, "duplicate object without the selected component");
+        root.transform.Children.RemoveAt(2);
+        command = Preview();
+        duringLoad = () => root.transform.Children.Add(untypedDuplicate);
+        Check(edit.Apply(roots, command) == S.Ambiguous && renderer.Writes == 0 &&
+              storeReads == readsBeforeDuplicate + 1, "duplicate introduced during current record read");
+        duringLoad = null;
+        root.transform.Children.RemoveAt(2);
+
         command = Preview();
         current = AuthoringReferenceRecord.Read(new Dictionary<string, string>(fields)
             { ["anchor_path_1"] = "Other" });
