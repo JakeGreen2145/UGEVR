@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require twenty-seven receipt tests, twenty-nine WARP passes, the exact plugin and managed
+Require twenty-nine receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -348,6 +348,43 @@ at 256×128 for pairs 61–63. The final three center pairs are (140,116),
 (124,100) and (156,132). Require unchanged pose and projection conventions,
 desktop restoration, release of the final targets, closed ownership and
 `close CCLSCLSI` for both session teardowns. Stop on the first discrepancy.
+
+## R09 center and edge optics profile
+
+For an independently authorized observation, add only `-Optics` to the
+offline preparation command. Use the resulting `v5-mono-optics` preflight
+with the ordinary observer and replay commands below. Both the editor and
+the player must receive `-v5FixtureOptics`. The serialized chart and the
+launch profile must agree. The normal Mono route stays at unit scale with
+single-sample linear RGBA8 targets.
+
+The scene uses five fixed white quads on black. The center is 0.5 m in
+front of the desktop camera. The four outer markers are at 1 m, offset by
+±0.8125 m horizontally or ±0.4375 m vertically. Each side length is its
+depth divided by 16. Opposite vertical markers are symmetric so this test
+does not distinguish a vertical flip.
+
+The private loader cycles four poses twelve times. In order, the IPDs are
+54, 72, 54 and 72 mm. The last two use outward cant of atan(0.04) per eye.
+The left frustum has horizontal tangent bounds −1.03125 and 0.96875 and
+vertical bounds ±0.5. The right bounds are −0.984375 and 1.015625 with
+vertical bounds ±0.484375. The managed probe checks both cameras' axes,
+positions and projection coefficients before rendering.
+
+Require 48 ordered pairs, 96 draws, one revision and graphics epoch and
+8,192 correct pixels in each 128×64 eye on every pair. The loader casts
+rays through pixel centers from the raw OpenXR views, checks the chart
+and background, and verifies the submitted poses and frusta. Each native
+row records a zero-based pose index and ten `first:area` fields. These are
+the first white pixel (row-major) and the white pixel count for center,
+negative X, positive X, negative Y and positive Y, left eye then right.
+Replay separately projects marker boundaries forward and requires the
+exact ordered fields, desktop restoration, eye release and `close CCLSI`.
+
+The offline package test projects corners from simulated camera matrices
+and draws rectangles on CPU WARP. Only this harness cancels frame 49.
+It cannot establish Unity rasterization or headset presentation. A player
+observation remains separately gated by the limits and cleanup below.
 
 ## Exclusive validator after separate authorization and lease claim
 
