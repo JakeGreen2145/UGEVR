@@ -129,7 +129,8 @@ and retired-on-error behavior.
 The [profile attachment host](../sdk/examples/ProfileHmdVisualAttachment.cs)
 is an optional Mono consumer of the existing [PoseClient v1 feed](../sdk/README.md).
 Compile it with the existing [registration adapter](../sdk/examples/OpenVrPoseRegistration.cs)
-and [calibration consumer](../sdk/examples/ProfileHmdCalibration.cs), with
+the [calibration consumer](../sdk/examples/ProfileHmdCalibration.cs) and
+the [saved startup settings](../sdk/examples/ProfileHmdStartup.cs), with
 references to the injector and managed pose SDK. A new host is disabled.
 It does not load a profile, start the feed, search scenes or register a
 game callback by itself.
@@ -165,8 +166,32 @@ game callback by itself.
 The v1 feed supplies HMD poses in tracking metres before recentering.
 The draw phase must follow the exact callback used. An OpenXR notification
 issued after submission cannot modify the already submitted frame. Hand
-poses, automatic game activation, smoothing and game scheduling are outside
+poses, automatic game activation and game scheduling are outside
 this host’s scope.
+
+### Save startup activation and smoothing
+
+After explicit user approval, persist the string returned by
+`ProfileHmdVisualAttachment.EncodeStartupSettings(profile, enabled, retention)`
+in the trusted host's own profile settings. At host startup, load that string
+and call `EnableSavedStartup(profile, saved, poseHost)` on the Unity thread.
+An absent or disabled preference leaves the host stopped. An edited or
+different reviewed controller snapshot requires a new saved opt-in. The host
+still requires a fresh live target approval and a subsequent tracking sample.
+
+Retention is the fraction of the previous successfully drawn tracking pose
+kept on the next draw. Zero disables smoothing. Values below one blend
+position and use normalized shortest-arc quaternion interpolation before
+applying the current anchor, tracking origin and saved attachment calibration.
+The first draw after approval uses the raw pose. A changed tracking generation,
+invalid sample, renewed approval, or disable clears the smoothing history.
+
+Disable the live host on the Unity thread outside a draw. The synchronous draw
+already restored its borrowed pose before disable can complete. Save a disabled
+preference separately to keep the next host stopped. Personal calibration and
+the saved attachment rule remain available. The offline profile runner uses
+the same disposable settings and controller store across two fresh managed
+processes to verify this lifecycle.
 
 To keep a separate mount anchor and attachment target, use
 `--selector-role attachment` on selector save/load and each `attachment`
