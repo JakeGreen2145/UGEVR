@@ -113,13 +113,9 @@ static class Checks
     static void Run()
     {
         context = new GamepadFeedbackContext { Enabled = true, Focused = true, Session = 5, Source = 6, DeviceId = 7 };
-        selection = new Output.Selection {
-            Mode = Output.Policy.FiniteWithoutCancellation, Context = context, SetPath = "/actions/owned", Set = 10,
-            Left = new Output.Route { ActionPath = "/actions/owned/out/l", Action = 11,
-                SourcePath = "/user/hand/left", Source = 21, Index = 1, Serial = "L" },
-            Right = new Output.Route { ActionPath = "/actions/owned/out/r", Action = 12,
-                SourcePath = "/user/hand/right", Source = 22, Index = 2, Serial = "R" }
-        };
+        selection = new Output.Selection(Output.Policy.FiniteWithoutCancellation, context, "/actions/owned", 10,
+            new Output.Route("/actions/owned/out/l", 11, "/user/hand/left", 21, 1, "L"),
+            new Output.Route("/actions/owned/out/r", 12, "/user/hand/right", 22, 2, "R"));
         var output = Create(selection);
         Check(Left(output) && calls == 1, "left");
         Check(!output.Stop(FeedbackHand.Left) && output.Stop(FeedbackHand.Right), "no cancellation");

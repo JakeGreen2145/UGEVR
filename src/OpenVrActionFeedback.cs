@@ -17,6 +17,16 @@ namespace Ugevr
             internal string ActionPath, SourcePath, Serial;
             internal ulong Action, Source;
             internal uint Index;
+
+            internal Route(string actionPath, ulong action, string sourcePath, ulong source, uint index, string serial)
+            {
+                ActionPath = actionPath;
+                Action = action;
+                SourcePath = sourcePath;
+                Source = source;
+                Index = index;
+                Serial = serial;
+            }
         }
         internal struct Selection
         {
@@ -25,6 +35,16 @@ namespace Ugevr
             internal string SetPath;
             internal ulong Set;
             internal Route Left, Right;
+
+            internal Selection(Policy mode, GamepadFeedbackContext context, string setPath, ulong set, Route left, Route right)
+            {
+                Mode = mode;
+                Context = context;
+                SetPath = setPath;
+                Set = set;
+                Left = left;
+                Right = right;
+            }
         }
 
         readonly CVRInput input;
