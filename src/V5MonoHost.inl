@@ -14,13 +14,26 @@ State retiring{};
 UINT64 lostEpoch;
 // Chosen once per loader instance, including across session replacement.
 bool resolve4x;
+UINT scaleMilli = 1000;
+UINT recommendedWidth, recommendedHeight;
+
+bool Dimension(UINT recommendation, UINT maximum, UINT& value) {
+    // Do not narrow an untrusted runtime extent until both limits pass.
+    const UINT64 rounded = (UINT64(recommendation) * scaleMilli + 500) / 1000;
+    if (!rounded || rounded > maximum || rounded > Graphics::limit) return false;
+    value = static_cast<UINT>(rounded);
+    return true;
+}
 
 bool Extent(UINT& w, UINT& h) {
     XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     UINT count{};
     if (!enumerateViews || enumerateViews(runtime.instance, runtime.system,
         XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, views) != XR_SUCCESS || count != 2) return false;
-    w = h = Graphics::limit;
+    // Unit scale preserves the common instance's original capped sizing.
+    // Other scales start from the actual recommendation on every rebind.
+    w = h = scaleMilli == 1000 ? Graphics::limit : UINT_MAX;
+    UINT maxWidth = Graphics::limit, maxHeight = Graphics::limit;
     for (const auto& view : views) {
         if (!view.recommendedImageRectWidth || !view.recommendedImageRectHeight ||
             view.recommendedImageRectWidth > view.maxImageRectWidth ||
@@ -29,14 +42,18 @@ bool Extent(UINT& w, UINT& h) {
             view.recommendedSwapchainSampleCount > view.maxSwapchainSampleCount) return false;
         w = (std::min)(w, view.recommendedImageRectWidth);
         h = (std::min)(h, view.recommendedImageRectHeight);
+        maxWidth = (std::min)(maxWidth, view.maxImageRectWidth);
+        maxHeight = (std::min)(maxHeight, view.maxImageRectHeight);
     }
-    return true;
+    recommendedWidth = w;
+    recommendedHeight = h;
+    return Dimension(recommendedWidth, maxWidth, w) && Dimension(recommendedHeight, maxHeight, h);
 }
 }
 
-static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample) {
+static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample, UINT scale = 1000) {
     Call call;
-    if (!call.entered || !w || !h || !Valid() || state != State::Empty ||
+    if (!call.entered || !w || !h || scale < 250 || scale > 2000 || !Valid() || state != State::Empty ||
         runtime.status.ready || runtime.status.stopped || GetModuleHandleW(L"openxr_loader.dll") ||
         GetModuleHandleW(L"openvr_api.dll")) return 0;
     if (!runtime.Load(path) || !Valid()) { state = State::Failed; return 0; }
@@ -48,8 +65,14 @@ static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample) {
     }
     enumerateViews = detail::Function<PFN_xrEnumerateViewConfigurationViews>(raw);
     resolve4x = multisample;
-    *w = runtime.status.width;
-    *h = runtime.status.height;
+    scaleMilli = scale;
+    *w = recommendedWidth = runtime.status.width;
+    *h = recommendedHeight = runtime.status.height;
+    // The common instance reports the recommended extent but not both
+    // view maxima. Preserve its original single query for the default.
+    if (scale != 1000 && !Extent(*w, *h)) { state = State::Failed; return 0; }
+    runtime.status.width = *w;
+    runtime.status.height = *h;
     return 1;
 }
 
@@ -59,6 +82,22 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Open(const wchar_t* path, UINT* w, UINT*
 
 extern "C" UNITY_INTERFACE_EXPORT int V5Open4x(const wchar_t* path, UINT* w, UINT* h) {
     return OpenMono(path, w, h, true);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5OpenScaled(const wchar_t* path, UINT scale, int msaa, UINT* w, UINT* h) {
+    if (msaa != 0 && msaa != 1) return 0;
+    return OpenMono(path, w, h, msaa != 0, scale);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5BoundExtent(UINT64 revision, UINT* rw, UINT* rh, UINT* w, UINT* h) {
+    Call call;
+    if (!call.entered || state != State::Idle || !Valid() || !runtime.status.ready ||
+        !revision || current.revision != revision || !rw || !rh || !w || !h) return 0;
+    *rw = recommendedWidth;
+    *rh = recommendedHeight;
+    *w = width;
+    *h = height;
+    return 1;
 }
 
 static bool AcceptsMono(ID3D12Resource* a, ID3D12Resource* b, DXGI_FORMAT format) {

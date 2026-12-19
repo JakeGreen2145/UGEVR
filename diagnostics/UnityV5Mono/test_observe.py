@@ -40,6 +40,26 @@ def evidence(resize=False, msaa=False):
             "\n".join(native + ["close CCLSI"]))
 
 
+def grid_evidence(milli):
+    stages = {750: [("96x48", 4608, 2448), ("192x96", 18432, 9792)],
+              1250: [("160x80", 12800, 6800), ("320x160", 51200, 27200)]}[milli]
+    managed = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
+    proof = ["session created=1 retired=0"]
+    for n in range(1, 64):
+        generation = 1 if n <= 60 else 2
+        size, pixels, white = stages[generation-1]
+        common = "128x64" if n <= 60 else "256x128"
+        time = 123456789 + (n-1)*11111111
+        managed.append(f"UGEVR_MONO pair {generation} {n} {time} {generation} 5 {size} serial={n} "
+                       f"recommended={common} allocated={size} scaleMilli={milli} aspect=2 frustum=1 owner=1")
+        proof.append(f"pair {n} {time} {pixels} {pixels} grid={size} white={white},{white}")
+        if n == 60:
+            proof.extend([f"session retired=60 {size} CCLS", "session created=2 retired=60"])
+    proof.extend([f"session retired=63 {size} CCLSCLS", "close CCLSCLSI"])
+    managed.append("UGEVR_MONO pass draws=126 restored=1 closed=1 stalePosted=60 staleRejected=1 released=1")
+    return "\n".join(managed), "\n".join(proof)
+
+
 def recovery_evidence():
     log = ["Initialize engine version: 2019.4.31f1 (bd5abf232a62)", "Version: Direct3D 12"]
     rows = []
@@ -120,7 +140,11 @@ class Checks(unittest.TestCase):
         recovery = "-v5FixtureMSAA4xRecovery" in args
         msaa = recovery or "-v5FixtureMSAA4x" in args
         self.assertEqual(args[-4:-2], ["-ugevrOpenXRV5MSAA4x" if msaa else "-ugevrOpenXRV5", str(self.root / o.LOADER)])
-        if recovery:
+        if "-v5FixtureGrid75" in args or "-v5FixtureGrid125" in args:
+            small = "-v5FixtureGrid75" in args
+            self.assertEqual(args[-5], "-ugevrV5EyeScale=" + ("0.75" if small else "1.25"))
+            managed, proof = grid_evidence(750 if small else 1250)
+        elif recovery:
             managed, proof = recovery_evidence()
         elif "-v5FixtureSessionReset" in args:
             managed, proof = loss_evidence(session=True)
@@ -225,6 +249,50 @@ class Checks(unittest.TestCase):
                 o.verify(log, proof.replace("63,0,189,255", color, 1), msaa=True)
         with self.assertRaises(ValueError):
             o.verify(log, proof.replace("256,256", "256,255", 1), msaa=True)
+
+    def test_grid_downscale(self):
+        self.check_grid_command(75, ["96x48", "192x96"])
+
+    def test_grid_supersample(self):
+        self.check_grid_command(125, ["160x80", "320x160"])
+
+    def check_grid_command(self, scale, expected):
+        flag = f"-v5FixtureGrid{scale}"
+        profile = f"v5-mono-scale{scale}"
+        path = self.root / "preflight.json"
+        info = json.loads(path.read_bytes())
+        info["profile"] = profile
+        path.unlink()
+        self.sha = o.save(path, info)
+        result = self.capture()
+        self.assertEqual(result["allocated"], expected)
+        self.assertEqual(result["replacement"], [2, 5])
+        self.assertTrue(result["released"])
+        self.assertIn(flag, json.loads((self.root / "editor-request.json").read_bytes()))
+        request, receipt, run = [self.root / name for name in ("player-request.json", "player-exit.json", "run.json")]
+        args, ended, record = (json.loads(p.read_bytes()) for p in (request, receipt, run))
+        args[args.index(flag)+1] = "-ugevrV5EyeScale=1"
+        request.write_text(json.dumps(args))
+        ended["request"] = o.digest(request)
+        receipt.write_text(json.dumps(ended))
+        record["player"] = o.digest(receipt)
+        run.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Unexpected player arguments"):
+            o.replay(self.root, self.sha)
+
+    def test_grid_oracle(self):
+        log, proof = grid_evidence(750)
+        for options in ({}, dict(grid=1250), dict(grid=750, resize=True), dict(grid=1000)):
+            with self.assertRaises(ValueError):
+                o.verify(log, proof, **options)
+        for token in ("recommended=128x64", "allocated=192x96", "serial=61", "scaleMilli=750", "aspect=2",
+                      "frustum=1", "owner=1", "2 5 192x96", "staleRejected=1", "released=1"):
+            with self.assertRaises(ValueError, msg=token):
+                o.verify(log.replace(token, "wrong", 1), proof, grid=750)
+        for token in ("white=2448,2448", "white=9792,9792", "grid=96x48", "grid=192x96",
+                      "retired=60 96x48", "created=2", "retired=63", "CCLSCLSI"):
+            with self.assertRaises(ValueError, msg=token):
+                o.verify(log, proof.replace(token, "wrong", 1), grid=750)
 
     def test_resize_command_and_replay(self):
         result = self.bound_recovery("v5-mono-resize", "-v5FixtureResize")
@@ -478,6 +546,7 @@ class Package(unittest.TestCase):
             self.assertEqual(o.digest(tests / "UgevrV5Transport.dll"), overlay[o.PLUGIN])
             loader = o.digest(root / o.LOADER)
             self.assertNotIn(loader, overlay.values())
+            self.check_scaled_grid(tests)
             self.check_debug_lifetime(tests)
             self.check_sample_recovery(tests)
             for mode in modes:
@@ -513,6 +582,32 @@ class Package(unittest.TestCase):
                     rows = evidence(msaa=mode == "msaa-pass")[1].splitlines()
                     rows.insert(-1, "cancel 656790117")
                     self.assertEqual(proof.read_text().splitlines(), rows)
+
+    def check_scaled_grid(self, tests):
+        for mode, flag, initial in (("scale75", "-v5FixtureGrid75", 96),
+                                    ("scale125", "-v5FixtureGrid125", 160),
+                                    ("msaa-scale125", "-v5FixtureGrid125", 160),
+                                    ("scale-limit", "-v5FixtureGrid125", 0),
+                                    ("scale-round", "-warpGridRound", 0),
+                                    ("scale-zero", "-warpGridZero", 0),
+                                    ("scale-huge", "-warpGridHuge", 0)):
+            folder = tests / mode
+            folder.mkdir()
+            loader = folder / "openxr_loader.dll"
+            loader.write_bytes((tests / "openxr_loader.dll").read_bytes())
+            command = [str(tests / "ManagedChecks.exe"), str(loader), mode, flag]
+            if mode == "scale-limit":
+                command.append("-warpTightLimit")
+            check = subprocess.run(command, cwd=tests, capture_output=True, text=True, timeout=60)
+            self.assertEqual(check.returncode, 0, mode + check.stdout + check.stderr)
+            proof = (folder / "loader.receipt").read_text()
+            if initial:
+                milli = 750 if initial == 96 else 1250
+                managed, expected = grid_evidence(milli)
+                self.assertEqual(proof.splitlines(), expected.splitlines())
+                self.assertTrue(o.verify(managed, proof, grid=milli)["grid"])
+            else:
+                self.assertEqual(proof.splitlines(), ["close CI"])
 
     def check_sample_recovery(self, tests):
         folder = tests / "msaa-recovery"

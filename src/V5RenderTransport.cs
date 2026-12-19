@@ -33,16 +33,27 @@ namespace Ugevr
         static extern int V5Open(string path, out int width, out int height);
         [DllImport(Library, CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern int V5Open4x(string path, out int width, out int height);
+        [DllImport(Library, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int V5OpenScaled(string path, int scaleMilli, int msaa, out int width, out int height);
+        [DllImport(Library)] static extern int V5BoundExtent(ulong revision, out int rw, out int rh, out int w, out int h);
         internal readonly bool Resolve4x;
+        internal readonly int ScaleMilli;
+        internal int RecommendedWidth { get; private set; }
+        internal int RecommendedHeight { get; private set; }
+        internal int AllocatedWidth { get; private set; }
+        internal int AllocatedHeight { get; private set; }
 
-        internal V5RenderTransport(Action<IntPtr, int> issueEvent, bool resolve4x) : this(issueEvent)
+        internal V5RenderTransport(Action<IntPtr, int> issueEvent, bool resolve4x, int scaleMilli) : this(issueEvent)
         {
             Resolve4x = resolve4x;
+            ScaleMilli = scaleMilli;
         }
 
         internal bool Open(string path, out int width, out int height)
         {
             Check(started && !stopping);
+            if (ScaleMilli != 1000)
+                return V5OpenScaled(path, ScaleMilli, Resolve4x ? 1 : 0, out width, out height) == 1;
             return (Resolve4x ? V5Open4x(path, out width, out height) : V5Open(path, out width, out height)) == 1;
         }
 
@@ -73,6 +84,12 @@ namespace Ugevr
             Check(started && !stopping);
             if (V5Connect(left, right, revision) != 1)
                 throw new InvalidOperationException("V5 D3D12 device or private session refused.");
+            int rw, rh, w, h;
+            Check(V5BoundExtent(revision, out rw, out rh, out w, out h) == 1);
+            RecommendedWidth = rw;
+            RecommendedHeight = rh;
+            AllocatedWidth = w;
+            AllocatedHeight = h;
         }
 #endif
 
@@ -217,6 +234,8 @@ namespace Ugevr
                 throw new InvalidOperationException("V5 eye format or sample count changed before binding.");
             // A Unity reset can recycle instance IDs and native addresses.
             transport.Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), ++Revision);
+            if (width != transport.AllocatedWidth || height != transport.AllocatedHeight)
+                throw new InvalidOperationException("V5 managed and native eye dimensions disagree.");
             eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport, owned, transport.Resolve4x);
             ticks = retired = 0;
         }
