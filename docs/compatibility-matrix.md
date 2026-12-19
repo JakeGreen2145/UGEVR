@@ -9,7 +9,8 @@ The matrix counts a combination only after the packaged stack player passes its 
 | Build or route | Verified | Still needed for the route |
 |---|---|---|
 | [Mono injector, D3D11, OpenXR](openxr-d3d11-host.md#standalone-injector-startup) | Packaged injector startup, main camera selection, eight scripted stereo pairs and shutdown. A separate run replaced one lost session and stopped after the next loss | Verify recovery against external runtimes |
-| [IL2CPP, D3D11, OpenXR](../diagnostics/UnityIl2CppStereo/README.md#merged-ownership-and-event-handling-on-633b462) | Cooperative player with a scripted loader, eight pairs and restored camera | Establish access in an existing player and submit to an external runtime |
+| [IL2CPP, D3D11, OpenXR](../diagnostics/UnityIl2CppStereo/README.md#merged-ownership-and-event-handling-on-633b462) | Cooperative player with a scripted loader, eight pairs and restored camera | Verify stereo through the hosted route and submit to an external runtime |
+| [Hosted IL2CPP camera](../diagnostics/Il2CppHosted/validation.md#controlled-result-at-2e913cd) | A plugin added after the build observed a prebuilt headless player through camera changes and shutdown | Establish rendering access in a graphics-enabled player |
 | [Mono, D3D12, Unity 2019.4.31f1](../diagnostics/UnityD3D12/README.md) | Registry lookup found v5 only | Verify engine-scheduled stereo copies and frame-fence completion in Unity before runtime submission |
 | [D3D12, OpenVR and OpenXR](unity-d3d12-plugin.md) | Scripted v7 scheduling and CPU WARP readback | Establish the actual Unity device, queue, resource states and runtime release |
 
