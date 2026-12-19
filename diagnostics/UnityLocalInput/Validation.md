@@ -64,3 +64,18 @@ Evidence retained at `X:\local-input-d26b72e`.
 | build-exit.json | `9a0d6ea1b1918901f4b9c742e16a935ca910cdfac61c7420a09d388e4cf40559` |
 | cleanup.json | `d38372e846fbccd89aa64dcc833c9b890bb06196bbacd489e23d7450490723a5` |
 | queue-receipt.json | `ea0d9041e3b74d6a28a4a32239f723ada90cd61718c5da81bf75c331f9557392` |
+
+## Corrected fixture editor build refusal
+
+The single headless attempt at `473db551c40689b54690bd752a9332f3bc129957` exited 1 after 29.977 seconds. The first compiler error was CS0246 for `NUnit` in the staged Input System package at `Tests/TestFixture/InputTestFixture.cs:5`. The player never launched, so input behavior and the prerequisite for the separate feedback run remain unverified.
+
+Postflight confirmed the exact clean source revision and zero remaining owned processes. The disposable project and logs were retained. The failed result released the queue lease.
+
+Evidence retained at `X:\local-input-473db55`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| build.log | `03a195c769e97df2bf466869c2e18bfeeab16aa271d9abe6696f21bd4c1378b9` |
+| build-exit.json | `e110682d106d378c9745059d2256919c8aab5b11cff7faaf0b765511e4a6141d` |
+| cleanup.json | `10c5e2dc3201220a1f4dedc3d6bb8b7c51b8afda8083dbf92e7d58cad4497612` |
+| queue-receipt.json | `acc85e28e750948d54ad14eaf6130c5e213cb34eaa62494ef2519a43ea0e188f` |
