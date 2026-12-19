@@ -254,9 +254,11 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback|inspect-uevr|convert-uevr.");
         var action = args[0]; var o = new Options(args.Skip(1).ToArray());
-        if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan");
+        if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive");
+        else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan");
+        else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan");
         else if (action is "export" or "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
@@ -265,7 +267,16 @@ internal static class ProfileCli
         string? build = o.Has("build-sha256") ? o.Required("build-sha256") : null;
         if (build != null && !ProfileStore.ValidHash(build)) throw new ArgumentException("--build-sha256 must contain 64 lowercase hexadecimal characters.");
         var output = new Dictionary<string, string> { ["schema_version"] = "1", ["game_id"] = store.GameId, ["operation"] = action, ["runtime_applied"] = "false" };
-        if (action is "export" or "inspect-package" or "import")
+        if (action is "inspect-uevr" or "convert-uevr")
+        {
+            var selected = o.Has("select-setting") ? o.Required("select-setting") : null;
+            bool convert = action == "convert-uevr";
+            if (!convert && selected == null && o.Has("archive"))
+                throw new ArgumentException("Inspection accepts --archive with --select-setting.");
+            ProfilePackages.ConvertUevr(store, o.Required("profile-id"), o.Required("build-sha256"), o.Required("uevr-config"),
+                output, selected, convert || selected != null ? o.Required("archive") : null, convert ? o.Required("expected-plan") : null);
+        }
+        else if (action is "export" or "inspect-package" or "import")
         {
             ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output,
                 o.Has("expected-plan") ? o.Required("expected-plan") : null);

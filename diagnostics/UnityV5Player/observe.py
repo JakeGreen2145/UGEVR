@@ -14,15 +14,18 @@ PLUGIN = "Assets/Plugins/x86_64/UgevrV5Player.dll"
 EXE = "UnityV5PlayerProbe.exe"
 PLAYER_PLUGIN = "UnityV5PlayerProbe_Data/Plugins/x86_64/UgevrV5Player.dll"
 SOURCES = ("Assets/V5PlayerProbe.cs", "Assets/Editor/BuildV5Player.cs")
+PREDICTION = "Assets/Prediction.cs"
 
 
 def inputs(root, expected):
     info = load(root / "preflight.json", expected)
-    require(info["editor"] == VERSION and info["probe"] == "v5-player" and
+    require(info["editor"] == VERSION and info["probe"] in ("v5-player", "v5-scripted") and
             info["submitted"] is False, "Unexpected preflight")
     files = {p.replace("\\", "/"): h.lower() for p, h in info["inputs"].items()}
-    require(set(files) == {*SOURCES, PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"},
-            "Unexpected inputs")
+    required = {*SOURCES, PLUGIN, "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"}
+    if info["probe"] == "v5-scripted":
+        required.add(PREDICTION)
+    require(set(files) == required, "Unexpected inputs")
     return info, files
 
 
@@ -32,6 +35,8 @@ def preflight(root, expected, editor):
             "Editor drift")
     for name in SOURCES:
         require(digest(HERE / Path(name).name) == files[name], "Probe source changed")
+    if PREDICTION in files:
+        require(digest(HERE.parent / "UnityV5Scripted/Prediction.cs") == files[PREDICTION], "Prediction drift")
     for name, sha in files.items():
         require(digest(root / name) == sha, "Staged input changed " + name)
     actual = {p.relative_to(root).as_posix() for base in ("Assets", "Packages", "ProjectSettings")
@@ -57,7 +62,7 @@ def inventory(player, plugin):
     return files
 
 
-def verify(log):
+def verify(log, scripted=False):
     lines = [s.strip() for s in log.splitlines()]
     require(lines.count("Initialize engine version: 2019.4.31f1 (bd5abf232a62)") == 1, "Player version")
     versions = [s for s in lines if s.startswith("Version:") and "Direct3D" in s]
@@ -66,20 +71,32 @@ def verify(log):
                               s, re.I) for s in lines), "Player error")
     events = [s for s in lines if s.startswith("UGEVR_V5")]
     require(len(events) == 1, "Expected one v5 observation")
+    event = events[0]
+    details = {}
+    if scripted:
+        event, _, evidence = event.partition(" xr=")
+        xr = re.fullmatch(r"scripted generation=1 number=1 time=123456789 revision=(\d+) epochXR=(\d+) "
+                          r"phase=7 projection=1 closed=1 managed=1,1,123456789,\1,\2", evidence)
+        require(xr, "Missing scripted projection or cleanup")
+        revision, producer_epoch = map(int, xr.groups())
+        require(0 < revision < 2**64, "Invalid texture revision")
+        details = dict(xr="scripted", revision=revision, prediction=123456789, projection=True, closed=True)
     match = re.fullmatch(
         r"UGEVR_V5 pass frames=(\d+) cleanup=(\d+) route=GL issuer=(\d+) epoch=(\d+) "
         r"boot=(\d+) render=(\d+) marker=(\d+) callbacks=1 invalid=0 "
         r"left=13x7,(?P<fmt>27|28),1 right=13x7,(?P=fmt),1 before=(\d+) submitted=(\d+) completed=(\d+) "
-        r"take=3 privateFence=1 matched=91,91 drained=1", events[0])
+        r"take=3 privateFence=1 matched=91,91 drained=1", event)
     require(match, events[0])
     frames, cleanup, issuer, epoch, boot, render, marker, fmt, before, submitted, completed = map(int, match.groups())
     require(0 < issuer < 2**32 and issuer != boot, "Expected a separate rendering thread")
     require(2 <= frames <= 120 and 1 <= cleanup <= 30 and 0 < epoch < 2**64 and 0 < boot == render == marker < 2**32,
             "Invalid timing or callback identity")
     require(before < submitted <= completed < 2**64 - 1, "Invalid fence evidence")
+    if scripted:
+        require(producer_epoch == epoch, "Stale prediction epoch")
     return dict(unity=VERSION, renderer=versions[0], frames=frames, generation=epoch, issuer=issuer, thread=boot,
                 format=fmt, before=before, submitted=submitted, completed=completed,
-                stereo="13x7 RGBA8 red/green", drained=True)
+                stereo="13x7 RGBA8 red/green", drained=True, **details)
 
 
 def commands(root, editor):
@@ -114,7 +131,7 @@ def read_stage(root, name, identity, args):
     return receipt, read_bound(path, receipt["log"]).decode("utf-8-sig", errors="replace")
 
 
-def outcome(stage, receipt, log):
+def outcome(stage, receipt, log, scripted=False):
     code = receipt.get("exit")
     if code != 0 or not log:
         events = [s.strip() for s in log.splitlines() if s.strip().startswith("UGEVR_V5")]
@@ -122,7 +139,7 @@ def outcome(stage, receipt, log):
     if stage == "editor":
         return None
     try:
-        return dict(status="passed", stage=stage, exit=0, **verify(log))
+        return dict(status="passed", stage=stage, exit=0, **verify(log, scripted))
     except ValueError as error:
         return dict(status="failed", stage=stage, exit=0, reason=str(error))
 
@@ -140,7 +157,9 @@ def observe(root, expected, editor):
     identity = save(root / "build.json", dict(preflight=expected.lower(), plugin=plugin, files=files,
                     editor=editor_id))
     player_id = capture(root, "player", args["player"], player, 60)
-    result = outcome("player", *read_stage(root, "player", player_id, args["player"]))
+    info, _ = inputs(root, expected)
+    result = outcome("player", *read_stage(root, "player", player_id, args["player"]),
+                     scripted=info["probe"] == "v5-scripted")
     save(root / "run.json", dict(build=identity, player=player_id, outcome=result))
 
 
@@ -161,7 +180,8 @@ def replay(root, expected, failed_build=None, failed_exit=None):
     require(build["preflight"] == expected.lower() and build["plugin"] == files[PLUGIN] and
             inventory(root / "Player", files[PLUGIN]) == build["files"], "Player drift")
     require(not outcome("editor", *read_stage(root, "editor", build["editor"], args["editor"])), "Editor failed")
-    result = outcome("player", *read_stage(root, "player", run["player"], args["player"]))
+    result = outcome("player", *read_stage(root, "player", run["player"], args["player"]),
+                     scripted=info["probe"] == "v5-scripted")
     if legacy:
         require(result["exit"] not in (0, None), "Only failed player exits can be recovered")
     else:
@@ -175,10 +195,14 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--preflight-sha256", required=True)
     parser.add_argument("--editor", type=Path)
+    parser.add_argument("--scripted-xr", action="store_true")
     parser.add_argument("--failed-build-sha256")
     parser.add_argument("--failed-exit-sha256")
     options = parser.parse_args()
     folder = options.root.resolve()
+    if options.scripted_xr:
+        profile, _ = inputs(folder, options.preflight_sha256)
+        require(profile["probe"] == "v5-scripted", "Expected scripted XR preflight")
     if options.action == "observe":
         require(options.editor and not options.failed_build_sha256 and not options.failed_exit_sha256,
                 "Expected editor without replay arguments")

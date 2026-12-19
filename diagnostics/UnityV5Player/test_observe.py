@@ -14,6 +14,33 @@ UGEVR_V5 pass frames=4 cleanup=1 route=GL issuer=12 epoch=1 boot=24 render=24 ma
 
 
 class ProbeTests(unittest.TestCase):
+    def test_scripted_identity_and_cleanup(self):
+        log = LOG.strip() + (" xr=scripted generation=1 number=1 time=123456789 revision=42 epochXR=1"
+                             " phase=7 projection=1 closed=1 managed=1,1,123456789,42,1")
+        self.assertEqual(observe.verify(log, True)["revision"], 42)
+        with self.assertRaises(ValueError):
+            observe.verify(log)
+        with self.assertRaises(ValueError):
+            observe.verify(LOG, True)
+        for old, new in (("number=1", "number=2"), ("time=123456789", "time=3"), ("epoch=1", "epoch=2"),
+                         ("revision=42", "revision=43"), ("phase=7", "phase=8"), ("projection=1", "projection=0"),
+                         ("closed=1", "closed=0"), ("managed=1", "managed=2")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                observe.verify(log.replace(old, new), True)
+
+    def test_scripted_preflight_rejects_plain_copy(self):
+        path = self.root / "preflight.json"
+        info = json.loads(path.read_bytes())
+        info["probe"] = "v5-scripted"
+        prediction = self.root / observe.PREDICTION
+        prediction.write_bytes((observe.HERE.parent / "UnityV5Scripted/Prediction.cs").read_bytes())
+        info["inputs"][observe.PREDICTION] = observe.digest(prediction)
+        path.unlink()
+        sha = observe.save(path, info)
+        with patch("subprocess.run", side_effect=self.fake_run):
+            observe.observe(self.root, sha, self.editor)
+        self.assertEqual(observe.replay(self.root, sha)["status"], "failed")
+
     def test_log(self):
         self.assertEqual(observe.verify(LOG)["submitted"], 8)
         self.assertEqual(observe.verify(LOG.replace(",28,", ",27,"))["format"], 27)

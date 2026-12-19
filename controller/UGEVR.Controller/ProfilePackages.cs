@@ -225,13 +225,105 @@ internal static class ProfilePackages
         }
     }
 
-    public static void Run(ProfileStore store, string action, string archive, string build, Dictionary<string, string> output, string? expected)
+    static string ArchivePath(string archive)
     {
         var path = Path.GetFullPath(archive);
         ProfileStore.CheckPath(path);
         if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
             path[Path.GetPathRoot(path)!.Length..].Contains(':'))
             throw new ArgumentException("Use a regular .zip archive path.");
+        return path;
+    }
+
+    public static void ConvertUevr(ProfileStore store, string profileId, string build, string source,
+        Dictionary<string, string> output, string? selected, string? archive, string? expected)
+    {
+        var metadata = Identity(store, profileId, build);
+        RequireBuild(store.ValidateMetadata(metadata, build));
+        var path = Path.GetFullPath(source);
+        if (!path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+            path[Path.GetPathRoot(path)!.Length..].Contains(':'))
+            throw new ArgumentException("Use a regular UEVR config text file.");
+        ProfileStore.CheckPath(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length > 65536) throw new FormatException("UEVR config exceeds 64 KiB.");
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+
+        const string key = "OpenXR_ResolutionScale";
+        const string target = "Rendering.RenderScale";
+        if (selected != null && selected != key)
+            throw new ArgumentException($"Unsupported UEVR selection. Select {key}.");
+        var destination = archive == null ? null : ArchivePath(archive);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unsupported = new List<string>();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var lines = Utf8.GetString(bytes).Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].EndsWith('\r') && i < lines.Length - 1 ? lines[i][..^1] : lines[i];
+            if (line.Length == 0) continue;
+            var equal = line.IndexOf('=');
+            var name = equal < 0 ? "" : line[..equal];
+            if (name.Length is 0 or > 128 || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '-')))
+                throw new FormatException($"Unsupported UEVR config syntax on line {i + 1}. Expected a flat key=value entry.");
+            if (!seen.Add(name))
+                throw new FormatException($"Conflicting duplicate UEVR setting on line {i + 1}: {name}.");
+            var value = line[(equal + 1)..];
+            if (name != key)
+            {
+                if (selected == null)
+                    throw new FormatException($"Unsupported UEVR setting on line {i + 1}: {name}.");
+                if (value.Length == 0 || value.Any(char.IsControl))
+                    throw new FormatException($"Malformed UEVR value on line {i + 1}: {name}.");
+                unsupported.Add(name);
+                continue;
+            }
+            if (value.Length == 0 || value.Any(c => !char.IsAsciiDigit(c) && c != '.'))
+                throw new FormatException($"Invalid {key} on line {i + 1}. Expected an invariant decimal.");
+            try { values.Add(target, ProfileModel.Validate(target, value)); }
+            catch (ArgumentException error)
+            {
+                throw new FormatException($"Unsupported {key} on line {i + 1}. Use a decimal from 0.25 through 2.", error);
+            }
+        }
+        if (values.Count == 0) throw new FormatException($"UEVR config must contain {key}.");
+
+        var package = new Package(metadata, ProfileModel.Serialize(new ProfileLayer(0, values)));
+        var sourceHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var planFields = new Dictionary<string, string>
+        {
+            ["operation"] = "uevr-conversion-v1", ["source_sha256"] = sourceHash,
+            ["manifest_identity"] = FlatYaml.Encode(metadata), ["config_sha256"] = package.Digest
+        };
+        if (selected != null)
+        {
+            planFields["selected_setting"] = selected;
+            planFields["archive_path"] = destination!;
+        }
+        var plan = Hash(FlatYaml.Encode(planFields));
+        if (expected != null)
+        {
+            if (expected != plan) throw new FormatException("UEVR conversion plan changed or is invalid. Inspect the source again.");
+            PublishArchive(destination!, package);
+        }
+        Describe(package, build, output);
+        output["source_sha256"] = sourceHash;
+        output["plan_sha256"] = plan;
+        output["source_setting"] = key;
+        output["target_setting"] = target;
+        output["target_value"] = values[target];
+        if (selected != null)
+        {
+            output["archive_path"] = destination!;
+            output["unsupported_count"] = unsupported.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            output["unsupported_settings"] = string.Join(", ", unsupported.Order(StringComparer.Ordinal));
+        }
+    }
+
+    public static void Run(ProfileStore store, string action, string archive, string build, Dictionary<string, string> output, string? expected)
+    {
+        var path = ArchivePath(archive);
         var directory = Path.Combine(store.GameDirectory, "shared");
         Package package;
         if (action == "export")
@@ -251,6 +343,11 @@ internal static class ProfilePackages
             if (action == "inspect-package") Inspect(store, package, build, directory, output);
             else Install(store, package, build, directory, output, expected);
         }
+        Describe(package, build, output);
+    }
+
+    static void Describe(Package package, string build, Dictionary<string, string> output)
+    {
         output["shared_profile"] = package.Metadata["profile_id"];
         output["build_sha256"] = build;
         output["package_schema_version"] = "1";
