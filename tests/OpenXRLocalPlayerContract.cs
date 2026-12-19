@@ -204,9 +204,18 @@ internal sealed class LocalPlayerContract
             capture.Dispose();
             local.Bind(injector, player);
         }
-        if (mode == "pad" || mode == "return" || mode == "menu-read") {
+        if (mode == "pad" || mode == "dpad" || mode == "return" || mode == "menu-read") {
             local.SelectGamepad(player, 42);
             Refuses(() => local.SelectGamepad(player, 42));
+        }
+        if (mode == "dpad") {
+            Refuses(() => local.MapDpad(peer, OpenXRLocalStick.Move, OpenXRLocalModifier.West));
+            Refuses(() => local.MapDpad(player, OpenXRLocalStick.None, OpenXRLocalModifier.West));
+            Refuses(() => local.MapDpad(player, OpenXRLocalStick.Move, (OpenXRLocalModifier)35));
+            local.MapConfirm(player, OpenXRLocalConfirmSource.SouthButton);
+            Refuses(() => local.MapDpad(player, OpenXRLocalStick.Move, OpenXRLocalModifier.South));
+            local.MapDpad(player, OpenXRLocalStick.Move, OpenXRLocalModifier.West);
+            Refuses(() => local.MapDpad(player, OpenXRLocalStick.Look, OpenXRLocalModifier.West));
         }
         if (mode == "pad" || mode == "disable") {
             Refuses(() => local.MapConfirm(peer, OpenXRLocalConfirmSource.SouthButton));
@@ -285,6 +294,7 @@ internal sealed class LocalPlayerContract
     internal void Submit(OpenXRD3D11Handoff.Frame frame)
     {
         player.Cached = Pad(Time.frameCount, Time.frameCount == 4);
+        if (mode == "dpad" && Time.frameCount == 4) player.Cached.State.Pad.Y = -.8;
         if (mode == "menu-pending" && Time.frameCount == 4)
             menu = injector.CaptureLocalInputForMenu();
         injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, frame);
@@ -305,6 +315,20 @@ internal sealed class LocalPlayerContract
         if (mode == "return") {
             if (sample == 1) local.SelectOpenXR(player);
             Check(player.Reads == 1 && player.Events.Count == 0, "replayed pre-switch neutral or held XR");
+            return;
+        }
+        if (mode == "dpad") {
+            Check(player.Events.Count == (sample < 3 ? 0 : sample == 3 ? 1 : sample == 4 ? 2 : 3),
+                  "unexpected shifted delivery");
+            if (sample == 4) {
+                var e = player.Events[1];
+                Check(e.DpadShifted && e.Dpad == OpenXRLocalDirection.Down && e.MoveY == 0 && !e.West &&
+                      e.Confirm && e.South && e.LookX == .3 && e.Trigger == .6, "shift consumed unrelated controls");
+                local.SelectOpenXR(player);
+                var cancel = player.Events[2];
+                Check(cancel.Phase == OpenXRLocalPhase.Cancelled && !cancel.DpadShifted &&
+                      cancel.Dpad == OpenXRLocalDirection.None && Neutral(cancel), "shift cancellation");
+            }
             return;
         }
         if (mode == "pad") {

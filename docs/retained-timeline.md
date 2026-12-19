@@ -39,3 +39,36 @@ known labels. Keep it local because it contains captured pose values.
 Run the focused checks with:
 
     python -m unittest discover -s tests -p test_retained_timeline.py
+
+## Check a known stereo delay offline
+
+Run the managed projection controls from the repository root.
+
+    dotnet run --project tests/ManagedBoundary -c Release -- --eye-controls
+
+[DelayedStereoChecks](../tests/ManagedBoundary/DelayedStereoChecks.cs) supplies
+synthetic stereo textures with a stamp row and a separate chart scanline.
+Each stamp identifies the eye, target generation, source frame and pose sample
+time on one synthetic clock. The matcher reads only the stamps. It requires
+both eyes to identify the same recorded sample within the selected frame
+limit (zero through two) and a 25 ms age limit at submission. These limits
+belong to this fixture. Reset discards history even when the new generation
+reuses a frame number and timestamp.
+
+The chart has a stationary point two metres away, 64 mm eye separation and
+a 1000 pixel focal length. At 134 ms the latest recorded head position is
+40 mm. The expected error in each eye is 0.5 pixels per millimetre of
+translation since the texture's source pose. The check compares the latest
+pose with the pose recovered from the stamp using the same eye composition
+as the renderer.
+
+| Delay in frames | Sample time | Head position | Age at submission | Latest pose error | Matched pose error |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 131 ms | 40 mm | 3 ms | 0 px | 0 px |
+| 1 | 121 ms | 30 mm | 13 ms | 5 px | 0 px |
+| 2 | 109 ms | 12 mm | 25 ms | 14 px | 0 px |
+
+The correction changes which pose describes the image. It leaves the image
+and its age unchanged. A separate one-pixel marker displacement must remain
+measurable after matching. No live texture stamping, compositor compensation
+or sample-age inference from retained Unity frame labels is enabled.

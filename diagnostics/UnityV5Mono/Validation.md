@@ -22,7 +22,7 @@ $sha = (Get-FileHash "$root\preflight.json").Hash
 python -B "$probe\observe.py" preflight $root --editor $editor --preflight-sha256 $sha
 ```
 
-Require fifteen receipt tests, twenty-one WARP passes, the exact plugin and managed
+Require seventeen receipt tests, twenty-nine WARP passes, the exact plugin and managed
 builds, and a verified v5-mono SHA-256 preflight. Keep the digest outside
 the fixture. Use a fresh directory for each approved SHA. The offline checks
 load only the temporary scripted DLL. They compare private and engine queue
@@ -39,6 +39,21 @@ repository root for a temporary build with package and receipt assertions.
 The offline checks require the same pinned dependencies as preparation.
 They use the shipping transport DLL, a scripted loader and CPU WARP.
 Never disable a graphics adapter or trigger removal on a running device.
+
+### Offline 4× controls
+
+The managed WARP harness drives the packaged DLL with a scripted registry
+and simulated camera callbacks. Only the dedicated 4? profile below may
+request multisampled eyes. Keep the baseline and recovery profiles single-sample.
+
+| Control | Required observation |
+|---|---|
+| `msaa-pass` | Compile the fixture fragment with D3DCompiler, resolve typed RGBA8 eyes for 48 pairs, verify 256 mixed chart pixels and 7,936 black pixels per eye, cancel the late callback and drain. |
+| `msaa-reset` | Use explicit linear RGBA8 views of typeless resources. Delay both fences on pair 3, replace the session with the same 4× requirement, reject stale work and verify three more pairs. |
+| `default-4x`, `msaa-single`, `msaa-mixed`, `msaa-srgb` | Refuse a default owner with four samples, an opt-in owner with one sample, mixed sample counts or sRGB backing before session creation. Only the instance opens and closes. |
+| `msaa-unbound`, `msaa-deferred` | Lose direct multisample binding or forward rendering after draw one. Cancel before staging, restore and drain. |
+
+### Recovery and format controls
 
 | Control | Required observation |
 |---|---|
@@ -61,13 +76,38 @@ Never disable a graphics adapter or trigger removal on a running device.
 The format controls change managed metadata while keeping the original
 WARP texture and pointer. They test the linear RGBA8 lease, including the
 typed Unity view of a typeless resource. They exercise neither conversion
-nor MSAA resolve. Only single-sample eyes are supported.
+nor MSAA resolve. They use single-sample eyes.
 
 Check the per-mode loader receipts in `Tests` when retaining a prepared
 root. Replacements must reject stale identities and callbacks and leave
 the desktop camera and active target restored. These injected controls
 do not establish physical adapter recovery. The separately authorized
 48-pair baseline below does not exercise resize or device loss.
+
+### Opt-in scripted 4? resolve
+
+Add only `-MSAA4x` to the offline preparation command. Pin the resulting
+`v5-mono-msaa4x` preflight including `Project/Assets/Resolve4x.shader`.
+Require a separate grant for one attempt with this exact profile. The
+observer passes `-v5FixtureMSAA4x` to the editor and player and selects
+`-ugevrOpenXRV5MSAA4x` with the private scripted loader. Never append
+switches to an existing baseline. Historical #393 evidence at `9a26b43`
+covers the single-sample player only.
+
+Use the baseline poses, centers, timing and shutdown below. Require 48
+ordered pairs and 96 draws. The hidden Forward camera must own two distinct,
+stable 128?64 linear `R8G8B8A8_UNorm` views with four samples, direct
+multisample binding and no mipmaps. Check serial, revision, epoch and
+ownership at retirement. A downgrade, fallback shader or changed attachment
+fails the observation. Keep desktop MSAA disabled and verify restoration,
+both targets released, ownership closed and `close CCLSI`.
+
+The chart writes red 252 to sample zero and blue 252 to each other sample.
+All 256 square pixels per eye must read back as RGBA (63, 0, 189, 255).
+Neither individual sample color qualifies. Require 7,936 opaque black
+pixels elsewhere in each eye. Every native row must end with
+`8192 8192 resolved=256,256 rgba=63,0,189,255`. The default profile keeps
+the white square, single-sample binding and original receipt format.
 
 ### Opt-in scripted session reset
 
@@ -157,7 +197,13 @@ or real runtime connection. The harness selects only the preflighted
 the empty player with the chart, verifies overlay paths and hashes and runs
 the player once. The plugin is placed after build, exactly as in the package.
 The editor limit is 240 seconds, the player limit 60 seconds and the in-scene
-deadline 20 seconds. No retries.
+deadline 20 seconds. Require explicit authorization for the observer's
+`subprocess.run` timeout termination of its directly created disposable
+child only. A timeout fails the attempt. Stop at the first discrepancy.
+No manual, outer or descendant kill and no retries. Keep the lease until
+all owned processes are reconciled. Require numeric zero exits from
+editor, player and observer, independent replay and zero residuals.
+Do not touch shared settings, saves, games or SteamVR or inject faults.
 
 ```powershell
 python -B "$probe\observe.py" observe $root --editor $editor --preflight-sha256 $sha

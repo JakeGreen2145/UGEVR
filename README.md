@@ -4,7 +4,7 @@ UGEVR adds stereoscopic rendering and head tracking to flat-screen Unity games. 
 
 **Development preview for Windows x64.** The working game path uses Unity Mono, Direct3D 11 and OpenVR through SteamVR. Firewatch and Outer Wilds have reached gameplay with simulated headsets. Physical gameplay, comfort and sustained 90 Hz remain unverified.
 
-[Software status](docs/software-status.md) · [Contributor build](docs/contributor-build.md) · [Validation queue](tools/validation_queue/USAGE.md) · [Build and package](docs/development-distribution.md) · [Session controller](docs/session-controller.md) · [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24)
+[Software status](docs/software-status.md) · [Feature evidence](docs/software-coverage.md) · [Contributor build](docs/contributor-build.md) · [Validation queue](tools/validation_queue/USAGE.md) · [Build and package](docs/development-distribution.md) · [Session controller](docs/session-controller.md) · [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24)
 
 ## What works today
 

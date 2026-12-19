@@ -10,6 +10,10 @@ Copy-Item -LiteralPath $Plugin -Destination $folder
 $before = $env:INCLUDE, $env:LIB
 Push-Location $folder
 try {
+    $shader = Get-Content "$PSScriptRoot\Resolve4x.shader" -Raw
+    $fragment = [regex]::Match($shader,'(?s)CGINCLUDE(.*?)ENDCG')
+    if (!$fragment.Success) { throw 'Missing sample shader' }
+    $fragment.Groups[1].Value | Set-Content -Encoding ascii Sample.hlsl
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api",'/LD','/DUGEVR_V5_CAMERA')
@@ -18,7 +22,7 @@ try {
     @('LIBRARY UgevrV5Transport','EXPORTS','UnityPluginLoad','UnityPluginUnload') | Set-Content -Encoding ascii host.def
     & (Join-Path (Split-Path $tools.Compiler) 'lib.exe') /nologo /machine:x64 /def:host.def /out:host.lib
     if ($LASTEXITCODE) { throw 'Plugin import failed' }
-    & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3d12.lib dxgi.lib /FeWarpHost.dll
+    & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3dcompiler.lib d3d12.lib dxgi.lib /FeWarpHost.dll
     if ($LASTEXITCODE) { throw 'WARP bridge compilation failed' }
     $sources = 'ExistingXr','V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
         ForEach-Object { "$repo\src\$_.cs" }
@@ -28,7 +32,8 @@ try {
         /r:UnityEngine.XRModule.dll "$repo\tests\OpenXRBuiltInSurface.cs" "$repo\diagnostics\UnityV5Camera\OwnerChecks.cs" "$repo\diagnostics\UnityV5Transport\ManagedChecks.cs" @sources
     if ($LASTEXITCODE) { throw 'Managed checks compilation failed' }
     foreach ($mode in 'no-v5','missing','bad-luid','xr-loss','graphics-loss','format-loss','pass','reset','texture','timeout','resize','private','limit','invalid',
-                      'target-loss','target-producer','format-producer','target-private','format-private','session-reset','session-timeout') {
+                      'target-loss','target-producer','format-producer','target-private','format-private','session-reset','session-timeout',
+                      'default-4x','msaa-single','msaa-mixed','msaa-srgb','msaa-unbound','msaa-deferred','msaa-pass','msaa-reset') {
         $dir = (New-Item -ItemType Directory -Path $mode).FullName
         if ($mode -ne 'missing') { Copy-Item -LiteralPath openxr_loader.dll -Destination $dir }
         $start = [Diagnostics.ProcessStartInfo]::new("$folder\ManagedChecks.exe", ('"{0}\openxr_loader.dll" {1}' -f $dir,$mode))
@@ -39,10 +44,14 @@ try {
         $start.RedirectStandardOutput = $true
         if ($mode -eq 'no-v5') { $start.EnvironmentVariables['UGEVR_TEST_NO_V5'] = '1' }
         if ($mode -eq 'bad-luid') { $start.EnvironmentVariables['UGEVR_TEST_BAD_LUID'] = '1' }
+        if ($mode -eq 'msaa-pass') {
+            $start.Arguments += ' -v5FixtureMSAA4x'
+            $start.EnvironmentVariables['UGEVR_TEST_MSAA_CHART'] = '1'
+        }
         if ($mode -eq 'resize') { $start.Arguments += ' -v5FixtureResize' }
         if ($mode -eq 'target-loss') { $start.Arguments += ' -v5FixtureTargetLoss' }
-        if ($mode -eq 'session-reset') { $start.Arguments += ' -v5FixtureSessionReset' }
-        if ($mode -in 'private','target-private','format-private','session-reset') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
+        if ($mode -in 'session-reset','msaa-reset') { $start.Arguments += ' -v5FixtureSessionReset' }
+        if ($mode -in 'private','target-private','format-private','session-reset','msaa-reset') { $start.EnvironmentVariables['UGEVR_TEST_PRIVATE'] = '1' }
         if ($mode -eq 'invalid') { $start.EnvironmentVariables['UGEVR_TEST_INVALID_EXTENT'] = '1' }
         $process = [Diagnostics.Process]::Start($start)
         try {
@@ -50,11 +59,12 @@ try {
             if ($process.ExitCode) { throw "$mode exit $($process.ExitCode) $($process.StandardError.ReadToEnd())" }
         } finally { $process.Dispose() }
         $proof = "$dir\loader.receipt"
-        if ($mode -eq 'pass') {
+        if ($mode -in 'pass','msaa-pass') {
             $lines = Get-Content $proof
             if ($lines.Count -ne 50 -or $lines[48] -ne 'cancel 656790117' -or $lines[49] -ne 'close CCLSI') { throw 'Incomplete cleanup' }
+            $suffix = if ($mode -eq 'msaa-pass') { ' resolved=256,256 rgba=63,0,189,255' } else { '' }
             for ($n=1; $n -le 48; ++$n) {
-                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192") { throw "Mismatch at $n" }
+                if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) 8192 8192$suffix") { throw "Mismatch at $n" }
             }
         } elseif ($mode -eq 'resize') {
             $lines = Get-Content $proof
@@ -63,9 +73,9 @@ try {
                 $pixels = if ($n -le 60) { 8192 } else { 32768 }
                 if ($lines[$n-1] -ne "pair $n $(123456789+($n-1)*11111111) $pixels $pixels") { throw "Mismatch at $n" }
             }
-        } elseif ($mode -in 'target-loss','session-reset') {
+        } elseif ($mode -in 'target-loss','session-reset','msaa-reset') {
             $lines = Get-Content $proof
-            if ($mode -eq 'session-reset') {
+            if ($mode -in 'session-reset','msaa-reset') {
                 if ($lines.Count -ne 11 -or $lines[0] -ne 'session created=1 retired=0' -or
                     $lines[5] -ne 'session created=2 retired=3') { throw 'Session creation boundary failed' }
                 $lines = $lines[1..4] + $lines[6..10]
@@ -91,12 +101,12 @@ try {
                 $lines[1] -ne 'pair 1 134567900 8192 8192' -or $lines[2] -ne $close) {
                 throw "$mode did not retire the old pair before replacement"
             }
-        } elseif ($mode -in 'xr-loss','graphics-loss','format-loss','timeout','invalid','session-timeout') {
+        } elseif ($mode -in 'xr-loss','graphics-loss','format-loss','timeout','invalid','session-timeout','msaa-unbound','msaa-deferred') {
             $lines = Get-Content $proof
             if ($lines.Count -ne 2 -or $lines[0] -ne 'cancel 123456789' -or $lines[1] -ne 'close CCLSI') {
                 throw 'Ownership loss must cancel without projection and drain'
             }
-        } elseif ($mode -eq 'bad-luid') {
+        } elseif ($mode -in 'bad-luid','default-4x','msaa-single','msaa-mixed','msaa-srgb') {
             if ((Get-Content $proof) -ne 'close CI') { throw 'Instance cleanup not confirmed' }
         } elseif (Test-Path $proof) { throw 'Unexpected loader use' }
         "PASS V5 Mono $mode"

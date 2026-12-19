@@ -1,6 +1,7 @@
 #include "../../tests/native/OpenXRD3D12SessionScript.h"
 #include "StagedD3D12OpenXR.h"
 #include <IUnityGraphicsD3D12.h>
+#include <d3dcompiler.h>
 #include <cstring>
 
 using v5copy::Eyes;
@@ -18,6 +19,142 @@ UnityGraphicsD3D12ResourceState* states;
 UINT64 returned = 17;
 constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+
+Resource Multisampled(DXGI_FORMAT color = rgba, UINT w = width) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = w;
+    desc.Height = height;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = color;
+    desc.SampleDesc.Count = 4;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    Resource texture;
+    OK(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, rt, nullptr,
+                                        IID_PPV_ARGS(&texture)));
+    return texture;
+}
+
+// Draw different colors into individual samples. Uniform clears alone
+// cannot distinguish an arithmetic resolve from selecting sample zero.
+void DrawSamples(ID3D12CommandQueue* queue, Eyes eyes) {
+    constexpr char code[] = R"(
+        cbuffer Params : register(b0) { uint eye; };
+        float4 vs(uint id : SV_VertexID) : SV_Position {
+            return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
+        }
+        float4 ps(uint index : SV_SampleIndex) : SV_Target {
+            float value = 252.0 / 255.0;
+            return index < 1 + 2 * eye ? float4(value,0,0,1) : float4(0,0,value,1);
+        })";
+    ComPtr<ID3DBlob> vs, ps, blob;
+    OK(D3DCompile(code, sizeof(code)-1, nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vs, nullptr));
+    OK(D3DCompile(code, sizeof(code)-1, nullptr, nullptr, nullptr, "ps", "ps_5_0", 0, 0, &ps, nullptr));
+    D3D12_ROOT_PARAMETER param{};
+    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    param.Constants.Num32BitValues = 1;
+    param.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_SIGNATURE_DESC root{};
+    root.NumParameters = 1;
+    root.pParameters = &param;
+    OK(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    ComPtr<ID3D12RootSignature> signature;
+    OK(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&signature)));
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = signature.Get();
+    pipeline.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pipeline.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pipeline.RasterizerState.DepthClipEnable = TRUE;
+    pipeline.RasterizerState.MultisampleEnable = TRUE;
+    pipeline.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pipeline.SampleMask = UINT_MAX;
+    pipeline.SampleDesc.Count = 4;
+    pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pipeline.NumRenderTargets = 1;
+    pipeline.RTVFormats[0] = rgba;
+    ComPtr<ID3D12PipelineState> state;
+    OK(device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&state)));
+    D3D12_DESCRIPTOR_HEAP_DESC desc{};
+    desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    desc.NumDescriptors = 2;
+    ComPtr<ID3D12DescriptorHeap> views;
+    OK(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&views)));
+    auto handle = views->GetCPUDescriptorHandleForHeapStart();
+    Commands cmd(device);
+    cmd.list->SetPipelineState(state.Get());
+    cmd.list->SetGraphicsRootSignature(signature.Get());
+    cmd.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+    const D3D12_RECT rect{0, 0, width, height};
+    cmd.list->RSSetViewports(1, &viewport);
+    cmd.list->RSSetScissorRects(1, &rect);
+    for (UINT i = 0; i < 2; ++i) {
+        device->CreateRenderTargetView(i ? eyes.right : eyes.left, nullptr, handle);
+        cmd.list->OMSetRenderTargets(1, &handle, FALSE, nullptr);
+        cmd.list->SetGraphicsRoot32BitConstant(0, i, 0);
+        cmd.list->DrawInstanced(3, 1, 0, 0);
+        handle.ptr += device->GetDescriptorHandleIncrementSize(desc.Type);
+    }
+    cmd.Run(queue);
+}
+
+void VerifySamples(ID3D12CommandQueue* queue, ID3D12Resource* image) {
+    const auto desc = image->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[2]{};
+    UINT64 bytes{};
+    device->GetCopyableFootprints(&desc, 0, 2, 0, layout, nullptr, nullptr, &bytes);
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = bytes;
+    buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    Resource readback;
+    OK(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)));
+    Commands cmd(device);
+    for (UINT i = 0; i < 2; ++i) {
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = image;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = i;
+        dst.pResource = readback.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = layout[i];
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition = {image, i, rt, source};
+        cmd.list->ResourceBarrier(1, &barrier);
+        cmd.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        barrier.Transition = {image, i, source, rt};
+        cmd.list->ResourceBarrier(1, &barrier);
+    }
+    cmd.Run(queue);
+    void* mapped{};
+    OK(readback->Map(0, nullptr, &mapped));
+    const BYTE expected[][4] = {{63, 0, 189, 255}, {189, 0, 63, 255}};
+    for (UINT i = 0; i < 2; ++i) {
+        const auto& plane = layout[i];
+        for (UINT y = 0; y < height; ++y) {
+            auto row = static_cast<const BYTE*>(mapped) + plane.Offset + y * plane.Footprint.RowPitch;
+            for (UINT x = 0; x < width; ++x) {
+                const auto pixel = row + x * 4;
+                if (std::memcmp(pixel, expected[i], 4)) {
+                    std::fprintf(stderr, "Eye %u (%u,%u) got %u %u %u %u\n", i, x, y,
+                                 pixel[0], pixel[1], pixel[2], pixel[3]);
+                    CHECK(false);
+                }
+            }
+        }
+    }
+    const D3D12_RANGE written{};
+    readback->Unmap(0, &written);
+}
 
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &graphics;
@@ -53,7 +190,9 @@ void Transition(ID3D12CommandQueue* queue, ID3D12Resource* texture,
 // are copied by the registry. Read both only after returning from the callback.
 void Worker(ID3D12CommandQueue* queue, Eyes inputs) {
     CHECK(submitted && states && states[0].resource == inputs.left && states[1].resource == inputs.right);
-    for (int i = 0; i < 2; ++i) CHECK(states[i].expected == source && states[i].current == source);
+    const auto required = inputs.left->GetDesc().SampleDesc.Count == 4 ?
+        D3D12_RESOURCE_STATE_RESOLVE_SOURCE : source;
+    for (int i = 0; i < 2; ++i) CHECK(states[i].expected == required && states[i].current == required);
     constexpr auto shader = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     Transition(queue, inputs.right, rt, shader);
     Transition(queue, inputs.left, rt, states[0].expected);
@@ -85,6 +224,11 @@ decltype(&V5Take) realTake;
 ProducerResult Observe(void* token, Eyes* eyes) {
     auto result = realTake(token, eyes);
     if (result == ProducerResult::Ready) {
+        for (auto* eye : {eyes->left, eyes->right}) {
+            const auto desc = eye->GetDesc();
+            CHECK(desc.Format == rgba && desc.SampleDesc.Count == 1 && desc.SampleDesc.Quality == 0 &&
+                  desc.Flags == D3D12_RESOURCE_FLAG_NONE);
+        }
         observed[0] = eyes->left;
         observed[1] = eyes->right;
         Transfer ordinary(device, expectedQueue, 1);
@@ -133,6 +277,7 @@ int main(int argc, char** argv) {
     auto unload = GET(UnityPluginUnload);
     auto generation = GET(V5Generation);
     auto stage = GET(V5Stage);
+    auto resolve = GET(V5Resolve4x);
     auto take = GET(V5Take);
     auto cancel = GET(V5Cancel);
     auto drain = GET(V5Drain);
@@ -151,12 +296,32 @@ int main(int argc, char** argv) {
     expectedDevice = device;
     engineQueue = engine.Get();
     realTake = take;
-    v5xr::Producer producer{generation, stage, Observe, cancel};
-    auto left = Texture2D(device), right = Texture2D(device), firstImage = Texture2D(device, 2);
+    const bool multisample = mode == "resolve";
+    v5xr::Producer producer{generation, multisample ? resolve : stage, Observe, cancel};
+    auto left = multisample ? Multisampled() : Texture2D(device);
+    auto right = multisample ? Multisampled() : Texture2D(device);
+    auto firstImage = Texture2D(device, 2);
     target = Texture2D(device, 2);
     script.images[0] = firstImage.Get();
     script.images[1] = target.Get();
     Eyes inputs{left.Get(), right.Get()};
+    if (multisample) {
+        const auto gen = generation();
+        auto single = Texture2D(device);
+        CHECK(!stage(gen, inputs, rgba).token && !resolve(0, inputs, rgba).token);
+        CHECK(!resolve(gen, {left.Get(), left.Get()}, rgba).token);
+        CHECK(!resolve(gen, {left.Get(), single.Get()}, rgba).token);
+        CHECK(!resolve(gen, {single.Get(), Texture2D(device).Get()}, rgba).token);
+        CHECK(!resolve(gen, {left.Get(), Multisampled(rgba, width + 1).Get()}, rgba).token);
+        CHECK(!resolve(gen, inputs, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB).token);
+        for (auto color : {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                           DXGI_FORMAT_B8G8R8A8_UNORM}) {
+            auto x = Multisampled(color), y = Multisampled(color);
+            CHECK(!resolve(gen, {x.Get(), y.Get()}, rgba).token);
+            CHECK(!resolve(gen, {x.Get(), y.Get()}, color).token);
+        }
+        CHECK(!submitted && drain(false));
+    }
     D3D12Dispatch frames{Enumerate, Wait, Begin, Locate, Acquire, WaitImage, Release, End};
     D3D12SessionDispatch dispatch{Requirements, Capture, Local, Color, Poll, Start, Stop,
         DestroyColor, DestroySpace, Destroy, frames, Formats};
@@ -176,6 +341,7 @@ int main(int argc, char** argv) {
         CHECK(!route.Stage(stale, 8, inputs).token && !route.Stage(report.frame, 9, inputs).token);
         Paint(device, engine.Get(), left.Get(), 0);
         Paint(device, engine.Get(), right.Get(), 1);
+        if (multisample && number == 3) DrawSamples(engine.Get(), inputs);
         auto ticket = route.Stage(report.frame, 8, inputs);
         CHECK(ticket.token && !route.Stage(report.frame, 8, inputs).token);
         CHECK(route.Finish(8).producer == ProducerResult::Scheduled);
@@ -183,11 +349,14 @@ int main(int argc, char** argv) {
     };
     auto produce = [&](auto& route, uint64_t number) {
         ++returned;
+        const auto leftRefs = References(inputs.left), rightRefs = References(inputs.right);
         Deliver(schedule(route, number));
         Worker(engine.Get(), inputs);
         Complete(engine.Get(), frame, returned - 1);
         auto pending = route.Finish(8);
         CHECK(pending.producer == ProducerResult::Pending && !pending.finished && script.calls == "WBL");
+        CHECK(References(inputs.left) > leftRefs && References(inputs.right) > rightRefs);
+        CHECK(!drain(false));
         Complete(engine.Get(), frame, returned);
         Paint(device, engine.Get(), left.Get(), 2);
         Paint(device, engine.Get(), right.Get(), 2);
@@ -215,6 +384,7 @@ int main(int argc, char** argv) {
         for (auto& eye : observed) CHECK(References(eye.Get()) > 1);
         OK(second->Signal(1));
         Commands(device).Run(expectedQueue);
+        if (multisample) VerifySamples(expectedQueue, target.Get());
         script.Expect("WBLATRP");
         auto ticket = schedule(route, 4);
         for (auto& eye : observed) CHECK(References(eye.Get()) == 1);
@@ -260,6 +430,13 @@ int main(int argc, char** argv) {
     CHECK(D3D12Session::Collect(instance, status) && status.destroySession == XR_SUCCESS);
     for (auto& eye : observed) CHECK(References(eye.Get()) == 1);
     script.Expect("khs");
+    if (multisample) {
+        CHECK(drain(true));
+        unload();
+        CHECK(!notify && FreeLibrary(dll));
+        std::puts("PASS 4x RGBA8 resolve through private OpenXR WARP queue, guards, retirement and reset");
+        return 0;
+    }
     {
         v5xr::StagedD3D12OpenXR route(producer, dispatch, counter);
         script.end = XR_SUCCESS;

@@ -33,7 +33,7 @@ class ActionHostContract
         Marshal.Release(seed);
         bool refusedSwitch = args.Length > 0 && (args[0] == "refuse-switch" || args[0] == "refuse-menu");
         bool local = args.Length > 0 && (refusedSwitch || args[0] == "local" || args[0] == "disable" ||
-            args[0] == "pad" || args[0] == "switch" || args[0] == "return" || args[0].StartsWith("menu-"));
+            args[0] == "pad" || args[0] == "dpad" || args[0] == "switch" || args[0] == "return" || args[0].StartsWith("menu-"));
         var recipient = local ? new LocalPlayerContract(host, args[0]) : null;
         var injector = args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
         var route = injector != null ? injector.Enable() : local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);

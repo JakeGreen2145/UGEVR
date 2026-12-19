@@ -174,9 +174,14 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
            ID3D12Resource* a, ID3D12Resource* b, UINT64 revision, DXGI_FORMAT format) {
     Call call;
     if (!call.entered || state != State::Empty || !Valid() || !dispatch || !a || !b || a == b ||
-        !instance || !system || !revision || !probe::Accepts(epoch, {a, b}, format)) return 0;
+        !instance || !system || !revision) return 0;
+    auto stage = V5Stage;
 #ifdef UGEVR_V5_MONO
-    if (dispatch != &runtime.api || instance != runtime.instance || system != runtime.system) return 0;
+    if (dispatch != &runtime.api || instance != runtime.instance || system != runtime.system ||
+        !AcceptsMono(a, b, format)) return 0;
+    if (resolve4x) stage = v5copy::StageUnity4x;
+#else
+    if (!probe::Accepts(epoch, {a, b}, format)) return 0;
 #endif
     const auto desc = a->GetDesc();
     ComPtr<ID3D12Device> device;
@@ -188,7 +193,7 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
     // A replacement session has a fresh generation, but uses the same
     // instance clock. Never accept a prediction older than the canceled one.
     current = {{0, 0, current.frame.displayTime}, revision, epoch};
-    route = new (std::nothrow) v5xr::StagedD3D12OpenXR({V5Generation, V5Stage, V5Take, V5Cancel}, *dispatch, counter);
+    route = new (std::nothrow) v5xr::StagedD3D12OpenXR({V5Generation, stage, V5Take, V5Cancel}, *dispatch, counter);
     if (!route || !route->Create(instance, system, device.Get(), width, height, format) || !Valid()) {
         state = State::Failed;
         return 0;

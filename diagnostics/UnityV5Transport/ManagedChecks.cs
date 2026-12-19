@@ -14,6 +14,7 @@ namespace UnityEngine
 {
     public partial class RenderTexture
     {
+        public bool bindTextureMS;
         public GraphicsFormat graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
     }
 }
@@ -27,8 +28,12 @@ class ManagedChecks
     [DllImport("WarpHost")] static extern void WarpComplete();
     [DllImport("WarpHost")] static extern void WarpEnd();
 #if UGEVR_V5_MONO
+    enum Shape { Single, Typed4x, Unity4x, Mixed, Srgb }
+    [DllImport("WarpHost")] static extern void WarpShape(Shape shape);
     [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int V5Open(string path, out int width, out int height);
+    [DllImport("UgevrV5Transport", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int V5Open4x(string path, out int width, out int height);
     [DllImport("UgevrV5Transport")] static extern int V5Connect(IntPtr a, IntPtr b, ulong revision);
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("WarpHost")] static extern void WarpReset(int after);
@@ -55,7 +60,8 @@ class ManagedChecks
                     WarpReplace(w, h, out a, out b);
                     draws = 0;
                 }
-                return targets[index] = new RenderTexture { pointer = index == 0 ? a : b, width = w, height = h };
+                return targets[index] = new RenderTexture { pointer = index == 0 ? a : b, width = w, height = h,
+                    antiAliasing = transport.Resolve4x ? 4 : 1, bindTextureMS = transport.Resolve4x };
             }, delegate(RenderTexture target) {
                 Check(WarpLeased() == 0 && target == targets[releases++ % 2]);
                 if (target.IsCreated()) target.Release();
@@ -64,6 +70,7 @@ class ManagedChecks
         Camera.during = delegate(Camera eye) {
             uint index = (uint)(draws % 2);
             Check(eye.targetTexture == targets[index]);
+            if (transport.Resolve4x) Check(eye.allowMSAA && !desktop.allowMSAA);
             int center = 64 - (int)(64 * eye.transform.position.x) + (index == 0 ? 4 : -4);
             WarpDraw((uint)draws / 2 + 1, index, center);
             ++draws;
@@ -299,6 +306,17 @@ class ManagedChecks
 
     static void Main(string[] args)
     {
+#if UGEVR_V5_MONO
+        string mode = args[1];
+        bool request = mode.StartsWith("msaa-", StringComparison.Ordinal);
+        bool resolve;
+        string path = V5MonoOptions.Loader(new [] { "player", request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5",
+            args[0] }, out resolve);
+        Check(path == args[0] && resolve == request);
+        WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
+            mode == "msaa-reset" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
+            Shape.Typed4x : Shape.Single);
+#endif
         IntPtr a, b;
         WarpStart(out a, out b);
         IntPtr queued = IntPtr.Zero;
@@ -306,11 +324,16 @@ class ManagedChecks
         // Unity can construct a MonoBehaviour on a loader thread before Start.
         V5RenderTransport transport = null;
         var loader = new Thread(delegate() {
-            transport = new V5RenderTransport(delegate(IntPtr callback, int id) {
+            Action<IntPtr, int> issue = delegate(IntPtr callback, int id) {
                 Check(queued == IntPtr.Zero);
                 queued = callback;
                 serial = id;
-            });
+            };
+#if UGEVR_V5_MONO
+            transport = new V5RenderTransport(issue, resolve);
+#else
+            transport = new V5RenderTransport(issue);
+#endif
         });
         loader.Start();
         loader.Join();
@@ -332,23 +355,32 @@ class ManagedChecks
         Check(!transport.Initialized());
         deliver();
 #if UGEVR_V5_MONO
-        string path = V5MonoOptions.Loader(new [] { "player", "-ugevrOpenXRV5", args[0] });
-        Check(path == args[0] && V5MonoOptions.Loader(new [] { "player" }) == null);
-        foreach (string flag in new [] { "-ugevrPairedActions", "-ugevrDepth", "-ugevrOpenXR", "-ugevrOpenXRV5" })
+        bool parsed;
+        Check(V5MonoOptions.Loader(new [] { "player" }, out parsed) == null && !parsed);
+        foreach (string flag in new [] { "-ugevrPairedActions", "-ugevrDepth", "-ugevrOpenXR", "-ugevrOpenXRV5",
+                                         "-ugevrOpenXRV5MSAA4x", "-ugevrOpenXRV5MSAA2x" })
         {
-            try { V5MonoOptions.Loader(new [] { "player", "-ugevrOpenXRV5", path, flag, path }); Check(false); }
+            try { V5MonoOptions.Loader(new [] { "player", request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5",
+                path, flag, path }, out parsed); Check(false); }
             catch (ArgumentException) {}
         }
         bool unavailable = args[1] == "no-v5";
         try { Check(transport.Initialized() && !unavailable); }
         catch (InvalidOperationException) { Check(unavailable); }
         int w, h;
-        int resultOpen = V5Open(path, out w, out h);
-        if (unavailable || args[1] == "missing") Check(resultOpen == 0);
+        bool resultOpen = transport.Open(path, out w, out h);
+        bool refuse = mode == "bad-luid" || mode == "msaa-single" || mode == "msaa-mixed" ||
+            mode == "msaa-srgb" || mode == "default-4x";
+        if (unavailable || args[1] == "missing") Check(!resultOpen);
         else
         {
-            Check(resultOpen == 1 && w == 128 && h == 64);
-            Check(V5Open(path, out w, out h) == 0);
+            Check(resultOpen && w == 128 && h == 64);
+            Check(V5Open(path, out w, out h) == 0 && V5Open4x(path, out w, out h) == 0);
+            if (mode == "msaa-reset")
+            {
+                Recovery("session-reset", transport, deliver, () => queued, () => serial, a, b);
+                return;
+            }
             if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
@@ -358,9 +390,9 @@ class ManagedChecks
                 Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
                 return;
             }
-            Check(V5Connect(a, b, 42) == (args[1] == "bad-luid" ? 0 : 1));
+            Check(V5Connect(a, b, 42) == (refuse ? 0 : 1));
         }
-        if (unavailable || args[1] == "missing" || args[1] == "bad-luid")
+        if (unavailable || args[1] == "missing" || refuse)
         {
             Check(!transport.Stop());
             deliver();
@@ -375,14 +407,21 @@ class ManagedChecks
         var right = new RenderTexture { pointer = b, width = 128, height = 64 };
         var source = new Camera();
         Func<bool> ownership = null;
+        bool four = false;
 #if UGEVR_V5_MONO
+        four = resolve;
+        if (four)
+        {
+            left.antiAliasing = right.antiAliasing = 4;
+            left.bindTextureMS = right.bindTextureMS = true;
+        }
         bool d3d12 = true;
         ownership = delegate {
             V5MonoOptions.RequireRuntime(true, d3d12, true);
             return true;
         };
 #endif
-        var owner = new V5StereoCamera(source, left, right, 42, new TrackingOrigin(), 1, transport, ownership);
+        var owner = new V5StereoCamera(source, left, right, 42, new TrackingOrigin(), 1, transport, ownership, four);
         uint draws = 0;
         Camera.during = delegate(Camera eye) {
             uint index = draws % 2;
@@ -394,20 +433,23 @@ class ManagedChecks
             if (args[1] == "xr-loss" && draws == 1) UnityEngine.XR.XRSettings.isDeviceActive = true;
             if (args[1] == "graphics-loss" && draws == 2) d3d12 = false;
             if (args[1] == "format-loss" && draws == 1) right.graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
+            if (mode == "msaa-unbound" && draws == 1) right.bindTextureMS = false;
+            if (mode == "msaa-deferred" && draws == 1) eye.actualRenderingPath = RenderingPath.DeferredShading;
 #endif
         };
         Check(!owner.Tick() && draws == 0 && transport.AwaitingFrame);
 #if UGEVR_V5_MONO
-        if (args[1] == "xr-loss" || args[1] == "graphics-loss" || args[1] == "format-loss")
+        if (mode == "xr-loss" || mode == "graphics-loss" || mode == "format-loss" ||
+            mode == "msaa-unbound" || mode == "msaa-deferred")
         {
             bool xr = args[1] == "xr-loss";
-            bool format = args[1] == "format-loss";
+            bool format = args[1] == "format-loss" || mode == "msaa-unbound";
             try { owner.Tick(); Check(false); }
             catch (InvalidOperationException error) {
-                Check(error.Message.Contains(format ? "Eye resource changed" :
+                Check(error.Message.Contains(mode == "msaa-deferred" ? "V5 camera MSAA disabled" : format ? "Eye resource changed" :
                     xr ? "XRSettings.isDeviceActive" : "Built-in linear D3D12"));
             }
-            Check(draws == (xr || format ? 1u : 2u) && queued == IntPtr.Zero && serial == 0);
+            Check(draws == (mode == "graphics-loss" ? 2u : 1u) && queued == IntPtr.Zero && serial == 0);
             Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
             Check(!owner.Stop() && serial == 0 && GetModuleHandle("openxr_loader.dll") != IntPtr.Zero);
             deliver();

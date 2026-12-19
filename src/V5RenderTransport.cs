@@ -5,8 +5,8 @@ using Xr = Ugevr.OpenXRD3D11Handoff;
 
 namespace Ugevr
 {
-    // The host binds its dedicated native OpenXR instance via V5Bind after
-    // Initialized. This class never loads a runtime or supplies a dispatch.
+    // After Initialized the Mono issuer explicitly opens one loader instance.
+    // Other builds use the host's dedicated V5Bind dispatch.
     internal sealed class V5RenderTransport : IV5StereoTransport, IV5StereoPacing
     {
         const string Library = "UgevrV5Transport";
@@ -29,6 +29,22 @@ namespace Ugevr
         [DllImport(Library)] static extern int V5Refresh(ulong revision, int replace, int query,
             out int width, out int height, out IntPtr callback, out int serial);
         [DllImport(Library)] static extern int V5Connect(IntPtr left, IntPtr right, ulong revision);
+        [DllImport(Library, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int V5Open(string path, out int width, out int height);
+        [DllImport(Library, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern int V5Open4x(string path, out int width, out int height);
+        internal readonly bool Resolve4x;
+
+        internal V5RenderTransport(Action<IntPtr, int> issueEvent, bool resolve4x) : this(issueEvent)
+        {
+            Resolve4x = resolve4x;
+        }
+
+        internal bool Open(string path, out int width, out int height)
+        {
+            Check(started && !stopping);
+            return (Resolve4x ? V5Open4x(path, out width, out height) : V5Open(path, out width, out height)) == 1;
+        }
 
         internal BindingState Refresh(ulong revision, bool replace, bool query, out int width, out int height)
         {
@@ -196,9 +212,12 @@ namespace Ugevr
             left = allocate(width, height);
             right = allocate(width, height);
             if (!owned()) throw new InvalidOperationException("V5 ownership lost during allocation.");
+            if (!V5StereoCamera.MatchesEye(left, transport.Resolve4x) ||
+                !V5StereoCamera.MatchesEye(right, transport.Resolve4x))
+                throw new InvalidOperationException("V5 eye format or sample count changed before binding.");
             // A Unity reset can recycle instance IDs and native addresses.
             transport.Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), ++Revision);
-            eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport, owned);
+            eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport, owned, transport.Resolve4x);
             ticks = retired = 0;
         }
 

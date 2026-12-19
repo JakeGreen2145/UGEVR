@@ -2,6 +2,9 @@ using System;
 using Ugevr;
 using Mapping = Ugevr.OpenXRLocalConfirmSource;
 using Phase = Ugevr.OpenXRLocalPhase;
+using Direction = Ugevr.OpenXRLocalDirection;
+using Stick = Ugevr.OpenXRLocalStick;
+using Modifier = Ugevr.OpenXRLocalModifier;
 
 // Independent game-side edge counter. Cancellation never completes a release.
 static class LocalConfirmContract
@@ -11,6 +14,7 @@ static class LocalConfirmContract
         internal LocalGamepadSample Cached;
         internal OpenXRLocalEvent Last;
         internal int Calls, Presses, Releases, Cancellations;
+        internal int DirectionPresses, DirectionReleases;
 
         public bool TryGetLocalGamepad(out LocalGamepadSample sample)
         {
@@ -22,11 +26,17 @@ static class LocalConfirmContract
         {
             ++Calls;
             if (input.Phase == Phase.Cancelled) {
-                Check(!input.Confirm && input.Trigger == 0 && !input.South, "non-neutral cancellation");
+                Check(!input.Confirm && input.Trigger == 0 && !input.South && !input.DpadShifted &&
+                      input.Dpad == Direction.None && input.MoveX == 0 && input.MoveY == 0 &&
+                      input.LookX == 0 && input.LookY == 0, "non-neutral cancellation");
                 ++Cancellations;
             } else if (input.Confirm != Last.Confirm) {
                 if (input.Confirm) ++Presses;
                 else ++Releases;
+            }
+            if (input.Phase == Phase.Sample && input.Dpad != Last.Dpad) {
+                if (input.Dpad == Direction.None) ++DirectionReleases;
+                else ++DirectionPresses;
             }
             Last = input;
             return true;
@@ -132,11 +142,115 @@ static class LocalConfirmContract
         Console.WriteLine("PASS button-only cached gamepad presses=2 releases=1 cancellations=1");
     }
 
+    static void ShiftedPairs(uint profile)
+    {
+        bool move = profile == 1;
+        var player = new Player();
+        var slot = new OpenXRLocalDelivery();
+        var link = slot.Bind(player, () => true);
+        link.MapDpad(player, move ? Stick.Move : Stick.Look, move ? Modifier.West : Modifier.South);
+        var pad = new Pad();
+        var mapper = new OpenXRGameplay(() => pad, false);
+        // Raw 0.6 maps to 0.5. The 0.2 radial deadzone puts the digital gate near raw 0.84.
+        float[] axis = { 0, 0, 0, .6f, .19f, .839f, .841f, 1, 1, .19f, -.6f, 0, -1 };
+        for (int i=0; i<axis.Length; ++i) {
+            bool shifted = (i >= 5 && i <= 9) || i == 12;
+            uint button = (i >= 5 && i <= 7) || i == 12 ? 1u : 0u;
+            var pair = new ActionPair {
+                Generation=2, Number=(ulong)i+1, DisplayTime=(i+1)*11000000L, Profile=profile,
+                Left=new ActionHand { X=move ? axis[i] : 0, Primary=move ? 0 : button },
+                Right=new ActionHand { Y=move ? 0 : axis[i], Primary=move ? button : 0 }
+            };
+            Check(slot.UseOpenXR(pair, 0, i) && !slot.UseOpenXR(pair, 0, i), "duplicate direction");
+            mapper.Consume(pair);
+            Check(mapper.Refusal == null && mapper.Current.HasValue, "paired direction source");
+            if (pad.HasOwnedDevice) slot.Publish(mapper.Current.Value, 0, pad.ReadDual());
+            Check(player.Calls == Math.Max(0, i-1), "direction admission");
+            if (i < 2) continue;
+            var e = player.Last;
+            Direction expected = i==6 || i==7 ? (move ? Direction.Right : Direction.Up) :
+                i==12 ? (move ? Direction.Left : Direction.Down) : Direction.None;
+            Check(e.Dpad == expected && e.DpadShifted == shifted && !e.West && !e.South &&
+                  Math.Abs((move ? e.MoveX : e.LookY) - (i==3 ? .5 : i==10 ? -.5 : 0)) < .00001,
+                  "deadzone, modifier or release tail at " + i);
+        }
+        slot.Revoke();
+        mapper.Cancel();
+        Check(mapper.Drain(1) && mapper.Refusal == null && pad.CleanupConfirmed &&
+              player.DirectionPresses == 2 && player.DirectionReleases == 1 && player.Cancellations == 1,
+              "held direction became an ordinary release");
+        Console.WriteLine("PASS {0} shifted stick, neutral tail and cancellation", move ? "Touch" : "Index");
+    }
+
+    static void CardinalLimits()
+    {
+        var player = new Player();
+        var slot = new OpenXRLocalDelivery();
+        var link = slot.Bind(player, () => true);
+        link.DeviceId = 42;
+        link.MapDpad(player, Stick.Look, Modifier.South);
+        bool refused = false;
+        try { link.MapConfirm(player, Mapping.SouthButton); } catch (InvalidOperationException) { refused = true; }
+        Check(refused, "modifier also selected for confirm");
+        int frame = 0;
+        Action<double,double,bool,Direction,bool> send = (x,y,button,direction,shifted) => {
+            ++frame;
+            player.Cached = new LocalGamepadSample {
+                DeviceId=42, UnityFrame=frame, Sequence=(ulong)frame,
+                State=new OwnedDualPadState {
+                    Pad=new OwnedPadState { Added=true, Enabled=true, X=frame>3 ? .375 : 0 },
+                    SouthDown=button, LookX=x, LookY=y
+                }
+            };
+            slot.UseOpenXR(new ActionPair { Generation=1, Number=(ulong)frame, Profile=1,
+                DisplayTime=frame*11000000L }, 0, frame);
+            if (frame <= 3) return;
+            var e = player.Last;
+            Check(e.Dpad == direction && e.DpadShifted == shifted && !e.South &&
+                  e.LookX == (shifted ? 0 : x) && e.LookY == (shifted ? 0 : y) && e.MoveX == .375,
+                  "cardinal boundary at " + frame);
+        };
+        for (int i=0;i<3;++i) send(0,0,false,Direction.None,false);
+        send(.9,0,false,Direction.None,false);
+        send(.9,0,true,Direction.None,true); // already moving
+        send(0,0,true,Direction.None,true);
+        send(.8,.8,true,Direction.None,true);
+        send(.8,.251,true,Direction.None,true);
+        send(.799,.25,true,Direction.None,true);
+        send(.8,.25,true,Direction.Right,true);
+        send(.6,0,true,Direction.Right,true);
+        send(.599,0,true,Direction.None,true);
+        send(-1,0,true,Direction.None,true); // cannot reverse without centering
+        send(0,0,true,Direction.None,true);
+        send(-.8,-.25,true,Direction.Left,true);
+        send(0,0,true,Direction.None,true);
+        send(.25,.8,true,Direction.Up,true);
+        send(0,.9,false,Direction.None,true);
+        send(0,-1,true,Direction.None,true); // modifier bounce
+        send(0,0,false,Direction.None,true);
+        send(-.25,-.8,true,Direction.Down,true);
+        slot.Revoke();
+        Check(player.DirectionPresses == 4 && player.DirectionReleases == 3 && player.Cancellations == 1,
+              "cardinal counts");
+        var fresh = slot.Bind(player, () => true);
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState());
+        refused = false;
+        try { fresh.MapDpad(player, Stick.Look, Modifier.South); } catch (InvalidOperationException) { refused = true; }
+        slot.Publish(new ActionPair(), 0, new OwnedDualPadState { LookX=1, SouthDown=true });
+        Check(refused && player.Last.South && player.Last.LookX == 1 && !player.Last.DpadShifted &&
+              player.Last.Dpad == Direction.None, "late mapping or inherited shift");
+        slot.Close();
+        Console.WriteLine("PASS four cardinal boundaries, modifier conflict and fresh binding");
+    }
+
     static void Main()
     {
         Analog(1);
         Analog(2);
         Limited();
+        ShiftedPairs(1);
+        ShiftedPairs(2);
+        CardinalLimits();
         var unsupported = new OpenXRGameplay(() => { throw new Exception("unexpected admission"); }, false);
         unsupported.Consume(new ActionPair { Generation=1, Number=1, DisplayTime=1, Profile=3 });
         Check(unsupported.Refusal == "unsupported_profile", "invented XR fallback");
