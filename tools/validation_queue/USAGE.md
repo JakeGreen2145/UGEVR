@@ -22,6 +22,15 @@ not authenticate the actor behind an attestation. Protect registry and
 claim output because they contain active lease tokens. List and inspect
 omit the token.
 
+## Review and validation handoffs
+
+1. The author opens the PR and requests review directly. Include the full commit SHA, focused test results and any runtime needs. Send fixes back to the same reviewer.
+2. The reviewer sends findings and the exact approved SHA directly to the author. Copy the coordinator on merge readiness or escalate unresolved blockers. Approval alone does not authorize a launch.
+3. The author sends the approved request and runbook directly to the queue operator. The operator verifies evidence for each prerequisite, retires superseded requests and tells the author and validator the request ID and any remaining gates.
+4. The sole runtime validator claims authorized work, records the outcome and sends the result and evidence directly to the author and queue operator. Send evidence PRs to an independent reviewer.
+
+Use the shared CLI for state changes. Thread messages carry notifications. The coordinator handles integration, priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
+
 ## Coordinator setup
 
 From the repository root in PowerShell:
@@ -64,7 +73,7 @@ gate ID and SHA. After reviewing the retained evidence, record a gate with
 `verify-gate GATE --commit SHA --evidence ABSOLUTE_PATH`. The argument can be
 repeated for additional artifacts. Revocation uses
 `revoke-gate GATE --commit SHA --reason REASON`. The CLI records local
-attestations. The coordinator verifies external review and artifact contents
+attestations. The queue operator verifies external review and artifact contents
 before attesting.
 
 ## Worker flow
