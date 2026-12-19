@@ -4,6 +4,8 @@ This controlled Mono slice of #50 adds a separate, inactive boundary to the
 [object browser](object-authoring.md). Browsing, resolving a saved selector and
 previewing an operation grant no permission to execute. There is no startup
 hook, UI, persistence, reflection dispatch or search for a camera.
+For a saved, typed renderer reference, use the separate
+[probe anchor workflow](authoring-references.md).
 
 | Preview | Public Unity signature | Effect and recovery |
 | --- | --- | --- |
