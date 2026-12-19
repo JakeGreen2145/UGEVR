@@ -19,10 +19,14 @@ Every supplied run must pass the existing replay. A replay matches only the
 exact ZIP identity for its recorded player, cell and options. Each cell shows
 its evidence state, reason and any run-level changed fields.
 
-- **controlled-replay** records a matching observation for the recorded stack.
+- **controlled-replay** records an exact replay with verified simulator-only
+  inventory for the recorded stack.
 - **invalidated** records historical observations that cannot be reused for
   this ZIP. Repacking identical files changes package.archiveSha256.
 - **unverified** means no qualifying observation was supplied for the cell.
+  An exact historical replay can still appear in its run list with
+  simulatorOnlyQualified set to false. Pixel, pose and teardown observations
+  retain their original scope.
 
 Archive or replay verification failures return exit code 2 with no report.
 A successful report may contain any combination of evidence states. Component
@@ -34,3 +38,28 @@ support outside its scope.
 Run the focused checks with:
 
     python -m unittest discover -s tests -p test_release_readiness.py
+
+## Simulator-only proof for stack runs
+
+Retain steamvr-inventory.json during the authenticated run. Keep it with the
+original launch.yaml, start.log, shutdown.json and actual private vrserver log.
+The record has schema set to 1 and the following fields:
+
+- run_id is the stack run directory name. profile is canted.
+- session is the private openvr directory basename. server_pid is the positive
+  integer vrserver PID recorded for that session.
+- config, runtime, driver and server_log are the authenticated absolute paths.
+- server_log_sha256 is the independently retained completed log SHA-256.
+- client_run_id and player_pid are the controller session ID and integer
+  player PID. launch_sha256 hashes the original launch.yaml bytes in lowercase.
+
+The replay checks the startup and shutdown paths against the proof and requires
+a unique connection for that player executable and PID in the pinned log
+between headset activation and graceful exit. On Windows the reviewed
+SteamVR inventory checker then verifies the complete log and sole
+unityvrtest provider. Keep these private inputs local. The reports expose the
+qualification flag and reason without the private paths.
+
+Historical runs without contemporaneous proof remain eligible for historical
+replay only. See the [driver isolation audit](driver-isolation-audit.md) for
+the mixed-driver examples and their retained observations.

@@ -80,12 +80,18 @@ class ReleaseReadiness(unittest.TestCase):
                    pairs=3, teardownDiagnostic=True)
         with patch("diagnostics.compatibility_matrix.replay", return_value=row) as replay:
             stack = [(self.root / row["run"], self.root / "package")]
+            historical = report(self.archive, sha, stack)
+            row["simulatorOnlyQualified"] = True
             exact = report(self.archive, sha, stack)
             changed = report(self.archive, self.write_zip(comment=b"repacked"), stack)
         replay.assert_called_with(*stack[0])
         positive, = [c for c in exact["cells"] if c["evidence"] == "controlled-replay"]
         stale, = [c for c in changed["cells"] if c["evidence"] == "invalidated"]
         self.assertEqual(positive["pipeline"], "URP")
+        self.assertTrue(positive["simulatorOnlyQualified"])
+        self.assertFalse(any(c["simulatorOnlyQualified"] for c in historical["cells"]))
+        self.assertTrue(all(c["evidence"] == "unverified" for c in historical["cells"]))
+        self.assertFalse(stale["simulatorOnlyQualified"])
         self.assertEqual(stale["runs"][0]["changedFields"], ["package.archiveSha256"])
 
 

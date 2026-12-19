@@ -75,6 +75,7 @@ def report(path, expected_sha, stacks):
         replays = cell.pop("runs")
         cell["evidence"] = "unverified"
         cell["runs"] = []
+        cell["simulatorOnlyQualified"] = False
         for row in replays:
             # Evaluate reuse for the exact recorded player and options only.
             candidate = {key: cell[key] for key in CELL}
@@ -86,11 +87,17 @@ def report(path, expected_sha, stacks):
                                                                "pairs", "teardownDiagnostic")}}
             if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[a-z][0-9]+", row["unity"]):
                 entry["unity"] = row["unity"]
+            entry["simulatorOnlyReason"] = ("Archive identity differs from the historical replay."
+                                            if comparison["changedFields"] else row.get(
+                                                "simulatorOnlyReason", "No retained simulator-only inventory proof."))
             cell["runs"].append(entry)
         states = {row["state"] for row in cell["runs"]}
-        if "controlled-replay" in states:
+        cell["simulatorOnlyQualified"] = any(row["simulatorOnlyQualified"] for row in cell["runs"])
+        if cell["simulatorOnlyQualified"]:
             cell["evidence"] = "controlled-replay"
-            cell["reason"] = "Exact archive identity matched a verified controlled stack replay."
+            cell["reason"] = "Exact archive matched a replay with verified simulator-only inventory."
+        elif "controlled-replay" in states:
+            cell["reason"] = "Exact historical replay matched. Simulator-only qualification is unverified."
         elif states:
             cell["evidence"] = "invalidated"
             cell["reason"] = "Historical replays differ from this archive. See changedFields."
