@@ -1,0 +1,170 @@
+using System;
+using System.Runtime.CompilerServices;
+using Ugevr;
+
+namespace Ugevr.Gameplay
+{
+    public enum GameplayAim { Game, Head, LeftHand, RightHand, TwoHandLeftPrimary, TwoHandRightPrimary }
+    public enum GameplayMovement { Game, Head, LeftHand, RightHand }
+
+    public struct OwnedGameplayTick
+    {
+        public object Recipient, PairedSource;
+        public ulong Generation;
+        public double Tick;
+        public bool IsLocalGameplay;
+        public double Right, Forward, BodyYaw;
+        public RigidPose GameMuzzle;
+        public RigidPose? Head, LeftHand, RightHand;
+    }
+
+    public struct GameplayIntent
+    {
+        public double Right { get; internal set; }
+        public double Forward { get; internal set; }
+        public Position RayOrigin { get; internal set; }
+        public Position RayDirection { get; internal set; }
+        public GameplayAim EffectiveAim { get; internal set; }
+    }
+
+    // One Unity-thread owner resolves a current post-filter sample for its own
+    // recipient. The game owns the actual movement call, muzzle and shot action.
+    public sealed class LocalGameplayInput : IDisposable
+    {
+        static readonly Position ForwardAxis = new Position(0, 0, 1);
+        sealed class RecipientAdmission
+        {
+            internal ulong Generation;
+            internal bool Active;
+        }
+
+        static readonly ConditionalWeakTable<object, RecipientAdmission> Admissions =
+            new ConditionalWeakTable<object, RecipientAdmission>();
+        readonly object recipient, source;
+        readonly RecipientAdmission admission;
+        readonly ulong generation;
+        readonly GameplayAim aim;
+        readonly MovementConversion movement;
+        MovementSample movementSample;
+        double lastTick = -1;
+        bool disposed;
+
+        public LocalGameplayInput(object localRecipient, object pairedSource, ulong generation,
+            GameplayAim aim = GameplayAim.Game, GameplayMovement movement = GameplayMovement.Game)
+        {
+            recipient = localRecipient ?? throw new ArgumentNullException(nameof(localRecipient));
+            source = pairedSource ?? throw new ArgumentNullException(nameof(pairedSource));
+            if (generation == 0) throw new ArgumentOutOfRangeException(nameof(generation));
+            if (!Enum.IsDefined(typeof(GameplayAim), aim)) throw new ArgumentOutOfRangeException(nameof(aim));
+            this.generation = generation;
+            this.aim = aim;
+            this.movement = new MovementConversion(recipient, Reference(movement), () => movementSample);
+            admission = Admissions.GetValue(recipient, _ => new RecipientAdmission());
+            if (admission.Active)
+                throw new InvalidOperationException("This recipient already has a gameplay input owner.");
+            if (generation <= admission.Generation)
+                throw new InvalidOperationException("A replacement gameplay input owner requires a newer admission generation.");
+            admission.Generation = generation;
+            admission.Active = true;
+        }
+
+        public bool TryConsume(object actualRecipient, double consumerTick, OwnedGameplayTick sample, out GameplayIntent intent)
+        {
+            intent = default(GameplayIntent);
+            if (disposed || !sample.IsLocalGameplay || !ReferenceEquals(recipient, actualRecipient)
+                || !ReferenceEquals(recipient, sample.Recipient) || !ReferenceEquals(source, sample.PairedSource)
+                || sample.Generation != generation || !Finite(consumerTick) || consumerTick < 0
+                || sample.Tick != consumerTick || consumerTick <= lastTick)
+                return false;
+            lastTick = consumerTick;
+            if (!Stick(sample.Right) || !Stick(sample.Forward) || !WorldPosition(sample.GameMuzzle.Position)
+                || !ValidRotation(sample.GameMuzzle.Rotation))
+                return false;
+
+            movementSample = new MovementSample
+            {
+                Recipient = recipient, IsLocal = true, Context = StickContext.Gameplay,
+                Generation = generation, Tick = consumerTick, Body = sample.BodyYaw,
+                Head = Heading(sample.Head), LeftHand = Heading(sample.LeftHand), RightHand = Heading(sample.RightHand)
+            };
+            double right = sample.Right, forward = sample.Forward;
+            movement.Apply(generation, consumerTick, ref right, ref forward);
+            intent.Right = right;
+            intent.Forward = forward;
+            intent.RayOrigin = sample.GameMuzzle.Position;
+            intent.RayDirection = sample.GameMuzzle.Rotation.Rotate(ForwardAxis);
+            intent.EffectiveAim = GameplayAim.Game;
+            ResolveAim(sample, ref intent);
+            return true;
+        }
+
+        void ResolveAim(OwnedGameplayTick sample, ref GameplayIntent intent)
+        {
+            if (aim == GameplayAim.Game) return;
+            if (aim == GameplayAim.Head)
+            {
+                ApplyPose(sample.Head, GameplayAim.Head, ref intent);
+                return;
+            }
+
+            bool left = aim == GameplayAim.LeftHand || aim == GameplayAim.TwoHandLeftPrimary;
+            RigidPose? primary = left ? sample.LeftHand : sample.RightHand;
+            if (!ApplyPose(primary, left ? GameplayAim.LeftHand : GameplayAim.RightHand, ref intent)) return;
+            if (aim == GameplayAim.LeftHand || aim == GameplayAim.RightHand) return;
+            RigidPose? support = left ? sample.RightHand : sample.LeftHand;
+            if (!ValidPose(support)) return;
+            Position baseline = support.Value.Position - primary.Value.Position;
+            double span = Math.Sqrt(baseline.X * baseline.X + baseline.Y * baseline.Y + baseline.Z * baseline.Z);
+            if (span < .05) return;
+            intent.RayDirection = baseline * (1 / span);
+            intent.EffectiveAim = aim;
+        }
+
+        static bool ApplyPose(RigidPose? pose, GameplayAim effective, ref GameplayIntent intent)
+        {
+            if (!ValidPose(pose)) return false;
+            intent.RayDirection = pose.Value.Rotation.Rotate(ForwardAxis);
+            intent.EffectiveAim = effective;
+            return true;
+        }
+
+        static double? Heading(RigidPose? pose)
+        {
+            if (!ValidPose(pose)) return null;
+            Position heading = TrackingMath.Upright(pose.Value.Rotation).Rotate(ForwardAxis);
+            return Math.Atan2(heading.X, heading.Z) * (180 / Math.PI);
+        }
+
+        static bool ValidRotation(Orientation q)
+        {
+            double lengthSquared = q.X * q.X + q.Y * q.Y + q.Z * q.Z + q.W * q.W;
+            return Math.Abs(lengthSquared - 1) < 1e-5;
+        }
+
+        static bool ValidPose(RigidPose? pose) => pose.HasValue && WorldPosition(pose.Value.Position)
+            && ValidRotation(pose.Value.Rotation);
+
+        static MovementReference Reference(GameplayMovement movement)
+        {
+            switch (movement)
+            {
+                case GameplayMovement.Game: return MovementReference.Game;
+                case GameplayMovement.Head: return MovementReference.Head;
+                case GameplayMovement.LeftHand: return MovementReference.LeftHand;
+                case GameplayMovement.RightHand: return MovementReference.RightHand;
+                default: throw new ArgumentOutOfRangeException(nameof(movement));
+            }
+        }
+
+        static bool WorldPosition(Position p) => Math.Abs(p.X) <= float.MaxValue
+            && Math.Abs(p.Y) <= float.MaxValue && Math.Abs(p.Z) <= float.MaxValue;
+        static bool Stick(double value) => Math.Abs(value) <= 1;
+        static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            admission.Active = false;
+        }
+    }
+}
