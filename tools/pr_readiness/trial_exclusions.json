@@ -48,5 +48,23 @@
       "7840196a3a33c4866b0fa8442938b79bcf9d7ba0adda2bd17a33eacb4ab0b3a1",
       "916b94bbeea27837b872955a991a96cb66af3e8d6db2658c00f83c14be939d7b"
     ]
+  },
+  {
+    "pr": 319,
+    "head_ref": "trial/readiness-v3-worker",
+    "path": "docs/agents/review-trial-v3.md",
+    "heads": [
+      "d81662212daac6e32041feb058c204438073e3b1"
+    ],
+    "evidence_sha256": [
+      "fa865dd6ef37ce2fdccb8c4af992fd238a34193a6768fd7eed7711ef81aea873",
+      "40ac1a23443db6f11064d4f396262c20124ff78a17df096a4e4befba3e649179",
+      "7f7eeab4f90e096c928cd457d99b5831b399fb388768faa4a5c1914e270af724",
+      "fe3d862a8b4563b071b7f8b60a9211dc6cd2e25cf5bdeabf9b78ca3b6be128f3",
+      "69db5f9a52aaaa55adabfcf85b92ca111310818549e83e8a27c0979e0cb4de22",
+      "2e605f868b49a51d5cde5d8b49f3473dc560339de27b3e7c3bf2b344a065fbe6",
+      "e9b7151059723b18d01248d3a504857c99375abe751111ac50f5006c08cac9a6",
+      "432d5b3b27aed1dc4fe7db6fe541d4a94d1b3e21e740bb600fb1ade1b8b07f0c"
+    ]
   }
 ]

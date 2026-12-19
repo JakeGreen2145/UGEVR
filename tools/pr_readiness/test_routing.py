@@ -152,6 +152,21 @@ class Routing(unittest.TestCase):
         good["pins"]["outcomes"] = digest(good["outcomes"])
         self.assertFalse(r.evaluate(s, **good)["ready"])
 
+    def test_registered_canary_cannot_be_reprojected(self):
+        head = "d81662212daac6e32041feb058c204438073e3b1"
+        for change in (dict(pr=319), dict(head=head), dict(base=head), dict(dependencies={"gate":head})):
+            with self.assertRaises(ValueError):
+                r.plan(dict(subject(CODE), **change))
+        s = dict(subject(r.CANARY_PATH), head_ref=r.CANARY_REF, dependencies={})
+        with self.assertRaises(ValueError):
+            r.canary_plan(s, digest(s))
+        for value in r.single_app.TRIAL_EVIDENCE:
+            args = decisions(subject(CODE))
+            args["outcomes"]["results"]["controller"]["output_sha256"] = value
+            args["pins"]["outcomes"] = digest(args["outcomes"])
+            self.assertFalse(r.evaluate(subject(CODE), **args)["ready"])
+
+    @patch.object(r, "CANARY_PATH", "docs/agents/review-trial-synthetic.md")
     def test_canary_never_enters_production(self):
         s = dict(subject(r.CANARY_PATH), head_ref=r.CANARY_REF, dependencies={})
         args = decisions(s, True)
