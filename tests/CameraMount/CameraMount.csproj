@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Include="../../src/AuthoringSelector.cs;../../src/AuthoringBrowser.cs;../../src/CameraMount.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
     <Compile Include="../../src/CameraLocalRestoration.cs;../../src/CameraRestorationPoseDiagnostics.cs" />
+    <Compile Include="../../src/VisualAttachment.cs;../../src/StoredVisualAttachment.cs;../../src/RebindingVisualAttachment.cs" />
     <Compile Include="../../controller/UGEVR.Controller/Protocol.cs" />
   </ItemGroup>
 </Project>

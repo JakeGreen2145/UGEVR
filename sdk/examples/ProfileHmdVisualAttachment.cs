@@ -8,7 +8,7 @@ namespace Ugevr
     // Exact profile identity and reviewed controller output. The trusted host owns the resolver.
     public sealed class HmdAttachmentProfile
     {
-        public readonly string GameId, BuildSha256, ReviewedSnapshot;
+        public readonly string GameId, BuildSha256, ReviewedSnapshot, SelectorRole;
         public readonly AuthoringSelector Selector;
         public readonly long SelectorRevision, RuleRevision, CalibrationRevision;
         internal readonly Func<string> ResolveCurrent;
@@ -16,6 +16,14 @@ namespace Ugevr
         public HmdAttachmentProfile(string gameId, string buildSha256, AuthoringSelector selector,
             long selectorRevision, long ruleRevision, long calibrationRevision,
             string reviewedSnapshot, Func<string> resolveCurrent)
+            : this(gameId, buildSha256, selector, selectorRevision, ruleRevision, calibrationRevision,
+                   reviewedSnapshot, resolveCurrent, null)
+        {
+        }
+
+        public HmdAttachmentProfile(string gameId, string buildSha256, AuthoringSelector selector,
+            long selectorRevision, long ruleRevision, long calibrationRevision,
+            string reviewedSnapshot, Func<string> resolveCurrent, string selectorRole)
         {
             GameId = gameId;
             BuildSha256 = buildSha256;
@@ -25,6 +33,7 @@ namespace Ugevr
             CalibrationRevision = calibrationRevision;
             ReviewedSnapshot = reviewedSnapshot;
             ResolveCurrent = resolveCurrent;
+            SelectorRole = selectorRole;
         }
     }
 
@@ -64,7 +73,8 @@ namespace Ugevr
                 // Fail before subscribing if the controller output does not match the binding.
                 var pending = new RebindingVisualAttachment(owner, profile.ReviewedSnapshot,
                     profile.GameId, profile.BuildSha256, profile.Selector, profile.SelectorRevision,
-                    profile.RuleRevision, profile.CalibrationRevision, VisualSource.Hmd, profile.ResolveCurrent);
+                    profile.RuleRevision, profile.CalibrationRevision, VisualSource.Hmd, profile.ResolveCurrent,
+                    profile.SelectorRole);
                 if (!String.Equals(profile.ResolveCurrent(), profile.ReviewedSnapshot, StringComparison.Ordinal))
                     return PoseStatus.Stopped;
                 PoseStatus status = subscribe(Receive, out client);

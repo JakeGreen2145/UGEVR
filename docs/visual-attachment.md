@@ -168,6 +168,15 @@ issued after submission cannot modify the already submitted frame. Hand
 poses, automatic game activation, smoothing and game scheduling are outside
 this host’s scope.
 
+To keep a separate mount anchor and attachment target, use
+`--selector-role attachment` on selector save/load and each `attachment`
+command for this profile, including resolution and a calibration save.
+Named selectors, rules and calibrations have separate revisions and storage
+from the ordinary selector. Pass `"attachment"` as the final argument to
+the explicit `HmdAttachmentProfile` or `RebindingVisualAttachment`
+overload. A named snapshot must carry the expected role. Detach or removal
+in the attachment role does not remove or authorize the mount.
+
 `dotnet run --project tests/VisualAttachment` uses the managed ABI callback
 with synthetic poses. Run `python -B tests/VisualAttachment/run_profile_host.py`
 for the same flow with a disposable controller store, real saves, resolved

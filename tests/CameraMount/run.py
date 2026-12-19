@@ -8,7 +8,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SOURCES = ["AuthoringSelector", "AuthoringBrowser", "CameraMount", "TrackingMath", "CameraOffset",
-           "CameraLocalRestoration", "CameraRestorationPoseDiagnostics"]
+           "CameraLocalRestoration", "CameraRestorationPoseDiagnostics", "VisualAttachment",
+           "StoredVisualAttachment", "RebindingVisualAttachment"]
 
 
 def run(*args, timeout=90):

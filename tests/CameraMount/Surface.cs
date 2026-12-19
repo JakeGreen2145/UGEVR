@@ -25,6 +25,8 @@ namespace UnityEngine
     }
 
     public class Component : Object { public GameObject gameObject; }
+    public sealed class MeshRenderer : Component { }
+    public sealed class MeshFilter : Component { }
     public sealed class Camera : Component
     {
         public bool enabled;
@@ -83,6 +85,7 @@ namespace UnityEngine
                 var p = WorldPosition;
                 return new(p.X, p.Y, p.Z);
             }
+            set => SetPositionAndRotation(value, rotation);
         }
 
         public Quaternion rotation
@@ -94,6 +97,7 @@ namespace UnityEngine
                 var q = WorldRotation;
                 return new(q.X, q.Y, q.Z, q.W);
             }
+            set => SetPositionAndRotation(position, value);
         }
 
         public Vector3 localPosition

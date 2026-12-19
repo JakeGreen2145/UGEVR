@@ -30,17 +30,28 @@ namespace Ugevr
         public StoredVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
             AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
             VisualSource reviewedSource, Func<string> resolveCurrent)
+            : this(mainThread, snapshot, gameId, buildSha256, reviewedSelector, selectorRevision, ruleRevision,
+                   calibrationRevision, reviewedSource, resolveCurrent, null)
+        {
+        }
+
+        public StoredVisualAttachment(Thread mainThread, string snapshot, string gameId, string buildSha256,
+            AuthoringSelector reviewedSelector, long selectorRevision, long ruleRevision, long calibrationRevision,
+            VisualSource reviewedSource, Func<string> resolveCurrent, string selectorRole)
         {
             if (mainThread == null || mainThread != Thread.CurrentThread)
                 throw new ArgumentException("Enable the attachment on its Unity thread.");
             if (reviewedSelector == null || resolveCurrent == null || string.IsNullOrEmpty(gameId) ||
                 gameId.Length > 64 || !IsHash(buildSha256) ||
-                reviewedSource < VisualSource.Hmd || reviewedSource > VisualSource.RightGrip)
+                reviewedSource < VisualSource.Hmd || reviewedSource > VisualSource.RightGrip ||
+                (selectorRole != null && selectorRole != "attachment"))
                 throw new ArgumentException("Incomplete attachment approval.");
 
             var fields = Parse(snapshot);
             var path = reviewedSelector.Path;
-            if (fields.Count != 14 + path.Length || reviewedSelector.ComponentType != null ||
+            if (fields.Count != 14 + path.Length + (selectorRole == null ? 0 : 1) ||
+                (selectorRole != null && Get(fields, "selector_role") != selectorRole) ||
+                reviewedSelector.ComponentType != null ||
                 Get(fields, "schema_version") != "1" || Get(fields, "kind") != "visual_attachment_snapshot" ||
                 Get(fields, "game_id") != gameId || Get(fields, "build_sha256") != buildSha256 ||
                 Get(fields, "scene_name") != reviewedSelector.SceneName || Get(fields, "component_type") != "" ||

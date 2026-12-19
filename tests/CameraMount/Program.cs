@@ -9,6 +9,17 @@ using UnityEngine;
 using Vector3 = System.Numerics.Vector3;
 using Quaternion = System.Numerics.Quaternion;
 
+if (args.Length == 3 && args[0] == "--reload-saved-mount")
+{
+    MountPersistenceChecks.Reload(args[1], args[2]);
+    return;
+}
+if (args.Length == 3 && args[0] == "--reload-selector-roles")
+{
+    SelectorRoleChecks.Reload(args[1], args[2]);
+    return;
+}
+
 static void Check(bool condition, string reason)
 {
     if (!condition) throw new InvalidOperationException(reason);
@@ -35,6 +46,8 @@ var proposal = Path.Combine(directory, "proposal.yaml");
 var mountFile = Path.Combine(directory, "mount.yaml");
 var game = "assigned:802937e8-c98a-41cc-a06a-5cc65504e60d";
 var build = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(CameraMount).Assembly.Location)));
+MountPersistenceChecks.Run(cli, directory);
+SelectorRoleChecks.Run(cli, directory);
 
 Dictionary<string, string> Select(string action, bool wrongBuild = false)
 {

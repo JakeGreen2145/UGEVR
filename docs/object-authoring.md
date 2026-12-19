@@ -117,6 +117,16 @@ cleanup token if a partial subscription could not be removed.
 
 The offline controller stores one explicitly selected row per game and build under `games/<game-id digest>/personal/selectors/<build-sha256>.yaml` in the specified profile store. It does not change profile settings, launch a player or grant permission to edit objects. The author supplies the approved row and build identity. The controller cannot verify the live scope, uniqueness or installed build.
 
+Use `selector save --selector-role attachment` or `--selector-role mount`
+when an attachment and a camera mount need different targets for the same
+game and build. Use the same flag on `selector load`. Each role has its own
+file and revision under `personal/selectors/<role>/<build>.yaml`. The
+controller adds a `selector_role` field to the saved record. A revision in
+one role cannot authorize an edit in another. The ordinary selector and
+desktop selection workflow still use the original default file when the
+flag is omitted. The role selects a stored record; live approval follows
+fresh resolution in the appropriate scope.
+
 Create a separate UTF-8 input file such as `selection.yaml`. Replace the example identity in both the file and commands. Version 1 uses a flat YAML mapping with double-quoted JSON strings for every value. Include every field, with consecutive zero-based path keys. Use an empty component string for a GameObject.
 
 ```yaml
