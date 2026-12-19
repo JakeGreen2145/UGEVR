@@ -1,26 +1,28 @@
 # Primary desktop spectator output
 
-This is the completed-pair portion of #57. The injector does not call it yet.
-There is no setting, startup hook or automatic activation in this change.
+The OpenVR injector can show either completed eye on the primary desktop.
+The default leaves normal game output alone. In the injector configuration,
+select an eye and specify the known source orientation for the game.
+
+```ini
+[Spectator]
+Eye = Left
+SourceOrientation = Upright
+```
+
+Choose `Off`, `Left` or `Right`. An unspecified orientation skips the copy.
+Set `UpsideDown` for vertically inverted sources. The injector reads the
+bound values per pair. File changes take effect after a configuration
+reload or restart. This is an optional view of the submitted eye, so
+desktop-only menus can be obscured. Use Off for normal desktop interaction.
 
 ## Integration
 
-Keep one Ugevr.SpectatorOutput per injector lifetime, including across mode
-switches and generation changes. Default SpectatorEye to Off. Require explicit
-Left or Right and a known source orientation before enabling.
-
-In Injector.Tick on the Unity thread via EndFrames, snapshot pairGeneration
-and pairFrame from generation and frameId before rendering the two eyes.
-After both eyes, camera/UI restoration, pair rejection checks and native
-pointer revalidation, insert the following immediately after the phase=2
-assignment ending in ++rendered, before capture-request consumption.
-The native submit event has been queued at this point. GPU completion and
-compositor acceptance remain unknown.
-
-```csharp
-var result = spectator.Present(generation, pairGeneration, pairFrame,
-    eyes[0], eyes[1], selectedEye, sourceOrientation);
-```
+The Unity end-of-frame owner snapshots generation and frame before drawing.
+After camera and UI restoration, pointer revalidation and queuing native
+submission, it offers the pair to one presenter before capture consumption.
+An exception in drawing or restoring state disables output for this injector
+lifetime. GPU completion and compositor acceptance remain unknown.
 
 Supply only the current synchronous pair while the owner guarantees target
 identity and lifetime. Never queue borrowed textures for later use. The active
