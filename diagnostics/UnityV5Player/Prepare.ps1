@@ -5,6 +5,7 @@ param(
     [switch]$CheckWarp,
     [switch]$ScriptedXR,
     [switch]$Camera,
+    [switch]$Transport,
     [Parameter(Mandatory)][string]$Root
 )
 $ErrorActionPreference = 'Stop'
@@ -28,8 +29,10 @@ $plugin = "$project\Assets\Plugins\x86_64"
 $null = New-Item -ItemType Directory -Path $plugin,"$project\Assets\Editor","$project\Packages","$project\ProjectSettings"
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$project\Packages\manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$project\ProjectSettings\ProjectVersion.txt"
+if ($Transport) { $Camera = $true }
 $fixture = if ($Camera) { "$PSScriptRoot\..\UnityV5Camera" } else { $PSScriptRoot }
-Copy-Item -LiteralPath "$fixture\V5PlayerProbe.cs" -Destination "$project\Assets"
+$player = if ($Transport) { "$PSScriptRoot\..\UnityV5Transport" } else { $fixture }
+Copy-Item -LiteralPath "$player\V5PlayerProbe.cs" -Destination "$project\Assets"
 Copy-Item -LiteralPath "$fixture\BuildV5Player.cs" -Destination "$project\Assets\Editor"
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
@@ -38,6 +41,7 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2',"/I$api")
+    $hostFlags = $flags
     $native = @()
     $managedInputs = @()
     $extraModes = @()
@@ -63,16 +67,45 @@ try {
             $extraModes = 'revision','generation','number','time','epoch'
         }
     }
-    & $tools.Compiler @flags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" "$PSScriptRoot\Probe.cpp" @native /FeUgevrV5Player.dll /link /Brepro
+    $name = 'UgevrV5Player'
+    $bridge = "$PSScriptRoot\Probe.cpp"
+    if ($Transport) {
+        $kind = 'v5-transport'
+        $name = 'UgevrV5Transport'
+        $bridge = "$repo\src\V5RenderTransport.cpp"
+        Copy-Item -LiteralPath "$repo\src\V5RenderTransport.cs" -Destination "$project\Assets"
+        $managedInputs += "Assets\V5RenderTransport.cs"
+        # Link the opt-in host DLL without any scripted code as a separate check.
+        $null = New-Item -ItemType Directory -Path "$project\HostOnly"
+        & $tools.Compiler @hostFlags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" $bridge @($native[1..($native.Length-1)]) "/FeHostOnly\$name.dll" /link /Brepro
+        if ($LASTEXITCODE) { throw 'Host DLL compilation failed' }
+        $exports = & (Join-Path (Split-Path $tools.Compiler) 'dumpbin.exe') /exports /imports "HostOnly\$name.dll"
+        if ($LASTEXITCODE -or !($exports -match '\bV5Bind\b') -or !($exports -match '\bV5Predict\b') -or
+            ($exports -match 'Fixture|ProbePredict|openxr_loader|openvr_api')) { throw 'Unexpected host DLL surface' }
+        'PASS host-only DLL imports and exports'
+        $flags += '/DUGEVR_V5_FIXTURE'
+    }
+    & $tools.Compiler @flags /LD /DUGEVR_V5_PLAYER "$PSScriptRoot\..\UnityV5Copy\Copy.cpp" $bridge @native "/Fe$name.dll" /link /Brepro
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
     if ($CheckWarp) {
-        & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" UgevrV5Player.lib d3d12.lib dxgi.lib /FeChecks.exe
+        & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" "$name.lib" d3d12.lib dxgi.lib /FeChecks.exe
         if ($LASTEXITCODE) { throw 'WARP test compilation failed' }
         $modes = 'pass','pixels','reset','max','thread','late','boot','pending','marker',
                  'issuer','wrongId','sealed','duplicate'
         if ($Camera) { $modes = 'pass','swapped','stale','revision','pending','late','boot','issuer' }
+        if ($Transport) { $modes = 'pass','late','boot','skip','marker','pending','stop','reset','private','wrong','max','revision','swapped','unbound' }
+        if ($Transport) {
+            & $tools.Compiler @flags /LD /DWARP_HOST "$PSScriptRoot\Checks.cpp" "$name.lib" d3d12.lib dxgi.lib /FeWarpHost.dll
+            if ($LASTEXITCODE) { throw 'Managed WARP host compilation failed' }
+            & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /nowarn:0649 /out:ManagedChecks.exe /main:ManagedChecks `
+                "$repo\tests\OpenXRBuiltInSurface.cs" "$fixture\OwnerChecks.cs" "$player\ManagedChecks.cs" `
+                @($managedInputs | Where-Object { $_ -ne 'Assets\CameraCurrentScope.cs' })
+            if ($LASTEXITCODE) { throw 'Managed WARP test compilation failed' }
+            $extraModes = @('managed')
+        }
         foreach ($mode in ($modes + $extraModes)) {
             $start = [Diagnostics.ProcessStartInfo]::new("$project\Checks.exe", $mode)
+            if ($mode -eq 'managed') { $start = [Diagnostics.ProcessStartInfo]::new("$project\ManagedChecks.exe") }
             $start.UseShellExecute = $false
             $start.CreateNoWindow = $true
             $start.RedirectStandardOutput = $true
@@ -94,7 +127,7 @@ try {
         "/r:$managed\UnityEditor.dll" "/r:$managed\UnityEngine\UnityEngine.CoreModule.dll" "/r:$managed\UnityEngine\UnityEngine.dll" `
         Assets\V5PlayerProbe.cs Assets\Editor\BuildV5Player.cs @managedInputs
     if ($LASTEXITCODE) { throw 'Managed references failed' }
-    Copy-Item -LiteralPath .\UgevrV5Player.dll -Destination $plugin
+    Copy-Item -LiteralPath ".\$name.dll" -Destination $plugin
     $inputs = [ordered]@{}
     foreach ($file in (Get-ChildItem Assets,Packages,ProjectSettings -File -Recurse)) {
         $inputs[$file.FullName.Substring($project.Length+1)] = (Get-FileHash -LiteralPath $file.FullName).Hash

@@ -15,7 +15,9 @@ public static class BuildV5Player
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
         PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
         PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.Direct3D12 });
-        var plugin = (PluginImporter)AssetImporter.GetAtPath("Assets/Plugins/x86_64/UgevrV5Player.dll");
+        var path = "Assets/Plugins/x86_64/";
+        var name = System.IO.File.Exists(path + "UgevrV5Transport.dll") ? "UgevrV5Transport.dll" : "UgevrV5Player.dll";
+        var plugin = (PluginImporter)AssetImporter.GetAtPath(path + name);
         plugin.SetCompatibleWithAnyPlatform(false);
         plugin.SetCompatibleWithEditor(false);
         plugin.SetCompatibleWithPlatform(target, true);

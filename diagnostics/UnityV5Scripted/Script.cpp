@@ -1,4 +1,8 @@
 #include "Script.h"
+#ifdef UGEVR_V5_FIXTURE
+#include "../UnityV5Transport/Fixture.h"
+#include <atomic>
+#endif
 #include "../UnityV5OpenXR/StagedD3D12OpenXR.h"
 #include <cstdio>
 #include <cmath>
@@ -33,6 +37,9 @@ Identity tag{};
 DWORD owner;
 bool validated, submitted, closed, rejected, ready;
 unsigned phase;
+#ifdef UGEVR_V5_FIXTURE
+bool skip;
+#endif
 uint64_t counter;
 
 XrResult XRAPI_CALL Requirements(XrInstance, XrSystemId, XrGraphicsRequirementsD3D12KHR* out) {
@@ -78,6 +85,10 @@ XrResult XRAPI_CALL Color(XrSession, const XrSwapchainCreateInfo* info, XrSwapch
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL Poll(XrInstance, XrEventDataBuffer* out) {
+#ifdef UGEVR_V5_FIXTURE
+    static unsigned polls;
+    if (++polls != 2) return XR_EVENT_UNAVAILABLE;
+#endif
     XrEventDataSessionStateChanged change{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr, session, XR_SESSION_STATE_READY};
     std::memcpy(out, &change, sizeof(change));
     return XR_SUCCESS;
@@ -93,6 +104,9 @@ XrResult XRAPI_CALL Wait(XrSession, const XrFrameWaitInfo*, XrFrameState* state)
     phase = 1;
     state->predictedDisplayTime = display;
     state->shouldRender = XR_TRUE;
+#ifdef UGEVR_V5_FIXTURE
+    if (skip) state->shouldRender = XR_FALSE;
+#endif
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL Begin(XrSession, const XrFrameBeginInfo*) {
@@ -107,7 +121,7 @@ XrResult XRAPI_CALL Locate(XrSession, const XrViewLocateInfo* info, XrViewState*
     *count = 2;
     for (unsigned i = 0; i < 2; ++i) {
 #ifdef UGEVR_V5_CAMERA
-        const float head = tag.number == 1 ? .125f : tag.number == 2 ? -.125f : 0.f;
+        const float head = tag.number % 3 == 1 ? .125f : tag.number % 3 == 2 ? -.125f : 0.f;
         const float shift = i ? .0625f : -.0625f;
         out[i].pose = {{0, 0, 0, 1}, {head + (i ? .03125f : -.03125f), 0, 0}};
         out[i].fov = {atanf(-1.f + shift), atanf(1.f + shift), atanf(.5f), atanf(-.5f)};
@@ -165,6 +179,9 @@ D3D12SessionDispatch dispatch{Requirements, Create, Local, Color, Poll,
     [](XrSpace) { return XR_SUCCESS; },
     [](XrSession) { return XR_SUCCESS; },
     {Enumerate, Wait, Begin, Locate, Acquire, WaitImage, Release, End}, Formats};
+#ifdef UGEVR_V5_FIXTURE
+#include "../UnityV5Transport/Fixture.inl"
+#else
 // One disposable pinned process. Only the issuing thread destroys a retired session.
 v5xr::StagedD3D12OpenXR* route;
 }
@@ -248,4 +265,5 @@ extern "C" __declspec(dllexport) int ProbeValidate(const scripted::Identity* cur
 
 #ifdef UGEVR_V5_CAMERA
 #include "../UnityV5Camera/CameraPrediction.inl"
+#endif
 #endif

@@ -1,0 +1,102 @@
+# Unity v5 D3D12 render transport
+
+## Host contract
+
+Activation is opt-in. No shared injector, loader, package or controller selects
+this route. The offline build below emits two distinct binaries.
+
+* `HostOnly/UgevrV5Transport.dll` contains the host transport, Unity v5 staging,
+  private queue transfer and OpenXR D3D12 session. No fixture dispatch, runtime
+  discovery or loader import is linked. Keep this file separate from the test project assets.
+* `Assets/Plugins/x86_64/UgevrV5Transport.dll` adds the scripted dispatch, counters
+  and independent swapchain readback. Only this build is for the controlled run.
+
+For an explicitly enabled host, use the declarations in `src/V5RenderTransport.h`
+and the managed sources listed in the transport preparation step. The shared
+OpenXRD3D11Handoff file supplies the existing value layout only. All public calls
+except GL delivery belong on one non-reentrant Unity issuer thread.
+
+1. Load through Unity's plugin mechanism. Construct `V5RenderTransport(GL.IssuePluginEvent)`,
+   call Start once and wait for Initialized on later ticks. UnityPluginLoad only
+   captures the registry. The GL bootstrap owns device registration.
+2. Allocate two persistent distinct single-sample linear Built-in render textures
+   with depth, no mipmaps and a nonzero revision. On the same issuer, the native host
+   calls V5Bind once with its dedicated XrInstance, system ID, complete
+   D3D12SessionDispatch, both native texture pointers, revision and compatible
+   DXGI format. Require return 1. Keep the instance, function providers, texture
+   owners and plugin alive until closure. The host must not separately poll that
+   instance or submit frames. The session uses a private direct queue.
+3. Construct V5StereoCamera with that transport, desktop camera, targets, revision,
+   tracking origin and units per meter. Call Tick once per update. A false result
+   can mean waiting for READY, a balanced skipped frame, or a pending pair.
+   A true result means the matching projection and private transfer retired.
+   Keep the targets exclusively leased. The owner only renders again after
+   retirement. The dispatch supplies the actual predicted time, poses and FOVs.
+4. On stop, exception, binding change or reset, cease ticking. Retry owner.Stop
+   (transport.Stop before owner creation) on the issuer under the host deadline.
+   Never reuse or release on a pending result, timeout or exception. Lost delivery,
+   unconfirmed signals or failed destruction can require retention until process
+   exit. No arbitrary-thread unregister occurs on plugin unload.
+
+One pinned plugin lifecycle supports one session binding and one pair in flight.
+Each GL delivery carries an increasing positive signed int scoped to its callback.
+The wrapper atomically claims that number and forwards the immutable reserved
+Unity ID and producer token. No slot array grows, and scheduling refuses before
+wrap. Device reset invalidates the binding. This version does not rebind or
+restart within the same process. A blocked host OpenXR call still depends on the
+host's runtime returning. The controlled fixture has external process deadlines.
+
+## Offline checks
+
+On the primary desktop use a clean checkout at the reviewed SHA and a fresh root.
+Keep the prepared digest and console log outside that project.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File diagnostics/UnityV5Camera/TestOwner.ps1
+python -B diagnostics/UnityV5Player/test_observe.py
+python -B diagnostics/UnityV5Camera/test_receipt.py
+python -B diagnostics/UnityV5Transport/test_receipt.py
+$probe = 'diagnostics\UnityV5Player'
+$editor = 'C:\Program Files\Unity\Hub\Editor\2019.4.31f1\Editor\Unity.exe'
+$root = Join-Path $env:TEMP ('v5-transport-' + [guid]::NewGuid().ToString('N'))
+powershell -NoProfile -ExecutionPolicy Bypass -File "$probe\Prepare.ps1" -Root $root -Editor $editor -Transport -CheckWarp
+$sha = (Get-FileHash "$root\preflight.json" -Algorithm SHA256).Hash
+$sha
+```
+
+Stop at the first refusal. Require the owner pass, 18 receipt tests, the host
+import/export check, 15 WARP passes and a matching v5-transport preflight hash.
+The native stress case renders 128 pairs. The CLR host crosses the DLL boundary
+for 48 pairs and cancels pair 49 before GL delivery. Both use CPU WARP.
+Faults include interrupted bootstrap, stale delivery, reset, skipped frame,
+wrong-thread callbacks, held producer and private fences, invalid completion,
+changed revision, swapped eyes and missing host binding.
+
+## One authorized observation
+
+Only the exclusive validator after separate authorization and lease claim may run
+the following once. Use the prepared root, pinned digest and exact checkout.
+Do not start an external compositor. Allow 240 seconds for the editor and 60 for
+the player. The scripted player bounds rendering at 1800 updates or 20 seconds
+and cleanup at 180 updates or 3 seconds.
+
+```powershell
+python -B "$probe\observe.py" observe $root --editor $editor --preflight-sha256 $sha --transport
+```
+
+Replay is offline.
+
+```powershell
+python -B "$probe\observe.py" replay $root --preflight-sha256 $sha --transport
+```
+
+Require Win64 Mono Unity 2019.4.31f1 Built-in D3D12, exits zero, 48 ordered
+scripted projections and 96 draws. Times start at 123456789 and increase by
+11111111. Both identities must match each time with unchanged generation,
+revision and epoch. Boot, copy and final marker must share a render thread
+distinct from the issuer. Require increasing original fences, completed private
+transfer and readback, 8192 matched pixels per eye every pair, restored desktop,
+session closure and drain. The 16 by 16 white square on opaque black occupies
+rows [24,40) with horizontal centers cycling (70,58), (62,50), (78,66).
+Preserve logs, run, build, exits, replay and zero-residual process cleanup
+evidence separately, including on failure. No retries. Report first divergence.
