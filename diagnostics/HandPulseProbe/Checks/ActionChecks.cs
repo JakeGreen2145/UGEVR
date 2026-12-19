@@ -11,6 +11,38 @@ internal static class ActionChecks
         if (!ok) throw new Exception(name);
     }
 
+    // Exercise the unmanaged IVRInput_011 call boundary rather than a managed delegate round-trip.
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    static unsafe Error NativeBinding(ulong action, byte* rows, uint size, uint capacity, uint* count)
+    {
+        if (action != 11 || size != 544 || capacity != 2) return Error.InvalidParam;
+        var bytes = new Span<byte>(rows, 544);
+        "/user/hand/left"u8.CopyTo(bytes);
+        "/output/haptic"u8.CopyTo(bytes[128..]);
+        "vibration"u8.CopyTo(bytes[512..]);
+        *count = 1;
+        return Error.None;
+    }
+
+    internal static unsafe void CheckBindingAbi()
+    {
+        var table = Marshal.AllocHGlobal(Marshal.SizeOf<IVRInput>());
+        try
+        {
+            new Span<byte>((void*)table, Marshal.SizeOf<IVRInput>()).Clear();
+            delegate* unmanaged[Stdcall]<ulong, byte*, uint, uint, uint*, Error> fn = &NativeBinding;
+            Marshal.WriteIntPtr(table, (int)Marshal.OffsetOf<IVRInput>("GetActionBindingInfo"), (IntPtr)fn);
+            var rows = new InputBindingInfo_t[2];
+            uint count = 0;
+            var result = new CVRInput(table).GetActionBindingInfo(11, rows,
+                (uint)Marshal.SizeOf<InputBindingInfo_t>(), ref count);
+            Check(result == Error.None && count == 1 && rows[0].rchDevicePathName == "/user/hand/left" &&
+                  rows[0].rchInputPathName == "/output/haptic" && rows[0].rchInputSourceType == "vibration",
+                  "native binding fields");
+        }
+        finally { Marshal.FreeHGlobal(table); }
+    }
+
     static void VerifyManifest(string path, Isolation session)
     {
         Check(Path.IsPathFullyQualified(path) &&
@@ -50,6 +82,8 @@ internal static class ActionChecks
     public static void Run(CVRSystem system, Isolation session, Func<bool> isolated, StringWriter log,
                            string fault, Action attempted)
     {
+        bool observe = fault.StartsWith("inspect", StringComparison.Ordinal);
+        long clock = 0;
         var manifests = new List<string>();
         var calls = new List<(ulong action, float start, float duration, float hz, float amplitude, ulong source)>();
         var times = new List<long>();
@@ -73,9 +107,9 @@ internal static class ActionChecks
         };
         table.GetInputSourceHandle = (IntPtr path, ref ulong handle) => {
             handle = Marshal.PtrToStringUTF8(path) switch {
-                "/user/hand/left" => 21, "/user/hand/right" => fault == "alias" ? 21ul : 22ul, _ => 0
+                "/user/hand/left" => 21, "/user/hand/right" => fault is "alias" or "inspectAlias" ? 21ul : 22ul, _ => 0
             };
-            if (updates > 0 && fault == "changedSource" && handle == 21) handle++;
+            if (updates > 0 && fault is ("changedSource" or "inspectChange") && handle == 21) handle++;
             return Error.None;
         };
         table.UpdateActionState = (sets, size, count) => {
@@ -83,11 +117,25 @@ internal static class ActionChecks
             return count == 1 && sets[0].ulActionSet == 10 && size == Marshal.SizeOf<VRActiveActionSet_t>() &&
                    fault != "update" ? Error.None : Error.InvalidParam;
         };
-        table.IsUsingLegacyInput = () => fault == "legacyInput" ||
+        table.IsUsingLegacyInput = () => fault is "legacyInput" or "inspectLegacy" ||
             (fault == "legacyAtOutput" && originsRead == 2) || (fault == "legacyLater" && updates == 2);
+        table.GetActionBindingInfo = (ulong action, InputBindingInfo_t[] rows, uint size, uint capacity, ref uint count) => {
+            if (!observe || capacity != 2 || size != Marshal.SizeOf<InputBindingInfo_t>() ||
+                action is not (11 or 12) || fault == "inspectBindingError") return Error.InvalidParam;
+            if (fault == "inspectEmpty" && updates == 0) return Error.NoData;
+            count = fault == "inspectMulti" ? 2u : 1u;
+            if (fault == "inspectEmpty") return Error.None;
+            var bytes = MemoryMarshal.AsBytes(rows.AsSpan());
+            string source = action == 11 && fault != "inspectSwap" ? "/user/hand/left" : "/user/hand/right";
+            System.Text.Encoding.ASCII.GetBytes(source, bytes);
+            System.Text.Encoding.ASCII.GetBytes("/output/haptic", bytes[128..]);
+            return Error.None;
+        };
         table.GetActionOrigins = (set, action, origins, count) => {
             originsRead++;
-            if (set != 10 || updates != calls.Count + 1) return Error.InvalidParam;
+            if (fault == "inspectEmpty") return updates == 0 ? Error.NoData : Error.None;
+            if (observe && (fault == "inspectMissing" || clock < 250 && fault == "inspectDelayed")) return Error.None;
+            if (set != 10 || !observe && updates != calls.Count + 1) return Error.InvalidParam;
             origins[0] = fault == "lost" && calls.Count > 0 ? 0 : action + 20;
             if (fault == "originsError") return Error.InvalidParam;
             if (fault == "missingRight" && action == 12) origins[0] = 0;
@@ -97,7 +145,7 @@ internal static class ActionChecks
         table.GetOriginTrackedDeviceInfo = (ulong origin, ref InputOriginInfo_t info, uint size) => {
             info.devicePath = fault == "wrongHand" ? 21 : origin - 10;
             if (fault == "infoError" && origin == 32) return Error.InvalidParam;
-            info.trackedDeviceIndex = fault == "wrongIndex" ? 2u : (uint)(origin - 30);
+            info.trackedDeviceIndex = fault is "wrongIndex" or "inspectWrong" ? 2u : (uint)(origin - 30);
             return Error.None;
         };
         table.TriggerHapticVibrationAction = (action, start, duration, hz, amplitude, source) => {
@@ -112,8 +160,37 @@ internal static class ActionChecks
         try
         {
             Marshal.StructureToPtr(table, pointer, false);
-            bool success = ActionStimulus.Run(system, new CVRInput(pointer), session, isolated, log);
+            bool success = ActionStimulus.Run(system, new CVRInput(pointer), session, isolated, log, observe,
+                () => clock, ms => clock += fault == "inspectTimeout" ? 3500 : ms);
             string trace = log.ToString();
+            if (observe)
+            {
+                VerifyManifest(manifests.Single(), session);
+                Check(calls.Count == 0 && success == (fault == "inspectDelayed"), fault + trace);
+                if (fault is "inspectEmpty" or "inspectDelayed" or "inspectMissing" or "inspectBindingError")
+                {
+                    var rows = trace.Split('\n').Where(s => s.StartsWith('{')).Select(s => JsonElement.Parse(s)).ToArray();
+                    Check(updates == 5 && originsRead == 12 && rows.Length == 12 && clock == 2000, trace);
+                    for (int i = 0; i < rows.Length; i++)
+                    {
+                        var row = rows[i];
+                        if (fault == "inspectEmpty")
+                            Check(row.GetProperty("empty").GetBoolean() == (i >= 2) &&
+                                  row.GetProperty("query").GetString() == (i >= 2 ? "None" : "NoData"), trace);
+                        Check(row.GetProperty("update").GetInt32() == i / 2 &&
+                              row.GetProperty("action").GetUInt64() == (ulong)(11 + i % 2) &&
+                              row.GetProperty("bound").GetBoolean() == (fault is not ("inspectBindingError" or "inspectEmpty")) &&
+                              row.GetProperty("identified").GetBoolean() ==
+                                  (fault == "inspectBindingError" || fault == "inspectDelayed" && i >= 6), trace);
+                    }
+                }
+                else Check(trace.Contains(fault switch {
+                    "inspectAlias" => "aliased_handles", "inspectTimeout" => "observation_deadline",
+                    "inspectChange" => "route_changed", "inspectLegacy" => "legacy_input_active",
+                    "inspectLate" => "inventory_or_input", _ => "ambiguous_or_mismatched_route"
+                }), trace);
+                return;
+            }
             Check(success == (fault == "ok") && trace.Length > 0, fault + trace);
             bool setup = BindingFaults.ContainsKey(fault) || fault is "ok" or "manifest" or "set" or "lookup" or "alias" or "update" or "ambiguous"
                 or "legacyInput" or "legacyAtOutput" or "legacyLater" or "wrongHand" or "reject" or "throw" or "config" or "changed" or "lost" or "lastGate" or "latePose" or "swapDuringPose";
