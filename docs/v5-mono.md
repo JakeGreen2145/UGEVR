@@ -130,5 +130,5 @@ on a moving chart. The private scripted loader verified every pixel.
 The [standalone resolve](../diagnostics/UnityV5OpenXR/Resolve.md) has
 separate CPU WARP coverage. Neither test establishes external compositor
 acceptance, tracking or headset presentation.
-The optional eye scale has [offline grid coverage](../diagnostics/UnityV5Mono/Validation.md#eye-scale-grid).
+The optional eye scale has [offline grid coverage and separate player profiles](../diagnostics/UnityV5Mono/Validation.md#eye-scale-grid).
 The controlled player observations below that section used default sizing.

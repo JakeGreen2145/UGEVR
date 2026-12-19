@@ -68,7 +68,7 @@ class ManagedChecks
             int a = x(left), b = x(left + .0625);
             if (a < b) rects.AddRange(new int[] { a, 0, b, h });
         }
-        foreach (double top in new double[] { .5, .25, 0, -.25, -.4375 })
+        foreach (double top in new double[] { .5, .3125, .125, -.0625, -.25, -.4375 })
             rects.AddRange(new int[] { 0, y(top), w, y(top - .0625) });
         WarpGrid(draw, index, rects.ToArray(), rects.Count / 4);
     }
@@ -76,7 +76,7 @@ class ManagedChecks
     static void Recovery(string mode, V5RenderTransport transport, Action deliver, Func<IntPtr> callback,
                          Func<int> serial, IntPtr a, IntPtr b)
     {
-        int gridWidth = mode == "scale75" ? 96 : mode == "msaa-scale125" ? 160 : 0;
+        int gridWidth = mode == "scale75" ? 96 : mode == "scale125" || mode == "msaa-scale125" ? 160 : 0;
         var desktop = new Camera();
         var active = RenderTexture.active = new RenderTexture();
         var targets = new RenderTexture[2];
@@ -437,7 +437,7 @@ class ManagedChecks
         int scaleMilli;
         string option = request ? "-ugevrOpenXRV5MSAA4x" : "-ugevrOpenXRV5";
         string[] command = new [] { "player", option, args[0] };
-        if (mode == "scale75" || mode == "msaa-scale125" || mode == "scale-limit")
+        if (mode == "scale75" || mode == "scale125" || mode == "msaa-scale125" || mode == "scale-limit")
             command = new [] { "player", "-ugevrV5EyeScale=" + (mode == "scale75" ? "0.75" : "1.25"), option, args[0] };
         string path = V5MonoOptions.Loader(command, out resolve, out scaleMilli);
         Check(scaleMilli == (mode == "scale75" ? 750 : command.Length == 4 ? 1250 : 1000));
@@ -530,7 +530,7 @@ class ManagedChecks
         if (unavailable || args[1] == "missing" || mode == "scale-limit") Check(!resultOpen);
         else
         {
-            if (mode == "scale75" || mode == "msaa-scale125")
+            if (mode == "scale75" || mode == "scale125" || mode == "msaa-scale125")
             {
                 Check(resultOpen && w == (mode == "scale75" ? 96 : 160) && h == w / 2);
                 Check(V5Connect(a, b, 1) == 0); // original, unscaled pair

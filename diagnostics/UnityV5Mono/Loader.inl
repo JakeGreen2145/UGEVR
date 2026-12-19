@@ -17,7 +17,7 @@ const UINT& height = imageHeight;
 UINT64 privateDone;
 UINT pixels[2], resolved[2];
 bool sampleProof, recovery;
-UINT gridWidth;
+UINT gridWidth, white[2];
 UINT sessionWidth, sessionHeight;
 bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
     constexpr UINT centers[3][2] = {{70, 58}, {62, 50}, {78, 66}};
@@ -27,7 +27,8 @@ bool Match(const BYTE* pixel, UINT x, UINT y, UINT eye) {
         const UINT column = x * 128 / width, row = y * 64 / height;
         const UINT offset = centers[tag.number % 3][eye] + 2;
         const BYTE value = ((column + 128 - offset) % 16 < 4 ||
-                            row % 16 < 4 || row >= 60) ? 255 : 0;
+                            row % 12 < 4) ? 255 : 0;
+        if (pixel[0] == 255) ++white[eye];
         return pixel[0] == value && pixel[1] == value && pixel[2] == value && pixel[3] == 255;
     }
     const auto scale = width / 128;
@@ -76,7 +77,7 @@ XrResult XRAPI_CALL CreateTracked(XrInstance i, const XrSessionCreateInfo* info,
     // Views can change the recommendation before the old session closes.
     sessionWidth = width;
     sessionHeight = height;
-    if (proof && (recovery || Requested(L"-v5FixtureSessionReset"))) {
+    if (proof && (gridWidth || recovery || Requested(L"-v5FixtureSessionReset"))) {
         fprintf(proof, "session created=%u retired=%llu\n", ++created, tag.number);
         fflush(proof);
     }
@@ -94,19 +95,19 @@ XrResult XRAPI_CALL Views(XrInstance i, XrSystemId system, XrViewConfigurationTy
                 out[k] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, w, UINT_MAX, 65, UINT_MAX, 1, 1};
             return XR_SUCCESS;
         }
-        gridWidth = Requested(L"-warpGrid75") ? 96 : Requested(L"-warpGrid125") ? 160 : 0;
-        if (gridWidth) {
-            const UINT factor = tag.number >= 60 ? 2 : 1;
-            imageWidth = gridWidth * factor;
-            imageHeight = imageWidth / 2;
-            // Opposite eyes constrain the common width and height.
-            out[0] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 128 * factor, 256 * factor,
-                      72 * factor, 128 * factor, 1, 1};
-            out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 144 * factor, 256 * factor,
-                      64 * factor, 128 * factor, 1, 1};
-            if (Requested(L"-warpTightLimit")) out[1].maxImageRectWidth = 144 * factor;
-            return XR_SUCCESS;
-        }
+    }
+    gridWidth = Requested(L"-v5FixtureGrid75") ? 96 : Requested(L"-v5FixtureGrid125") ? 160 : 0;
+    if (gridWidth) {
+        const UINT factor = tag.number >= 60 ? 2 : 1;
+        imageWidth = gridWidth * factor;
+        imageHeight = imageWidth / 2;
+        // Opposite eyes constrain the common width and height.
+        out[0] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 128 * factor, 256 * factor,
+                  72 * factor, 128 * factor, 1, 1};
+        out[1] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 144 * factor, 256 * factor,
+                  64 * factor, 128 * factor, 1, 1};
+        if (GetModuleHandleW(L"WarpHost.dll") && Requested(L"-warpTightLimit")) out[1].maxImageRectWidth = 144 * factor;
+        return XR_SUCCESS;
     }
     if (tag.number == 60 && (recovery || Requested(L"-v5FixtureResize"))) {
         imageWidth = 256;
@@ -130,7 +131,7 @@ XrResult RecordPair() {
         return XR_ERROR_VALIDATION_FAILURE;
     fprintf(proof, "pair %llu %lld %u %u", ++tag.number, display, pixels[0], pixels[1]);
     if (sampleProof) fprintf(proof, " resolved=%u,%u rgba=63,0,189,255", resolved[0], resolved[1]);
-    if (gridWidth) fprintf(proof, " grid=%ux%u", width, height);
+    if (gridWidth) fprintf(proof, " grid=%ux%u white=%u,%u", width, height, white[0], white[1]);
     fputc('\n', proof);
     fflush(proof);
     phase = 0;
@@ -167,7 +168,7 @@ XrResult XRAPI_CALL DestroySession(XrSession value) {
     device.Reset();
     sessionPolls = phase = 0;
     negotiation::trace += 'S';
-    if (proof && (recovery || Requested(L"-v5FixtureTargetLoss") || Requested(L"-v5FixtureSessionReset"))) {
+    if (proof && (gridWidth || recovery || Requested(L"-v5FixtureTargetLoss") || Requested(L"-v5FixtureSessionReset"))) {
         fprintf(proof, "session retired=%llu %ux%u %s\n", tag.number, sessionWidth, sessionHeight, negotiation::trace.c_str());
         fflush(proof);
     }
@@ -179,6 +180,7 @@ bool Read(ID3D12CommandQueue* binding, ID3D12Resource* resource) {
     if (flight.started || !flight.Start({resource, resource}, binding)) return false;
     pixels[0] = pixels[1] = 0;
     resolved[0] = resolved[1] = 0;
+    white[0] = white[1] = 0;
     // The WARP host holds the private queue behind a test fence. Validate
     // readback at destruction so an early destroy fails instead of blocking.
     if (GetModuleHandleW(L"WarpHost.dll") && GetEnvironmentVariableW(L"UGEVR_TEST_PRIVATE", nullptr, 0) &&
