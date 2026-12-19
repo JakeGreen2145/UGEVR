@@ -55,7 +55,14 @@ session and retains its action manifest and explicit `unityvrtest` binding
 there for inspection. It sets the manifest only for this client and updates
 only its own set. It never edits game bindings or registers an application.
 Both hand origins must resolve uniquely to the pinned sources and indices.
-If the runtime loses legacy pair visibility after manifest setup, refuses
+The action client pins the role indices and checks exact simulated serials
+and profiles before and after reading both hands through
+`GetDeviceToAbsoluteTrackingPose`. It requires connected, valid and finite
+hand poses and joystick metadata. It consumes no stick values and never
+calls `GetControllerStateWithPose`. The legacy stimulus retains its original
+joint controller-state and pose checks. This separates client input modes
+without assuming the earlier legacy reads caused the missing origin.
+If the runtime loses either hand after manifest setup, refuses
 the action set or has no ready binding, the probe stops without retry or
 legacy fallback. Live compatibility remains unverified.
 
@@ -106,7 +113,7 @@ The server logged legacy classification both before manifest registration
 and while loading the new binding. This does not establish the client's
 input mode during origin lookup. The updated probe checks
 `IVRInput.IsUsingLegacyInput()` after the first successful state update,
-including after pair reads before binding validation and again before
+including after pose reads before binding validation and again before
 submission. A positive result stops the sequence with
 `reason=legacy_input_active`. Offline checks cover legacy mode before
 origin lookup, after both origins resolve and on the second update.
