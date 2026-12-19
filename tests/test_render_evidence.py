@@ -79,7 +79,7 @@ class RenderEvidence(unittest.TestCase):
         for change, state in [
             (dict(valid=False), "invalid-window"), (dict(skippedSlots=1), "incomplete-sampling"),
             (dict(eyeSamples=True), "unavailable"), (dict(historyFrames=0), "unavailable"),
-            (dict(budgetMs=None), "unavailable"), (dict(clientP95Ms=0), "unavailable"),
+            (dict(budgetMs=None), "unavailable"), (dict(clientP95Ms=0), "invalid-p95"),
             (dict(eyesGpuP95Ms=float("inf")), "unavailable"),
             (dict(tickToSubmitP95Ms=15), "inconsistent-report"),
             (dict(tickToSubmitP95Ms=15, sampledP95WithinBudget=False), "over-budget"),
@@ -90,6 +90,15 @@ class RenderEvidence(unittest.TestCase):
                 self.assertEqual(report["timing"]["state"], state)
                 self.assertEqual(report["captures"], baseline["captures"])
         self.session.report["worker"].pop("metrics")
+        self.assertEqual(self.observe()["timing"]["state"], "unavailable")
+
+    def test_zero_p95_preserves_other_exceedances_without_certifying_window(self):
+        self.timing.update(eyesGpuP95Ms=0, tickToSubmitP95Ms=15, sampledP95WithinBudget=False)
+        timing = self.observe()["timing"]
+        self.assertEqual(timing["state"], "invalid-p95")
+        self.assertEqual(timing["p95"]["eyesGpuP95Ms"], 0)
+        self.assertEqual(timing["overBudget"], ["tickToSubmitP95Ms"])
+        self.timing["eyesGpuP95Ms"] = None
         self.assertEqual(self.observe()["timing"]["state"], "unavailable")
 
     def test_projection_only_and_unusable_records(self):

@@ -75,6 +75,12 @@ The report does not attribute one to another.
 | Each eye's `projection` | Maximum absolute differences compare the pre-callback matrix rows X, Y and W with the perspective matrix from the captured OpenVR tangents. A difference above 0.00002 can include deliberate jitter. Depth and later camera changes are outside this comparison. Missing or wrong-frame diagnostics cannot produce a match. |
 | Each eye's `submission` | Compare the eye PNG with the vertically flipped submitted BMP by RGB pixel. Inspect `differentPixels` and `comparedPixels`, or a size mismatch. Missing or unreadable files leave the comparison unavailable. A match says nothing about compositor acceptance or the displayed image. |
 
+The smoke producer withholds eye and tick-to-submit P95s for zero-duration
+totals and rejects compositor history with zero GPU or client intervals.
+An explicit zero P95 in an otherwise complete, reportedly valid window is
+`invalid-p95`. The report preserves the zero and any other series above budget.
+A missing P95 instead leaves the comparison unavailable.
+
 The collector checks at most 128 captures. Image association uses capture
 filenames. It reads only the session's local images, skips redirected bitmap
 storage, and limits each image to 64 MiB encoded and 16,777,216 pixels.

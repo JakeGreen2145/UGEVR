@@ -32,9 +32,14 @@ def timing_summary(report):
     exceeded = None
     if selected["valid"] is False:
         state = "invalid-window"
-    elif selected["valid"] and budget and eyes and frames and skipped == 0 and all(p95.values()):
+    elif (selected["valid"] and budget and eyes and frames and skipped == 0
+          and all(value is not None for value in p95.values())):
         exceeded = [key for key, value in p95.items() if value > budget]
-        if reported is not None and reported != (not exceeded):
+        # measure_eye_gpu withholds P95 for zero totals and compositor history
+        # rejects zeros. Keep any other measured exceedances without passing it.
+        if 0 in p95.values():
+            state = "invalid-p95"
+        elif reported is not None and reported != (not exceeded):
             state = "inconsistent-report"
         else:
             state = "over-budget" if exceeded else "within-budget"
