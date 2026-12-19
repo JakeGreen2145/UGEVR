@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Retained frame and pose timeline</title>
+<style>
+  body { font: 1rem system-ui,sans-serif; margin: 2rem auto; padding: 0 1rem; max-width: 78rem; color: #172635; background: #f7f9fc }
+  h1 { font-size: 2rem } h2 { font-size: 1.2rem }
+  label { display: inline-flex; flex-direction: column; gap: .35rem; margin: 0 1rem 1rem 0 }
+  label:last-child { flex-direction: row }
+  select, button { font: inherit; padding: .4rem; color: inherit }
+  section { background: white; border: 1px solid #bac8d7; padding: 1rem; overflow: auto; margin: 1rem 0 }
+  table { width: 100%; border-collapse: collapse; text-align: left }
+  th, td { padding: .5rem; border-bottom: 1px solid #d3dce6 }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere }
+  #axis { position: relative; height: 8rem; margin: 1rem; border-bottom: 2px solid #576d83 }
+  #axis button { position: absolute; transform: translateX(-50%); background: #dbeaf8; border: 1px solid #164773; border-radius: .3rem }
+  #axis button:focus, #axis button:hover { z-index: 1; background: white }
+  #axis button.flagged { background: #fce1b9 }
+  #axis button[aria-current=true] { outline: 3px solid #164773; z-index: 1 }
+  #range { display: flex; justify-content: space-between }
+</style>
+<h1>Retained frame and pose timeline</h1>
+<div>
+  <label>Smoke run <select id="run"></select></label>
+  <label>Source <select id="source"></select></label>
+  <label>Generation <select id="generation"></select></label>
+  <label><input id="anomalies" type="checkbox"> Flagged rows only</label>
+</div>
+<ul id="notes"></ul>
+<section>
+  <h2>Session stopwatch</h2>
+  <div id="axis"></div>
+  <div id="range"></div>
+  <p>Only observations with a verified session time appear on the axis. Other observations remain in the table.</p>
+</section>
+<section>
+  <h2>Selected observation</h2>
+  <pre id="detail">Select an observation.</pre>
+</section>
+<section>
+  <h2>Observations</h2>
+  <p id="count" aria-live="polite"></p>
+  <table>
+    <thead><tr><th>Source</th><th>Generation</th><th>VR frame</th><th>Session ms</th><th>Flags</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+<script type="application/json" id="run-data"><!-- RUN_DATA --></script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const runs = JSON.parse(el("run-data").textContent);
+const source = el("source"), generation = el("generation"), run = el("run");
+const option = (parent, label, value) => parent.add(new Option(label, value));
+const number = n => n === null ? "Unavailable" : String(n);
+const millis = n => n === null ? "Unavailable" : n.toFixed(2);
+const node = (tag, text) => {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  return item;
+};
+let current = runs[0];
+let selected = null;
+function inspect(row) {
+  selected = row;
+  for (const mark of el("axis").children) mark.setAttribute("aria-current", String(mark.observation === row));
+  el("detail").textContent = JSON.stringify(row, null, 2);
+}
+function display() {
+  const rows = current.rows.filter(row =>
+    (!source.value || source.value === row.source) &&
+    (!generation.value || generation.value === String(row.generation)) &&
+    (!el("anomalies").checked || row.flags.length));
+  const axis = el("axis"), range = el("range"), table = el("rows");
+  axis.replaceChildren();
+  range.replaceChildren();
+  table.replaceChildren();
+  if (!rows.includes(selected)) {
+    selected = null;
+    el("detail").textContent = "Select an observation.";
+  }
+  const timed = rows.filter(row => row.elapsedMs !== null);
+  const start = timed[0]?.elapsedMs ?? 0, end = timed.at(-1)?.elapsedMs ?? 0;
+  if (timed.length) range.append(node("span", millis(start) + " ms"), node("span", millis(end) + " ms"));
+  timed.forEach((row, index) => {
+    const button = node("button", row.source === "Event" ? "E" : "P");
+    button.observation = row;
+    const label = row.source + ", frame " + number(row.frame) + ", " + millis(row.elapsedMs) + " ms";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-current", String(selected === row));
+    button.classList.toggle("flagged", !!row.flags.length);
+    button.style.left = 100 * (row.elapsedMs - start) / (end - start || 1) + "%";
+    button.style.top = (index % 4) * 1.9 + "rem";
+    button.onclick = () => inspect(row);
+    axis.append(button);
+  });
+  for (const row of rows) {
+    const tr = node("tr"), cell = node("td"), button = node("button", row.source);
+    button.onclick = () => inspect(row);
+    cell.append(button);
+    tr.append(cell, ...[number(row.generation), number(row.frame), millis(row.elapsedMs),
+                       row.flags.join(", ") || "None"].map(value => node("td", value)));
+    table.append(tr);
+  }
+  el("count").textContent = rows.length + " of " + current.rows.length + " observations";
+}
+function switchRun() {
+  current = runs[Number(run.value)];
+  selected = null;
+  el("notes").replaceChildren(...current.notes.map(note => node("li", note)));
+  source.replaceChildren();
+  generation.replaceChildren();
+  option(source, "All sources", "");
+  option(generation, "All generations", "");
+  for (const name of new Set(current.rows.map(row => row.source))) option(source, name, name);
+  const ids = new Set(current.rows.map(row => row.generation));
+  for (const id of Array.from(ids).sort((a,b) => (a ?? Infinity) - (b ?? Infinity))) {
+    option(generation, number(id), String(id));
+  }
+  display();
+}
+runs.forEach((data, index) => option(run, data.run, String(index)));
+run.onchange = switchRun;
+for (const control of [source, generation, el("anomalies")]) control.onchange = display;
+switchRun();
+</script>
+</html>
