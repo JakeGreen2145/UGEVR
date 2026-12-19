@@ -116,7 +116,10 @@ void CheckPixels(Texture* texture, unsigned eye, bool isDepth) {
             double u = (x + .5) / 13, v = (y + .5) / 7;
             double dx = (1 - u) * std::tan(fov.angleLeft) + u * std::tan(fov.angleRight);
             double dy = (1 - v) * std::tan(fov.angleUp) + v * std::tan(fov.angleDown);
-            double meters = ((MovedPlane() ? 1.5 : 2) - views[eye].pose.position.x * .25) / (1 + dx * .25 + dy * .125);
+            // The replacement owner sees a closer plane but the same physical
+            // clip range. Old pixels must fail even if frame IDs repeat.
+            const bool closer = MovedPlane() || test->mode == "recovered-forward" || test->mode == "recovered-reversed";
+            double meters = ((closer ? 1.5 : 2) - views[eye].pose.position.x * .25) / (1 + dx * .25 + dy * .125);
             if (isDepth) {
                 double raw = (row[x] & 0xffffff) / 16777215.0;
                 test->samples[eye][y][x] = {raw, meters};
@@ -218,10 +221,12 @@ extern "C" __declspec(dllexport) void SetupDepth(const char* mode) {
     test->mode = mode;
     if (test->mode == "half-forward") test->expectedScale = .5f;
     if (test->mode == "double-reverse") test->expectedScale = 2;
+    if (test->mode == "original-forward" || test->mode == "original-reversed" ||
+        test->mode == "recovered-forward" || test->mode == "recovered-reversed") test->expectedScale = 1.25f;
     test->useDepth = test->mode != "default" && test->mode != "unavailable" && test->mode != "format";
     test->reclip = test->mode == "reclip" || test->mode == "reclip-forward";
     test->reverse = test->mode != "forward" && test->mode != "float-typed" && test->mode != "reclip-forward" &&
-        test->mode != "half-forward";
+        test->mode != "half-forward" && test->mode != "original-forward" && test->mode != "recovered-forward";
     offered = {expectedFormat};
     if (test->mode != "format") offered.push_back(DXGI_FORMAT_D24_UNORM_S8_UINT);
     test->colorImage = test->warp.Make(Color(2), 10);
