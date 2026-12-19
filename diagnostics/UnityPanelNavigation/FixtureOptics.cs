@@ -1,6 +1,8 @@
 namespace Valve.VR
 {
     internal enum EVREye { Eye_Left, Eye_Right }
+    internal enum ETrackingResult { Running_OK }
+    internal enum ETrackingUniverseOrigin { TrackingUniverseStanding }
 
     internal struct HmdMatrix34_t
     {
@@ -10,6 +12,9 @@ namespace Valve.VR
     // Managed fixture only. No OpenVR binding or native runtime.
     internal sealed class CVRSystem
     {
+        public bool IsInputAvailable() => true;
+        public ETrackingUniverseOrigin GetTrackingSpace() => ETrackingUniverseOrigin.TrackingUniverseStanding;
+
         public void GetProjectionRaw(EVREye eye, ref float left, ref float right, ref float top, ref float bottom)
         {
             left = eye == EVREye.Eye_Left ? -1.2f : -.8f;

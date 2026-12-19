@@ -99,6 +99,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             Open();
             Snapshot(trace, optics, "committed-focus", PanelAction.None);
         }
+        Injector.RunOwnedPlacement(eyes, head, output, CapturePair);
         CheckModules();
     }
 
@@ -136,6 +137,15 @@ public sealed class PanelNavigationScenario : MonoBehaviour
 
     void Snapshot(StreamWriter trace, StereoOptics optics, string name, PanelAction action)
     {
+        CapturePair(name, () =>
+        {
+            if (panel.Visible) panelDrawer.Draw(panel, head, optics, eyes, preview);
+        });
+        trace.WriteLine(string.Join(" ", name, panel.Hover.ToString(), preview.ToString(), applied.ToString(), action.ToString()));
+    }
+
+    void CapturePair(string name, Action draw)
+    {
         var previous = RenderTexture.active;
         bool write = GL.sRGBWrite, invert = GL.invertCulling;
         try
@@ -146,7 +156,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
                 GL.Clear(true, true, eye == 0 ? Color.red : Color.blue);
             }
             RenderTexture.active = previous;
-            if (panel.Visible) panelDrawer.Draw(panel, head, optics, eyes, preview);
+            draw();
             if (RenderTexture.active != previous || GL.sRGBWrite != write || GL.invertCulling != invert)
                 throw new InvalidOperationException("Panel draw changed caller GL state.");
             for (int eye = 0; eye < eyes.Length; eye++)
@@ -155,7 +165,6 @@ public sealed class PanelNavigationScenario : MonoBehaviour
                 readback.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
                 File.WriteAllBytes(Path.Combine(output, name + "-" + eye + ".rgb"), readback.GetRawTextureData());
             }
-            trace.WriteLine(string.Join(" ", name, panel.Hover.ToString(), preview.ToString(), applied.ToString(), action.ToString()));
         }
         finally { RenderTexture.active = previous; }
     }
