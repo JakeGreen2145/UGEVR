@@ -11,12 +11,17 @@ public partial class Injector
 
     readonly CVRSystem system = new(), compositor = new();
     readonly PoseCommands poseCommands = new();
+    readonly TrackingOrigin origin = new();
+    readonly InjectorSession session = new();
+    readonly CameraLifetime cameras = new(new RenderActivity());
+    long pendingCamera;
+    void Publish(bool force) {}
     readonly RenderTexture[] eyes = { new(), new() };
     readonly object universal = null, highDefinition = null;
     ulong generation = 4, frameId;
     double now;
     bool eligible = true;
-    bool ShortcutEligible() => eligible;
+    bool ShortcutEligible() => eligible && cameras.Current != null;
     double InputClock() => now;
     static class Logger
     {
@@ -32,6 +37,9 @@ public partial class Injector
     public void CheckPanel()
     {
         var prior = RenderTexture.active = new RenderTexture();
+        var desktop = new Camera();
+        Camera.allCameras = new[] { desktop };
+        pendingCamera = cameras.Select(desktop);
         var optics = new StereoOptics(system);
         var opening = new RigidPose(new Position(3,1,5), Orientation.Yaw(Math.PI/2));
         var head = opening;
@@ -41,12 +49,19 @@ public partial class Injector
             sample.Frame=f;
             return sample;
         };
-        void Step(ETrackingResult tracking=ETrackingResult.Running_OK)
+        void Step(ETrackingResult tracking=ETrackingResult.Running_OK, Action beforeSelection=null,
+                  CameraViewport viewport=null, double renderTime=0)
         {
             ++frameId;
             now += .01;
             GL.vertices.Clear();
             SamplePanel(head,tracking);
+            ApplyPoseShortcut(head);
+            beforeSelection?.Invoke();
+            var selected = viewport == null ? CameraLifetime.Fallback(Camera.allCameras) : viewport.Find();
+            long selection = cameras.Select(selected);
+            if (panelSample.HasValue) CommitPanelSample(selection,head);
+            now += renderTime;
             DrawPanel(optics,head);
             CheckRestored();
         }
@@ -67,7 +82,7 @@ public partial class Injector
         }
         void Closed()
         {
-            Check(panelReader==null && !panel.Visible && !poseCommands.HasShortcut &&
+            Check(panelReader==null && !panelSample.HasValue && !panel.Visible && !poseCommands.HasShortcut &&
                 Material.last.destroyed && Material.last.mainTexture.destroyed,"close and dispose");
         }
         Check(!OpenControlledPanel(read),"default off");
@@ -101,9 +116,34 @@ public partial class Injector
         head.Rotation=Orientation.Yaw(.6);
         sample.Down=false;
         Step();
-        var origin=new TrackingOrigin();
-        Check(GL.vertices.Count==0 && poseCommands.ApplyShortcut(now,true,origin,head,out bool keyboard) &&
-            !keyboard && origin.Center.Z==head.Position.Z && Math.Abs(origin.Yaw.Y-Math.Sin(.3))<1e-6,"latest head");
+        Check(GL.vertices.Count==0 && session.CameraShortcutCount==1 &&
+            origin.Center.Z==head.Position.Z && Math.Abs(origin.Yaw.Y-Math.Sin(.3))<1e-6,"latest head");
+        Closed();
+        var originalCenter=origin.Center;
+        var originalYaw=origin.Yaw;
+        foreach (var failure in new[] { "orthographic", "target", "ambiguous" })
+        {
+            Open(); sample.Down=true; Step();
+            sample.Down=false;
+            Step(beforeSelection: () => {
+                if (failure=="orthographic") desktop.orthographic=true;
+                if (failure=="target") desktop.targetTexture=eyes[0];
+                if (failure=="ambiguous") Camera.allCameras=new[] { desktop, new Camera() };
+                Check(cameras.Current==desktop,"camera should still be live");
+            }, viewport: failure=="ambiguous" ? CameraViewport.Parse("0,0,0,1,1") : null);
+            Closed();
+            Check(cameras.Current==null && session.CameraShortcutCount==1 &&
+                origin.Center.Equals(originalCenter) && origin.Yaw.Equals(originalYaw) &&
+                GL.vertices.Count==0,"ineligible release "+failure);
+            desktop.orthographic=false;
+            desktop.targetTexture=null;
+            Camera.allCameras=new[] { desktop };
+            pendingCamera=cameras.Select(desktop);
+        }
+        Open(); sample.Down=true;
+        var previousDepth=RenderTexture.scratch;
+        Step(renderTime:.251);
+        Check(GL.vertices.Count==0 && RenderTexture.scratch==previousDepth,"expired press drawn");
         Closed();
         Open();
         sample.Aim.Position.Z-=.2;
@@ -129,13 +169,13 @@ public partial class Injector
         };
         Check(OpenControlledPanel(interrupt),"interrupted reader"); Step(); Closed();
         Open(); poseCommands.RequestShortcut(now,true,true); Step();
-        Check(poseCommands.ApplyShortcut(now,true,origin,head,out keyboard) && keyboard,"keyboard priority");
+        Check(origin.Center.Equals(opening.Position) && session.CameraShortcutCount==1,"keyboard priority");
         Closed();
         Check(OpenControlledPanel((g,f,h)=>throw new Exception()),"fault reader"); Step(); Closed();
         Open(); GL.failAt=5;
         try { Step(); throw new Exception("missed draw failure"); }
         catch(InvalidOperationException error) when(error.Message=="second eye") { ResetPanel(); }
         CheckRestored(); Closed();
-        Console.WriteLine("PASS controlled panel stereo, pointer, applied recenter, dismissal, interruptions and draw failure");
+        Console.WriteLine("PASS controlled panel stereo, pointer, applied recenter, camera/viewport loss, draw expiry, dismissal, interruptions and draw failure");
     }
 }

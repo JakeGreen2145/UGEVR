@@ -816,7 +816,7 @@ public partial class Injector : BaseUnityPlugin
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
         bool cameraLost=cameras!=null && cameras.TakeLoss();
-        if(panelReader!=null && (cameraLost || !ShortcutEligible() || InputClock()-panelTime>.25)) ResetPanel();
+        if(panelReader!=null && (cameraLost || !ShortcutEligible() || !PanelFresh(InputClock()))) ResetPanel();
         if(cameraLost)
         {
             poseCommands.CancelShortcut();
@@ -1324,16 +1324,7 @@ public partial class Injector : BaseUnityPlugin
             if(quitting || draining || !active) return;
         }
         if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
-        bool fromKeyboard;
-        if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
-        {
-            if (!fromKeyboard)
-            {
-                session.CameraShortcutCount++;
-                Logger.LogInfo("CAMERA_SHORTCUT count="+session.CameraShortcutCount+" recenter=position_and_yaw");
-                Publish(true);
-            }
-        }
+        ApplyPoseShortcut(head);
         if (PoseCommands.ApplySession(session,pending,active && !draining,origin,head,ref unitsPerMeter,ref retainGameTilt))
         {
             pending=null; Publish(true);
@@ -1344,6 +1335,7 @@ public partial class Injector : BaseUnityPlugin
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
         long selection=cameras.Select(camera);
+        if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
             ResetPanel();

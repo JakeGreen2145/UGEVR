@@ -37,7 +37,11 @@ namespace Valve.VR
 
 namespace Ugevr
 {
-    static class ViewmodelPass { public static bool BuiltIn = true; }
+    static class ViewmodelPass
+    {
+        public static bool BuiltIn = true;
+        public static bool Compatible(UnityEngine.Camera scene, UnityEngine.Camera child) => false;
+    }
     sealed class CameraFieldOfViewScope { public void Apply(EyeFrustum bounds) => throw new Exception(); }
     static class OverlayPanelGeometry
     {
@@ -123,5 +127,47 @@ namespace UnityEngine
             vertices.Add((RenderTexture.active,projection,x,y,z,u,v));
         }
         public static void End() => drawing = false;
+    }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    readonly record struct Scene
+    {
+        public bool IsValid() => true;
+        public bool isLoaded => true;
+    }
+    static class SceneManager
+    {
+        public static event Action<Scene,Scene> activeSceneChanged { add {} remove {} }
+        public static event Action<Scene> sceneUnloaded { add {} remove {} }
+    }
+}
+
+namespace UnityEngine
+{
+    readonly record struct Rect(float x, float y, float width, float height);
+    sealed class GameObject
+    {
+        public bool activeInHierarchy => true;
+        public SceneManagement.Scene scene => default;
+    }
+    sealed class Camera : Object
+    {
+        public static Camera[] allCameras = Array.Empty<Camera>();
+        public static int allCamerasCount => allCameras.Length;
+        public static int GetAllCameras(Camera[] array)
+        {
+            allCameras.CopyTo(array,0);
+            return allCamerasCount;
+        }
+        public bool enabled => true;
+        public bool orthographic;
+        public RenderTexture targetTexture;
+        public GameObject gameObject { get; } = new();
+        public int GetInstanceID() => GetHashCode();
+        public int targetDisplay => 0;
+        public Rect rect => new(0,0,1,1);
+        public float depth => 1;
     }
 }

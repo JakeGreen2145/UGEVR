@@ -21,6 +21,7 @@ public partial class Injector
 {
     Thread panelThread;
     ReadControlledPanelPointer panelReader;
+    ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
     long panelOrigin;
@@ -63,10 +64,16 @@ public partial class Injector
     void ResetPanel()
     {
         panelReader = null;
+        panelSample = null;
         panel.Close();
         var stereo = panelStereo;
         panelStereo = null;
         if (stereo != null) stereo.Dispose();
+    }
+
+    bool PanelFresh(double now)
+    {
+        return now >= panelTime && now - panelTime <= .25;
     }
 
     void SamplePanel(RigidPose head, ETrackingResult trackingResult)
@@ -95,12 +102,28 @@ public partial class Injector
         double now = InputClock();
         if (!pointer.Exclusive || pointer.Generation != generation || pointer.Frame != frameId ||
             pointer.OriginEpoch <= 0 || !RecenterPanel.Valid(pointer.Aim) ||
-            !(now >= panelTime && now - panelTime <= .25) || !PanelEligible() || poseCommands.HasShortcut)
+            !PanelFresh(now) || !PanelEligible() || poseCommands.HasShortcut)
         {
             ResetPanel();
             return;
         }
         panelTime = now;
+        panelSample = pointer;
+    }
+
+    // Desktop layout callbacks can invalidate a still-live camera. Only consume
+    // this frame's pointer after fresh desktop/viewport selection, before borrow.
+    void CommitPanelSample(long selection, RigidPose head)
+    {
+        var pointer = panelSample.Value;
+        panelSample = null;
+        if (selection != pendingCamera || !cameras.Valid(selection) ||
+            !CameraLifetime.DesktopCandidate(cameras.Current) || !PanelEligible() ||
+            poseCommands.HasShortcut || !PanelFresh(InputClock()))
+        {
+            ResetPanel();
+            return;
+        }
         if (!panel.Visible)
         {
             panelOrigin = pointer.OriginEpoch;
@@ -108,18 +131,36 @@ public partial class Injector
             return;
         }
         var action = panel.Sample((long)generation, pointer.Source, (long)frameId,
-            panelOrigin == pointer.OriginEpoch, pointer.Aim, pointer.Down, now, poseCommands);
+            panelOrigin == pointer.OriginEpoch, pointer.Aim, pointer.Down, panelTime, poseCommands);
         if (!panel.Visible)
         {
             ResetPanel();
+            if (action == PanelAction.Recenter) ApplyPoseShortcut(head, true);
             Logger.LogInfo("CONTROLLED_PANEL action=" + action + " frame=" + frameId);
+        }
+    }
+
+    void ApplyPoseShortcut(RigidPose head, bool fromPanel = false)
+    {
+        bool fromKeyboard;
+        if (poseCommands.HasShortcut && poseCommands.ApplyShortcut(InputClock(),ShortcutEligible(),origin,head,out fromKeyboard))
+        {
+            if (!fromKeyboard)
+            {
+                // A controlled host can run without the paired gameplay profile
+                // that normally initializes the optional shortcut counter.
+                if (fromPanel && !session.CameraShortcutCount.HasValue) session.CameraShortcutCount = 0;
+                session.CameraShortcutCount++;
+                Logger.LogInfo("CAMERA_SHORTCUT count="+session.CameraShortcutCount+" recenter=position_and_yaw");
+                Publish(true);
+            }
         }
     }
 
     void DrawPanel(StereoOptics optics, RigidPose head)
     {
         if (!panel.Visible) return;
-        if (!PanelEligible()) { ResetPanel(); return; }
+        if (!PanelFresh(InputClock()) || !PanelEligible()) { ResetPanel(); return; }
         if (panelStereo == null) panelStereo = new RecenterPanelStereo();
         panelStereo.Draw(panel, head, optics, eyes);
     }

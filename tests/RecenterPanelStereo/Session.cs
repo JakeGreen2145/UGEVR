@@ -12,6 +12,7 @@ namespace Ugevr
     }
     internal sealed class InjectorSession
     {
+        public ulong? CameraShortcutCount;
         public CameraOffset AppliedCamera { get; set; }
         public bool IsPendingRevision(int revision) => throw new NotSupportedException();
         public void ApplyTracking(SessionCommand command, ref double units, ref bool tilt) => throw new NotSupportedException();

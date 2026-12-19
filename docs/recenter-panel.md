@@ -26,7 +26,9 @@ dotnet run --project tests/RecenterPanelTexture -c Release
 dotnet run --project tests/ManagedBoundary -c Release -- --session-checks
 ```
 
-The stereo fixture runs the injector partial, model, PoseCommands, texture renderer, StereoOptics and draw path with stand-ins for Unity, OpenVR and session edits. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
+The stereo fixture runs the injector partial, model, PoseCommands, CameraLifetime, CameraViewport, texture renderer, StereoOptics and draw path with stand-ins for Unity, OpenVR and session edits. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
+
+The injector stages the pointer until fresh desktop camera selection completes. If a held press ends as the camera becomes orthographic, gains a target texture or matches an ambiguous viewport, the fixture requires dismissal with unchanged tracking and shortcut count. The selected camera must still match the last submitted pair. A sample older than 250 ms at draw time retires the panel before any panel drawing, even if the session remains active.
 
 For an authorized validation worker, use a controlled Built-in Mono D3D11 player with OpenVR, an independent game input counter and paired eye captures. Record build, settings, first refusal and cleanup separately. Leave other input adapters off. Check default refusal, then enable the key and explicitly open once per trial. A synthetic reader can use this sequence for the recenter trial.
 
