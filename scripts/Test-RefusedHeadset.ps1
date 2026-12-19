@@ -257,8 +257,13 @@ if ($script:requests -ne $beforeQuit) { throw 'Unverified browser child caused a
 $inputLog=$normal.Replace('system.systemui','system.vrwebhelper.controllerbinding')
 $tail=$quit+$disconnects.Replace('system.systemui','system.vrwebhelper.controllerbinding')+$exit
 if (!(Invoke-BootShutdown $boot).GracefulExit) { throw 'Expected assigned browser alias and owned child.' }
+$tail=$tail.Replace('system.vrwebhelper.controllerbinding','SYSTEM.VRWEBHELPER.CONTROLLERBINDING')
+Assert-Refused { Invoke-BootShutdown $boot }
+$tail=$tail.Replace('SYSTEM.VRWEBHELPER.CONTROLLERBINDING','system.vrwebhelper.controllerbinding')
 $inputLog=$normal
 Assert-Refused { Invoke-BootShutdown $boot }
 $tail=$quit+$disconnects.Replace('processid=14 ','processid=33 ')+$exit
+Assert-Refused { Invoke-BootShutdown $boot }
+$tail=$quit+$disconnects.Replace('system.systemui','system.SystemUI')+$exit
 Assert-Refused { Invoke-BootShutdown $boot }
 'PASS owned boots, Steam and private browser ancestry, verified aliases, client refusals and graceful-only shutdown'

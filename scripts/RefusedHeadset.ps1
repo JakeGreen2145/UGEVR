@@ -378,8 +378,17 @@ function Assert-BootExit($Boot,$Connected,$Tail,$Aliases=@{}) {
             } elseif ($line -cmatch ($prefix + 'AppInfoManager\.ProcessDisconnected: Clearing application (\S+) PID (?:was ([1-9]\d*)|because ([1-9]\d*) has exited)$')) {
                 $id = [int]($Matches[2] + $Matches[3])
                 $app = $Connected[$id]
-                if (!$disconnected[$id] -or ($Matches[1] -cne $app -and
-                    !($app -ceq 'openvr.component.vrwebhelper' -and $Aliases[$Matches[1]] -eq $id))) {
+                $cleared = $Matches[1]
+                $assignedAlias = $false
+                if ($app -ceq 'openvr.component.vrwebhelper') {
+                    foreach ($alias in $Aliases.Keys) {
+                        if ([string]::Equals($cleared,$alias,[StringComparison]::Ordinal) -and $Aliases[$alias] -eq $id) {
+                            $assignedAlias = $true
+                            break
+                        }
+                    }
+                }
+                if (!$disconnected[$id] -or ($cleared -cne $app -and !$assignedAlias)) {
                     throw 'Unmatched application cleanup.'
                 }
             } else { throw 'Malformed disconnect.' }
