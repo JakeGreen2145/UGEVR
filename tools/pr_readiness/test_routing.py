@@ -567,6 +567,23 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                 self.assertIn("il2cpp-probe-replay", route["tests"])
                 self.assertEqual(route["exclusive"], [])
 
+    def test_sleep_eye_controls_and_separate_player(self):
+        player = ("OpenXRSleepEyes.cs", "ReadSleepEyes.ps1")
+        for name in player + ("SleepEyeChecks.cs", "TestSleepEyes.ps1"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityOpenXR/Sleep/" + name))
+                self.assertEqual(route["route"], "mixed" if name in player else "repo")
+                self.assertIn("sleep-eyes-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["openxr-sleep"] if name in player else [])
+
+    def test_local_input_replay_is_offline(self):
+        for name in ("verify.py", "test_verify.py"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityLocalInput/" + name))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["tests"], ["local-input-replay", "syntax"])
+                self.assertEqual(route["exclusive"], [])
+
     def test_v7_queue_controls_and_separate_player(self):
         player = ("BuildQueue.cs", "Flight.h", "Prepare.ps1", "Probe.cpp", "QueueProbe.cs", "observe.py")
         for name in player + ("Checks.cpp", "check_offline.py", "test_observe.py"):
