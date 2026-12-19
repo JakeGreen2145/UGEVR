@@ -30,8 +30,10 @@ try {
     $env:LIB=$tools.Lib
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /DWIN32 "/I$root/vendor" "/I$root/source" "$PSScriptRoot/hand_haptics.cpp" "/Fo$output/hand_haptics.obj" "/Fe$output/hand_haptics.exe"
     if ($LASTEXITCODE) { throw 'Offline fixture compilation failed' }
-    & "$output/hand_haptics.exe"
+    $trace = & "$output/hand_haptics.exe"
     if ($LASTEXITCODE) { throw 'Offline fixture failed' }
+    $trace | python "$PSScriptRoot/check_hand_trace.py"
+    if ($LASTEXITCODE) { throw 'Haptic trace verification failed' }
 } finally {
     $env:INCLUDE=$oldInclude
     $env:LIB=$oldLib

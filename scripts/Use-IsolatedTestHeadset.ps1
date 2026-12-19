@@ -5,18 +5,24 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [ValidateSet('quest3','quest2','quest3s','index','frame')][string]$HmdProfile,
       [switch]$TestTrackingLoss,
       [switch]$TestTrackingPause,
-      [switch]$StartMonitorWithSlowShutdown)
+      [switch]$StartMonitorWithSlowShutdown,
+      [switch]$RecordHandHaptics)
 
 # Run in a dedicated PowerShell process. Its children inherit the overrides.
 & {
     $ErrorActionPreference = 'Stop'
     if ($ObservedLayout -and !$SimulateHands) { throw 'ObservedLayout requires SimulateHands.' }
+    if ($RecordHandHaptics -and (!$SimulateHands -or $HmdProfile)) {
+        throw 'RecordHandHaptics requires SimulateHands without a named profile.'
+    }
     $repo = Split-Path $PSScriptRoot -Parent
     if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
     $driver = Join-Path $repo 'diagnostics\test-hmd-driver\driver'
     $runtimePath = (Resolve-Path -LiteralPath $Runtime).ProviderPath
     if ($SimulateHands) {
-        foreach ($resource in 'unityvrtest_profile.json','legacy.json') {
+        $bindings = @('unityvrtest_profile.json','legacy.json')
+        if ($RecordHandHaptics) { $bindings += 'haptic_profile.json','haptic_legacy.json' }
+        foreach ($resource in $bindings) {
             if (!(Test-Path -LiteralPath (Join-Path $driver "resources/input/$resource") -PathType Leaf)) {
                 throw "Missing simulator binding $resource"
             }
@@ -44,6 +50,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         steamvr=@{forcedDriver='unityvrtest'; requireHmd=$true; enableHomeApp=$false; showMirrorView=$false; neverKillProcesses=$true}
         driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
     }
+    if ($RecordHandHaptics) { $settings.driver_unityvrtest.recordHandHaptics = $true }
     if ($HmdProfile) {
         if ($CantedEyes -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }
         $table = Get-Content -LiteralPath "$repo/diagnostics/test-hmd-driver/profiles.json" -Raw | ConvertFrom-Json
