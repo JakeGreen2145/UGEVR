@@ -122,6 +122,13 @@ internal static class ChartFiles
 
     internal static void VerifyReceiver(string root) => Verify(root, false, true, true, true);
 
+    internal static void VerifyPayload(string payload, bool receiver)
+    {
+        var files = Inventory(payload);
+        RemovePayload(files, "", receiver);
+        if (files.Count != 0) throw new IOException("Unexpected payload files.");
+    }
+
     internal static void Prepare(string source, string payload, string session, bool receiver = false)
     {
         string parent = Path.GetDirectoryName(session) ?? throw new IOException("Missing session parent.");
@@ -131,9 +138,7 @@ internal static class ChartFiles
                 session.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Keep the session outside the original chart project and payload.");
         if (Path.Exists(session)) throw new IOException("Use a fresh session directory.");
-        var files = Inventory(payload);
-        RemovePayload(files, "", receiver);
-        if (files.Count != 0) throw new IOException("Unexpected payload files.");
+        VerifyPayload(payload, receiver);
         var entries = Verify(source, true, false);
         // Build in a private sibling and publish with a no-overwrite rename.
         var temporary = Directory.CreateDirectory(session + "." + Guid.NewGuid().ToString("N"));

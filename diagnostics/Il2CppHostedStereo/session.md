@@ -6,6 +6,30 @@ routes continue to refuse IL2CPP. This command accepts no game executable,
 alternate loader, extra arguments or physical runtime. Only the exclusive
 validator runs the player after the relevant queue gates are satisfied.
 
+## Check shared source changes offline
+
+Before merging changes to the inputs below, run this in the candidate checkout on the primary Windows x64 desktop with Python 3.12 and .NET SDK 10.0.300. Use the retained inputs read-only.
+
+~~~powershell
+python -B diagnostics/Il2CppHostedStereo/check_identities.py `
+    --cache X:\u41chart-d967fdd\cache `
+    --interop X:\u41chart-d967fdd\Hosted\BepInEx\interop `
+    --accepted-native X:\u41st-ca06681\Build\HostedStereo
+if ($LASTEXITCODE -ne 0) { throw 'Hosted payload verification failed' }
+~~~
+
+The check prints the compiled source set and both managed SHA-256 values. It builds ordinary and [receiver](receiver.md) variants in separate temporary directories under `build` and checks each three-file payload using the controller's [existing preparation checks](../../controller/UGEVR.Controller/ChartFiles.cs). Require exit zero and both match messages. No download, player staging, plugin execution, native linking or runtime is needed.
+
+| Input | Files |
+| --- | --- |
+| Copied from `src/` for both | `OpenXRStartup.cs`, `OpenXRBuiltInEyes.cs`, `OpenXRD3D11Scheduler.cs`, `OpenXRD3D11Host.cs`, `OpenXRD3D11Handoff.cs`, `OpenXRStereo.cs`, `CameraOffset.cs`, `TrackingMath.cs`, `EyeProjection.cs`, `EngineCallbacks.cs`, `CameraLifetime.cs`, `RenderActivity.cs` |
+| Both variants under `adapters/Il2CppHostedStereo/` | `Plugin.cs`, `RunTick.cs`, `Completion.cs` |
+| Receiver only with `CHART_RECEIVER` | `controller/UGEVR.Controller/ChartWire.cs`, `adapters/Il2CppHostedStereo/Receiver.cs`, `adapters/Il2CppHostedStereo/Desktop.cs` |
+| Build inputs | [build.py](build.py) owns the source lists, three interop adaptations, compiler arguments, reference lists and generated Pins.cs. [prepare.py](../Il2CppHosted/prepare.py) checks loader.zip, ref.zip, unity.zip and the cached UnityEngine.CoreModule.dll. |
+| Retained inputs | UnityEngine.CoreModule.dll and Il2Cppmscorlib.dll from the graphics chart interop directory, UGEVR.OpenXR.dll and openxr_loader.dll from the accepted native directory. Their hashes enter Pins.cs. |
+
+An unused getter can change both binaries. Keep Mono-only members in separate partial files, as in [CameraLifetime.Calibration.cs](../../src/CameraLifetime.Calibration.cs). For a mismatch, check the SDK, retained inputs and emitted changes against the base revision. Keep the accepted hashes intact. The check does not qualify new payloads or verify newly linked native code.
+
 ## Prepare the tool and payload offline
 
 Use the retained private inputs on the primary desktop, Python 3.12,
