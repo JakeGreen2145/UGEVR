@@ -20,14 +20,18 @@ Run in Windows PowerShell from the pinned checkout.
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
 & ./scripts/Test-BootOwnership.ps1
-& ./scripts/Test-BootBitmapIsolation.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-BootBitmapIsolation.ps1
+if ($LASTEXITCODE) { throw 'Boot housekeeping isolation failed' }
 ```
 
 These exercise the policy, inventory parser and synthetic cleanup decisions.
 No actual monitor quit, process discovery or installed SteamVR is needed.
-The bitmap isolation test runs the boot script with synthetic startup and
-shutdown and the shared housekeeping helper in a disposable directory.
-It must pass on the exact checkout before staging.
+The bitmap isolation test uses an opted-in synthetic store and a fake
+launcher in a disposable directory. It exercises the shared helper during
+startup and simulated teardown. The actual refusal stop has no housekeeping
+call. Require zero lookups, launches and stamp writes in scope, one simulated
+sweep outside scope, and restoration of inherited process values on success
+and all four failure paths. It must pass on the exact checkout before staging.
 
 ## First proof, after separate authorization only
 
