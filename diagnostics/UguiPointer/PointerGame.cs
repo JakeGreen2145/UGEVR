@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using Ugevr;
 using UnityEngine;
@@ -58,8 +59,10 @@ public sealed class PointerGame : MonoBehaviour
         Cell("C",0,1);
         Cell("D",1,1);
         var replacement = Cell("R",0,0);
-        replacement.gameObject.SetActive(false);
-        first.Replacement = replacement.gameObject;
+        // Let both graphics acquire canvas depth before the first sample.
+        // Swap hit eligibility during up without registering a new graphic.
+        first.Replacement = replacement.GetComponent<Image>();
+        first.Replacement.raycastTarget = false;
         yield return null;
         yield return null;
         Canvas.ForceUpdateCanvases();
@@ -101,8 +104,9 @@ public sealed class PointerGame : MonoBehaviour
                     }
                     CellTrace.Scenario = "replace";
                     first.ReplaceOnUp = true;
+                    CheckCell(first);
                     Send(a,false); Send(a,true); Send(a,false);
-                    Canvas.ForceUpdateCanvases();
+                    CheckCell(replacement);
                     Send(a,false); pointer.Cancel();
                     CellTrace.Scenario = "dispose";
                     Send(b,false); Send(b,true);
@@ -115,6 +119,20 @@ public sealed class PointerGame : MonoBehaviour
             writer.WriteLine("preserved " + before + " " + sentinel.Frames);
         }
         Application.Quit(0);
+    }
+
+    // Use the original screen-space centre independently of PanelHitMap.
+    void CheckCell(CellTrace expected)
+    {
+        var hits = new List<RaycastResult>();
+        caster.Raycast(new PointerEventData(events) { position = new Vector2(240,180) }, hits);
+        if (hits.Count != 1 || hits[0].gameObject != expected.gameObject)
+        {
+            var image = expected.GetComponent<Image>();
+            throw new Exception("Expected sole hit " + expected.name + ", got " + hits.Count +
+                ", depth=" + image.depth + ", culled=" + image.canvasRenderer.cull +
+                ", raycastTarget=" + image.raycastTarget);
+        }
     }
 
     void CheckOwner()

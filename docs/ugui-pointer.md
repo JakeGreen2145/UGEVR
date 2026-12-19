@@ -59,6 +59,15 @@ leaves. Python negative controls exercise the trace reader. Prepare compiles
 against installed Unity and uGUI references and stages a unique local
 project. None of these steps establishes actual Unity handler delivery.
 
+The first Null player attempt at `0e029af` remains failed. The retained
+trace (SHA256 `f2c2b134aef3a50f59780b2b0f90fde0874d94379fea907efcd7868f2e67785a`)
+had no current event camera on A exit and omitted R enter and exit. It
+cannot establish why R missed. Both graphics now participate in the initial
+canvas layout. The up handler swaps their raycast eligibility. Independent
+game raycasts require A alone before the press and R alone after release
+at the original screen coordinate (240, 180). The required event sequence
+and trace reader are unchanged.
+
 ## Exclusive validation runbook
 
 One separately authorized validator sequence on the primary Windows desktop.
