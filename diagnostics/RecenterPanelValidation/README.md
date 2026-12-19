@@ -55,3 +55,21 @@ Recovery accepts the exact moved bytes or an already restored original on the re
 - The scene reports nonzero input polling frames with zero mouse and Submit edges. A separate counter using the same counting function must record one known edge from a synthetic boolean sequence. This control exercises counting logic. Unity input delivery is observed through the live polling counters. The exact material and texture observed during press are destroyed before application quit. No callback resumes after retirement, the game quit callback runs, and the player exits zero within the deadline.
 
 The retained eye PNGs are injector eye targets. Compositor output, headset readability, physical pointer ownership and production GPU-idle guarantees require separate evidence. This replay exercises synthetic pointer authority loss and origin epoch change, with player teardown after panel retirement.
+
+## Controlled build refusal at a7a98e2
+
+Offline reference compilation, staging controls, pixel replay controls and
+simulator admission and recovery checks passed. The clean distribution
+archive `X:\u49panel-a7a98e2.zip` had SHA-256
+`324fe1a0b98dacaba946b1508e9bfb9050d4900c5cf69aa63bcc7eba040b91ed`.
+
+The single authorized editor build exited 1 while resolving
+`com.unity.modules.inputlegacy@1.0.0`. Unity reported the package was
+unavailable. The attempt stopped after 8.23 s, before a player build or
+SteamVR startup. The tracked checkout and simulator pose bytes matched
+their original state and no owned process remained. The queue recorded a
+failure. All five player cases remain unverified.
+
+The run receipt is `X:\u49panel-a7a98e2-run.json`. The editor log in
+`build/panel-validation-0a79945a615648fc87c1ce0c1e10d326` has SHA-256
+`77f9edbfb076192939f0ca7dd617a32999b4b7e2b749c640b27533fd2d0ef77b`.
