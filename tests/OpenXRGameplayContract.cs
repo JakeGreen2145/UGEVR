@@ -76,10 +76,38 @@ static class ActionContract
     {
         if (!ok) { Console.Error.WriteLine("FAILED: " + label); Environment.Exit(1); }
     }
+    static void Pose(ActionPose p, float x, float y, float z, float qx, float qy, float qz)
+    {
+        Check(p.X == x && p.Y == y && p.Z == z &&
+              p.Qx == qx && p.Qy == qy && p.Qz == qz && p.Qw == .8f, "independent LOCAL transform");
+    }
+    static void VerifyRecipient(ActionPair sample, bool swapped)
+    {
+        Check(sample.Generation == last.Generation && sample.Number == last.Number &&
+              sample.DisplayTime == last.DisplayTime && sample.Profile == last.Profile, "recipient pose identity");
+        // Derive the motion steps from the recipient timestamp. Odd ticks advance
+        // the physical left hand, even ticks the right, including across skipped ticks.
+        int tick = (int)(sample.DisplayTime / 11000000);
+        int l = tick - tick/2, r = tick/2;
+        float leftAxis = l%2 == 0 ? -.6f : .6f;
+        float rightAxis = r%2 == 0 ? -.6f : .6f;
+        var physicalLeft = swapped ? sample.Right : sample.Left;
+        var physicalRight = swapped ? sample.Left : sample.Right;
+        Pose(physicalLeft.Aim, -l, 1, -2, leftAxis, 0, 0);
+        Pose(physicalLeft.Grip, -l, 3, -4, 0, leftAxis, 0);
+        Pose(physicalRight.Aim, 5, r, -6, 0, 0, rightAxis);
+        Pose(physicalRight.Grip, 7, r, -8, -rightAxis, 0, 0);
+    }
     static void OnInput(IntPtr address, uint state)
     {
         if (address == IntPtr.Zero) {
             sequence += "-" + state + " ";
+            if (state == 4) {
+                Check((last.Number == 31 || last.Number == 38) && normal.HasOwnedDevice &&
+                      mirrored.HasOwnedDevice && right.Current.HasValue && left.Current.HasValue,
+                      "tracking loss must interrupt live recipients");
+                Console.WriteLine("tracking cancellation after frame={0} time={1}", last.Number, last.DisplayTime);
+            }
             right.Cancel(); left.Cancel();
             Check(!right.Current.HasValue && !left.Current.HasValue, "no stale pair");
             Check(right.Drain(last.DisplayTime * 1e-9) && left.Drain(last.DisplayTime * 1e-9), "drain");
@@ -87,22 +115,50 @@ static class ActionContract
         }
         var pair = (ActionPair)Marshal.PtrToStructure(address, typeof(ActionPair));
         sequence += pair.Number + " ";
-        Check(state == 1 && pair.Generation == 41 && pair.DisplayTime == (long)pair.Number * 11000000 &&
-            pair.Profile == (pair.Number < 12 ? 1 : 2) && pair.Left.Aim.X == 20 && pair.Left.Grip.X == 21 &&
-            pair.Right.Aim.X == 22 && pair.Right.Grip.X == 23, "pair, time, profile and poses");
+        Check(state == 1 && pair.Generation == (pair.Number < 28 ? 41UL : 45UL) &&
+            pair.DisplayTime == (long)pair.Number * 11000000 &&
+            pair.Profile == (pair.Number < 12 ? 1 : 2), "pair, time and profile");
         last = pair;
         right.Consume(pair); left.Consume(pair);
-        Check(right.Current.Value.Right.Aim.X == 22 && left.Current.Value.Right.Aim.X == 20 &&
-            left.Current.Value.Left.Grip.X == 23, "pose hand swap");
-        if (pair.Number == 6) Check(!normal.HasOwnedDevice && !mirrored.HasOwnedDevice, "held readmission");
+        Check(right.Current.HasValue && left.Current.HasValue, "missing recipient pair");
+        VerifyRecipient(right.Current.Value, false);
+        VerifyRecipient(left.Current.Value, true);
+        var received = right.Current.Value;
+        Console.WriteLine("poses generation={0} frame={1} time={2} leftX={3}/{4} rightY={5}/{6}",
+            received.Generation, received.Number, received.DisplayTime, received.Left.Aim.X,
+            received.Left.Grip.X, received.Right.Aim.Y, received.Right.Grip.Y);
+        if (pair.Number == 6 || (pair.Number >= 34 && pair.Number <= 36))
+            Check(!normal.HasOwnedDevice && !mirrored.HasOwnedDevice, "held or early readmission");
+        if (pair.Number == 37) Check(normal.HasOwnedDevice && mirrored.HasOwnedDevice, "neutral readmission");
+    }
+    static void Stale(ActionPair invalid)
+    {
+        var recipient = new OpenXRGameplay(() => new PublicOwnedGamepad(), false);
+        recipient.Consume(last);
+        Check(recipient.Current.HasValue && recipient.Refusal == null, "fresh pose before stale sample");
+        recipient.Consume(invalid);
+        Check(recipient.Refusal == "stale_frame" && !recipient.Current.HasValue, "stale pose remained available");
     }
     static int Main()
     {
         Check(Marshal.SizeOf(typeof(ActionPair)) == 184, "layout");
         RunActionFixture(OnInput);
-        Check(sequence == "1 2 3 4 -2 6 7 8 9 10 -0 12 13 14 15 -3 19 20 21 22 -6 ", sequence);
+        Check(sequence == "1 2 3 4 -2 6 7 8 9 10 -0 12 13 14 15 -3 19 20 21 22 -6 " +
+              "28 29 30 31 -4 34 35 36 37 38 -4 ", sequence);
         foreach (var pad in new[] { normal, mirrored })
-            Check(pad.Added == 4 && pad.Removed == 4 && pad.Writes == 4 && pad.Releases == 4, "one release per stream");
+            Check(pad.Added == 6 && pad.Removed == 6 && pad.Writes == 6 && pad.Releases == 6, "one release per stream");
+        var stale = last;
+        stale.Number++;
+        Stale(stale); // newer frame, repeated timestamp
+        stale.DisplayTime--;
+        Stale(stale);
+        stale = last;
+        stale.DisplayTime++;
+        Stale(stale); // newer timestamp, repeated frame
+        stale.Number++;
+        stale.Generation--;
+        Stale(stale);
+        Console.WriteLine("PASS timestamped aim/grip both hands, two tracking cancellations and stale refusal");
         right.Consume(last);
         Check(right.Refusal == "stale_frame" && !right.Current.HasValue, "stale input");
         last.Number++; last.DisplayTime++; last.Profile = 99;

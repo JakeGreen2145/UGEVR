@@ -19,7 +19,8 @@ bool attached, located, synced, unsupported, partial;
 std::string* bindingTrace;
 XrTime Time() { return frameNo * 11000000LL; }
 bool Held() { return frameNo == 4 || frameNo == 5 || frameNo == 6 || frameNo == 10 ||
-                     frameNo == 15 || frameNo == 22; }
+                     frameNo == 15 || frameNo == 22 || (frameNo >= 31 && frameNo <= 34) ||
+                     frameNo == 38 || frameNo == 39; }
 
 XrResult ToPath(XrInstance i, const char* text, XrPath* out) {
     Check(i == instance, "path instance");
@@ -131,7 +132,24 @@ XrResult Locate(XrSpace action, XrSpace base, XrTime time, XrSpaceLocation* out)
     Check(base == space && time == Time() && located && synced, "same LOCAL and predicted time");
     ++locations;
     out->locationFlags = frameNo == 17 ? 0 : 15;
-    out->pose = {{0,0,0,1},{static_cast<float>(reinterpret_cast<uintptr_t>(action)),0,0}};
+    const auto id = reinterpret_cast<uintptr_t>(action);
+    Check(id >= 20 && id <= 23, "known hand space");
+    // Alternate moving hands. Each pose has a different axis or rotation sign.
+    const float left = static_cast<float>((frameNo + 1) / 2);
+    const float right = static_cast<float>(frameNo / 2);
+    const float l = frameNo % 4 == 1 || frameNo % 4 == 2 ? .6f : -.6f;
+    const float r = frameNo % 4 >= 2 ? .6f : -.6f;
+    switch (id) {
+    case 20: out->pose = {{l,0,0,.8f},{-left,1,-2}}; break;
+    case 21: out->pose = {{0,l,0,.8f},{-left,3,-4}}; break;
+    case 22: out->pose = {{0,0,r,.8f},{5,right,-6}}; break;
+    case 23: out->pose = {{-r,0,0,.8f},{7,right,-8}}; break;
+    }
+    // Keep valid coordinates. Only one tracked bit on one space goes missing.
+    if ((frameNo == 32 || frameNo == 33) && id == 23)
+        out->locationFlags &= ~XrSpaceLocationFlags{XR_SPACE_LOCATION_POSITION_TRACKED_BIT};
+    if (frameNo == 39 && id == 20)
+        out->locationFlags &= ~XrSpaceLocationFlags{XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT};
     return XR_SUCCESS;
 }
 XrResult DropSpace(XrSpace) {
@@ -335,5 +353,29 @@ extern "C" __declspec(dllexport) void RunActionFixture(Actions::Publish publish)
     State(changed, XR_SESSION_STATE_LOSS_PENDING);
     changed.Stop();
     Check(boundary == "43/25 cancel 44/27 cancel ", "one cancellation per LOCAL change or loss");
+
+    attached = false;
+    suggestions = 0;
+    names.clear();
+    trace.clear();
+    D3D11Session tracking(Frames(), counter);
+    auto hands = std::make_unique<Actions>(Resolve, publish);
+    auto* stream = hands.get();
+    Check(Create(tracking) && tracking.AttachInput(std::move(hands)), "tracking fixture");
+    State(tracking, XR_SESSION_STATE_READY);
+    State(tracking, XR_SESSION_STATE_FOCUSED);
+    for (frameNo = 28; frameNo <= 39; ++frameNo) {
+        located = synced = false;
+        locations = 0;
+        const auto report = tracking.Run(45, frameNo, producer);
+        const bool missing = frameNo == 32 || frameNo == 33 || frameNo == 39;
+        Check(report.protocol.outcome == Outcome::Submitted && synced &&
+              locations == (frameNo == 39 ? 1 : 4) &&
+              stream->State() == (missing ? InputState::Tracking : InputState::Active),
+              "one-hand loss preserves projection and rejects partial pair");
+    }
+    State(tracking, XR_SESSION_STATE_LOSS_PENDING);
+    tracking.Stop();
+    Check(!spaces && tracking.Status().destroyInput == XR_SUCCESS, "tracking cleanup");
     fflush(stdout);
 }
