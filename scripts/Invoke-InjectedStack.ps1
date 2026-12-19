@@ -14,6 +14,7 @@ $lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $owned=$false
 $started=$false
 $workerCompleted=$false
+$admissionHash=""
 $startupAttempted=$false
 $previousRegistry=$env:VR_PATHREG_OVERRIDE
 $inventory=Join-Path $PSScriptRoot "SmokeDriverInventory.ps1"
@@ -38,10 +39,11 @@ try {
     . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -CantedEyes -StartMonitorWithSlowShutdown *>&1 |
         Out-File -LiteralPath "$logs/start.log" -Encoding UTF8
     $started=$true
-    $admissionHash=& $inventory -RunDirectory $logs -Headset canted -Phase Admit
-    if ($admissionHash -isnot [string] -or $admissionHash -cnotmatch "^[a-f0-9]{64}$") {
+    $admission=& $inventory -RunDirectory $logs -Headset canted -Phase Admit
+    if ($admission -isnot [string] -or $admission -cnotmatch "^[a-f0-9]{64}$") {
         throw "Expected a single verified stack admission hash."
     }
+    $admissionHash=$admission
     $options=@()
     if($HighDefinition){$options+='--high-definition'} elseif($UniversalOverlay){$options+='--universal-overlay'} elseif($Universal){$options+='--universal'}
     & python -B -m diagnostics.injected_stack $Run $Package --admission-hash $admissionHash @options *> "$logs/worker.log"
@@ -55,7 +57,7 @@ try {
             (Get-Process vrmonitor,vrserver -ErrorAction SilentlyContinue)
         if($started -or $partialStart){
             if(Get-Process Stack,OuterWilds,Firewatch -ErrorAction SilentlyContinue){throw 'Preserving runtime while player is active'}
-            $stop=& "$PSScriptRoot/Stop-IsolatedTestHeadset.ps1" -ServerTimeoutSeconds 110
+            $stop=& "$PSScriptRoot/Stop-VerifiedStackRuntime.ps1" -RunDirectory $logs -AdmissionHash $admissionHash
             if(!$stop.GracefulExit){throw 'Runtime shutdown incomplete'}
             $stop | ConvertTo-Json | Set-Content -Encoding UTF8 "$logs/shutdown.json"
             if ($workerCompleted) {
