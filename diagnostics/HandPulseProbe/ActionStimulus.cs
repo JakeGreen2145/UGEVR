@@ -51,7 +51,9 @@ internal static class ActionStimulus
 
     public static bool Run(CVRSystem system, CVRInput input, Isolation session, Func<bool> isolated, TextWriter log)
     {
-        if (!Stimulus.TryPair(system, log, out var pair)) return false;
+        // Pin role indices without requesting legacy controller input in this client.
+        uint left = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
+        uint right = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
         string step = "setup";
         string reason = "";
         bool stateUpdated = false;
@@ -60,16 +62,8 @@ internal static class ActionStimulus
             try
             {
                 if (!isolated()) reason = "session_changed";
-                else
-                {
-                    var live = OpenVrLegacyPairReader.ReadSafely(system);
-                    if (!live.Available || live.Left.Index != pair.Left.Index || live.Right.Index != pair.Right.Index ||
-                        live.Left.Identity != pair.Left.Identity || live.Right.Identity != pair.Right.Identity)
-                        reason = "pair_changed";
-                    else if (!Stimulus.Matches(system, pair)) reason = "inventory_or_input";
-                    // Check after the legacy pair reads, at both production admission gates.
-                    else if (stateUpdated && input.IsUsingLegacyInput()) reason = "legacy_input_active";
-                }
+                else if (!Stimulus.Matches(system, left, right, actions: true)) reason = "inventory_or_input";
+                else if (stateUpdated && input.IsUsingLegacyInput()) reason = "legacy_input_active";
             }
             catch (Exception e) { reason = "validation_" + e.GetType().Name; }
             return reason.Length == 0;
@@ -85,12 +79,12 @@ internal static class ActionStimulus
             Require(input.SetActionManifestPath(manifest), "SetActionManifestPath");
             ulong set = 0;
             Require(input.GetActionSetHandle(Set, ref set), Set, set);
-            Output.Route Route(string path, string source, LegacyHandSample hand)
+            Output.Route Route(string path, string source, uint index, string serial)
             {
                 ulong action = 0, device = 0;
                 Require(input.GetActionHandle(path, ref action), path, action);
                 Require(input.GetInputSourceHandle(source, ref device), source, device);
-                return new(path, action, source, device, hand.Index, hand.Identity);
+                return new(path, action, source, device, index, serial);
             }
 
             // Synthetic identifiers scoped to this one-shot process. No Unity device is acquired.
@@ -98,7 +92,7 @@ internal static class ActionStimulus
                 DeviceId = Environment.ProcessId, Session = 1, Source = 1, Enabled = true, Focused = true
             };
             var selection = new Output.Selection(Output.Policy.FiniteWithoutCancellation, context, Set, set,
-                Route(Left, LeftSource, pair.Left), Route(Right, RightSource, pair.Right));
+                Route(Left, LeftSource, left, Stimulus.LeftSerial), Route(Right, RightSource, right, Stimulus.RightSerial));
             var output = new Output(input, system, selection, _ => Valid(), () => context);
             var active = new[] { new VRActiveActionSet_t { ulActionSet = set } };
             var timer = new Stopwatch();
