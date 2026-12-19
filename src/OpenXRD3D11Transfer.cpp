@@ -1,19 +1,105 @@
 #include "OpenXRD3D11Transfer.h"
-#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <cstring>
 
 namespace ugevr::openxr {
+using Microsoft::WRL::ComPtr;
+
+bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
+    // Compile only on the fallback path. Keep the exact-copy host independent
+    // of the system shader compiler and release blobs before unloading it.
+    static constexpr char shader[] = R"(
+        float4 VS(uint id : SV_VertexID) : SV_Position {
+            return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
+        }
+        Texture2D<float4> eye : register(t0);
+        float4 PS(float4 position : SV_Position) : SV_Target {
+            return eye.Load(int3(position.xy, 0));
+        }
+    )";
+    if (device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_0) return false;
+    auto module = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) return false;
+    auto proc = GetProcAddress(module, "D3DCompile");
+    decltype(&D3DCompile) compile{};
+    std::memcpy(&compile, &proc, sizeof(compile));
+    ComPtr<ID3DBlob> vs, ps;
+    bool ready = compile &&
+        SUCCEEDED(compile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vs, nullptr)) &&
+        SUCCEEDED(compile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &ps, nullptr)) &&
+        SUCCEEDED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertex)) &&
+        SUCCEEDED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &pixel)) &&
+        SUCCEEDED(device->CreateDeferredContext(0, &deferred));
+    vs.Reset();
+    ps.Reset();
+    FreeLibrary(module);
+    return ready;
+}
+
+bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
+    ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* target,
+    const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    if (!deferred) return false;
+    ComPtr<ID3D11ShaderResourceView> inputs[2];
+    ComPtr<ID3D11RenderTargetView> outputs[2];
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+    rtv.Format = desc.Format;
+    rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+    for (UINT i = 0; i < 2; ++i) {
+        rtv.Texture2DArray = {0, i, 1};
+        if (FAILED(device->CreateShaderResourceView(i ? right : left, &srv, &inputs[i])) ||
+            FAILED(device->CreateRenderTargetView(target, &rtv, &outputs[i]))) return false;
+    }
+    // The typed RTV encodes RGB once and packs channels. Alpha stays linear.
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0, 1};
+    deferred->RSSetViewports(1, &viewport);
+    deferred->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    deferred->VSSetShader(vertex.Get(), nullptr, 0);
+    deferred->PSSetShader(pixel.Get(), nullptr, 0);
+    for (UINT i = 0; i < 2; ++i) {
+        deferred->PSSetShaderResources(0, 1, inputs[i].GetAddressOf());
+        deferred->OMSetRenderTargets(1, outputs[i].GetAddressOf(), nullptr);
+        deferred->Draw(3, 0);
+    }
+    ComPtr<ID3D11CommandList> commands;
+    const auto result = finish ? finish(deferred.Get(), &commands) : deferred->FinishCommandList(FALSE, &commands);
+    if (FAILED(result)) {
+        // Discard the entire recording. Only a fresh context can record the
+        // next pair. If replacement fails the frame owner retires after end.
+        deferred.Reset();
+        if (SUCCEEDED(device->GetDeviceRemovedReason()) && FAILED(device->CreateDeferredContext(0, &deferred)))
+            deferred.Reset();
+        return false;
+    }
+    context->ExecuteCommandList(commands.Get(), TRUE); // Restore Unity's immediate state.
+    return true;
+}
 
 static bool SupportedColor(DXGI_FORMAT format) noexcept {
     return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
            format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
 }
 
+bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept {
+    if (!SupportedColor(negotiated)) return false;
+    const bool rgba = negotiated == DXGI_FORMAT_R8G8B8A8_UNORM || negotiated == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    return storage == negotiated || storage == (rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS);
+}
+
 TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
-    ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding) noexcept {
+    ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding,
+    DXGI_FORMAT negotiated, SrgbTransfer* conversion) noexcept {
     if (!sessionDevice || !left || !right || !waitedImage)
         return TransferResult::MissingInput;
     if (left == right || left == waitedImage || right == waitedImage)
         return TransferResult::AliasedTexture;
+    if (conversion && (encoding != EyeEncoding::LinearRGBA8 ||
+        (negotiated != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && negotiated != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)))
+        return TransferResult::FormatMismatch;
 
     // Validate the complete pair before queuing even the first slice.
     ID3D11Texture2D* textures[] = {waitedImage, left, right};
@@ -35,11 +121,17 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
             return TransferResult::UnsupportedLayout;
         if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0)
             return TransferResult::UnsupportedSamples;
+        if (texture == waitedImage && negotiated != DXGI_FORMAT_UNKNOWN) {
+            if (!MatchesStorage(desc.Format, negotiated)) return TransferResult::FormatMismatch;
+            desc.Format = negotiated;
+        }
         const bool linearSource = texture != waitedImage && encoding == EyeEncoding::LinearRGBA8;
         if (linearSource) {
-            if (target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
-                (desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS && desc.Format != target.Format))
+            if ((!conversion && target.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
+                !MatchesStorage(desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM))
                 return TransferResult::FormatMismatch;
+            if (conversion && !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE))
+                return TransferResult::UnsupportedLayout;
             if (texture == left) leftFormat = desc.Format;
             if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
         } else if (!SupportedColor(desc.Format)) {
@@ -59,12 +151,16 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
         return TransferResult::DeviceLost;
     ID3D11DeviceContext* context = nullptr;
     sessionDevice->GetImmediateContext(&context);
-    // One mip per slice, so the eye index is the destination subresource.
-    context->CopySubresourceRegion(waitedImage, 0, 0, 0, 0, left, 0, nullptr);
-    context->CopySubresourceRegion(waitedImage, 1, 0, 0, 0, right, 0, nullptr);
+    bool issued = true;
+    if (conversion) issued = conversion->Draw(sessionDevice, context, left, right, waitedImage, target);
+    else {
+        // One mip per slice, so the eye index is the destination subresource.
+        context->CopySubresourceRegion(waitedImage, 0, 0, 0, 0, left, 0, nullptr);
+        context->CopySubresourceRegion(waitedImage, 1, 0, 0, 0, right, 0, nullptr);
+    }
     context->Release();
-    return FAILED(sessionDevice->GetDeviceRemovedReason())
-        ? TransferResult::DeviceLost : TransferResult::CopiesIssued;
+    if (FAILED(sessionDevice->GetDeviceRemovedReason())) return TransferResult::DeviceLost;
+    return issued ? TransferResult::CopiesIssued : TransferResult::ConversionFailed;
 }
 
 }

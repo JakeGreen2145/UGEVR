@@ -19,15 +19,37 @@ All three resources must be distinct, on that device, equally sized, single mip,
 - `B8G8R8A8_UNORM`
 - `B8G8R8A8_UNORM_SRGB`
 
-The default queue rejects typeless storage. Unity 2019.4 can allocate
+The default queue rejects typeless eyes. Unity 2019.4 can allocate
 `R8G8B8A8_TYPELESS` storage for a linear ARGB32 RenderTexture. When both
 eye views are ARGB32 with sRGB disabled, the scheduler uses the explicit
 `UgevrXr11QueueLinearRGBA8` entry point. This declaration travels with the
 frame ticket. Only matching RGBA8 sources (both typeless or both UNORM)
-can use that entry point, with a typed `R8G8B8A8_UNORM` destination.
-Typeless runtime images remain unsupported.
+can use that entry point. The session validates the entire runtime image
+table against its negotiated typed format before publishing a generation.
+Matching typeless runtime storage is accepted only with that explicit
+format. A differently typed image, even in the same family, is refused.
 
-Both whole-slice copies preserve bytes and row order. There is no scaling, UV flip, gamma conversion, alpha processing or MSAA resolve.
+The exact path preserves bytes and row order. There is no scaling, UV flip,
+alpha processing or MSAA resolve.
+
+### Linear scene to sRGB
+
+The [Built-in route](openxr-d3d11-host.md) permits conversion only when
+28 is absent and the producer explicitly allows it in a Linear project.
+Both eyes must also support shader-resource views. The frame owner prepares
+shaders and a deferred context once per running generation. After a successful
+wait it validates both eyes and creates all four views before recording any
+draw. Two full-screen triangles load unfiltered UNORM texels by pixel index.
+The negotiated sRGB render target views encode RGB and pack RGBA or BGRA,
+preserving linear alpha. Executing the command list restores immediate
+context state. Failed setup never falls back to reinterpreting linear bytes.
+
+If command-list completion fails, the owner discards the recording and
+attempts to create a clean deferred context. The failed frame releases its
+image and ends empty. A successful replacement lets the next pair proceed.
+If no context remains, the generation retires after frame cleanup. Ordinary
+input refusals leave the context intact. The scripted D3D11 frame contract
+injects a failed finish and checks both images after retry on another index.
 
 Input refusals precede both writes. The two D3D11 copy calls return void. Success means both commands were issued with no device removal observed. It cannot guarantee completion. Device loss detected after submission can leave partial work and requires owner recovery.
 
@@ -35,4 +57,8 @@ Input refusals precede both writes. The two D3D11 copy calls return void. Succes
 
 The standalone executable requests only D3D11 WARP. It reads staging rows for both destination slices and the original eyes, checks texture reference counts, and checks refusals with sentinel pixels where a target exists. MSAA target readback uses a test-only resolve. The desktop run used Windows build 26300, WARP 10.0.26100.10248, MSVC tools 14.29.30133 and SDK 10.0.16299.0, x64 C++17 /O2 /MD /W4 /WX.
 
-This isolated check covers synthetic textures. Device removal, actual Unity and runtime resources, synchronization, display orientation, physical GPUs and headset presentation remain unverified. There is no shipping integration or runtime compatibility claim.
+The scheduler contract additionally drives the production host through a
+scripted loader. It compares every output pixel to a CPU sRGB calculation
+within one code value for RGB and exactly for alpha. It checks the original
+eyes, restored topology, refusal sentinels and release/end order. These
+synthetic checks do not establish external runtime or headset presentation.

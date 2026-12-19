@@ -1,7 +1,7 @@
 #pragma once
 
-struct ID3D11Device;
-struct ID3D11Texture2D;
+#include <d3d11.h>
+#include <wrl/client.h>
 
 namespace ugevr::openxr {
 
@@ -10,13 +10,32 @@ enum class EyeEncoding { Typed, LinearRGBA8 };
 
 enum class TransferResult {
     CopiesIssued, MissingInput, AliasedTexture, WrongDevice, UnsupportedLayout,
-    UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost
+    UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost, ConversionFailed
 };
+
+// One per running generation. Never cache a Unity eye or runtime image.
+class SrgbTransfer {
+public:
+    using Finish = HRESULT (*)(ID3D11DeviceContext*, ID3D11CommandList**);
+    explicit SrgbTransfer(Finish finishCommands = nullptr) noexcept : finish(finishCommands) {}
+    bool Ready() const noexcept { return deferred != nullptr; }
+    bool Initialize(ID3D11Device*) noexcept;
+    bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
+              ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
+private:
+    const Finish finish;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
+};
+
+bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
 
 // Borrowed resources on the serialized immediate-context owner. The adapter
 // selects the successfully waited image and handles release after this call.
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
-    EyeEncoding encoding = EyeEncoding::Typed) noexcept;
+    EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
+    SrgbTransfer* conversion = nullptr) noexcept;
 
 }

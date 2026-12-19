@@ -1,6 +1,6 @@
 # Unity command-buffer scheduler for OpenXR D3D11 (#43)
 
-The net35 injector compiles OpenXRD3D11Scheduler but does not activate it.
+The standalone injector activates this scheduler through the Built-in owner.
 Use a single Unity main-thread producer and the stable D3D11 owner stream
 described in the [host contract](openxr-d3d11-host.md). Construct with a
 trusted absolute loader path, a live Unity D3D11 bootstrap texture and the
@@ -9,6 +9,12 @@ CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr) and static
 Graphics.ExecuteCommandBuffer(CommandBuffer) before creating a host.
 Missing methods raise NotSupportedException naming the required Unity API.
 Older builds still need the base CommandBuffer and RenderTexture APIs.
+
+The default constructor requires the requested format. A producer that
+renders linear values to two non-sRGB ARGB32 views can pass format 28 and
+`allowSrgbFallback: true`. Only an active Linear project enables the
+[sRGB fallback](openxr-d3d11-host.md). The scheduler rechecks the color
+space and both views before queueing that producer's pair.
 
 Call Pump once per pass, including passes without camera work. Pass null to
 skip or supply a RecordEyes callback. Only a taken prediction invokes it.

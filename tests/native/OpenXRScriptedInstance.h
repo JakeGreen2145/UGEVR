@@ -29,10 +29,15 @@ XrResult CreateSession(XrInstance i, const XrSessionCreateInfo* info, XrSession*
     *out = session;
     return XR_SUCCESS;
 }
+std::vector<int64_t> offered{DXGI_FORMAT_R8G8B8A8_UNORM};
+DXGI_FORMAT expectedFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 XrResult Formats(XrSession s, uint32_t capacity, uint32_t* count, int64_t* out) {
     Check(s == session, "format session");
-    *count = 1;
-    if (capacity) out[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    *count = static_cast<uint32_t>(offered.size());
+    if (capacity) {
+        Check(capacity == *count, "format capacity");
+        std::copy(offered.begin(), offered.end(), out);
+    }
     return XR_SUCCESS;
 }
 XrResult CreateSpace(XrSession s, const XrReferenceSpaceCreateInfo*, XrSpace* out) {
@@ -42,6 +47,7 @@ XrResult CreateSpace(XrSession s, const XrReferenceSpaceCreateInfo*, XrSpace* ou
 }
 XrResult CreateColor(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
     Check(s == session && info->width == 13 && info->height == 7, "common extent");
+    Check(info->format == expectedFormat, "negotiated swapchain format");
     *out = color;
     return fault == "color" ? XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED : XR_SUCCESS;
 }

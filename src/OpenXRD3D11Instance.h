@@ -24,7 +24,7 @@ public:
     // Borrow both entry points through Stop. The export covers failed destroy lookup.
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
-    [[nodiscard]] bool CreateSession(ID3D11Device*, DXGI_FORMAT);
+    [[nodiscard]] bool CreateSession(ID3D11Device*, DXGI_FORMAT, bool linearScene = false);
     [[nodiscard]] bool Poll() { return session && session->Poll(); }
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource& source) noexcept {
         if (session) return session->Run(generation, number, source);

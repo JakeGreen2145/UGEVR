@@ -33,6 +33,8 @@ namespace UnityEngine.Rendering
 
 namespace UnityEngine
 {
+    enum ColorSpace { Gamma, Linear, Uninitialized }
+    static class QualitySettings { internal static ColorSpace activeColorSpace = ColorSpace.Gamma; }
     static class SystemInfo { public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } } }
     class Texture
     {
@@ -85,6 +87,8 @@ class SchedulerContract
     [DllImport(Library)] static extern void Setup(out IntPtr left, out IntPtr right);
     [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
     [DllImport(Library)] static extern void Finish();
+    [DllImport(Library)] static extern void Configure(int first, int second, int selected, int storage,
+        int noRightView, out IntPtr left, out IntPtr right);
     static IntPtr l = IntPtr.Zero, r = IntPtr.Zero;
     static WeakReference eye;
     static bool Record(CommandBuffer commands, Prediction p, out RenderTexture left, out RenderTexture right)
@@ -108,6 +112,47 @@ class SchedulerContract
         throw new ApplicationException("camera");
     }
     static void Check(bool ok) { if (!ok) throw new Exception("scheduler contract failed"); }
+
+    static void Format(ColorSpace scene, int first, int second, int selected, int storage,
+        bool noRightView = false, bool changeScene = false, bool allowFallback = true)
+    {
+        QualitySettings.activeColorSpace = scene;
+        Configure(first, second, selected, storage, noRightView ? 1 : 0, out l, out r);
+        var scheduler = new Scheduler(Loader, new Texture { pointer = l }, 28, allowFallback);
+        Check(scheduler.Pump(Record) == Scheduler.Pass.Tick);
+        Graphics.Run("-1 ");
+        Host.Status status;
+        Check(scheduler.Read(out status));
+        int copied = 0;
+        Console.WriteLine("Scene {0}, offered {1}/{2}, expected {3}, storage {4}, {5}",
+            scene, first, second, selected, storage, status);
+        bool mismatch = selected == 29 && storage != 29 && storage != 27;
+        if (selected == 0 || mismatch)
+        {
+            Check(status.State == Host.Phase.Failed && status.Generation == 0 && status.Failure == -26 &&
+                status.Stage == (selected == 0 ? 15 : 11));
+            Verify(selected == 0 ? "CS" : "CPABS", 0, 0);
+        }
+        else
+        {
+            Verify("CPPWL", 0, 0);
+            if (changeScene) QualitySettings.activeColorSpace = ColorSpace.Gamma;
+            Check(scheduler.Pump(Record) == (changeScene ? Scheduler.Pass.Refused : Scheduler.Pass.Submitted));
+            Graphics.Run(changeScene ? "-2 " : "LR 1 -2 ");
+            copied = changeScene || noRightView ? 0 : selected == 28 ? 1 : 2;
+            Verify(changeScene ? "sPWL" : noRightView ? "AwRsPWL" : "AwREPWL", 0, copied);
+            if (copied == 2)
+            {
+                Check(scheduler.Pump(Record) == Scheduler.Pass.Submitted);
+                Graphics.Run("LR 2 -3 ");
+                Verify("AwREPWL", 0, copied);
+            }
+        }
+        Check(!scheduler.TryDrain());
+        Graphics.Run("0 ");
+        Check(scheduler.TryDrain());
+        Verify(status.State == Host.Phase.Failed ? "I" : "sABSI", 0, copied);
+    }
 
     static void Main()
     {
@@ -184,6 +229,18 @@ class SchedulerContract
         Graphics.Run("0 ");
         Check(s.TryDrain());
         Verify("", 0, 1);
+        Format(ColorSpace.Linear, 29, 28, 28, 27);
+        Format(ColorSpace.Linear, 29, 0, 29, 29);
+        Format(ColorSpace.Linear, 29, 0, 0, 29, allowFallback: false);
+        Format(ColorSpace.Linear, 29, 0, 29, 27);
+        Format(ColorSpace.Linear, 91, 29, 91, 90);
+        Format(ColorSpace.Gamma, 29, 0, 0, 29);
+        Format(ColorSpace.Gamma, 29, 28, 28, 28);
+        Format(ColorSpace.Uninitialized, 91, 0, 0, 91);
+        Format(ColorSpace.Linear, 87, 10, 0, 87);
+        Format(ColorSpace.Linear, 29, 0, 29, 87);
+        Format(ColorSpace.Linear, 29, 0, 29, 27, noRightView: true);
+        Format(ColorSpace.Linear, 29, 0, 29, 27, changeScene: true);
         Finish();
         Console.WriteLine("Scheduler passed with delayed commands, scripted host and CPU WARP.");
 #endif

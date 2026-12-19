@@ -1,4 +1,5 @@
 #include "OpenXRScriptedStereo.h"
+#include <cmath>
 
 namespace {
 struct Fixture {
@@ -67,10 +68,71 @@ extern "C" __declspec(dllexport) void ReplaceImages() {
     image = test->target.Get();
 }
 
+extern "C" __declspec(dllexport) void Configure(DXGI_FORMAT first, DXGI_FORMAT second,
+    DXGI_FORMAT selected, DXGI_FORMAT storage, int noRightView, Texture** left, Texture** right) {
+    offered = {first};
+    if (second) offered.push_back(second);
+    expectedFormat = selected;
+    auto eye = Color(1, storage == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ?
+        DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    eye.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+    test->left = test->warp.Make(eye, 38);
+    if (noRightView) eye.BindFlags = D3D11_BIND_RENDER_TARGET;
+    test->right = test->warp.Make(eye, 93);
+    test->target = test->warp.Make(Color(2, storage), 10);
+    image = test->target.Get();
+    *left = test->left.Get();
+    *right = test->right.Get();
+    test->warp.context->Flush();
+    test->refs = References(*left);
+    test->warp.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+}
+
+static void VerifySrgb(UINT slice, UINT seed) {
+    auto& warp = test->warp;
+    D3D11_TEXTURE2D_DESC desc{};
+    image->GetDesc(&desc);
+    desc.ArraySize = 1;
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<Texture> staging;
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&desc, nullptr, &staging)), "sRGB staging");
+    warp.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, image, slice, nullptr);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    Check(SUCCEEDED(warp.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map)), "sRGB map");
+    const auto linear = Pattern(desc.Width, desc.Height, seed);
+    for (UINT y = 0; y < desc.Height; ++y) {
+        auto row = static_cast<BYTE*>(map.pData) + y * map.RowPitch;
+        for (UINT x = 0; x < desc.Width; ++x) {
+            auto rgb = linear.data() + 4 * (y * desc.Width + x);
+            for (UINT c = 0; c < 3; ++c) {
+                double v = rgb[c] / 255.0;
+                double encoded = v <= .0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - .055;
+                UINT channel = expectedFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? 2 - c : c;
+                Check(std::abs(row[4*x + channel] - std::lround(encoded * 255)) <= 1, "sRGB midtones");
+            }
+            Check(row[4*x + 3] == rgb[3], "unchanged alpha");
+        }
+    }
+    warp.context->Unmap(staging.Get(), 0);
+}
+
 extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned retained, int copied) {
     if (trace != expected) std::fprintf(stderr, "expected %s, observed %s\n", expected, trace.c_str());
     Check(trace == expected, "host ordering");
     trace.clear();
+    if (copied == 2) {
+        VerifySrgb(0, 38);
+        VerifySrgb(1, 93);
+        D3D11_PRIMITIVE_TOPOLOGY topology{};
+        test->warp.context->IAGetPrimitiveTopology(&topology);
+        Check(topology == D3D11_PRIMITIVE_TOPOLOGY_LINELIST, "restore Unity pipeline");
+        test->warp.Verify(test->left.Get(), 0, 38, "original left");
+        test->warp.Verify(test->right.Get(), 0, 93, "original right");
+        Check(References(test->left.Get()) == test->refs, "released converted eye");
+        return;
+    }
     Check(References(test->left.Get()) == test->refs + retained, "texture ownership");
     test->warp.Verify(image, 0, copied ? 38 : 10, "left");
     test->warp.Verify(image, 1, copied ? 93 : 11, "right");

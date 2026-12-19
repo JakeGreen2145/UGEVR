@@ -57,9 +57,9 @@ namespace Ugevr
             {
                 selection = new CameraLifetime(new RenderActivity());
                 Allocate(ref bootstrap, 1, 1);
-                // Linear ARGB32 requests DXGI_FORMAT_R8G8B8A8_UNORM. Native transfer
-                // still checks the actual resource descriptor before copying.
-                scheduler = new Scheduler(trustedLoader, bootstrap, 28);
+                // The owner controls both non-sRGB ARGB32 views. The scheduler
+                // additionally requires a Linear project before allowing conversion.
+                scheduler = new Scheduler(trustedLoader, bootstrap, 28, allowSrgbFallback: true);
             }
             catch
             {

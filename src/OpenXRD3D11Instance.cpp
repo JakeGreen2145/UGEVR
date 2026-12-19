@@ -14,10 +14,10 @@ void D3D11Instance::Stop() noexcept {
     core.Stop();
 }
 
-bool D3D11Instance::CreateSession(ID3D11Device* device, DXGI_FORMAT format) {
+bool D3D11Instance::CreateSession(ID3D11Device* device, DXGI_FORMAT format, bool linearScene) {
     if (!core.status.ready || session) return false;
     session.emplace(core.api, counter);
-    return session->Create(core.instance, core.system, device, core.status.width, core.status.height, format);
+    return session->Create(core.instance, core.system, device, core.status.width, core.status.height, format, linearScene);
 }
 
 }

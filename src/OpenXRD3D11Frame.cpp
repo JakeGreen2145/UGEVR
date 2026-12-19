@@ -28,7 +28,13 @@ XrResult D3D11Frame::Initialize() {
         const bool matches = device == owner.device;
         device->Release();
         if (!matches) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        D3D11_TEXTURE2D_DESC desc{};
+        image.texture->GetDesc(&desc);
+        if (owner.format != DXGI_FORMAT_UNKNOWN && !MatchesStorage(desc.Format, owner.format))
+            return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     }
+    if (owner.convert && !conversion.Initialize(owner.device))
+        return XR_ERROR_FEATURE_UNSUPPORTED;
     images.swap(table);
     return XR_SUCCESS;
 }
@@ -53,7 +59,8 @@ StereoReport D3D11Frame::Finish(const Frame& frame, StereoSource* producer) noex
     transfer.reset();
     auto report = loop.Finish(frame, producer != nullptr);
     source = nullptr;
-    if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost) {
+    if ((acquired && *acquired >= images.size()) || transfer == TransferResult::DeviceLost ||
+        (transfer == TransferResult::ConversionFailed && !conversion.Ready())) {
         report.teardownRequired = true;
         loop.Stop();
     }
@@ -112,7 +119,8 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             return false;
         }
     }
-    transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding);
+    transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding,
+        owner.format, owner.convert ? &conversion : nullptr);
     if (transfer != TransferResult::CopiesIssued) return false;
     D3D11_TEXTURE2D_DESC desc{};
     target->GetDesc(&desc);

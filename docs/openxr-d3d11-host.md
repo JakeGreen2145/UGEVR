@@ -3,7 +3,7 @@
 The x64 development package can include this host with `-IncludeOpenXRHost`.
 The optional package places `payload/UGEVR.OpenXR.dll` beside the player
 and shares the same managed injector as OpenVR. The build checks the eight
-host exports without loading the DLL. No OpenXR loader is bundled.
+base host exports without loading the DLL. No OpenXR loader is bundled.
 
 ## Standalone injector startup
 
@@ -25,6 +25,37 @@ thread. If acknowledgement fails, retain resources and restart the player.
 If instance destruction fails, the Unity domain remains reserved until process exit. This refusal was checked offline after the controlled run.
 Inspect the BepInEx log for startup refusal, host failure and independent
 cleanup results. A drain by itself does not prove successful projection.
+
+### Checking a runtime's color formats
+
+Deploy the managed injector and native DLL from the same build. The Built-in
+owner requests linear ARGB32 eye views. Inspect the active Unity color
+space, the ordered `xrEnumerateSwapchainFormats` list and the actual
+`xrCreateSwapchain` format in a trusted runtime trace.
+
+* If DXGI 28 is available, expect 28 and byte copies, even if 29 comes first.
+* Without 28, a Linear project can use the first advertised 29 (RGBA sRGB)
+  or 91 (BGRA sRGB). The scheduler opts in through `UgevrXr11CreateLinearScene`.
+  Keep camera output linear. Custom effects that already apply a display
+  transfer function are outside this contract. The host cannot detect them.
+* Gamma and unknown projects keep the existing 28-only path. An unsupported
+  list produces stage 15 (Formats), failure -26, before space or swapchain
+  creation. Stage 11 (Images) with -26 means incompatible runtime storage.
+  At that stage -8 means conversion setup was unavailable. Check feature
+  level 10+, deferred context support and the system D3DCompiler_47 DLL.
+* Check for `Submitted` after the callback. A missing shader-resource bind
+  on either eye causes `WriteFailed` and an empty end. Capture the first
+  failure and all four cleanup results. Do not infer color accuracy from
+  successful projection.
+
+Run `scripts/Test-OpenXRD3D11Scheduler.ps1` for scripted negotiation and
+CPU WARP [readback](openxr-d3d11-transfer.md). For a controlled player
+check, use a Linear scene with distinct RGB midtones in each eye and a
+loader offering only 29, then only 91. Compare the waited slices before
+release with the expected channel order and sRGB values. A linear byte of
+128 should become about 188. Repeat with Gamma and only 29 to verify refusal.
+The stock black/white probe offers 28 and cannot establish this conversion.
+External runtime and physical presentation remain unverified.
 
 ### One standalone session replacement
 

@@ -29,6 +29,8 @@ struct RunningStereo {
     XrSwapchain color;
     ID3D11Device* device;
     XrEnvironmentBlendMode blend;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool convert = false;
 };
 
 struct Eyes {
@@ -52,8 +54,9 @@ struct StereoReport {
 // Borrow all session resources. Initialize once on the serialized frame owner.
 class D3D11Frame final : private Adapter {
 public:
-    D3D11Frame(Dispatch api, RunningStereo binding, uint64_t generation) noexcept
-        : xr(api), owner(binding), loop(*this, generation) {}
+    D3D11Frame(Dispatch api, RunningStereo binding, uint64_t generation,
+               SrgbTransfer::Finish finishCommands = nullptr) noexcept
+        : xr(api), owner(binding), conversion(finishCommands), loop(*this, generation) {}
     [[nodiscard]] XrResult Initialize();
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
@@ -71,6 +74,7 @@ private:
 
     const Dispatch xr;
     const RunningStereo owner;
+    SrgbTransfer conversion;
     friend class D3D11Session;
     FrameLoop loop;
     XrTime localChange = 0;

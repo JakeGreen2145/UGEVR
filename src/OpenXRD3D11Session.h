@@ -44,7 +44,7 @@ public:
     D3D11Session& operator=(const D3D11Session&) = delete;
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D11Device*, uint32_t width,
-                              uint32_t height, DXGI_FORMAT);
+                              uint32_t height, DXGI_FORMAT, bool linearScene = false);
     // Consume one event. False on empty queue or terminal status.
     [[nodiscard]] bool Poll();
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
