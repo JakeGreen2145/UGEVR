@@ -67,3 +67,27 @@ render targets alongside the loader's separate submitted-slice checks. URP
 and HDRP are outside this fixture because the packaged OpenXR eye owner
 requires Built-in. Shipped-game input and physics, lit or temporal effects,
 external runtimes, and physical presentation require their own evidence.
+
+## Controlled refusal at 66740a4
+
+One run used the reviewed 66740a4 harness and the verified 9ea4534 package.
+The player exited 1 after the first independent pixel refusal. Eye 0 at
+input 2, column 246, expected the rear quad and read background. The
+command took 32.31 s. The eight-pair occlusion and cadence gate remains
+unverified.
+
+The separate cleanup receipt shows tick 4 drained with a skipped frame
+and four zero destroy results. No owned process remained. All four
+recorded log hashes matched and offline replay reproduced the native
+reader's refusal and cleanup fields. The eight-pair reader lacked a
+completed pair sequence and final display time. The queue recorded
+failure after cleanup.
+
+Evidence is in `evidence/unity-openxr-0c80cc6498b94978a6f2630e64bb8dd6`
+with replay at `X:\u43edge-66740a4-replay.json`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| result.json | `42b7a2fc60b4897fa3dc4b581ba36081f6908a8aecfafb4726d1204bd962781f` |
+| player.log | `c23b3bedd53ec99150a073750ef2b7dfe0455a45855c6458c14487d791d1a9bb` |
+| Replay JSON | `1d9e740c1ec1da6f769463356a3a2c3d74a0c8ebd16d4dbbbb977c1c6bf1648d` |
