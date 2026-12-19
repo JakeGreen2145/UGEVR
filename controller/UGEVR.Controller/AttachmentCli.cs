@@ -152,7 +152,7 @@ internal static class AttachmentCli
         return value;
     }
 
-    static string Vector(string? text, int count)
+    internal static string Vector(string? text, int count)
     {
         var parts = text?.Split(',');
         if (parts == null || parts.Length != count) throw new FormatException($"Expected {count} components.");

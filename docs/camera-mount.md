@@ -14,11 +14,21 @@ The default camera route requires no mount and continues to use its usual anchor
 2. Run `UGEVR selector load --storage-root ROOT --game-id GAME --build-sha256 BUILD`.
    Review the exact build, scene, literal path, component and selector revision.
    The host supplies the running game ID and independently verified build SHA-256.
-3. Author a version 1 mount record at an explicit path in the host's private
-   authoring storage. Copy the identity, scene, path, and component fields from
-   the selector, then add the mount fields below. The mount has its own positive
-   revision. Advance it when re-authoring calibration. For a bone, retain the
-   exact assembly-qualified Transform type from the snapshot.
+3. Save the mount with the matching selector revision. A new mount uses
+   expected revision zero. For an update, load the saved mount and supply
+   its current revision. For a bone, retain the exact assembly-qualified
+   Transform type from the snapshot.
+
+```text
+UGEVR selector mount save --storage-root ROOT --game-id GAME --build-sha256 BUILD --selector-revision 3 --expected-revision 0 --offset-world 0,1.6,0.1 --rotation-xyzw 0,0,0,1
+UGEVR selector mount load --storage-root ROOT --game-id GAME --build-sha256 BUILD
+UGEVR selector mount unsave --storage-root ROOT --game-id GAME --build-sha256 BUILD --expected-revision 1
+```
+
+The controller copies the selected target while holding the selector writer
+lease. It keeps one mount record per game and build under
+`personal/mounts/<build>.yaml`. Its active output has the same version 1
+format as an explicitly authored mount file in a trusted host's own storage.
 
 ```yaml
 schema_version: "1"
@@ -48,7 +58,9 @@ separate from hand attachments and from the personal camera preset.
 Construct `CameraMount` explicitly with the reviewed mappings, their expected
 revisions, and current readers for that selector and mount record. Decode the
 controller's string mapping and the saved mount with the host's trusted
-protocol reader. A missing record returns null. The host owns the paths and
+protocol reader. Treat absent records and `removed: "true"` as unavailable
+and return null from the current mount reader. A reloaded host starts
+without approval even if the saved record is identical. The host owns the paths and
 serializes edits with each synchronous composition. Keep Unity access on the
 supplied main thread at a phase where the anchor animation and tracking sample
 are complete.
@@ -90,9 +102,12 @@ fresh frame. The saved mount and calibration remain available.
 Detach as part of an explicit route transition or whenever the mount should
 stop contributing poses. Detach clears the live approval and needs no cleanup
 writes to the target. Resolve and renew approval after scene replacement,
-destroyed targets, or ambiguity. Remove the saved mount separately by deleting
-its explicitly selected mount record. That leaves the selector and personal
-camera settings available, and the next fresh composition retires the old host.
+destroyed targets, or ambiguity. Unsave the controller mount separately
+with its current revision. Unsave preserves the selector and personal
+camera settings and leaves a higher revision with `removed: "true"`. The next
+fresh composition retires the old host. Saving again requires that revision.
+For an explicitly authored file outside the controller store, removal is
+owned by the host that supplied the file path.
 Changing the saved selector, rule or calibration also retires the host. Enable
 a new host only after reviewing the new selection and mount.
 
@@ -101,6 +116,11 @@ a new host only after reviewing the new selection and mount.
 Run `python -B tests/CameraMount/run.py`. This builds into disposable paths,
 exports a browser snapshot against a Unity stand-in, saves and reloads the
 selection through the real controller, and loads the authored mount record.
+The persistence fixture also saves through the mount CLI, starts a fresh
+managed host process with the same disposable store, and verifies relaunched
+composition and fresh approval after scene replacement or respawn. It checks
+missing and ambiguous paths, unsupported component types, and unsave without
+removing the selection.
 The fixture checks independent positions and axes for both composed and
 temporarily applied eye poses as the parent moves and turns about two axes.
 It also checks stale camera and anchor approvals, partial camera setter and
