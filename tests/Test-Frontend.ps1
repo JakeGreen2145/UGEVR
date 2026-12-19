@@ -190,6 +190,64 @@ try {
     $heartbeat.submitted_pairs='12'
     Write-Receipt injector-status $heartbeat
     Assert-Contains (Read-SessionView) @('Runtime ready true', 'Rendering     true', 'Pairs so far  12', 'Headset image unverified')
+    # Drive consecutive reads through the public prompt. Do not trust a partial heartbeat.
+    $sample = $heartbeat + @{
+        engine_callback_state='running'; engine_callback_epoch='7'; engine_thread_id='3'
+        engine_update_count='1'; engine_end_frame_count='0'
+    }
+    $sample.engine_ready='false'
+    $sample.runtime_ready='false'
+    $sample.rendering_active='false'
+    $sample.submitted_pairs='0'
+    Write-Receipt injector-status $sample
+    $child=Start-FrontendPrompt session
+    try {
+        function Read-CallbackRefresh {
+            Write-Receipt injector-status $sample
+            $child.StandardInput.WriteLine('r')
+            return Read-Prompt $child 'R refreshes'
+        }
+        Assert-Contains (Read-Prompt $child 'R refreshes') @('Waiting for two Unity updates', 'Epoch         7')
+        $sample.engine_ready='true'
+        $sample.engine_update_count='5'
+        $sample.engine_end_frame_count='2'
+        Assert-Contains (Read-CallbackRefresh) @('+4 updates, +2 end-of-frame callbacks', 'Thread        3')
+        Assert-Contains (Read-CallbackRefresh) @('No change observed')
+        $sample.engine_update_count='4'
+        Assert-Contains (Read-CallbackRefresh) @('Counters decreased')
+        $sample.engine_callback_epoch='8'
+        Assert-Contains (Read-CallbackRefresh) @('New epoch or thread')
+        $sample.engine_thread_id='9'
+        Assert-Contains (Read-CallbackRefresh) @('New epoch or thread')
+        $sample.engine_callback_state='suspended'
+        $sample.engine_ready='false'
+        $out=Read-CallbackRefresh
+        Assert-Contains $out @('Callbacks     suspended','Resume the player')
+        if ($out.Contains('Check the VR runtime')) { throw 'Misdiagnosed suspended player' }
+        $sample.engine_callback_state='running'
+        $sample.engine_ready='true'
+        $sample.engine_callback_epoch='9'
+        if ((Read-CallbackRefresh).Contains('Since refresh')) { throw 'Compared across suspension' }
+        $sample.Remove('engine_thread_id')
+        $out=Read-CallbackRefresh
+        Assert-Contains $out @('Injector      invalid')
+        if ($out.Contains('Callbacks     running')) { throw 'Trusted partial telemetry' }
+        $sample.engine_thread_id='9'
+        if ((Read-CallbackRefresh).Contains('Since refresh')) { throw 'Compared across invalid heartbeat' }
+        $sample.process_id='0'
+        $out=Read-CallbackRefresh
+        Assert-Contains $out @('Injector      identity_mismatch')
+        if ($out.Contains('Callbacks     running')) { throw 'Trusted mismatched telemetry' }
+        $sample.process_id="$PID"
+        $sample.engine_callback_state='stopped'
+        $sample.engine_ready='false'
+        Assert-Contains (Read-CallbackRefresh) @('Unity callbacks have stopped')
+    } finally {
+        $child.StandardInput.Close()
+        if (!$child.WaitForExit(2000)) { $child.Kill() }
+        $child.Dispose()
+    }
+    'PASS callback progress, suspension, new epoch, stale identity and partial report'
     $profile = $session + @{
         requested_eye_near_clip_limit_meters='0.04'
         profile_game_id='steam:123'; requested_Tracking_UnitsPerMeter='2'

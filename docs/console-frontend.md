@@ -48,6 +48,12 @@ Inspection summarizes architecture, Unity, scripting backend and loader evidence
 
 Session mode pins the first readable run ID, executable, PID and creation time. A change requires explicitly reopening the session, including when a starting session acquires its PID. The controller evaluates heartbeat freshness and identity. The frontend checks the live process image path and creation time before displaying engine, runtime, rendering or submission values. These are snapshots. They do not establish sustained rendering, stream delivery, headset image quality or input. Review the recorded cleanup and deployment states before retrying a failed launch.
 
+### Check Unity callback progress
+
+When a fresh heartbeat for the selected process reports Unity callbacks, the session view shows their state, epoch, thread ID, update count and end-of-frame count. Startup needs two updates before the engine reports ready. If callbacks are suspended, resume the player and refresh. If they have stopped, review cleanup before launching again.
+
+Press **R** and Enter to compare consecutive running samples. **Since refresh** shows the change in each counter. Reading the same heartbeat twice can show no change even in a healthy game. Wait for a new heartbeat before investigating a stall. A changed thread or epoch, decreasing counters, a failed read or a gap in trusted running samples starts a new comparison. Callback counts measure Unity activity. Check stereo pair submissions and stream status separately.
+
 ## Launch a selected player
 
 From an extracted [development package](development-distribution.md), choose a clean game copy and a fresh session directory outside the game. Review the executable, loader evidence, deployment paths and any explicit replacements. The console shows the number of game arguments without echoing their contents.
