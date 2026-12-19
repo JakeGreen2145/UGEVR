@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -27,6 +28,21 @@ class QueueTests(unittest.TestCase):
         self.payload = directory / "input.json"
         self.evidence = directory / "receipt.json"
         self.evidence.write_text("{}", encoding="utf-8")
+        self.smoke_root = directory / "smoke-evidence"
+        self.smoke_root.mkdir()
+        # Keep queue admission tests independent of the smoke verifier's own driver-log fixtures.
+        tool_root = directory / "tool"
+        tool_dir = tool_root / "tools" / "validation_queue"
+        tool_dir.mkdir(parents=True)
+        self.queue_cli = tool_dir / CLI.name
+        shutil.copyfile(CLI, self.queue_cli)
+        diagnostics = tool_root / "diagnostics"
+        diagnostics.mkdir()
+        (diagnostics / "smoke_inventory.py").write_text(
+            "import json\n\n"
+            "def driver_isolation(root, run, profile):\n"
+            "    retained = json.loads((root / run / 'driver-check.json').read_text())\n"
+            "    return retained.get(profile)\n", encoding="utf-8")
 
     def git(self, *args):
         return subprocess.check_output(
@@ -37,7 +53,9 @@ class QueueTests(unittest.TestCase):
                  "commit", "--allow-empty", "--no-gpg-sign", "-qm", "fixture")
 
     def launch(self, *args):
-        return subprocess.Popen([sys.executable, str(CLI), "--queue", str(self.queue),
+        if args[0] == "attest-gameplay":
+            args = (*args, "--smoke-evidence-root", self.smoke_root)
+        return subprocess.Popen([sys.executable, str(self.queue_cli), "--queue", str(self.queue),
                                  *map(str, args)], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
@@ -186,7 +204,7 @@ class QueueTests(unittest.TestCase):
         profiles = {}
         for pid, name in enumerate(("quest3", "quest2", "quest3s", "index", "frame"), start=9208):
             receipt = self.evidence.with_name(f"{identifier}-{name}.json")
-            run = f"{identifier}-{name}"
+            run = "smoke-" + hashlib.sha256(f"{identifier}-{name}".encode()).hexdigest()[:32]
             binding = self.simulator_fixture(run, name, pid)
             self.write_gameplay_replay(receipt, binding)
             profiles[name] = {"run_id": run, "status": "passed", "save_isolation_verified": True,
@@ -221,9 +239,19 @@ class QueueTests(unittest.TestCase):
             "[vrserver] Graceful exit",
         ]
         log.write_text("".join(prefix + line + "\n" for line in records), encoding="utf-8")
-        return {"run_id": run, "profile": profile, "session": session_id, "server_pid": pid,
-                "config": str(config), "runtime": runtime, "driver": driver, "server_log": str(log),
-                "server_log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()}
+        binding = {"run_id": run, "profile": profile, "session": session_id, "server_pid": pid,
+                   "config": str(config), "runtime": runtime, "driver": driver, "server_log": str(log),
+                   "server_log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()}
+        run_dir = self.smoke_root / run
+        for name in ("report.json", "session/receipt.yaml", "session/injector-status.yaml", "session/stop.txt",
+                     "start.log", "shutdown.json", "driver-admission.json", "steamvr-inventory.json"):
+            receipt = run_dir / name
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text("{}", encoding="utf-8")
+        (run_dir / "driver-check.json").write_text(json.dumps({profile: binding}), encoding="utf-8")
+        for name in ("openvrpaths.vrpath", "bootstrap-settings.json"):
+            (session / name).write_text("{}", encoding="utf-8")
+        return binding
 
     @WINDOWS_AUDIT
     def test_gameplay_requires_digest_bound_coordinator_attestation(self):
@@ -271,7 +299,7 @@ class QueueTests(unittest.TestCase):
         self.write_gameplay_replay(index, binding)
         self.save(payload)
         refused = self.cli(*attest, code=1)
-        self.assertIn("Expected one server driver", refused["error"])
+        self.assertIn("independent smoke inventory does not match", refused["error"])
         log.write_bytes(original_log)
         binding["server_log_sha256"] = original_sha
         index.write_bytes(original)
@@ -288,6 +316,10 @@ class QueueTests(unittest.TestCase):
         log.write_bytes(original_log + b"changed")
         self.cli(*complete, code=1)
         log.write_bytes(original_log)
+        shutdown = self.smoke_root / run_id / "shutdown.json"
+        shutdown.write_text('{"changed": true}', encoding="utf-8")
+        self.cli(*complete, code=1)
+        shutdown.write_text("{}", encoding="utf-8")
         item = self.cli(*complete)["item"]
         self.assertEqual(item["status"], "passed")
         self.assertEqual(item["result"]["gameplay_proof"]["request"]["commit"], self.head)
@@ -355,6 +387,20 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(self.enqueue("dependent", prerequisites=[dep])["item"]["ready"])
         Path(payload["profiles"]["frame"]["driver_isolation"]["server_log"]).unlink()
         self.assertFalse(self.cli("inspect", "dependent")["item"]["ready"])
+
+    @WINDOWS_AUDIT
+    def test_distinct_clean_server_from_another_run_cannot_be_relabelled(self):
+        spec, request_file, matrix, payload = self.gameplay_fixture("original")
+        _, _, _, unrelated = self.gameplay_fixture("unrelated")
+        profile = payload["profiles"]["index"]
+        binding = {**unrelated["profiles"]["index"]["driver_isolation"], "run_id": profile["run_id"]}
+        profile["driver_isolation"] = binding
+        self.write_gameplay_replay(Path(profile["replay_receipt"]), binding)
+        response = self.cli("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix,
+                            "--historical", code=1)
+        self.assertIn("independent smoke inventory does not match", response["error"])
+        history = {"request": spec, "outcome": "passed", "result": payload}
+        self.cli("import-history", self.save(history), code=1)
 
     def test_legacy_gameplay_pass_cannot_unlock_dependencies(self):
         gate = {"type": "gate", "id": "save-isolation", "commit": self.head, "description": "Isolated saves"}

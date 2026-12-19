@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -157,35 +158,37 @@ def driver_isolation(binding, name, run_id):
     return {**binding, "server_log": retained["path"]}
 
 
-def audit_driver_isolation(binding):
-    script = Path(__file__).resolve().parents[2] / "scripts" / "Assert-SteamVRDriverInventory.ps1"
-    require(script.is_file(), "SteamVR driver inventory auditor is missing")
-    # Keep the command literal. Evidence values are passed as data through the child environment.
-    command = (
-        "$ErrorActionPreference='Stop'; "
-        "& $env:UGEVR_QUEUE_AUDIT -Log $env:UGEVR_QUEUE_LOG -ServerPid $env:UGEVR_QUEUE_PID "
-        "-Config $env:UGEVR_QUEUE_CONFIG -Runtime $env:UGEVR_QUEUE_RUNTIME "
-        "-Driver $env:UGEVR_QUEUE_DRIVER -ExpectedSha256 $env:UGEVR_QUEUE_SHA "
-        "-RequireExit | ConvertTo-Json -Compress"
-    )
-    environment = {**os.environ, "UGEVR_QUEUE_AUDIT": str(script),
-                   "UGEVR_QUEUE_LOG": binding["server_log"], "UGEVR_QUEUE_PID": str(binding["server_pid"]),
-                   "UGEVR_QUEUE_CONFIG": binding["config"], "UGEVR_QUEUE_RUNTIME": binding["runtime"],
-                   "UGEVR_QUEUE_DRIVER": binding["driver"], "UGEVR_QUEUE_SHA": binding["server_log_sha256"]}
-    completed = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        env=environment, capture_output=True, text=True, timeout=30)
-    require(completed.returncode == 0, f"SteamVR driver inventory refused: {completed.stderr.strip()}")
-    receipt = json.loads(completed.stdout)
-    require(receipt["loadedDrivers"] == ["unityvrtest"] and receipt["gracefulExit"] is True and
-            receipt["serial"] == "unityvr-diagnostic-simulated-hmd-001" and
-            receipt["serverPid"] == binding["server_pid"] and
-            receipt["logSha256"].lower() == binding["server_log_sha256"] and
-            Path(receipt["log"]) == Path(binding["server_log"]) and
-            Path(receipt["config"]) == Path(binding["config"]) and
-            Path(receipt["runtime"]) == Path(binding["runtime"]) and
-            Path(receipt["driverPath"]) == Path(binding["driver"]),
-            "SteamVR driver inventory receipt does not match the session")
+def verify_smoke_binding(root, binding):
+    # Import only for gameplay attestation. Ordinary queue use stays standard-library-only.
+    repo = Path(__file__).resolve().parents[2]
+    require((repo / "diagnostics" / "smoke_inventory.py").is_file(), "Smoke inventory verifier is missing")
+    sys.path.insert(0, str(repo))
+    try:
+        from diagnostics import smoke_inventory
+    except ImportError as error:
+        raise ValueError("Smoke inventory verifier or its dependencies are unavailable") from error
+    finally:
+        sys.path.pop(0)
+    require(Path(smoke_inventory.__file__).resolve() == repo / "diagnostics" / "smoke_inventory.py",
+            "Unexpected smoke inventory verifier module")
+    run = binding["run_id"]
+    profile = binding["profile"]
+    require(re.fullmatch(r"smoke-[0-9a-f]{32}", run), "invalid smoke run identity")
+    require(smoke_inventory.driver_isolation(root, run, profile) == binding,
+            f"independent smoke inventory does not match run {run} and profile {profile}")
+
+
+def smoke_artifacts(root, binding):
+    run = binding["run_id"]
+    require(re.fullmatch(r"smoke-[0-9a-f]{32}", run), "invalid smoke run identity")
+    run_dir = root / run
+    private = Path(binding["config"]).parent
+    paths = [run_dir / name for name in (
+        "report.json", "session/receipt.yaml", "session/injector-status.yaml", "session/stop.txt",
+        "start.log", "shutdown.json", "driver-admission.json", "driver-check.json", "steamvr-inventory.json",
+    )]
+    paths.extend(private / name for name in ("openvrpaths.vrpath", "bootstrap-settings.json"))
+    return [artifact(path) for path in paths]
 
 
 def profile_artifacts(payload):
@@ -212,7 +215,7 @@ def proof_scope(attempt):
     return {"source": "claim", "attempt": attempt}
 
 
-def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
+def attest_gameplay(state, spec, payload, matrix_path, smoke_root, now, attempt):
     request(spec)
     require(spec["kind"] == "gameplay", "attest-gameplay requires a gameplay request")
     scope = proof_scope(attempt)
@@ -240,7 +243,7 @@ def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
     for proof in proofs:
         if (proof.get("scope") == scope and proof["request"] == spec and proof["matrix"] == matrix and
                 proof["profiles"] == profiles):
-            return {"created": False, "proof": proof}
+            return {"created": False, "proof": gameplay_proof(state, spec, payload, attempt=attempt)}
     run_ids = {profile["run_id"] for profile in profiles.values()}
     sessions = {profile["driver_isolation"]["session"] for profile in profiles.values()}
     server_logs = {profile["driver_isolation"]["server_log_sha256"] for profile in profiles.values()}
@@ -254,9 +257,16 @@ def attest_gameplay(state, spec, payload, matrix_path, now, attempt):
             require(all(profile.get("driver_isolation", {}).get("session") not in sessions and
                         profile.get("driver_isolation", {}).get("server_log_sha256") not in server_logs
                         for profile in proof["profiles"].values()), "reused simulator session or server log")
-    for profile in profiles.values():
-        audit_driver_isolation(profile["driver_isolation"])
-    proof = {"scope": scope, "request": spec, "profiles": profiles, "matrix": matrix, "verified_at": now}
+    require(smoke_root.is_absolute() and smoke_root.is_dir(), "expected absolute smoke evidence directory")
+    smoke_evidence = {}
+    for name, profile in profiles.items():
+        binding = profile["driver_isolation"]
+        before = smoke_artifacts(smoke_root, binding)
+        verify_smoke_binding(smoke_root, binding)
+        require(before == smoke_artifacts(smoke_root, binding), "smoke session receipts changed during review")
+        smoke_evidence[name] = before
+    proof = {"scope": scope, "request": spec, "profiles": profiles, "matrix": matrix,
+             "smoke_evidence": smoke_evidence, "verified_at": now}
     proofs.append(proof)
     return {"created": True, "proof": proof}
 
@@ -266,6 +276,11 @@ def gameplay_proof(state, spec, payload, *, attempt):
     for proof in state.get("gameplay_proofs", {}).get(spec["id"], []):
         if (proof.get("scope") == proof_scope(attempt) and proof["request"] == spec and
                 proof["profiles"] == profiles):
+            receipts = proof.get("smoke_evidence", {})
+            require(receipts.keys() == PROFILES and all(receipts.values()),
+                    "independent smoke session receipts required")
+            require(all(artifact(record["path"]) == record for records in receipts.values() for record in records),
+                    "attested smoke session receipt changed")
             require(artifact(proof["matrix"]["path"]) == proof["matrix"],
                     "attested matrix receipt changed")
             return proof
@@ -423,7 +438,8 @@ def execute(state, args):
         require(historical["outcome"] in ("passed", "failed"), "invalid historical outcome")
         return add(state, spec, now, historical)
     if command == "attest-gameplay":
-        return attest_gameplay(state, read(args.request), read(args.result), args.matrix, now, args.attempt)
+        return attest_gameplay(state, read(args.request), read(args.result), args.matrix,
+                               args.smoke_evidence_root, now, args.attempt)
     if command in ("verify-gate", "revoke-gate"):
         sha(args.commit)
         require(nonempty(args.gate), "gate id is required")
@@ -530,6 +546,7 @@ def parser():
     attest.add_argument("request", type=Path)
     attest.add_argument("--result", type=Path, required=True)
     attest.add_argument("--matrix", type=Path, required=True)
+    attest.add_argument("--smoke-evidence-root", type=Path, required=True)
     scope = attest.add_mutually_exclusive_group(required=True)
     scope.add_argument("--attempt", type=int)
     scope.add_argument("--historical", action="store_true")

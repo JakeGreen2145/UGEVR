@@ -125,11 +125,12 @@ settings, route and headset manifest. Each receipt must demonstrate save
 restoration for its own run. Retain the output from the existing
 `diagnostics.replay_smoke` matrix replay as a local JSON file. The
 coordinator records the attestation using the original request payload,
-worker result payload and absolute matrix path. For a live claim, take
+worker result payload, absolute matrix path and retained smoke evidence
+root. For a live claim, take
 the running attempt number from the lease in `list`.
 
 ```powershell
-python $q attest-gameplay REQUEST.json --result RESULT.json --matrix ABSOLUTE_MATRIX.json --attempt NUMBER
+python $q attest-gameplay REQUEST.json --result RESULT.json --matrix ABSOLUTE_MATRIX.json --smoke-evidence-root ABSOLUTE_EVIDENCE_DIR --attempt NUMBER
 ```
 
 For a historical pass, use `--historical` in place of `--attempt NUMBER`
@@ -138,14 +139,15 @@ archive. A retry needs five fresh runs, new receipts and an attestation
 for the current attempt. A rejected completion retains the active lease.
 
 The CLI matches the matrix's profile/run mapping and verifies successful
-replay and save restoration for every profile. It compares each driver's
-session binding with the retained replay, then invokes the repository's
-`Assert-SteamVRDriverInventory.ps1` on each pinned log. The audit requires
-the exact simulator driver inventory, matching headset serial and graceful
-exit. An extra driver or missing log refuses admission.
+replay and save restoration for every profile. It compares each session
+binding with the retained replay and independently verifies it from the
+original smoke evidence using `diagnostics.smoke_inventory`. That verifier
+binds retained launch and stop identity to the gameplay client's connection
+in the same private server log and checks the full driver inventory. An
+unrelated session, extra driver or missing receipt refuses admission.
 
 Completion and historical gameplay pass import require the matching
-attestation and recheck replay, matrix and server log digests. Dependency
+attestation and recheck replay, matrix, session receipts and server log digests. Dependency
 checks also require this evidence. Older replay stays available for
 diagnosis. A legacy gameplay pass without driver proof cannot satisfy a
 dependency.
