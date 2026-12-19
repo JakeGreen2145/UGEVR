@@ -39,7 +39,7 @@ Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Ind
 | [Route input and feedback](#input-and-feedback) | One selected OpenXR component received input across 16 eye callbacks. Restart cancelled delivery once. | Verify the separate Input System fixture, game bindings and feedback in supported games. |
 | [Point and recenter](#panel-interaction) | Synthetic uGUI replay passed 151 handler checks. Desktop and panel controls share fixed and follow placement. | Verify panel visibility and input isolation in the simulator. |
 | [Move and detect contact](#movement-and-contact) | All 20 turning phases passed. The D3D11 contact fixture verified 96 images. | Verify collision and recovery in a game. |
-| [Select and adapt objects](#object-authoring) | The attachment reset fixture matched 11 images and preserved saved calibration. | Establish in-game pose and target ownership. Extend the SDK beyond head poses. |
+| [Select and adapt objects](#object-authoring) | The attachment reset fixture matched 11 images and preserved saved calibration. | Establish in-game pose and target ownership. |
 | [Display and performance](#desktop-output) | D3D11 replay verified two sequential and 13 alternating presentations. | Verify desktop output in games, sustained 90 Hz and effect quality. |
 
 The [matched depth test](controlled-matched-depth.md) ran on the D3D11 software renderer. The player reported three pairs, but the original reader rejected a trailing space in the device record. The corrected reader accepted the pinned logs offline. The original run remains failed.
@@ -134,6 +134,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+The [desktop action SDK](../sdk/examples/actions/README.md) passed independent C and C++ client checks and C# checks on .NET Framework 3.5 and .NET 10. The private host delivered synthetic Index input and refused the mismatched Touch profile. Clients read a snapshot during the callback on the frame owner thread. The host rejects mismatched bindings and stale samples and delivers cancellation with neutral controls. Existing pose clients passed their regression suites. The action example does not sample devices or run inside a game.
+
 [OpenXR actions](openxr-actions.md) drove a paired analog mapper in a scripted consumer. The [packaged actions test](https://github.com/JakeGreen2145/UGEVR/pull/291) at `4310366` produced eight pixel pairs and drained at tick 10. A trailing ASCII space on the first action record caused the reader to reject it.
 
 The editor and player exited zero, the runner exited 1 and cleanup found no owned processes. The [fresh run at `081df76`](openxr-action-client.md#controlled-result-at-081df76) passed all 18 ordered action records, including neutral cancellation and removal for both scripted recipients. The [opt-in local component](openxr-local-player.md) binds to one recipient.
@@ -147,6 +149,8 @@ Offline tests covered [switching one player between OpenXR and cached gamepad in
 The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pass) passed 151 handler checks, including both replacement events.
 
 Offline [pointer checks](ugui-pointer.md#contract) verified cancellation when the host replaces a capture. A host can opt into drops within the selected canvas. Changing the target during pointer release suppresses the drop.
+
+[Keyboard and controller navigation](ugui-pointer.md#optional-keyboard-or-controller-navigation) uses explicit links inside one selected canvas. Offline checks covered submit, cancel and loss of focus or tracking. The host must provide neutral input before taking selection again.
 
 [Fixed, head-follow and wrist placement](recenter-panel.md) passed offline tests. A host can [preview Fixed or Follow](recenter-panel.md#preview-and-apply-the-default-placement) and apply or cancel the choice for this injector instance.
 
@@ -164,7 +168,9 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 
 A host can [render both eyes with an approved camera](camera-mount.md#render-with-an-approved-camera). Offline tests covered pose restoration on failure. A [material override](material-scope.md) can require the approved slot count and original material. If either changes, the renderer skips the override and its draw.
 
-[Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
+[Typed probe anchors](authoring-references.md) passed offline save, unsave and ambiguity checks. Unsaving removes future intent. Restoring a live change requires a separate ownership check.
+
+An author can explicitly approve a [camera view reset](authoring-operations.md). The host rechecks the selected camera at execution. Reset discards the custom view matrix without editing the transform or projection. Offline checks covered ambiguity, destroyed targets and recycled object IDs. [Visual reattachment](visual-attachment.md) now requires explicit confirmation after the scene or target changes.
 
 This opt-in behavior has offline coverage. [Renderer and shadow overrides](renderer-scope.md) apply to one selected mesh during a draw. Offline tests with a Unity stand-in verified restoration after failure and protection against conflicting edits. Player visuals remain unverified. An author can [override one material slot](material-scope.md) during a draw or [reset one session offset](visual-attachment.md#reset-one-live-session-adjustment) after preview and confirmation.
 
