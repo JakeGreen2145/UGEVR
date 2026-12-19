@@ -21,12 +21,14 @@ template<class T> T Load(HMODULE dll, const char* name) {
     return result;
 }
 
-ComPtr<Texture> Square(Warp& warp, int center) {
+ComPtr<Texture> Square(Warp& warp, int center, int height = 256) {
     auto desc = Color(1);
-    desc.Width = desc.Height = 256;
-    std::vector<uint32_t> pixels(256 * 256, 0xff000000);
+    desc.Width = 256;
+    desc.Height = height;
+    std::vector<uint32_t> pixels(256 * height, 0xff000000);
     if (center) {
-        for (int y = 115; y < 141; ++y)
+        const int radius = height == 256 ? 13 : 16;
+        for (int y = height/2 - radius; y < height/2 + radius; ++y)
             for (int x = center - 12; x <= center + 13; ++x)
                 pixels[y * 256 + x] = 0xffffffff;
     }
@@ -81,6 +83,57 @@ int wmain(int argc, wchar_t** argv) {
     };
     tick();
     Check(!UgevrXr11Take(host, &p), "idle");
+    if (!wcscmp(argv[2], L"resize")) {
+        auto resize = Load<int (__cdecl *)()>(dll, "ProbePrepareResize");
+        Check(!resize(), "reject live resize");
+        void* retired = host;
+        Frame first{};
+        for (int i = 0; i < 8; ++i) {
+            if (i == 4) {
+                predict(); // last unused prediction belongs to the first owner
+                Check(UgevrXr11Stop(host) && !UgevrXr11Release(host) && !resize(), "require drain");
+                render(0, host);
+                Check(!UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM),
+                    "unreleased slot excludes replacement");
+                Check(UgevrXr11Release(host) && resize() && !resize(), "prepare replacement once");
+                host = UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+                Check(host && host != retired, "replacement token");
+                tick();
+                Check(!UgevrXr11Take(host, &p), "replacement idle");
+            }
+            const unsigned height = i < 4 ? 256 : 320;
+            tick();
+            Check(UgevrXr11Take(host, &p) && p.width == 256 && p.height == height &&
+                p.frame.generation == (i < 4 ? 1u : 2u) && p.frame.number == static_cast<unsigned>(i%4 + 2) &&
+                p.frame.displayTime == (i + (i < 4 ? 1 : 2)) * 11111111LL, "replacement prediction");
+            if (i == 0) first = p.frame;
+            if (i == 4) {
+                first.displayTime = p.frame.displayTime;
+                Check(!UgevrXr11Queue(host, &first, left.Get(), right.Get()), "stale resize generation");
+            }
+            left = Square(warp, 124 + i*4, height);
+            right = Square(warp, 103 + i*4, height);
+            int ticket = UgevrXr11Queue(host, &p.frame, left.Get(), right.Get());
+            Check(ticket == i%4 + 1, "owner-local completion ticket");
+            if (i == 4) {
+                const auto retained = References(left.Get());
+                render(ticket, retired);
+                render(0, retired);
+                Check(References(left.Get()) == retained && !UgevrXr11Tick(retired), "late owner callback");
+            }
+            render(ticket, host);
+        }
+        tick();
+        Check(UgevrXr11Stop(host), "replacement stop");
+        render(0, host);
+        uint64_t total{}, valid{}, time{};
+        int error{};
+        Check(UgevrXr11Release(host) && read(&total, &valid, &time, &error) && !error &&
+            total == 8 && valid == 8 && time == 99999999, "resized readback");
+        std::puts("resize: 256x256 to 256x320, 8 valid pairs, retired token refused");
+        FreeLibrary(dll);
+        return 0;
+    }
     if (focus) {
         Frame prior{};
         for (int i = 0; i < 8; ++i) {
