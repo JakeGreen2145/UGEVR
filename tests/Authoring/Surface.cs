@@ -44,6 +44,15 @@ namespace UnityEngine
     public readonly record struct Vector3(float x, float y, float z);
     public readonly record struct Quaternion(float x, float y, float z, float w);
 
+    public class Collider : Component
+    {
+        public bool enabled, isTrigger;
+        public Vector3 ClosestPoint(Vector3 point) => point;
+    }
+    public sealed class BoxCollider : Collider { }
+    public sealed class SphereCollider : Collider { }
+    public sealed class CapsuleCollider : Collider { }
+
     public sealed class Transform : Component
     {
         public Vector3 position;

@@ -24,6 +24,8 @@ Verify exclusive simulator loading before client activity and again at shutdown.
 
 Each row covers 25 correlated stereo checkpoints across five runs. Firewatch Index and Quest 2 used historical save hashes. The other eight runs used disposable copies. All new smoke runs require pinned fixtures, journaled restoration and a complete inventory check. Stop on any mismatch. [Run IDs, timings and failed attempts](software-evidence-2026-12-18.md#headset-coverage)
 
+The [five historical diagnostic logs](driver-isolation-audit.md#diagnostic-probe-lifecycle) each recorded three background probe connections. Each saved sample came from the second connection. A single-client diagnostic still needs separate validation.
+
 ## Controlled compatibility evidence
 
 | Rendering path | Strongest evidence | Next gate |

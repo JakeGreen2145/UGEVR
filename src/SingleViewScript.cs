@@ -4,12 +4,13 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    // A per-build opt-in for one projection writer on the selected camera.
+    // A per-build opt-in for up to two independent camera callbacks.
     internal sealed class SingleViewScript
     {
         const string Option = "-ugevrSingleViewScript";
         readonly string name;
         readonly Guid module;
+        SingleViewScript second;
         bool active, lost;
 
         SingleViewScript(string name, Guid module)
@@ -28,11 +29,15 @@ namespace Ugevr
                 if (arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)) openXR = true;
                 if (!arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
                 string[] parts = arg.Substring(Option.Length).Split('@');
-                if (request != null || parts.Length != 2 || parts[0].Length < 2 || parts[0][0] != '=')
-                    throw new ArgumentException("Use " + Option + "=Namespace.Type@module-guid once.");
+                if (parts.Length != 2 || parts[0].Length < 2 || parts[0][0] != '=')
+                    throw new ArgumentException("Use " + Option + "=Namespace.Type@module-guid.");
                 Guid id = new Guid(parts[1]);
                 if (id == Guid.Empty) throw new ArgumentException("A specific script module ID is required.");
-                request = new SingleViewScript(parts[0].Substring(1), id);
+                var pin = new SingleViewScript(parts[0].Substring(1), id);
+                if (request == null) request = pin;
+                else if (request.second != null || (request.module == id && request.name == pin.name))
+                    throw new ArgumentException("Select at most two distinct single-view scripts.");
+                else request.second = pin;
             }
             if (openXR && request != null) throw new NotSupportedException(Option + " requires OpenVR.");
             return request;
@@ -54,15 +59,13 @@ namespace Ugevr
                 throw new NotSupportedException("Expected a direct MonoBehaviour with void OnPreCull().");
             foreach (string method in new[]{"OnEnable","OnDisable","OnRenderImage","OnPreRender","OnPostRender","OnRenderObject","OnWillRenderObject"})
                 if (type.GetMethod(method, flags) != null)
-                    throw new NotSupportedException("Cannot isolate a projection writer that also declares " + method + ".");
+                    throw new NotSupportedException("Cannot isolate a camera script that also declares " + method + ".");
         }
 
-        internal Draw Begin(Camera camera)
+        MonoBehaviour Resolve(MonoBehaviour[] components)
         {
-            if (active || lost || camera == null || !ViewmodelPass.BuiltIn)
-                throw new InvalidOperationException("Single-view script scope unavailable.");
             MonoBehaviour target = null;
-            foreach (var candidate in camera.GetComponents<MonoBehaviour>())
+            foreach (var candidate in components)
             {
                 if (candidate == null) continue;
                 var type = candidate.GetType();
@@ -72,7 +75,16 @@ namespace Ugevr
                 target = candidate;
             }
             if (target == null) throw new InvalidOperationException("Single-view script or module mismatch on selected camera.");
-            var draw = new Draw(this, camera, target);
+            return target;
+        }
+
+        internal Draw Begin(Camera camera)
+        {
+            if (active || lost || camera == null || !ViewmodelPass.BuiltIn)
+                throw new InvalidOperationException("Single-view script scope unavailable.");
+            var components = camera.GetComponents<MonoBehaviour>();
+            var first = Resolve(components);
+            var draw = new Draw(this, camera, first, second == null ? null : second.Resolve(components));
             active = true;
             try { draw.Apply(); return draw; }
             catch { draw.Dispose(); throw; }
@@ -82,16 +94,17 @@ namespace Ugevr
         {
             readonly SingleViewScript owner;
             readonly Camera camera;
-            readonly MonoBehaviour target;
+            readonly MonoBehaviour target, other;
             readonly Matrix4x4 projection;
-            bool changed, disposed, mismatch;
+            bool changed, changedOther, disposed, mismatch;
             int callbacks;
 
-            internal Draw(SingleViewScript owner, Camera camera, MonoBehaviour target)
+            internal Draw(SingleViewScript owner, Camera camera, MonoBehaviour target, MonoBehaviour other)
             {
                 this.owner = owner;
                 this.camera = camera;
                 this.target = target;
+                this.other = other;
                 projection = camera.projectionMatrix;
             }
 
@@ -99,13 +112,19 @@ namespace Ugevr
             {
                 changed = target.enabled;
                 if (changed) target.enabled = false;
-                if (!Matches()) throw new InvalidOperationException("Cannot isolate the projection writer.");
+                if (owner.second != null)
+                {
+                    changedOther = other.enabled;
+                    if (changedOther) other.enabled = false;
+                }
+                if (!Matches()) throw new InvalidOperationException("Cannot isolate the camera scripts.");
                 Camera.onPreRender += Observe;
             }
 
             bool Matches()
             {
                 if (camera == null || target == null || target.enabled || !ViewmodelPass.BuiltIn) return false;
+                if (owner.second != null && (other == null || other.enabled)) return false;
                 var actual = camera.projectionMatrix;
                 for (int i = 0; i < 16; ++i) if (actual[i] != projection[i]) return false;
                 return true;
@@ -128,6 +147,12 @@ namespace Ugevr
                 }
             }
 
+            void Restore(MonoBehaviour script, bool owned)
+            {
+                if (script == null || script.enabled) owner.lost = true;
+                else if (owned) script.enabled = true;
+            }
+
             public void Dispose()
             {
                 if (disposed) return;
@@ -135,8 +160,8 @@ namespace Ugevr
                 Camera.onPreRender -= Observe;
                 try
                 {
-                    if (target == null || target.enabled) owner.lost = true;
-                    else if (changed) target.enabled = true;
+                    try { if (owner.second != null) Restore(other, changedOther); }
+                    finally { Restore(target, changed); }
                 }
                 finally { owner.active = false; }
             }

@@ -59,3 +59,87 @@ Once that gate is established, record successful projection submissions,
 independent stereo pixel observations where the runtime exposes them, and
 separate player and simulator cleanup. A successful submission establishes
 the OpenXR layer result. Physical output requires separate evidence.
+
+## External scene receipt contract (offline only)
+
+[The reader](../diagnostics/steamxr_evidence.py) checks consistency of
+retained records for one private server, one client session and one chosen
+projection. It never starts a server, loads an XR DLL or queries registration.
+A consistent receipt still returns `openXRBindingVerified=false`.
+Do not admit a client on this result. No external session or independent
+compositor capture has been demonstrated. The [synthetic tests](../tests/test_steamxr_evidence.py)
+specify the exact JSON shape, including the two proposed scene command lines.
+
+Use a fresh absolute local openvr-<32 lowercase hex> directory. Retain
+pins.json with one lowercase SHA256 per file in the following table.
+Authenticate its raw SHA256 outside the directory from original, independently
+reviewed records, never from a candidate replay. Preserve the original process,
+transport and compositor records alongside it. On Windows, replay with
+
+    python -B diagnostics/steamxr_evidence.py <absolute-session-directory> <trusted-pins-sha256>
+
+| File | Required source |
+| --- | --- |
+| inputs.json | Exact static preflight above, with the approved archive and driver. |
+| openvrpaths.vrpath | Private path file, one config, log and runtime root, one external driver. |
+| logs\vrserver.txt | Final complete byte stream through graceful exit, checked again with Assert-SteamVRDriverInventory -RequireExit. |
+| lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
+| submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| visibility.json | Independent compositor capture for that exact frame and both eyes. |
+
+### Smallest proposed proof for exclusive review
+
+1. Before any launch, require separately approved no-sweep private bootstrap,
+   exact loader provenance, single-server enforcement and owned cleanup. The
+   isolation guard must prevent another broker or physical driver from being
+   selected before any XR call. Retrospective rejection is insufficient.
+   Never use an OpenVR probe as the OpenXR client or change registration.
+2. Start independent observation before bootstrap. Use one clock for process
+   start and observation ticks (UTC 100 ns). Retain original PID, start ticks,
+   executable path and SHA256 for each role. Hold the original handles through
+   exit. Observe the exact manifest read and loaded image paths and digests.
+   Restrict the selection environment to the five child overrides above and
+   record the complete API layer list. Reject missing events, replacement,
+   extra peers, reconnects or transient input changes even if restored.
+3. Retain newline-aligned log lengths and prefix digests after sole simulator
+   activation before the client, during the created session, after the
+   observed submission before teardown and after client exit before server
+   shutdown. Require the same uninterrupted client-to-server connection
+   spanning session creation through destruction. The log grammar is
+   provisional, based on historical OpenVR scene records. Require one Scene
+   connect, matching BEGIN, both assignments and END, then matching disconnect
+   and both PID clears. Any different OpenXR vocabulary needs new review.
+4. Select one successful visible or focused frame after warm-up. Normalize
+   the API calls to session setup, that frame and teardown only. Retain
+   original call order, numeric results, graphics requirements and the bound
+   device adapter separately. Use the same run, client PID/start, generation,
+   revision, epoch, frame, predicted display time in ns and high/low adapter
+   LUID (16 lowercase hex digits) in the independent visibility record.
+   The proposed D3D11 scene and D3D12 V5 scene use distinct executables and
+   flags. Neither adapter is authorized here.
+5. Render a 4 by 4 grid per eye spanning normalized 0.30 to 0.70 on both
+   axes. Take the first 16 bits of SHA256 of ASCII decimal
+   generation:frame:predictedDisplayTime:L (or R), MSB first, row-major from
+   the top left. One is white. Read compositor-side RGB8 at centers 0.35,
+   0.45, 0.55 and 0.65. All channels must be within 32 of their intended
+   endpoint. Reject uniform or identical grids. This is a stimulus check,
+   not a unique frame identifier. Never substitute a submitted texture,
+   desktop window, API success or session state for independent eye samples.
+6. Independently reconcile all owned processes, client and server cleanup
+   before releasing custody. Retain the first discrepancy. No retries.
+
+The blockers are reviewed peer tracing with complete lifetime coverage,
+a source of independently frame-associated compositor stereo samples, and
+evidence of pre-call isolation for the external client. An app log or four
+snapshots alone cannot supply those guarantees. No registration or settings
+change is part of this design. Physical visibility, action delivery and depth
+interpretation each require separate evidence.
+
+### Second family
+
+Evaluate a separately pinned Monado software-only build offline next.
+First establish compatible graphics binding, process-local runtime selection,
+simulated-only device enumeration and independent compositor observation.
+If any prerequisite is unavailable, record that limitation. Reuse only the
+frame key and grid contract. Valve manifest pins, server grammar and private
+driver receipts cannot qualify a different runtime family.

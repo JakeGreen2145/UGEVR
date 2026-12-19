@@ -25,7 +25,16 @@ namespace UnityEngine
     public class Component : Object { public GameObject gameObject; }
     public sealed class MeshRenderer : Component { }
     public sealed class MeshFilter : Component { }
-    public sealed class Collider : Component { }
+    public class Collider : Component
+    {
+        public bool enabled = true, isTrigger;
+        public Vector3 SurfacePoint;
+        public int SurfaceReads;
+        public Vector3 ClosestPoint(Vector3 point) { ++SurfaceReads; return SurfacePoint; }
+    }
+    public sealed class BoxCollider : Collider { }
+    public sealed class SphereCollider : Collider { }
+    public sealed class CapsuleCollider : Collider { }
     public sealed class Rigidbody : Component { }
     public sealed class Gameplay : Component { }
     public record struct Vector3(float x, float y, float z);

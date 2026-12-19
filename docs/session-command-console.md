@@ -36,6 +36,8 @@ The first error stops the script and identifies the phase and line when applicab
 
 ## Export command metadata
 
+Use `UGEVR.Frontend command-console <absolute session directory> --metadata all` to export the full interactive vocabulary from one status snapshot. The flat YAML mapping has a `command_count` and zero-based groups such as `command_0_syntax`, `command_0_help`, `command_0_type`, `command_0_startup_phases` and `command_0_available`. Match commands by syntax across exports. Get and set entries also include `setting` and `current_value`. Unavailable settings stay listed. Startup phases describe where the command is permitted in a file, while availability reflects the selected session. Export again after switching sessions or changing a setting. Exporting never submits a command.
+
 Run `UGEVR.Frontend command-console <absolute session directory> --metadata` for tilt or add `panel-placement` after `--metadata` for placement. Redirect stdout to a YAML file if desired. The fixed-size schema reports the provider, command syntax, setting type and help, application phase, current value and separate read and change availability. Unavailable observations are explicit. The export excludes process identity, paths, logs and game object data.
 
 ## Offline verification

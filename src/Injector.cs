@@ -719,7 +719,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 singleViewScript.RequireRoute(game!=null || preset!=null,viewport!=null && viewport.Stacked,
                     captureOverlayCanvases,universal!=null || highDefinition!=null,useDesktopJitter || outerTaa!=null);
-                Logger.LogWarning("Single-view remedy requested. The selected projection writer will be disabled only during scene eye draws.");
+                Logger.LogWarning("Single-view remedy requested. Selected camera scripts will be disabled only during scene eye draws.");
             }
             if(eyeFarClip!=null)
             {
