@@ -6,6 +6,20 @@ Profile editing and inspection report `runtime_applied: "false"`. To use the sav
 
 Use [profile export and import](profile-packages.md) for build-specific shared settings. Personal overrides and calibration stay local.
 
+## Calibrate an active session
+
+In the built-in Mono OpenVR session, run `scripts/UGEVR.ps1 configure --session-dir PATH --enabled true --recenter height` while holding the headset at the reference height. Choose one operation per request:
+
+| Operation | Reference captured from the next valid head sample |
+| --- | --- |
+| `height` | Vertical origin only |
+| `horizontal` | Horizontal X/Z origin only |
+| `yaw` | Heading only |
+| `horizon` | Pitch/roll reference only |
+| `reset-horizon` | Replace the pitch/roll reference with identity |
+
+Use `status` or the desktop session view to inspect the live origin, source, last calibration command and camera selection. The controller confirms the operation at its acknowledged revision. A later camera selection uses the same tracking origin and a new game-camera anchor. Camera offsets, game units per meter and render scale have separate controls. A new session captures a new origin from its first valid sample.
+
 ## Review and apply saved changes
 
 Use a session launched with an explicit store and game ID on a controller that supports preview. Supply the same session overlay path if one was used. In PowerShell 7, review the YAML before running the second command.

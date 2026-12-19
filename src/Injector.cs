@@ -63,7 +63,7 @@ public partial class Injector : BaseUnityPlugin
     int poseRequestFrame;
     readonly TrackedDevicePose_t[] poses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
     readonly TrackedDevicePose_t[] gamePoses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-    readonly TrackingOrigin origin=new TrackingOrigin();
+    TrackingOrigin origin { get { return poseCommands.Origin; } }
     CameraOffset[] cameraSlots;
     BaseCameraMotion baseMotion;
     readonly TrackingReacquisition tracking=new TrackingReacquisition(5);
@@ -284,6 +284,7 @@ public partial class Injector : BaseUnityPlugin
             session=new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
             session.Callbacks=callbacks;
+            session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
             viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
                 "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
@@ -819,6 +820,7 @@ public partial class Injector : BaseUnityPlugin
         if(panelReader!=null && (cameraLost || !ShortcutEligible() || !PanelFresh(InputClock()))) ResetPanel();
         if(cameraLost)
         {
+            if (session!=null) session.CalibrationCameraSelection=0;
             poseCommands.CancelShortcut();
             if(active && !draining && pending==null && Application.isFocused && gameplayGamepad &&
                session.AppliedGamePreset.Length!=0 && gamepadBinding.PauseForScene(generation,InputClock()))
@@ -1323,9 +1325,9 @@ public partial class Injector : BaseUnityPlugin
             SamplePanel(head,hmd.eTrackingResult);
             if(quitting || draining || !active) return;
         }
-        if (!origin.Initialized) { origin.RecenterPosition(head.Position); origin.RecenterYaw(head.Rotation); }
+        poseCommands.InitializeCalibration(session,head);
         ApplyPoseShortcut(head);
-        if (PoseCommands.ApplySession(session,pending,active && !draining,origin,head,ref unitsPerMeter,ref retainGameTilt))
+        if (poseCommands.ApplySession(session,pending,active && !draining,head,ref unitsPerMeter,ref retainGameTilt))
         {
             pending=null; Publish(true);
         }
@@ -1335,6 +1337,7 @@ public partial class Injector : BaseUnityPlugin
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
         long selection=cameras.Select(camera);
+        session.CalibrationCameraSelection=selection;
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
