@@ -4,6 +4,21 @@ using System.Threading;
 using Ugevr;
 using UnityEngine;
 
+#if UGEVR_V5_MONO
+using UnityEngine.Experimental.Rendering;
+namespace UnityEngine.Experimental.Rendering
+{
+    public enum GraphicsFormat { R8G8B8A8_UNorm, B8G8R8A8_UNorm, R8G8B8A8_SRGB }
+}
+namespace UnityEngine
+{
+    public partial class RenderTexture
+    {
+        public GraphicsFormat graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
+    }
+}
+#endif
+
 class ManagedChecks
 {
     [DllImport("WarpHost")] static extern void WarpStart(out IntPtr a, out IntPtr b);
@@ -91,7 +106,7 @@ class ManagedChecks
         bool resize = mode == "resize";
         bool loss = mode == "target-loss";
         bool session = mode == "session-reset";
-        bool privateLoss = mode == "target-private";
+        bool privateLoss = mode == "target-private" || mode == "format-private";
         int boundary = resize ? 60 : loss || session ? 3 : 1;
         bool timeout = mode == "timeout";
         bool reset = mode == "reset";
@@ -165,10 +180,12 @@ class ManagedChecks
                 Check(targets[0].IsCreated() && !targets[1].IsCreated());
             }
         }
-        else if (mode == "target-producer")
+        else if (mode == "target-producer" || mode == "format-producer")
         {
             deliver();
-            targets[1].Release();
+            if (mode == "format-producer")
+                targets[1].graphicsFormat = GraphicsFormat.R8G8B8A8_SRGB;
+            else targets[1].Release();
             Check(!binding.Tick() && !binding.Tick() && WarpLeased() == 1 &&
                   allocations == 2 && releases == 0 && binding.Revision == 1);
             WarpComplete();
@@ -179,7 +196,8 @@ class ManagedChecks
             WarpBlock(1);
             WarpComplete();
             Check(!binding.Tick()); // submitted but blocked on the private queue
-            if (privateLoss) targets[1].Release();
+            if (mode == "format-private") targets[0].graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
+            else if (privateLoss) targets[1].Release();
             else { WarpReset(0); WarpReset(1); }
             Check(!binding.Tick() && !binding.Tick() && releases == 0 && WarpLeased() == 1);
             WarpBlock(0);
@@ -334,7 +352,8 @@ class ManagedChecks
             if (args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
                 args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
-                args[1] == "session-reset" || args[1] == "session-timeout")
+                args[1] == "session-reset" || args[1] == "session-timeout" ||
+                args[1] == "format-producer" || args[1] == "format-private")
             {
                 Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
                 return;
@@ -374,18 +393,21 @@ class ManagedChecks
 #if UGEVR_V5_MONO
             if (args[1] == "xr-loss" && draws == 1) UnityEngine.XR.XRSettings.isDeviceActive = true;
             if (args[1] == "graphics-loss" && draws == 2) d3d12 = false;
+            if (args[1] == "format-loss" && draws == 1) right.graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm;
 #endif
         };
         Check(!owner.Tick() && draws == 0 && transport.AwaitingFrame);
 #if UGEVR_V5_MONO
-        if (args[1] == "xr-loss" || args[1] == "graphics-loss")
+        if (args[1] == "xr-loss" || args[1] == "graphics-loss" || args[1] == "format-loss")
         {
             bool xr = args[1] == "xr-loss";
+            bool format = args[1] == "format-loss";
             try { owner.Tick(); Check(false); }
             catch (InvalidOperationException error) {
-                Check(error.Message.Contains(xr ? "XRSettings.isDeviceActive" : "Built-in linear D3D12"));
+                Check(error.Message.Contains(format ? "Eye resource changed" :
+                    xr ? "XRSettings.isDeviceActive" : "Built-in linear D3D12"));
             }
-            Check(draws == (xr ? 1u : 2u) && queued == IntPtr.Zero && serial == 0);
+            Check(draws == (xr || format ? 1u : 2u) && queued == IntPtr.Zero && serial == 0);
             Check(source.enabled && !source.targetTexture && Camera.onPreRender == null);
             Check(!owner.Stop() && serial == 0 && GetModuleHandle("openxr_loader.dll") != IntPtr.Zero);
             deliver();

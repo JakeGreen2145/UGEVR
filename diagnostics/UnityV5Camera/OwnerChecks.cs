@@ -77,10 +77,35 @@ class OwnerChecks : IV5StereoTransport
             Camera.onPreRender == null && desktop.enabled && !desktop.targetTexture);
         Check(!owner.Stop() && eye.gameObject && owner.Stop() && !eye.gameObject && owner.Stop());
     }
+    void FormatChange()
+    {
+        var desktop = new Camera();
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+        var active = RenderTexture.active = new RenderTexture();
+        var owner = new V5StereoCamera(desktop, left, right, 42, new TrackingOrigin(), 1, this);
+        Camera eye = null;
+        Camera.during = delegate(Camera c) {
+            eye = c;
+            ++draws;
+            // The pointer and linear flag alone cannot establish channel order.
+            right.format = RenderTextureFormat.BGRA32;
+        };
+        try
+        {
+            owner.Tick();
+            throw new Exception("Format drift reached staging after " + draws + " draws");
+        }
+        catch (InvalidOperationException e) { Check(e.Message.Contains("Eye resource changed")); }
+        Check(draws == 1 && submitted == 0 && !eye.targetTexture && !eye.enabled &&
+            RenderTexture.active == active && Camera.onPreRender == null && desktop.enabled);
+        Check(!owner.Stop() && eye.gameObject && owner.Stop() && !eye.gameObject);
+    }
     static void Main()
     {
+        new OwnerChecks().FormatChange();
         new OwnerChecks().Run(false);
         new OwnerChecks().Run(true);
-        Console.WriteLine("PASS managed camera pairs, delayed retirement, render exception and restoration");
+        Console.WriteLine("PASS managed camera pairs, format drift, delayed retirement, render exception and restoration");
     }
 }
