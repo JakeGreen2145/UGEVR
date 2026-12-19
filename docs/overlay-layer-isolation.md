@@ -47,6 +47,9 @@ Opacity multiplies the existing alpha of each borrowed screen-overlay root's
 active CanvasGroup. Nondefault opacity requires exactly one active group at
 each root and refuses descendant groups that bypass inherited opacity. The
 adapter never adds a group or changes interactable or raycast settings.
+The offline suite also exercises two roots with different authored alpha,
+including failure after the first write and preservation of a newer
+callback-owned value during cleanup.
 Both eyes use the same multiplication, then the scope restores the original
 alpha. A foreign edit to the borrowed value is preserved and prevents
 submission. Separate world-space UI stays outside this borrow.
