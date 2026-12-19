@@ -25,6 +25,7 @@ internal static partial class Program
                 var current = resolved.Values[key];
                 preferences.Field(key, $"{current.Value} ({current.Source}, {descriptor.Apply})");
             }
+            Console.WriteLine("Eye near clip limit in meters: plugin, 0 to preserve the game plane, or 0.01 through 1. Game presets disable the cap.");
             Console.WriteLine("To edit one setting, add --setting KEY and either --value VALUE or --reset true.");
             return 0;
         }
