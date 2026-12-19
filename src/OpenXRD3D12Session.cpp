@@ -29,6 +29,8 @@ struct D3D12Session::Resources {
     std::optional<D3D12Frame> frame;
     D3D12SessionStatus saved{};
     bool ending = false;
+    bool exitRequested = false;
+    bool projected = false;
     Resources* next = nullptr;
 
     bool Drain(D3D12SessionStatus& status) noexcept {
@@ -228,6 +230,14 @@ void D3D12Session::Transition(XrSessionState next) {
     Retire(D3D12Stage::State, XR_ERROR_CALL_ORDER_INVALID);
 }
 
+bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
+    if (!request || !resources || !status.generation || status.draining || status.stopped ||
+        resources->exitRequested || !resources->projected || Fence() != d3d12::Result::Complete) return false;
+    if (request(resources->binding.session) != XR_SUCCESS) return false;
+    resources->exitRequested = true;
+    return true;
+}
+
 bool D3D12Session::Poll() {
     if (!resources) return false;
     if (status.draining && (!Drain() || status.stopped)) return false;
@@ -257,7 +267,7 @@ bool D3D12Session::Poll() {
 }
 
 Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
-    if (!status.generation) return {{generation, number, 0}};
+    if (!status.generation || resources->exitRequested) return {{generation, number, 0}};
     auto report = resources->frame->Predict(generation, number, views);
     return Observe({report, {}, {}}).protocol;
 }
@@ -273,12 +283,13 @@ d3d12::Result D3D12Session::Fence() noexcept {
 }
 
 D3D12StereoReport D3D12Session::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
-    if (!status.generation) return {{{generation, number, 0}}, {}, {}};
+    if (!status.generation || resources->exitRequested) return {{{generation, number, 0}}, {}, {}};
     return Observe(resources->frame->Run(generation, number, source));
 }
 
 D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
+    resources->projected = p.outcome == Outcome::Submitted && p.end == XR_SUCCESS;
     if (p.teardownRequired) {
         auto restart = report.transfer == d3d12::Result::DeviceLost ? D3D12Restart::Device : D3D12Restart::Session;
         std::optional<XrResult> first;

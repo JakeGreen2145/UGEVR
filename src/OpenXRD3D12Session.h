@@ -47,6 +47,8 @@ public:
                               uint32_t height, DXGI_FORMAT);
     // Advance pending retirement, then consume at most one event. False also while draining.
     [[nodiscard]] bool Poll();
+    // Issuer only, between frames. Continue polling for STOPPING and EndSession.
+    [[nodiscard]] bool RequestExit(PFN_xrRequestExitSession request) noexcept;
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     [[nodiscard]] d3d12::Result Fence() noexcept;

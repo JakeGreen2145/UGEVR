@@ -104,6 +104,30 @@ static bool AcceptsMono(ID3D12Resource* a, ID3D12Resource* b, DXGI_FORMAT format
     return resolve4x ? v5copy::AcceptsUnity4x(epoch, {a, b}, format) : probe::Accepts(epoch, {a, b}, format);
 }
 
+// Explicit graceful exit for an external host after its last retired pair.
+// Never expose the session handle or accept a caller-supplied dispatch.
+extern "C" UNITY_INTERFACE_EXPORT int V5ExitAfter(const Identity* id) {
+    Call call;
+    if (!call.entered || !route || !Valid() || !Same(id) || !id->frame.number ||
+        (state != State::Idle && state != State::Exiting)) return -1;
+    if (state == State::Idle) {
+        auto get = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(runtime.loader, "xrGetInstanceProcAddr"));
+        PFN_xrVoidFunction raw{};
+        if (!get || get(runtime.instance, "xrRequestExitSession", &raw) != XR_SUCCESS ||
+            !route->RequestExit(detail::Function<PFN_xrRequestExitSession>(raw))) return Fail();
+        state = State::Exiting;
+        return 0;
+    }
+    for (int i = 0; i < 16; ++i) {
+        const bool consumed = route->Poll();
+        const auto& status = route->Status();
+        if (status.stopped || status.failure || !Valid()) return Fail();
+        if (status.state == XR_SESSION_STATE_STOPPING && !status.generation && !status.draining) return 1;
+        if (!consumed) break;
+    }
+    return 0;
+}
+
 // Issuer only. 1 = keep, 0 = drain/wait, 2 = detached, allocate a new pair.
 // The dedicated instance remains owned across a session replacement. All
 // counters, including the GL event serial, remain process-monotonic.
@@ -114,6 +138,7 @@ extern "C" UNITY_INTERFACE_EXPORT int V5Refresh(UINT64 revision, int replace, in
         revision != current.revision || state == State::Empty || state == State::Failed) return -1;
     *event = nullptr;
     *eventId = 0;
+    if (state == State::Exiting) return !replace && Valid() ? 0 : Fail();
     if (state != State::Recovering) {
         ComPtr<ID3D12Device> owner;
         if (!left || FAILED(left->GetDevice(IID_PPV_ARGS(&owner))) ||

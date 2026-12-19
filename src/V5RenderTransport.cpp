@@ -22,7 +22,7 @@ std::atomic<int> handoff{};
 UINT64 requestedEpoch;
 #endif
 v5copy::Ticket ticket{};
-enum class State { Empty, Idle, Predicted, Scheduled, Submitted, Recovering, Failed };
+enum class State { Empty, Idle, Predicted, Scheduled, Submitted, Recovering, Exiting, Failed };
 State state{};
 bool busy, markerIssued, canceledBoot;
 int serial;
