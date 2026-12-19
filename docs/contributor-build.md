@@ -69,6 +69,11 @@ This is compile evidence for [#58](https://github.com/JakeGreen2145/UGEVR/issues
 Release packaging, in-game activation, deployment and runtime compatibility
 require separate validation.
 
+For PRs, send the exact commit and scoped build results to the assigned
+reviewer. Keep private build directories, symbols and input paths local.
+See [PR readiness and validation](agents/pr-validation.md) for evidence
+bindings, the shadow rollout and the desktop queue handoff.
+
 ## Include the offline Lua SDK example
 
 Download the [Lua 5.4.8 source archive](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
