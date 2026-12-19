@@ -31,8 +31,10 @@ class ActionHostContract
         Check(ProbeBind(seed) == 1, "bind");
         var host = new Host(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "openxr_loader.dll"), seed, 28);
         Marshal.Release(seed);
-        bool local = args.Length > 0 && (args[0] == "local" || args[0] == "disable");
-        var recipient = local ? new LocalPlayerContract(host, args[0] == "disable") : null;
+        bool refusedSwitch = args.Length > 0 && args[0] == "refuse-switch";
+        bool local = args.Length > 0 && (refusedSwitch || args[0] == "local" || args[0] == "disable" ||
+            args[0] == "pad" || args[0] == "switch" || args[0] == "return");
+        var recipient = local ? new LocalPlayerContract(host, args[0]) : null;
         var injector = args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
         var route = injector != null ? injector.Enable() : local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
         var observe = injector != null ? LocalActionObserver.Attach(injector) : null;
@@ -42,13 +44,14 @@ class ActionHostContract
         Check(host.Tick(Issue) && host.Tick(Issue), "tick");
         bool syncFault = args.Length > 0 && args[0] == "sync";
         if (syncFault) ProbeFailActionSync();
-        int count = syncFault ? 4 : 8;
+        int count = syncFault || refusedSwitch ? 4 : 8;
         for (int i = 0; i < count; ++i)
         {
             OpenXRD3D11Handoff.Prediction prediction;
             Check(host.Read(out status), "status");
             Check(host.Take(out prediction), status.ToString());
             var id = prediction.Id;
+            if (local) ++UnityEngine.Time.frameCount;
             var wrong = id;
             ++wrong.Number;
             ActionPair pair;
@@ -99,9 +102,12 @@ class ActionHostContract
                 "late read after skip");
             ProbeFailActionCleanup();
         }
-        route.Close();
-        route.Close();
-        if (local) recipient.CheckClosed();
+        if (refusedSwitch) recipient.CheckFailedSwitch();
+        else {
+            route.Close();
+            route.Close();
+            if (local) recipient.CheckClosed();
+        }
         Check(host.Stop(Issue), "stop");
         Check(host.Read(out status) && status.State == Host.Phase.Drained && status.DestroyColor == 0 &&
             status.DestroySpace == 0 && status.DestroySession == 0 && status.DestroyInstance == 0 &&

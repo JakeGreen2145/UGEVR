@@ -6,10 +6,14 @@ namespace Ugevr
     // A value snapshot. Cancellation carries the last offered source identity
     // and zero controls; it is never an ordinary release edge.
     public enum OpenXRLocalPhase { Admitted, Sample, Cancelled }
+    public enum OpenXRLocalSource { OpenXR, Gamepad }
 
     public struct OpenXRLocalEvent
     {
         public OpenXRLocalPhase Phase;
+        public OpenXRLocalSource Source;
+        public int DeviceId;
+        public ulong GamepadSequence;
         public ulong Generation, Frame, Epoch;
         public long DisplayTime;
         public uint Profile;
@@ -37,6 +41,9 @@ namespace Ugevr
             internal readonly Func<bool> Eligible;
             internal OpenXRLocalEvent Last;
             internal bool Admitted;
+            internal int DeviceId, NeutralReads;
+            internal int? LastUnityFrame;
+            internal ulong Sequence;
             internal bool Bound { get { return Owner.current == this; } }
             internal Binding(OpenXRLocalDelivery owner, IOpenXRLocalPlayer player, Func<bool> eligible)
             {
@@ -57,6 +64,13 @@ namespace Ugevr
             if (Thread.CurrentThread != thread) throw new InvalidOperationException("Wrong local input thread");
         }
 
+        internal void RequireSelection(Binding binding)
+        {
+            CheckThread();
+            if (dispatching || current != binding || !Ready)
+                throw new InvalidOperationException("Local player cannot switch sources now");
+        }
+
         internal Binding Bind(IOpenXRLocalPlayer player, Func<bool> eligible)
         {
             CheckThread();
@@ -75,6 +89,49 @@ namespace Ugevr
             }
         }
 
+        static bool Axis(double value) { return value >= -1 && value <= 1; }
+
+        // Called once after stereo submission. A failed gamepad read never falls
+        // through to the OpenXR mapper. Switching back also skips the selection frame.
+        internal bool UseOpenXR(ActionPair pair, ulong epoch, int unityFrame)
+        {
+            if (!Ready) return false;
+            var binding = current;
+            if (binding.LastUnityFrame.HasValue && unityFrame <= binding.LastUnityFrame.Value) return false;
+            binding.LastUnityFrame = unityFrame;
+            if (binding.DeviceId == 0) return true;
+            LocalGamepadSample sample;
+            bool available;
+            dispatching = true;
+            try { available = ((IOpenXRLocalGamepad)binding.Player).TryGetLocalGamepad(out sample); }
+            catch {
+                binding.Dispose();
+                throw;
+            } finally {
+                dispatching = false;
+                if (!binding.Bound) Cancel(binding);
+            }
+            if (!binding.Bound || !Ready) return false;
+            var pad = sample.State;
+            if (!available || sample.DeviceId != binding.DeviceId || sample.UnityFrame != unityFrame ||
+                sample.Sequence <= binding.Sequence || !pad.Pad.Added || !pad.Pad.Enabled ||
+                !Axis(pad.Pad.X) || !Axis(pad.Pad.Y) || !Axis(pad.LookX) || !Axis(pad.LookY) ||
+                !(pad.RightTrigger >= 0 && pad.RightTrigger <= 1))
+            {
+                binding.Dispose();
+                return false;
+            }
+            binding.Sequence = sample.Sequence;
+            if (!binding.Admitted)
+            {
+                binding.NeutralReads = pad.Neutral ? binding.NeutralReads + 1 : 0;
+                if (binding.NeutralReads < 3) return false;
+                pad = new OwnedDualPadState();
+            }
+            Publish(pair, epoch, pad);
+            return false;
+        }
+
         internal void Publish(ActionPair pair, ulong epoch, OwnedDualPadState pad)
         {
             if (!Ready) return;
@@ -83,6 +140,8 @@ namespace Ugevr
                 throw new InvalidOperationException("Non-neutral local admission");
             var input = new OpenXRLocalEvent {
                 Phase = binding.Admitted ? OpenXRLocalPhase.Sample : OpenXRLocalPhase.Admitted,
+                Source = binding.DeviceId == 0 ? OpenXRLocalSource.OpenXR : OpenXRLocalSource.Gamepad,
+                DeviceId = binding.DeviceId, GamepadSequence = binding.Sequence,
                 Generation = pair.Generation, Frame = pair.Number, DisplayTime = pair.DisplayTime,
                 Profile = pair.Profile, Epoch = epoch, MoveX = pad.Pad.X, MoveY = pad.Pad.Y,
                 LookX = pad.LookX, LookY = pad.LookY, Trigger = pad.RightTrigger,
@@ -114,6 +173,7 @@ namespace Ugevr
             try {
                 if (!binding.Player.AcceptOpenXR(new OpenXRLocalEvent {
                     Phase = OpenXRLocalPhase.Cancelled, Generation = last.Generation,
+                    Source = last.Source, DeviceId = last.DeviceId, GamepadSequence = last.GamepadSequence,
                     Frame = last.Frame, DisplayTime = last.DisplayTime, Profile = last.Profile, Epoch = last.Epoch
                 })) throw new InvalidOperationException("Neutral cancellation refused");
             } catch {

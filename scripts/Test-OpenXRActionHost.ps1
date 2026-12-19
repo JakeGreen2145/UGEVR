@@ -278,7 +278,7 @@ try {
         if ($LASTEXITCODE) { throw 'Sync failure did not drain safely' }
         & .\Contract.exe fault | Out-Null
         if ($LASTEXITCODE) { throw 'Failed to surface action destruction failure' }
-        foreach ($mode in 'local','disable') {
+        foreach ($mode in 'local','disable','pad','switch','return','refuse-switch') {
             & .\Contract.exe $mode -ugevrPairedActions
             if ($LASTEXITCODE) { throw "Local action admission, isolation or cancellation failed in $mode" }
         }

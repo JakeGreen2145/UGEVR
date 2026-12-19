@@ -70,6 +70,62 @@ and defers cancellation until that callback returns. A refusal or exception
 stops delivery. Failed cancellation blocks reuse of that host. A successor
 needs an explicit new connection and fresh neutral admission.
 
+## Explicit local source handoff
+
+`Bind` still selects the paired OpenXR mapper. A cooperating player that
+already owns a gamepad can also implement `IOpenXRLocalGamepad`. Supply a
+value copy of the player's cached `OwnedDualPadState` from its normal input
+phase. The player is responsible for exclusive local pairing and for
+preventing a second delivery path to gameplay.
+
+~~~csharp
+// Members of the same MonoBehaviour that implements IOpenXRLocalPlayer.
+LocalGamepadSample cached;
+bool available;
+
+public void CacheGamepad(int pairedDeviceId, ulong sequence, OwnedDualPadState state)
+{
+    cached = new LocalGamepadSample {
+        DeviceId = pairedDeviceId, Sequence = sequence,
+        UnityFrame = Time.frameCount, State = state
+    };
+    available = true;
+}
+
+public bool TryGetLocalGamepad(out LocalGamepadSample sample)
+{
+    sample = cached;
+    return available;
+}
+
+public void ChooseGamepad(int pairedDeviceId) { input.SelectGamepad(this, pairedDeviceId); }
+public void ChooseOpenXR() { input.SelectOpenXR(this); }
+public void LoseOwnership() { available = false; input.Unbind(); }
+~~~
+
+Call the selection methods only on a deliberate change on the main thread,
+outside the pump and input callbacks. Only the bound receiver may switch.
+Selecting the same source twice is an error. Changing devices requires a
+new selection with the new positive device ID. Call `LoseOwnership` before
+menu capture, device removal or reassignment, even during a pause in stereo
+submissions. Never restamp a previous reading or update input in the getter.
+
+The old source loses authority before its cancellation callback. A failed
+cancellation blocks takeover. The selection frame is skipped and the next
+source must provide three fresh neutral samples. A held gamepad resets the
+count. Once admitted, each submitted stereo pair uses at most one cached
+gamepad reading in that Unity frame. The device must be added and enabled.
+Sticks must be in [-1, 1] and the trigger in [0, 1]. The producer must
+advance a positive sequence for each fresh reading, even at rest.
+Missing, stale, malformed or mismatched readings revoke the binding without
+falling back. The OpenXR session still supplies timing and ownership checks.
+
+Use `OpenXRLocalEvent.Source` to distinguish the controls. Generation, frame,
+display time, profile and epoch identify the scheduling OpenXR pair.
+`DeviceId` and `GamepadSequence` identify the selected gamepad sample and are
+zero for OpenXR. Cancellation retains the last delivered identity. The
+component ignores the pad's `Current` flag and never reads a global device.
+
 ## Offline evidence
 
 Run `scripts/Test-OpenXRActionHost.ps1` and `scripts/Test-OpenXRActions.ps1`.
@@ -79,6 +135,13 @@ and recipient loss, cancellation versus normal release, stale disposal and
 callback refusal. The injector also compiles against Unity references.
 These checks do not establish live Unity callbacks, Input System delivery,
 shipped game consumption or hardware support.
+
+The source-switch cases use supplied software snapshots. They cover both
+directions, neutral interruption, stale and duplicate readings, peer refusal,
+ordinary release versus cancellation and failure to acknowledge cancellation.
+Live handoff in Unity or a shipped game, physical input, automatic takeover
+and Steam Input remain unverified. Existing competing-device restrictions
+in the [gameplay adapters](gameplay-input.md) still apply.
 
 ## Controlled component delivery
 

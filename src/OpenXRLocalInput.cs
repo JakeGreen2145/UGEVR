@@ -3,30 +3,80 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    // The cooperating player supplies its own cached, normalized local state.
+    // This getter must not update the input system, discover devices or poll hardware.
+    public interface IOpenXRLocalGamepad
+    {
+        bool TryGetLocalGamepad(out LocalGamepadSample sample);
+    }
+
+    public struct LocalGamepadSample
+    {
+        public int DeviceId, UnityFrame;
+        public ulong Sequence;
+        public OwnedDualPadState State;
+    }
+
     // Added by a cooperating local player. No scene search, automatic pairing
     // or shared Input System device. A peer cannot bind through this component.
     [DisallowMultipleComponent]
     public sealed class OpenXRLocalInput : MonoBehaviour
     {
         OpenXRLocalDelivery.Binding binding;
-        bool paused;
+        Injector injector;
+        bool paused, switching;
 
         public bool Bound { get { return binding != null && binding.Bound; } }
 
         public void Bind(Injector source, MonoBehaviour player)
         {
             var sink = player as IOpenXRLocalPlayer;
-            if (Bound || source == null || player == null || sink == null || player.gameObject != gameObject)
+            if (Bound || switching || source == null || player == null || sink == null || player.gameObject != gameObject)
                 throw new InvalidOperationException("Expected one local player on this object");
-            binding = source.BindLocalActions(sink, () => this != null && isActiveAndEnabled &&
-                !paused && Application.isFocused && player != null && player.isActiveAndEnabled);
+            binding = source.RequireLocalActionRoute().Bind(sink, () => this != null && isActiveAndEnabled &&
+                !paused && Application.isFocused && player != null && player.isActiveAndEnabled &&
+                source != null && source.HasLocalActionOwner());
+            injector = source;
+        }
+
+        public void SelectGamepad(MonoBehaviour player, int deviceId)
+        {
+            if (!(player is IOpenXRLocalGamepad) || deviceId <= 0)
+                throw new InvalidOperationException("Expected a cooperating player and a positive device ID");
+            Select(player, deviceId);
+        }
+
+        public void SelectOpenXR(MonoBehaviour player) { Select(player, 0); }
+
+        void Select(MonoBehaviour player, int deviceId)
+        {
+            var old = binding;
+            if (old == null || !ReferenceEquals(old.Player, player))
+                throw new InvalidOperationException("Wrong local player");
+            old.Owner.RequireSelection(old);
+            if (injector == null || old.DeviceId == deviceId)
+                throw new InvalidOperationException("Missing owner or unchanged input source");
+            var route = injector.RequireLocalActionRoute();
+            switching = true;
+            try {
+                old.Dispose();
+                // Cancellation may disable the receiver, unbind or stop the injector.
+                if (binding != old || injector == null || injector.RequireLocalActionRoute() != route)
+                    throw new InvalidOperationException("Local ownership changed during handoff");
+                binding = route.Bind(old.Player, old.Eligible);
+                binding.DeviceId = deviceId;
+                binding.LastUnityFrame = Time.frameCount;
+            } finally { switching = false; }
         }
 
         public void Unbind()
         {
             var previous = binding;
             if (previous != null) previous.Dispose();
-            binding = null;
+            if (binding == previous) {
+                binding = null;
+                injector = null;
+            }
         }
 
         void OnDisable() { Unbind(); }
