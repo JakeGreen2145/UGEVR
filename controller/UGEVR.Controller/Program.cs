@@ -15,7 +15,7 @@ internal static partial class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
@@ -247,12 +247,16 @@ internal static partial class Program
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
             start.Environment.Remove("UGEVR_TRACKING_UNITS");
             start.Environment.Remove("UGEVR_TRACKING_TILT");
+            start.Environment.Remove(Ugevr.CameraMotionSettings.EnvironmentKey);
             start.Environment.Remove(Ugevr.CameraOffset.EnvironmentKey);
             start.Environment.Remove(Ugevr.CameraOffset.SlotsKey);
             if (session.ContainsKey("profile_game_id"))
             {
                 start.Environment["UGEVR_TRACKING_UNITS"] = session["requested_Tracking_UnitsPerMeter"];
                 start.Environment["UGEVR_TRACKING_TILT"] = session["requested_Tracking_RetainGamePitchAndRoll"];
+                var motion = RequestedMotion(session);
+                if (motion != Ugevr.CameraMotionSettings.Default)
+                    start.Environment[Ugevr.CameraMotionSettings.EnvironmentKey] = motion;
                 start.Environment[Ugevr.CameraOffset.EnvironmentKey] = session["requested_camera_offset"];
                 start.Environment[Ugevr.CameraOffset.SlotsKey] = string.Join("|",
                     Enumerable.Range(1,3).Select(n => session["requested_Tracking_CameraPreset" + n]));
@@ -354,6 +358,10 @@ internal static partial class Program
         }
         return session["state"] == "failed" ? 3 : 0;
     }
+    static string RequestedMotion(Dictionary<string,string> session) =>
+        string.Join(",", Ugevr.CameraMotionSettings.Axes.Select(axis =>
+            Ugevr.CameraMotionSettings.Validate(session.GetValueOrDefault("requested_Tracking_Base" + axis + "HalfLifeMs", "0"))));
+
     private static async Task Deployment(Options o, string directory, string operation, int expectedPid)
     {
         var start = new ProcessStartInfo("pwsh.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -564,6 +572,10 @@ internal static partial class Program
         if (preset != view.GetValueOrDefault("requested_render_preset", ""))
             throw new FormatException("Injector render preset does not match launch request.");
         if (preset.Length > 0) view["render_preset"] = preset;
+        var motion = RequestedMotion(view);
+        if (producer.GetValueOrDefault("base_motion_ms", Ugevr.CameraMotionSettings.Default) != motion)
+            throw new FormatException("Injector camera motion does not match the launch profile.");
+        if (motion != Ugevr.CameraMotionSettings.Default) view["base_motion_ms"] = motion;
         var wait = view.GetValueOrDefault("requested_pose_completion_wait_ms", "");
         if (producer.TryGetValue("pose_completion_wait_ms", out var appliedWait))
         {

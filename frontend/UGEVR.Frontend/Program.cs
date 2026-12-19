@@ -188,6 +188,8 @@ internal static partial class Program
             preferences.Field("Render scale", Field("render_scale"), "Rendering scale");
             if (view.ContainsKey("pose_completion_wait_ms"))
                 preferences.Field("Pose wait (ms)", Field("pose_completion_wait_ms"), "Pose completion wait budget in milliseconds");
+            if (view.ContainsKey("base_motion_ms"))
+                preferences.Field("Base X/Y/Z/yaw (ms)", Field("base_motion_ms"), "Camera half-lives in milliseconds. -1 freezes, 0 follows immediately.");
             preferences.Field("Units/meter", Tracking("Tracking_UnitsPerMeter"), "Game units per meter");
             preferences.Field("Keep tilt", Tracking("Tracking_RetainGamePitchAndRoll"), "Retain game pitch and roll");
             preferences.Field("Camera (mm)", Field("camera_offset"), "Camera offset in millimeters");

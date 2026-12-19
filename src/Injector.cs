@@ -394,6 +394,11 @@ public class Injector : BaseUnityPlugin
             string preset=session.Available?Environment.GetEnvironmentVariable(RenderPreset.EnvironmentKey):null;
             lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
             bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);
+            if(profileTracking && session.BaseMotion!=null)
+            {
+                var ms=session.BaseMotion;
+                baseMotion=new BaseCameraMotion(ms[0],ms[1],ms[2],ms[3]);
+            }
             if(game!=null)
             {
                 // A preset requires a controller-supplied, validated eye scale.

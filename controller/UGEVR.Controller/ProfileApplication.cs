@@ -22,7 +22,7 @@ internal static partial class Program
         foreach (var field in TrackingFields)
         {
             var value = profile.Values[field.Replace('_', '.')];
-            var baseline = session["baseline_" + field];
+            var baseline = field.StartsWith("Tracking_Base", StringComparison.Ordinal) ? "" : session["baseline_" + field];
             settings[field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
@@ -95,6 +95,7 @@ internal static partial class Program
                     ProfileModel.Validate(key, view.GetValueOrDefault("live_" + field, view[field])),
                 // Sessions predating this descriptor leave the plugin in control.
                 "pose_completion_wait_ms" => view.GetValueOrDefault("requested_" + field, ""),
+                _ when field.StartsWith("Tracking_Base", StringComparison.Ordinal) => view.GetValueOrDefault("requested_" + field, "0"),
                 _ => view["requested_" + field]
             };
             var pending = setting.Value != current;

@@ -44,6 +44,12 @@ def profile_hash(receipt):
     for key in ("requested_pose_completion_wait_ms", "pose_completion_wait_ms", "pose_completion_wait_ms_source"):
         if key in receipt:
             profile[key] = receipt[key]
+    for axis in ("X", "Y", "Z", "Yaw"):
+        key = f"requested_Tracking_Base{axis}HalfLifeMs"
+        if key in receipt:
+            profile[key] = receipt[key]
+    if "base_motion_ms" in receipt:
+        profile["base_motion_ms"] = receipt["base_motion_ms"]
     return fingerprint(profile)
 
 
