@@ -1,6 +1,6 @@
 # UGEVR software status
 
-**18 December 2026 · software checkpoint including `5ff17de` and the `d0e1882` simulation.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed Index on a separate package. Sustained 90 Hz remains unproven.
+**18 December 2026 · software checkpoint through `34cf65d`.** Firewatch and Outer Wilds have both reached simulated gameplay on Windows x64 with Unity Mono, D3D11 and OpenVR. Firewatch passed [all five simulated profiles](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) on distribution `795ad9e`. Outer Wilds passed Index on a separate package. Sustained 90 Hz remains unproven.
 
 The [capability target](https://github.com/JakeGreen2145/UGEVR/issues/24) covers more than this route. The [149 audit entries](wayfinder/spec-coverage.md) overlap. A commit, assertion count or passing driver probe alone cannot establish feature completion.
 
@@ -24,7 +24,7 @@ The Index and Quest 2 Firewatch runs predate disposable save isolation. They ver
 
 The [Outer Wilds Index rerun](simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) on `d0e1882` passed with ordered shutdown enabled. Run `smoke-6dd209aa3fde40bab8913a477343fe1d` matched five captures to the timeline, verified six isolated saves, restored the original directory and shut down cleanly. The simulation took 291.608 seconds and replay took 2.022 seconds. This result applies to that package and configuration only.
 
-The first Quest 2 (`smoke-7011b093c11f4715ae9de691ca669405`) and Quest 3S (`smoke-6925ac1d6c1e422e9fa583a2e57a755f`) title checks stopped before confirmation because the layouts lacked review. Both runs verified six save hashes and restored the original directory. Neither attempt qualifies as gameplay.
+The initial Quest 2, Quest 3S, Quest 3 and Steam Frame runs stopped before confirmation for title layout review. All four verified six save hashes and restored the original directory. The retained stereo images passed offline layout checks. Gameplay on these profiles remains pending.
 
 The first named Index expedition in Outer Wilds reached the campfire and preserved all six save hashes. A `QuantumMoon.OnDisable` exception appeared after the compatibility guard was removed. This invalidates the run even though the gameplay checks succeeded. The [shutdown audit](simulator-feedback.md#named-headset-gameplay) now rejects the retained run. A control without UGEVR or SteamVR also exhibited this callback failure. That control used BepInEx and a keyboard helper.
 

@@ -1531,7 +1531,7 @@ After the initial shortcut, release both hands and create an empty `evidence/Fir
 
 On this host SteamVR 2.19.7 repeatedly aborted in `server_main quitall` after roughly 10 to 12 seconds. An idle run with only the diagnostic server driver loaded reproduced it without a game. The server log usually stopped just after the monitor's quit request. One earlier graceful exit had no active Steam stats session when quitting. The logs do not identify the blocking operation.
 
-The [optional launch mode](../README.md#repeat-the-simulated-tracking-test) passes `STEAMVR_DISABLE_THREAD_WATCHDOGS=1` to the isolated monitor process tree and sets no persistent environment variable. The monitor and server still perform the normal quit sequence. Use the stop script with `-ServerTimeoutSeconds 90` to bound its wait. The startup banner still said "watchdogs enabled" on this build. The evidence for this workaround is the timing and the actual server exit, not the status of every internal watchdog. Leave the override off for ordinary use because a hung runtime can go undetected.
+The [optional launch mode](manual-prototype.md#repeat-the-simulated-tracking-test) passes `STEAMVR_DISABLE_THREAD_WATCHDOGS=1` to the isolated monitor process tree and sets no persistent environment variable. The monitor and server still perform the normal quit sequence. Use the stop script with `-ServerTimeoutSeconds 90` to bound its wait. The startup banner still said "watchdogs enabled" on this build. The evidence for this workaround is the timing and the actual server exit, not the status of every internal watchdog. Leave the override off for ordinary use because a hung runtime can go undetected.
 
 | Test | Monitor PID | Seconds to stop | Result |
 | --- | ---: | ---: | --- |
