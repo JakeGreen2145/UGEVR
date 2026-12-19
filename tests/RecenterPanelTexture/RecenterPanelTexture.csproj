@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/RecenterPanelTexture.cs;../../src/RecenterPanel.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+  </ItemGroup>
+</Project>
