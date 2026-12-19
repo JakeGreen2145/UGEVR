@@ -124,6 +124,8 @@ The hosted controller rechecks process and session identity while waiting for th
 
 ### D3D12 on Mono
 
+At [0.75 eye scale](https://github.com/JakeGreen2145/UGEVR/pull/443), the private single-sample player at `ab0b866` rendered 60 pairs at 96 by 48 pixels and three at 192 by 96. Each eye preserved the 2:1 aspect ratio and matched the grid, with 2,448 and 9,792 white pixels respectively. The resize at pair 61 rejected stale serial 60. Replay matched all 126 draws, target release and restoration. The validator confirmed clean exit. The 1.25 scale still needs a player run.
+
 The [WARP lifetime test](../diagnostics/UnityV5Mono/Validation.md) checked 180 four-sample pairs across a resize and simulated reset. The old eye targets stayed leased while the producer fence was pending. The test also refused stale callbacks and checked all six releases. The original Unity fixture in #409 used a fixed size.
 
 The [four-sample recovery player](../diagnostics/UnityV5Mono/Validation.md#controlled-4x-recovery-at-67647b4) at `67647b4` completed 66 stereo pairs and 132 draws on a healthy D3D12 device. Each eye had 256 mixed chart pixels before the resize at pair 61 and 1,024 afterward. Pair 64 used the recreated session. The player rejected stale serials 60 and 63 and an old reset request. Replay matched, the desktop was restored and no owned processes remained. This test did not remove the device or use an external compositor.
