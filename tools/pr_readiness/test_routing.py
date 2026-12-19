@@ -75,6 +75,38 @@ class Routing(unittest.TestCase):
             self.assertIn("actions-offline", route["tests"])
             self.assertEqual(route["route"], "repo")
 
+    def test_panel_navigation_requires_player_for_staged_sources_and_replay(self):
+        folder = "diagnostics/UnityPanelNavigation/"
+        staged = [folder + name for name in ("BuildPanelNavigation.cs", "FixtureOptics.cs",
+                  "PanelNavigationScenario.cs", "Stage.ps1", "verify.py")]
+        staged += ["tests/PanelNavigation/PanelNavigation.csproj",
+                   "tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj"]
+        controls = [folder + name for name in ("check_offline.py", "test_check_offline.py", "test_verify.py")]
+        for path in staged + controls:
+            with self.subTest(path=path):
+                change = subject(path)
+                route = r.plan(change)
+                self.assertIn("panel-navigation-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["panel-navigation-d3d11"] if path in staged else [])
+                self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+        self.assertNotIn("panel-navigation-offline", r.plan(subject(folder + "Validation.md"))["tests"])
+
+    def test_mono_dial_driver_and_its_staged_dependencies_require_one_player(self):
+        for folder, staged, offline in (
+            ("UnityMonoDial", ("MonoDialFlow.cs", "MonoDialProbe.cs", "Stage.ps1"),
+             ("MonoChecks.cs", "MonoChecks.csproj", "Test.ps1")),
+            ("UnityMonoDialPlayer", ("BuildMonoDial.cs", "MonoDialPlayer.cs", "Stage.ps1", "verify.py"),
+             ("DriverChecks.cs", "Test.ps1", "test_verify.py")),
+        ):
+            for name in staged + offline:
+                with self.subTest(folder=folder, name=name):
+                    change = subject(f"diagnostics/{folder}/{name}")
+                    route = r.plan(change)
+                    self.assertIn("mono-dial-offline", route["tests"])
+                    self.assertEqual(route["exclusive"], ["mono-dial-player"] if name in staged else [])
+                    self.assertTrue(r.evaluate(change, **decisions(change))["ready"])
+        self.assertEqual(r.plan(subject("diagnostics/UnityMonoDial/Other.cs"))["route"], "triage")
+
     def test_dial_build_and_replay_require_player_evidence(self):
         live = ("BuildDial.cs", "DialPlayer.cs", "DialRetention.cs", "Stage.ps1", "verify.py")
         for name in live + ("Controls.cs", "Controls.csproj", "Prelink.cs", "Test.ps1", "test_verify.py"):
