@@ -107,14 +107,24 @@ namespace Ugevr
 
         PanelAction Hit(RigidPose aim)
         {
-            Orientation inverse=Anchor.Rotation.Inverse();
-            Position start=inverse.Rotate(aim.Position-Anchor.Position);
+            int x,y;
+            if (!TryRayPixel(Anchor,ScaledPixelsPerMeter,aim,out x,out y)) return PanelAction.None;
+            return EditingPlacement ? PlacementAtPixel(x,y) : AtPixel(x,y);
+        }
+
+        internal static bool TryRayPixel(RigidPose anchor,double pixelsPerMeter,RigidPose aim,out int x,out int y)
+        {
+            x=y=0;
+            Orientation inverse=anchor.Rotation.Inverse();
+            Position start=inverse.Rotate(aim.Position-anchor.Position);
             Position ray=inverse.Rotate(aim.Rotation.Rotate(new Position(0,0,1)));
-            if (!(start.Z<0 && ray.Z>1e-6)) return PanelAction.None;
+            if (!(start.Z<0 && ray.Z>1e-6)) return false;
             Position hit=start+ray*(-start.Z/ray.Z);
-            double x=Width*.5+hit.X*ScaledPixelsPerMeter, y=Height*.5-hit.Y*ScaledPixelsPerMeter;
-            if (!(x>=0 && x<Width && y>=0 && y<Height)) return PanelAction.None;
-            return EditingPlacement ? PlacementAtPixel((int)x,(int)y) : AtPixel((int)x,(int)y);
+            double px=Width*.5+hit.X*pixelsPerMeter, py=Height*.5-hit.Y*pixelsPerMeter;
+            if (!(px>=0 && px<Width && py>=0 && py<Height)) return false;
+            x=(int)px;
+            y=(int)py;
+            return true;
         }
 
         bool Advance(long trackingGeneration,long pointerId,long currentFrame,bool eligible,double now)
