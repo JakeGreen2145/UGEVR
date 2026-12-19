@@ -136,6 +136,26 @@ namespace Ugevr
             catch (Exception) { return AuthoringStatus.Unavailable; }
         }
 
+        // Call after validating the typed handle. A unique component type cannot disambiguate its owner.
+        AuthoringStatus ValidateComponentOwner(GameObject[] roots, AuthoringHandle selected, Component component,
+                                               out GameObject owner)
+        {
+            owner = null;
+            var selector = selected.Selector;
+            AuthoringHandle current;
+            var status = Resolve(roots, new AuthoringSelector(selector.SceneName, selector.Path), out current);
+            if (status != AuthoringStatus.Unique) return status;
+            try
+            {
+                if (component == null) return AuthoringStatus.Destroyed;
+                var candidate = (GameObject)current.Target;
+                if (!ReferenceEquals(component.gameObject, candidate)) return AuthoringStatus.Stale;
+                owner = candidate;
+                return AuthoringStatus.Unique;
+            }
+            catch (Exception) { return AuthoringStatus.Unavailable; }
+        }
+
         sealed class Scan
         {
             readonly AuthoringBrowser owner;
