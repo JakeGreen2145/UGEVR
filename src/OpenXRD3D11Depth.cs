@@ -1,5 +1,6 @@
 #if UGEVR_OPENXR_DEPTH
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using Host = Ugevr.OpenXRD3D11Host;
@@ -8,8 +9,71 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
+    // A launch assertion on the rendered pair. It must never alter either
+    // projection, the tracking scale or the compositor's clip metadata.
+    internal sealed class DepthCorrespondence
+    {
+        readonly float near, far;
+        readonly bool reversed;
+        ulong generation;
+        IntPtr left, right, leftDepth, rightDepth;
+
+        DepthCorrespondence(float near, float far, bool reversed)
+        {
+            this.near = near;
+            this.far = far;
+            this.reversed = reversed;
+        }
+
+        internal static DepthCorrespondence Parse(string[] args)
+        {
+            const string option = "-ugevrDepthCheck";
+            int requested = 0;
+            DepthCorrespondence check = null;
+            foreach (string arg in args)
+            {
+                if (String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase)) ++requested;
+                if (!arg.StartsWith(option, StringComparison.OrdinalIgnoreCase)) continue;
+                string[] parts = arg.Substring(option.Length).Split(',');
+                float n, f;
+                if (check != null || parts.Length != 3 || !parts[0].StartsWith("=", StringComparison.Ordinal) ||
+                    !Single.TryParse(parts[0].Substring(1), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) ||
+                    !Single.TryParse(parts[1], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out f) ||
+                    !(n > 0 && n < f && f < Single.PositiveInfinity) ||
+                    (parts[2] != "forward" && parts[2] != "reversed"))
+                    throw new ArgumentException("Expected one -ugevrDepthCheck=nearMeters,farMeters,forward|reversed.");
+                check = new DepthCorrespondence(n, f, parts[2] == "reversed");
+            }
+            if (check != null && requested != 1)
+                throw new ArgumentException("The metric depth check requires exactly one -ugevrDepth.");
+            return check;
+        }
+
+        internal void Bind(Frame frame, float nearMeters, float farMeters, bool reverse,
+            IntPtr l, IntPtr r, IntPtr dl, IntPtr dr)
+        {
+            if (near != nearMeters || far != farMeters || reversed != reverse)
+                throw new InvalidOperationException(String.Format(CultureInfo.InvariantCulture,
+                    "OpenXR depth mismatch. Expected {0:R}/{1:R} m reversed={2}, observed {3:R}/{4:R} m reversed={5}.",
+                    near, far, reversed, nearMeters, farMeters, reverse));
+            if (frame.Generation == 0 || (generation != 0 && (frame.Generation != generation ||
+                left != l || right != r || leftDepth != dl || rightDepth != dr)))
+                throw new InvalidOperationException("OpenXR depth resource or prediction generation changed. Drain required.");
+            if (generation != 0) return;
+            generation = frame.Generation;
+            left = l;
+            right = r;
+            leftDepth = dl;
+            rightDepth = dr;
+            Debug.Log(String.Format(CultureInfo.InvariantCulture,
+                "UGEVR OpenXR D24 bound generation={0} near={1:R}m far={2:R}m reversed={3}.",
+                generation, near, far, reversed));
+        }
+    }
+
     internal sealed partial class OpenXRD3D11Host
     {
+        internal readonly DepthCorrespondence DepthCheck = DepthCorrespondence.Parse(Environment.GetCommandLineArgs());
         readonly bool depthRequested;
         bool depthReported;
         bool formatReported, refusalReported;
@@ -44,11 +108,15 @@ namespace Ugevr
 
         internal bool DepthEnabled()
         {
+            if (!depthRequested && DepthCheck != null)
+                throw new InvalidOperationException("OpenXR depth check unavailable for this color format.");
             if (!depthRequested) return false;
             int destroyed;
             int active = UgevrXr11DepthState(token, out destroyed);
             if (active < 0 || destroyed != Int32.MinValue)
                 throw new InvalidOperationException("OpenXR depth generation unavailable.");
+            if (active != 1 && DepthCheck != null)
+                throw new InvalidOperationException("OpenXR depth check unavailable. The runtime must negotiate D24 depth.");
             if (!depthReported)
             {
                 Debug.Log(active == 1 ? "UGEVR OpenXR matched D24 depth enabled." :
@@ -108,6 +176,8 @@ namespace Ugevr
             if (depthLeft == IntPtr.Zero || depthRight == IntPtr.Zero || depthLeft == depthRight ||
                 depthLeft == colorLeft || depthLeft == colorRight || depthRight == colorLeft || depthRight == colorRight)
                 throw new InvalidOperationException("Missing or aliased OpenXR depth attachments.");
+            if (host.DepthCheck != null)
+                host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colorLeft, colorRight, depthLeft, depthRight);
             depthBound = true;
         }
 

@@ -27,6 +27,10 @@ try {
     if ($LASTEXITCODE) { throw 'Default color-only contract failed.' }
     & .\Depth.exe -ugevrDepth
     if ($LASTEXITCODE) { throw 'Matched depth contract failed.' }
+    foreach ($mapping in 'reversed','forward') {
+        & .\Depth.exe -ugevrDepth "-ugevrDepthCheck=0.25,12,$mapping"
+        if ($LASTEXITCODE) { throw "Metric depth contract failed for $mapping." }
+    }
     foreach ($fault in 'cascade','color-fault','session-fault') {
         & .\Depth.exe -ugevrDepth $fault
         if ($LASTEXITCODE) { throw "Depth cleanup contract failed for $fault." }

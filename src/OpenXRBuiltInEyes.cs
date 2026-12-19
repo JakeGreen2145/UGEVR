@@ -165,6 +165,7 @@ namespace Ugevr
                     if (!rendered) return false;
                     scheduled = p.Id;
                     CapturePose(pair);
+                    CaptureActions(p.Id);
                     l = left;
                     r = right;
                     return true;
@@ -192,6 +193,8 @@ namespace Ugevr
 
         // Erased in standalone and hosted copies without the Mono injector.
         partial void CapturePose(OpenXRStereo pair);
+        partial void CheckActionCleanup(Host.Status final);
+        partial void CaptureActions(OpenXRD3D11Handoff.Frame frame);
 
         internal bool TryDrain()
         {
@@ -245,6 +248,7 @@ namespace Ugevr
                 // A failed destroy retains the loader and poisons this domain.
                 if (!scheduler.Read(out final))
                     throw new InvalidOperationException("Missing final host status. Restart the player.");
+                CheckActionCleanup(final);
                 if (requireFullCleanup && (final.State != Host.Phase.Drained || final.DestroyColor != 0 ||
                     final.DestroySpace != 0 || final.DestroySession != 0 || final.DestroyInstance != 0))
                     throw new InvalidOperationException("OpenXR replacement cleanup unconfirmed. Restart the player. " +

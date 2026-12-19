@@ -1,6 +1,9 @@
 #include "OpenXRD3D11Handoff.h"
 #include <memory>
 #include <string>
+#ifdef UGEVR_OPENXR_ACTIONS
+#include "OpenXRActionMailbox.h"
+#endif
 
 namespace ugevr::openxr {
 namespace {
@@ -34,6 +37,9 @@ struct Host {
     DXGI_FORMAT depthFormats[2]{};
     std::optional<TransferResult> writeRefusal;
     DWORD owner = 0;
+#ifdef UGEVR_OPENXR_ACTIONS
+    ActionMailbox actions;
+#endif
     std::optional<D3D11Handoff> bridge;
     Snapshot status;
     int issued = 0;
@@ -59,6 +65,13 @@ struct Host {
             if (s->destroySpace) status.space = *s->destroySpace;
             if (s->destroySession) status.session = *s->destroySession;
             if (s->restart != Restart::None) status.phase = Phase::Failed;
+#ifdef UGEVR_OPENXR_ACTIONS
+            if (s->destroyInput && *s->destroyInput != XR_SUCCESS) {
+                status.failedCall = "action cleanup";
+                status.failure = *s->destroyInput;
+                status.phase = Phase::Failed;
+            }
+#endif
         }
         const auto& last = bridge->Last().protocol;
         status.finished = last.frame.number;
@@ -94,13 +107,40 @@ struct Host {
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
+#ifdef UGEVR_OPENXR_ACTIONS
+            PFN_xrGetInstanceProcAddr resolve{};
+            if (actions.enabled) {
+                // This controlled recipient requires the already-bound private
+                // probe. Reject other loaders before any instance or session call.
+                auto module = GetModuleHandleW(path.c_str());
+                if (module && GetProcAddress(module, "ProbeReadActions"))
+                    resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
+                if (!resolve) {
+                    status.phase = Phase::Failed;
+                    status.failedCall = "scripted action loader";
+                    status.failure = XR_ERROR_FUNCTION_UNSUPPORTED;
+                    return;
+                }
+            }
+#endif
             bool opened = bridge->Load(path.c_str());
             if (!opened || !bridge->CreateSession(device.Get(), format, linearScene)) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
             }
+#ifdef UGEVR_OPENXR_ACTIONS
+            if (actions.enabled && !bridge->AttachInput(std::make_unique<Actions>(
+                    resolve, ActionMailbox::Receive, &actions))) {
+                status.phase = Phase::Failed;
+                Observe();
+                return;
+            }
+#endif
         }
+#ifdef UGEVR_OPENXR_ACTIONS
+        actions.taken = {};
+#endif
         if (bridge->Abandon()) ++status.abandoned;
         // A visibility event can precede an already-effective LOCAL change.
         // Do not locate views until the queue is empty, even across busy ticks.
@@ -153,6 +193,9 @@ void __stdcall Render(int event, void* token) noexcept {
 }
 
 #define HOST_API extern "C" __declspec(dllexport)
+#ifdef UGEVR_OPENXR_ACTIONS
+#include "OpenXRActionExports.h"
+#endif
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
 static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,
@@ -232,14 +275,22 @@ HOST_API int UgevrXr11Take(void* token, Prediction* output) noexcept {
     auto h = Find(token);
     if (!output) return 0;
     *output = {};
-    return h && !h->busy && !h->stopping && h->status.phase == Phase::Running && h->bridge->Take(*output);
+    const bool taken = h && !h->busy && !h->stopping && h->status.phase == Phase::Running && h->bridge->Take(*output);
+#ifdef UGEVR_OPENXR_ACTIONS
+    if (taken && h->actions.enabled) h->actions.taken = output->frame;
+#endif
+    return taken;
 }
 
 HOST_API int UgevrXr11Queue(void* token, const Frame* id, ID3D11Texture2D* left, ID3D11Texture2D* right) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);
     if (!id || !h || h->busy || h->stopping || h->status.phase != Phase::Running) return 0;
-    return h->bridge->Queue(*id, {left, right});
+    const int ticket = h->bridge->Queue(*id, {left, right});
+#ifdef UGEVR_OPENXR_ACTIONS
+    if (ticket) h->actions.taken = {};
+#endif
+    return ticket;
 }
 
 HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Texture2D* left,
@@ -248,7 +299,11 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
     auto h = Find(token);
     if (!id || !left || !right || !h || h->busy || h->stopping || h->status.phase != Phase::Running ||
         h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
-    return h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8});
+    const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8});
+#ifdef UGEVR_OPENXR_ACTIONS
+    if (ticket) h->actions.taken = {};
+#endif
+    return ticket;
 }
 
 HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
@@ -264,6 +319,9 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
     const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
         {l.Get(), r.Get(), nearMeters, farMeters, reversed}});
     if (ticket) {
+#ifdef UGEVR_OPENXR_ACTIONS
+        h->actions.taken = {};
+#endif
         D3D11_TEXTURE2D_DESC desc{};
         l->GetDesc(&desc);
         h->depthFormats[0] = desc.Format;

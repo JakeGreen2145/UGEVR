@@ -13,9 +13,13 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 if __package__:
-    from .validation_queue import canonical_digest, execute, fresh
+    from .validation_queue import (
+        BOOT_RELEASE_COMMAND, BOOT_RELEASE_GATES, canonical_digest, execute, fresh, verify_boot_release,
+    )
 else:
-    from validation_queue import canonical_digest, execute, fresh
+    from validation_queue import (
+        BOOT_RELEASE_COMMAND, BOOT_RELEASE_GATES, canonical_digest, execute, fresh, verify_boot_release,
+    )
 
 ROOT = Path(__file__).resolve().parent
 CLI = ROOT / "validation_queue.py"
@@ -370,6 +374,150 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(call(*claim, *trust())["claimed"])
         self.assertIsNone(call("list")["lease"])
         self.assertIn("fresh reviewed ID", call("retry", "interop", "--reason", "offline control", code=1)["error"])
+
+    def test_boot_release_admission_and_claim(self):
+        policy = self.repo / "tools" / "pr_readiness"
+        policy.mkdir(parents=True)
+        for name in ("routing.py", "policy.py", "single_app.py", "catalog.json", "trial_exclusions.json"):
+            shutil.copyfile(ROOT.parent / "pr_readiness" / name, policy / name)
+        cli = self.repo / "tools" / "validation_queue" / CLI.name
+        cli.parent.mkdir()
+        shutil.copyfile(CLI, cli)
+        shutil.copytree(ROOT / "publisher", cli.parent / "publisher",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.git("add", ".")
+        self.commit()
+        trunk = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "fixture-review")
+        runner = self.repo / "scripts" / "Invoke-IsolatedBootCheck.ps1"
+        runner.parent.mkdir()
+        runner.write_text("throw 'synthetic fixture must never execute'", encoding="ascii")
+        self.git("add", ".")
+        self.commit()
+        unmerged = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", trunk)
+        self.git("-c", "user.name=Queue Tests", "-c", "user.email=queue@example.invalid",
+                 "merge", "--no-ff", "--no-gpg-sign", "-qm", "fixture merge", unmerged)
+        head = self.git("rev-parse", "HEAD")
+        self.commit()
+        base = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", f"{head}^{{tree}}")
+        self.git("checkout", "-q", "--detach", head)
+        identifier = f"isolated-boot-{head[:7]}"
+        spec = self.spec(identifier, commit=head, kind="simulated", prerequisites=[
+            {"type": "gate", "id": gate, "commit": head, "description": "fixture"}
+            for gate in sorted(BOOT_RELEASE_GATES)])
+        prep = self.preparation(["boot-fixture"], commit=head, owner="author", commands=[BOOT_RELEASE_COMMAND])
+        catalog = canonical_digest(json.loads((policy / "catalog.json").read_bytes()))
+        local = self.queue.parent / "boot-local"
+        authority = local / "UGEVR" / "validation-queue" / "admission"
+        authority.mkdir(parents=True)
+        (authority / "policy.json").write_text(json.dumps({"base": base, "catalog_sha256": catalog}))
+        record = authority / f"{identifier}.json"
+        now = datetime.now(timezone.utc)
+        approval = {"subject": {"scope": "isolated-boot-release", "head": head, "base": base, "tree": tree},
+                    "test_id": "isolated-boot", "attempt": 1, "author": "author", "reviewer": "reviewer",
+                    "dispatcher": "dispatcher", "validator": "validator",
+                    "issued_at": (now - timedelta(minutes=1)).isoformat(),
+                    "expires_at": (now + timedelta(minutes=4)).isoformat(), **self.admission_sources()}
+
+        def bind(value, submitted_spec=spec, preparation=prep):
+            req = canonical_digest(submitted_spec)
+            pins = canonical_digest(preparation)
+            plan = canonical_digest({"subject": value["subject"], "catalog_sha256": catalog,
+                                     "test_id": "isolated-boot", "resource": "singleton",
+                                     "command": BOOT_RELEASE_COMMAND, "request_sha256": req,
+                                     "preparation_sha256": pins})
+            return {**value, "request_sha256": req, "preparation_sha256": pins, "plan_sha256": plan,
+                    "review_sha256": canonical_digest({"actor": "reviewer", "decision": "approved",
+                                                       "plan_sha256": plan})}
+
+        def call(*args, code=0):
+            result = subprocess.run([sys.executable, "-B", str(cli), *map(str, args)],
+                                    env={**os.environ, "LOCALAPPDATA": str(local)}, capture_output=True,
+                                    text=True, timeout=20)
+            self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+            return json.loads(result.stdout)
+
+        pending = call("submit", self.save({"request": spec, "preparation": prep}))
+        admit = ("admit", identifier, "--submission-sha256", pending["submission_sha256"])
+
+        def trust(value, at=None):
+            return ("--admission-sha256", canonical_digest(value), "--authority-checked-at",
+                    at or datetime.now(timezone.utc).isoformat())
+
+        approval = bind(approval)
+        catalog_object = json.loads((policy / "catalog.json").read_bytes())
+        deployment = {"base": base, "catalog_sha256": catalog}
+        wrong_prep = {**prep, "commands": [BOOT_RELEASE_COMMAND + " -extra"]}
+        with self.assertRaisesRegex(ValueError, "fixed boot scope"):
+            verify_boot_release(bind(approval, preparation=wrong_prep), spec, wrong_prep,
+                                deployment, catalog_object, Mock())
+        with self.assertRaisesRegex(ValueError, "exact merge tree"):
+            verify_boot_release(approval, spec, prep, deployment, catalog_object, Mock(return_value=b""))
+        self.assertIn("authorization", call(*admit, *trust(approval), code=1)["error"])
+        for changed, expected in (
+            ({"subject": {**approval["subject"], "tree": "a" * 40}}, "exact merge tree"),
+            ({"dispatcher": "author"}, "distinct author"),
+            ({"validator": "reviewer"}, "distinct author"),
+            ({"test_id": "firewatch-mono-calibration"}, "exact simulated boot"),
+            ({"attempt": 2}, "one fresh attempt"),
+            ({"approval_source": approval["review_source"]}, "distinct original sources"),
+            ({"expires_at": now.isoformat()}, "not current"),
+        ):
+            with self.subTest(changed=changed):
+                wrong = bind({**approval, **changed})
+                record.write_text(json.dumps(wrong), encoding="utf-8")
+                self.assertIn(expected, call(*admit, *trust(wrong), code=1)["error"])
+        wrong = bind(approval, preparation={**prep, "commands": [BOOT_RELEASE_COMMAND + " -extra"]})
+        record.write_text(json.dumps(wrong), encoding="utf-8")
+        self.assertIn("preparation differs", call(*admit, *trust(wrong), code=1)["error"])
+        record.write_text(json.dumps(approval), encoding="utf-8")
+        original_cli = cli.read_bytes()
+        cli.write_bytes(original_cli + b"\n# changed protected fixture\n")
+        self.assertIn("deployed policy differs", call(*admit, *trust(approval), code=1)["error"])
+        cli.write_bytes(original_cli)
+        self.assertIn("not ready", call(*admit, *trust(approval), code=1)["error"])
+        for gate in BOOT_RELEASE_GATES:
+            call("verify-gate", gate, "--commit", head, "--evidence", self.evidence)
+        admission_check = trust(approval)
+        self.assertTrue(call(*admit, *admission_check)["created"])
+        claim = ("claim", "--id", identifier, "--repo", self.repo, "--jit-confirmed")
+        self.assertIn("assigned validator", call(*claim, "--worker", "other", *trust(approval), code=1)["error"])
+        claim += ("--worker", "validator")
+        self.assertIn("new original authority observation", call(*claim, *admission_check, code=1)["error"])
+        record.unlink()
+        self.assertIn("authorization", call(*claim, *trust(approval), code=1)["error"])
+        self.assertIsNone(call("list")["lease"])
+        record.write_text(json.dumps(approval), encoding="utf-8")
+        call("revoke-gate", "steamvr-hold-release", "--commit", head, "--reason", "offline revocation")
+        self.assertFalse(call(*claim, *trust(approval))["claimed"])
+        self.assertIsNone(call("list")["lease"])
+        call("verify-gate", "steamvr-hold-release", "--commit", head, "--evidence", self.evidence)
+        self.evidence.write_text("changed staged input", encoding="utf-8")
+        changed_input = call(*claim, *trust(approval))
+        self.assertFalse(changed_input["claimed"])
+        self.assertEqual(changed_input["block_reasons"][0]["code"], "preparation_input_changed")
+        self.evidence.write_text("{}", encoding="utf-8")
+        # A foreign lease must block before authority can reserve this attempt.
+        registry = authority.parent / "queue.json"
+        state = json.loads(registry.read_bytes())
+        occupied = {**state, "lease": {"id": "other-job", "worker": "other-validator", "token": "fixture",
+                                       "claimed_at": now.isoformat(), "repository": {}, "attempt": 1}}
+        registry.write_text(json.dumps(occupied), encoding="utf-8")
+        busy = call(*claim, *trust(approval))
+        self.assertFalse(busy["claimed"])
+        self.assertIn("runtime_leased", [reason["code"] for reason in busy["block_reasons"]])
+        self.assertEqual(json.loads(registry.read_bytes())["lease"], occupied["lease"])
+        registry.write_text(json.dumps(state), encoding="utf-8")
+        leased = call(*claim, *trust(approval))
+        self.assertTrue(leased["claimed"])
+        self.assertFalse(call(*claim, *trust(approval))["claimed"])
+        self.assertEqual(call("list")["lease"]["attempt"], 1)
+        call("complete", identifier, "--token", leased["token"], "--result", self.save(self.passed()))
+        self.assertFalse(call(*claim, *trust(approval))["claimed"])
+        self.assertIsNone(call("list")["lease"])
+        self.assertIn("fresh reviewed ID", call("retry", identifier, "--reason", "offline", code=1)["error"])
 
     def test_preparation_expiry_and_commit_are_bound(self):
         self.enqueue("pinned")
