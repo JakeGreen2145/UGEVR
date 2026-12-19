@@ -18,7 +18,7 @@ MODES = ("pass", "old", "missing", "type", "swap", "stale", "reset", "foreign",
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(test_observe)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun < 3:
+    if not result.wasSuccessful() or result.skipped or result.testsRun < 4:
         raise RuntimeError("Missing receipt coverage")
     print("PASS V7Queue receipt controls", flush=True)
     with tempfile.TemporaryDirectory(prefix="v7-") as work:

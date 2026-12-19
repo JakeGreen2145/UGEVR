@@ -101,8 +101,10 @@ def observe(root, expected):
     args = commands(root)
     project = root / "Project"
     run_once(root, "editor", args["editor"], project, 240)
-    check_build((root / "editor.log").read_text(encoding="utf-8-sig"))
-    key = save(root / "build.json", dict(preflight=expected, editor=digest(root / "editor-exit.json"),
+    editor = digest(root / "editor-exit.json")
+    receipt = load(root / "editor-exit.json", editor)
+    check_build(read_bound(root / "editor.log", receipt["log"]).decode("utf-8-sig"))
+    key = save(root / "build.json", dict(preflight=expected, editor=editor,
                                         files=player(root, plugin)))
     run_once(root, "player", args["player"], project / "Player", 60)
     save(root / "run.json", dict(build=key, player=digest(root / "player-exit.json")))

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from diagnostics.UnityV7Queue import observe as o
 
@@ -29,6 +30,19 @@ class Checks(unittest.TestCase):
         for bad in ("", "V7_BUILD graphicsJobs=True MTRendering=True", "V7_BUILD graphicsJobs=False MTRendering=False"):
             with self.assertRaises(ValueError):
                 o.check_build(bad)
+
+    def test_replaced_editor_log_stops_before_player(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "editor.log"
+            log.write_text("V7_BUILD graphicsJobs=True MTRendering=True")
+            o.save(root / "editor-exit.json", dict(exit=0, log=o.digest(log)))
+            log.write_text("V7_BUILD graphicsJobs=False MTRendering=True")
+            with patch.object(o, "preflight"), patch.object(o, "run_once") as capture:
+                with self.assertRaisesRegex(ValueError, "Changed editor.log"):
+                    o.observe(root, "unused")
+                capture.assert_called_once_with(root, "editor", o.commands(root)["editor"], root / "Project", 240)
+            self.assertFalse((root / "build.json").exists())
 
     def test_receipt(self):
         self.assertEqual(o.verify(LOG)["events"], [71, 72])
