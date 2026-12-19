@@ -104,6 +104,14 @@ about this inventory. It cannot establish stripping, wrapper availability,
 method bodies, native callability or execution. The generic launch refusal
 is unchanged.
 
+On the [retained cooperative camera build](../diagnostics/UnityIl2Cpp/README.md#controlled-aot-evidence),
+the metadata SHA-256 was
+`9e0702e69d34b68d9257b20445a222971704dbcebe5fde12c0c6e342fac7e2f2`.
+Rows 1–4 matched public declarations and rows 7, 16 and 17 matched private
+declarations. The reader observed the field name for rows 8–9. Seven
+method candidates and five owners were unobserved across the other twelve
+rows. These counts describe this fixture alone.
+
 ## Check the generated-source reader
 
 The Python supplement reports `source_reader.format=unity_2019_coremodule`.
