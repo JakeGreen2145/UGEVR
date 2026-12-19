@@ -44,3 +44,23 @@ Write-Output $run
 The box starts at X=1 and Y=2.3. With both bodies stationary, the independent replay requires half opacity at X=.7, full opacity near the face and inside the box, and clear output when the head ducks under it. It also checks local proxy and trigger exclusion, obsolete frames, tracking loss and recovery, teleport invalidation and same-frame resampling, saturation, scene transfer, and disposal of the body lease. Retain the source and binary identities, logs, exit codes, raw receipt, replay verdict and cleanup outcome.
 
 Null-device results establish contact queries and opacity commands. A separately authorized graphical test would need both eye images at clear, half, and full opacity with independently checked world pixels, a later dedicated panel that remains visible and responds to its trusted pointer, and a post-disable frame with restored world pixels. This run does not establish stereo pixels, live injector integration, or physical protection.
+
+## Controlled result at 1abfc85
+
+One claimed Unity 2019.4.31f1 x64 Mono fixture passed with the Null graphics
+device. The editor built the disposable project in 89.63 s and the player
+ran in 3.33 s. Both exited zero. The independent reader accepted all 20
+head-contact and fade-opacity observations, including stationary body
+contact, ducking, invalidation, saturation, scene transfer and lease
+disposal.
+
+The queue recorded a pass. The checkout remained clean and no owned
+process remained. The disposable project and receipts are retained in
+`X:\head-contact-1abfc85`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| head-contact.jsonl | `dc53afbf3519ad5e275eecd9c2fb9cb4e4390f51c36a3969a7678ec5d70de706` |
+| player.log | `d10f9d835262f6d08f3ba26b167812b46e1a033a02e7cfa65a1b8fa9b16992e8` |
+| player-hashes.json | `2d6f58aa8fec92d61dd040d0ace3741687ecc4cf091aa07ef47dd17e5dba3e82` |
+| build.log | `5378bb6e489dd2799360f6e6e653fae37be79539f709d08629f7008578739c1c` |
