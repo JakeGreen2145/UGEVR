@@ -8,7 +8,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Fr
 
 ## Session owner
 
-Supply the eight OpenXR function pointers in Dispatch from the owning instance, for example via xrGetInstanceProcAddr. Supply a running primary stereo session using XR_KHR_D3D11_enable, its bound device, a live base space, a supported blend mode and one dynamic two-slice color swapchain created for color attachment and transfer destination use. Use opaque content. The projection uses no source alpha blending. The [transfer restrictions](openxr-d3d11-transfer.md) apply, including exact typed formats, single sampling and no miscellaneous resource flags.
+Supply the eight OpenXR function pointers in Dispatch from the owning instance, for example via xrGetInstanceProcAddr. Supply a running primary stereo session using XR_KHR_D3D11_enable, its bound device, a live base space, a supported blend mode and one dynamic two-slice color swapchain created for color attachment and transfer destination use. Use opaque content. The projection uses no source alpha blending. The [transfer restrictions](openxr-d3d11-transfer.md) apply, including negotiated format checks, single sampling and no miscellaneous resource flags.
 
 Construct one D3D11Frame per nonzero generation. Call Initialize and require XR_SUCCESS before Run. Initialization enumerates a stable table of borrowed texture pointers and checks the owning D3D11 device of every image before publishing the generation. A matching adapter LUID alone is insufficient. The owner keeps the loader, handles and device alive through the adapter's lifetime and handles teardown. Never release the runtime's COM references. Serialize all calls without reentry on the immediate-context owner.
 

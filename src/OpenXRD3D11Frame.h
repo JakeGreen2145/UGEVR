@@ -29,6 +29,8 @@ struct RunningStereo {
     XrSwapchain color;
     ID3D11Device* device;
     XrEnvironmentBlendMode blend;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool convert = false;
 };
 
 struct Eyes {
@@ -71,6 +73,7 @@ private:
 
     const Dispatch xr;
     const RunningStereo owner;
+    SrgbTransfer conversion;
     friend class D3D11Session;
     FrameLoop loop;
     XrTime localChange = 0;

@@ -29,6 +29,7 @@ namespace Ugevr
         readonly RecordEvent record;
         readonly Action<CommandBuffer> execute;
         readonly Host host;
+        readonly bool linearScene;
         Texture bootstrap;
         RenderTexture left, right;
         bool active, stopping, released;
@@ -45,7 +46,8 @@ namespace Ugevr
             return Delegate.CreateDelegate(signature, method);
         }
 
-        internal OpenXRD3D11Scheduler(string trustedLoader, Texture deviceTexture, int dxgiFormat)
+        internal OpenXRD3D11Scheduler(string trustedLoader, Texture deviceTexture, int dxgiFormat,
+            bool allowSrgbFallback = false)
         {
             // Resolve both entry points before reserving the module's only host slot.
             record = (RecordEvent)Bind(typeof(CommandBuffer), "IssuePluginEventAndData", false,
@@ -56,7 +58,9 @@ namespace Ugevr
                 throw new NotSupportedException("OpenXR D3D11 requires Unity running on Direct3D 11.");
             if (!deviceTexture) throw new ArgumentException("A live D3D11 bootstrap texture is required.");
             bootstrap = deviceTexture;
-            host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat);
+            // A non-sRGB render target alone says nothing about the project's scene values.
+            linearScene = allowSrgbFallback && dxgiFormat == 28 && QualitySettings.activeColorSpace == ColorSpace.Linear;
+            host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat, linearScene);
         }
 
         internal bool Read(out Host.Status status)
@@ -113,7 +117,8 @@ namespace Ugevr
             // Unity may back a linear ARGB32 view with RGBA8 typeless storage.
             bool linearRGBA8 = left.format == RenderTextureFormat.ARGB32 && !left.sRGB &&
                                right.format == RenderTextureFormat.ARGB32 && !right.sRGB;
-            if (host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
+            if ((!linearScene || (linearRGBA8 && QualitySettings.activeColorSpace == ColorSpace.Linear)) &&
+                host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
             commands.Clear();
             return Pass.Refused;
         }

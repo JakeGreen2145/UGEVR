@@ -27,6 +27,7 @@ struct Host {
     std::wstring path;
     ComPtr<ID3D11Texture2D> source;
     DXGI_FORMAT format{};
+    bool linearScene = false;
     DWORD owner = 0;
     std::optional<D3D11Handoff> bridge;
     Snapshot status;
@@ -81,7 +82,7 @@ struct Host {
             source->GetDevice(&device);
             source.Reset();
             bool opened = bridge->Load(path.c_str());
-            if (!opened || !bridge->CreateSession(device.Get(), format)) {
+            if (!opened || !bridge->CreateSession(device.Get(), format, linearScene)) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
@@ -141,18 +142,27 @@ void __stdcall Render(int event, void* token) noexcept {
 #define HOST_API extern "C" __declspec(dllexport)
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
-HOST_API void* UgevrXr11Create(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format) noexcept {
+static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format, bool linearScene) noexcept {
     if (!path || !*path || !source) return nullptr;
     try {
         auto h = std::make_unique<Host>();
         h->path = path;
         h->source = source;
         h->format = format;
+        h->linearScene = linearScene;
         std::lock_guard lock(gate);
         if (slot || identity == INTPTR_MAX) return nullptr;
         slot = h.release();
         return reinterpret_cast<void*>(++identity);
     } catch (...) { return nullptr; }
+}
+
+HOST_API void* UgevrXr11Create(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format) noexcept {
+    return CreateHost(path, source, format, false);
+}
+
+HOST_API void* UgevrXr11CreateLinearScene(const wchar_t* path, ID3D11Texture2D* source) noexcept {
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, true);
 }
 
 HOST_API int UgevrXr11Tick(void* token) noexcept {

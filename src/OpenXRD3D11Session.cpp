@@ -18,7 +18,7 @@ bool Matches(ID3D11Device* device, const XrGraphicsRequirementsD3D11KHR& require
 }
 
 bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* graphics,
-                          uint32_t width, uint32_t height, DXGI_FORMAT format) {
+                          uint32_t width, uint32_t height, DXGI_FORMAT format, bool linearScene) {
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !width || !height ||
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -46,8 +46,28 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     if (result != XR_SUCCESS) return Retire(Stage::Session, result);
 
     if (!session) return Retire(Stage::Session, XR_ERROR_RUNTIME_FAILURE);
-    result = detail::RequireFormat(xr.formats, session, format);
+    if (linearScene && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        // Prefer a byte copy even if the runtime lists sRGB first. Remember
+        // the first convertible format while looking for an exact match.
+        DXGI_FORMAT fallback = DXGI_FORMAT_UNKNOWN;
+        try {
+            result = detail::Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
+                return xr.formats(session, n, count, out);
+            }, [&](int64_t value) {
+                if (!fallback && (value == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                                  value == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+                    fallback = static_cast<DXGI_FORMAT>(value);
+                return value == format;
+            }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+        } catch (const std::bad_alloc&) { result = XR_ERROR_OUT_OF_MEMORY; }
+        if (result == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED && fallback) {
+            format = fallback;
+            binding.convert = true;
+            result = XR_SUCCESS;
+        }
+    } else result = detail::RequireFormat(xr.formats, session, format);
     if (result != XR_SUCCESS) return Retire(Stage::Formats, result);
+    binding.format = format;
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
         XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
