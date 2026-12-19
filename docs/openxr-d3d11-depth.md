@@ -7,6 +7,33 @@ The host negotiates the extension on the existing instance. An absent
 extension or missing D24 format leaves the session on color only.
 Once negotiated, a depth creation or transfer failure stops that generation.
 
+## Discover and preview the check
+
+Use the controller from an extracted distribution or a Release build.
+These commands only print a description or preview. They do not open
+a loader, inspect a device, start a session or change a profile.
+
+```powershell
+.\scripts\UGEVR.ps1 depth-controls
+.\scripts\UGEVR.ps1 depth-controls --route openvr
+.\scripts\UGEVR.ps1 depth-controls --route standalone-openxr-d3d11 --near-meters 0.05 --far-meters 10 --direction reversed
+```
+
+The first command lists the supported route, units, direction choices,
+default and application phase. The second explains why the OpenVR session
+cannot apply the check. The third prints `depth_argument` and
+`check_argument` for the standalone player. Both values are individual
+arguments. The loader option is still required. A preview always reports
+`runtime_verified: "false"`. Only the player can verify D24 negotiation
+and actual correspondence.
+
+Supply all three values and an explicit route for a preview. The controller
+rejects nonpositive distances, exponents, distances that become equal at
+single precision, and any direction except `forward` or `reversed`.
+The routes `openvr`, `openxr-v5` and `hosted-il2cpp` describe the check
+as unavailable. Requests for settings on those routes exit with code 2
+and emit no player arguments.
+
 ## Require a metric match
 
 For a camera with known clip distances, add a startup check to the
