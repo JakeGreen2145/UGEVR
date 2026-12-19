@@ -183,6 +183,38 @@ Run `UGEVR.Controller configure --session-dir PATH --enabled true --recenter hor
 
 For horizon or rotation calibration, face forward in the pose you want to treat as level. The correction rotates the tracking basis for both eyes and the UI, including subsequent positional motion. It is separate from the game's `RetainGamePitchAndRoll` setting. Calibration does not change the runtime play area, physical scale or render resolution.
 
+## Preview a scene shadow distance cap
+
+Use `UGEVR eye-shadow-controls` to discover the experimental Built-in OpenVR
+preview. Supply the current game shadow distance in world units and your
+tracking scale in world units per meter. The controller reads neither from a
+running game. It prints flat YAML and changes no settings.
+
+```text
+UGEVR eye-shadow-controls --route openvr --pipeline builtin --cap-meters 20 --units-per-meter 0.875 --current-distance-units 80
+```
+
+This example reports `before_units` of 80, `during_draw_units` of 17.5 and
+`effect` of `shorten`. A current range of 10 would stay at 10. A zero cap
+reports `disabled`, which leaves the game's shadows alone. The preview uses
+the renderer's calculation with the supplied inputs. It cannot measure a
+frame, verify the pipeline or predict a performance improvement.
+
+To opt in, set `EyeShadowDistanceMeters` under `[Rendering]` in the injector
+configuration and restart the player. The default is 0. Positive caps must be
+1 through 10000 meters. The injector recomputes the limit at the current scale
+for each scene eye. Distant shadows may disappear, including on nested cameras
+because Unity's shadow distance is global. The injector restores its own change
+before separate UI rendering, even on a draw failure. A game edit during the
+draw takes precedence and ends further overrides.
+
+Pass `--game-preset NAME` when checking a game preset. Presets force the cap
+off. An undeclared pipeline on an explicit route, URP, HDRP, OpenXR and hosted
+IL2CPP are outside this preview. Unsupported descriptions give a reason and
+preview requests exit with code 2. The earlier
+[simulator comparison](simulated-openvr-regression.md#outer-wilds-shadow-distance-2026-12-17) failed placement and
+timing with a 12-meter cap. Keep the default unless diagnosing a specific issue.
+
 ## Disable HDR for scene eyes
 
 Use the desktop controller to inspect the startup option and preview the player

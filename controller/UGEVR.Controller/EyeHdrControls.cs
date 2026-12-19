@@ -1,12 +1,10 @@
 namespace UGEVR.Controller;
 
-// Describe a declared route only. Player inspection cannot prove Built-in.
-internal static class EyeHdrControls
+// Player inspection cannot prove Built-in. Only bare discovery defaults to the supported route.
+internal readonly record struct SceneEyeRoute(string Route, string Pipeline, string? Reason)
 {
-    internal static int Describe(Options options)
+    internal static SceneEyeRoute Read(Options options, bool preview, string effect)
     {
-        options.Allow("route", "pipeline", "disable-eye-hdr");
-        bool preview = options.Has("disable-eye-hdr");
         bool discover = !preview && !options.Has("route") && !options.Has("pipeline");
         string route = discover ? "openvr" : options.Required("route");
         string pipeline = discover ? "builtin" : options.Has("pipeline") ? options.Required("pipeline") : "unknown";
@@ -16,10 +14,21 @@ internal static class EyeHdrControls
         {
             "openvr" when pipeline == "builtin" => null,
             "openvr" when pipeline == "unknown" => "Confirm the Built-in pipeline with --pipeline builtin before previewing.",
-            "openvr" => "Scene eye HDR suppression is unavailable on scriptable render pipelines.",
-            DepthControls.Standalone or "openxr-v5" or "hosted-il2cpp" => "Scene eye HDR suppression requires Built-in OpenVR.",
-            _ => throw new ArgumentException("Unknown eye HDR route. Run eye-hdr-controls for the supported route.")
+            "openvr" => effect + " is unavailable on scriptable render pipelines.",
+            DepthControls.Standalone or "openxr-v5" or "hosted-il2cpp" => effect + " requires Built-in OpenVR.",
+            _ => throw new ArgumentException("Unknown scene eye route. Expected openvr, standalone-openxr-d3d11, openxr-v5 or hosted-il2cpp.")
         };
+        return new(route, pipeline, reason);
+    }
+}
+
+internal static class EyeHdrControls
+{
+    internal static int Describe(Options options)
+    {
+        options.Allow("route", "pipeline", "disable-eye-hdr");
+        bool preview = options.Has("disable-eye-hdr");
+        var (route, pipeline, reason) = SceneEyeRoute.Read(options, preview, "Scene eye HDR suppression");
         if (preview && reason != null) throw new ArgumentException(reason);
 
         var result = new Dictionary<string,string>

@@ -321,8 +321,64 @@ async Task CheckEyeHdrControls()
         Require((await Cli([command, ..bad])).Code == 2, "reject HDR input " + string.Join(' ', bad));
 }
 
+async Task CheckShadowControls()
+{
+    const string command = "eye-shadow-controls";
+    string[] route = ["--route", "openvr", "--pipeline", "builtin"];
+    string[] sample = ["--cap-meters", "20", "--units-per-meter", "0.875", "--current-distance-units", "80"];
+    Require((await Cli("help")).Output.Contains(command), "discover eye shadow cap");
+    var description = await Cli(command);
+    Require(description.Code == 0 && Field(description.Output, "shadow_cap_type", "Meters")
+        && Field(description.Output, "shadow_cap_apply", "startup")
+        && Field(description.Output, "shadow_cap_default_meters", "0")
+        && Field(description.Output, "setting", "Rendering.EyeShadowDistanceMeters")
+        && Field(description.Output, "restore", "after_each_draw_if_owned")
+        && description.Output.Contains("nested_cameras") && description.Output.Contains("Distant shadows")
+        && !description.Output.Contains("during_draw_units:"), "describe shadow quality and ownership without measuring");
+    foreach (var (cap, scale, before, during, effect) in new[]
+    {
+        ("20","0.875","80","17.5","shorten"), ("20","1.25","80","25","shorten"),
+        ("0","1","80","80","disabled"), ("20","1","10","10","unchanged"),
+        ("1","1","1","1","unchanged"), ("10000","1","0","0","unchanged")
+    })
+    {
+        var result = await Cli([command, ..route, "--cap-meters", cap, "--units-per-meter", scale,
+            "--current-distance-units", before]);
+        Require(result.Code == 0 && Field(result.Output, "runtime_verified", "false")
+            && Field(result.Output, "before_units", before) && Field(result.Output, "during_draw_units", during)
+            && Field(result.Output, "effect", effect), $"preview shadow cap {cap} at {scale} on {before}");
+    }
+    foreach (string[] unavailable in new string[][]
+    {
+        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
+        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"]
+    })
+    {
+        var details = await Cli([command, ..unavailable]);
+        var denied = await Cli([command, ..unavailable, ..sample]);
+        Require(details.Code == 0 && Field(details.Output, "shadow_cap_apply", "unavailable")
+            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("during_draw_units:"),
+            "refuse shadow preview " + string.Join(' ', unavailable));
+    }
+    foreach (string[] bad in new string[][]
+    {
+        sample, [..route,"--cap-meters","20"], [..route, ..sample,"--cap-meters","10"],
+        [..route, ..sample,"--session-dir",root], [..route,"--game-preset","custom"]
+    })
+        Require((await Cli([command, ..bad])).Code == 2, "refuse shadow arguments " + string.Join(' ', bad));
+    foreach (var (cap, scale, before) in new[]
+    {
+        ("0.9","1","10"), ("10001","1","10"), ("NaN","1","10"), ("1,5","1","10"),
+        ("1","0","10"), ("1","Infinity","10"), ("10000","1e38","10"), ("1","1","-1"), ("1","1","NaN")
+    })
+        Require((await Cli([command, ..route, "--cap-meters", cap, "--units-per-meter", scale,
+            "--current-distance-units", before])).Code == 2, $"reject shadow values {cap} {scale} {before}");
+}
+
 async Task CheckEyeControls()
 {
+    await CheckShadowControls();
     await CheckEyeHdrControls();
     await CheckDepthControls();
     const string key = "Rendering.EyeNearClipLimitMeters";

@@ -129,7 +129,6 @@ class Program
         EyeCaptureWriterChecks.Run(Assert);
         EyePositionChecks.Run(Assert);
         RootEyeChecks.Run(Assert);
-        EyeShadowChecks.Run(Assert);
         var legacySize=new EyeTargetSize(2400,1800,"auto",4096);
         Assert(legacySize.Width==1400 && legacySize.Height==1050,"Automatic sizing preserves legacy cap and aspect");
         var recommended=new EyeTargetSize(2400,1800,"1",4096);
@@ -200,6 +199,7 @@ class Program
     }
     static void ProjectionChecks()
     {
+        EyeShadowChecks.Run(Assert);
         EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
         var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
