@@ -130,6 +130,39 @@ unmapped. Repeated or late configuration is refused. The `-ConfirmOnly`
 managed suite also covers these direction and deadzone boundaries with
 synthetic inputs. This does not add device discovery or gesture detection.
 
+## Map one modified stick direction to an action
+
+After binding and before neutral admission, the selected player can reserve
+one stick and modifier for a single association. For example, hold West and
+push Move right to confirm.
+
+~~~csharp
+input.MapVector(this, OpenXRLocalStick.Move, OpenXRLocalModifier.West,
+                OpenXRLocalDirection.Right, OpenXRLocalVectorOutput.Confirm);
+~~~
+
+Choose Move or Look, West or South, and one cardinal direction. Select
+`Confirm` or one of `DpadUp`, `DpadRight`, `DpadDown`, `DpadLeft` as the
+output. The output direction can differ from the input. In the example,
+`ConfirmSource` is `StickDirection`, `Confirm` carries the held level and
+`Dpad` stays `None`. For a D-pad output read the remapped level in `Dpad`.
+All other directions produce no shifted action. Unrelated controls retain
+their values.
+
+This uses the same thresholds, centering and `DpadShifted` suppression as
+the four-way shift above. Release the modifier first and the output clears
+immediately, but movement stays suppressed through the center sample.
+A wrong cardinal also requires centering before another direction can fire.
+Count edges on samples only. Cancellation clears the held output without
+an ordinary release. Configure each replacement binding explicitly.
+
+Only one shift is allowed per binding. A Confirm association excludes
+`MapConfirm` in either configuration order. A D-pad association can coexist
+with a separate Confirm control if it leaves the modifier free. These are
+cooperative local game mappings. They do not edit OpenXR suggestions or
+extend the SDK observer. The `-ConfirmOnly` contract uses synthetic Touch
+and Index pairs. Live game consumption remains unverified.
+
 ## Explicit local source handoff
 
 `Bind` still selects the paired OpenXR mapper. A cooperating player that
