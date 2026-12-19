@@ -73,6 +73,23 @@ namespace Ugevr
             return browser.Resolve(approvedRoots, selector, out candidate);
         }
 
+        // The owning Unity-thread caller must serialize this with profile writes.
+        internal bool CheckReviewedSnapshot()
+        {
+            if (retired) return false;
+            try
+            {
+                if (String.Equals(resolveCurrent(), reviewed, StringComparison.Ordinal)) return true;
+                retired = true;
+                return false;
+            }
+            catch
+            {
+                retired = true;
+                throw;
+            }
+        }
+
         public bool TryRender(GameObject[] approvedRoots, AuthoringHandle approvedTarget,
             long frame, VisualAttachmentSample sample, Action draw)
         {
@@ -87,11 +104,7 @@ namespace Ugevr
                 if (browser.Validate(approvedRoots, approvedTarget) != AuthoringStatus.Unique) return false;
                 // Consume the frame even if the live lookup or a draw fails.
                 lastFrame = frame;
-                if (!String.Equals(resolveCurrent(), reviewed, StringComparison.Ordinal))
-                {
-                    retired = true;
-                    return false;
-                }
+                if (!CheckReviewedSnapshot()) return false;
                 return new VisualAttachment(approvedTarget, source, offset)
                     .TryRender(browser, approvedRoots, approvedTarget, frame, sample, draw);
             }
