@@ -99,6 +99,21 @@ static class DualGamepadChecks
             pair.Left.Identity = "replaced";
             check(Send(right, 11) == PulseResult.PairChanged && trace == "1/0/1 2/0/3999 1/0/20 ",
                 "wrong serial and all refused commands leave output unchanged");
+            trace = "";
+            bool owned = true;
+            var route = new OpenVrLegacyFeedback(output, OpenVrLegacyPairReader.ReadSafely(system), () => owned);
+            check(route.Pulse(FeedbackHand.Right, 1, 160, 100) && route.Pulse(FeedbackHand.Left, .5f, 80, 100)
+                && trace == "2/0/3999 1/0/2000 ", "explicit legacy conversion by hand and level");
+            check(route.Stop(FeedbackHand.Left) && !route.Pulse(FeedbackHand.Left, 1, 80, 100)
+                && route.Left == PulseResult.CoolingDown && route.Right == PulseResult.Requested,
+                "stop does not reset cooldown or the other hand");
+            now += OpenVrPulseOutput.Interval;
+            check(!route.Pulse(FeedbackHand.Right, 1, 80, 100) && !route.Pulse(FeedbackHand.Left, 1, 80, 50)
+                && !route.Pulse(FeedbackHand.Left, float.NaN, 80, 100) && route.Left == PulseResult.InvalidPulse,
+                "unsupported legacy conversions refused");
+            owned = false;
+            check(!route.Pulse(FeedbackHand.Right, 1, 160, 100) && route.Right == PulseResult.Inactive
+                && trace == "2/0/3999 1/0/2000 ", "no deferred or unowned feedback");
         }
         finally { GC.KeepAlive(table); Marshal.FreeHGlobal(pointer); }
     }

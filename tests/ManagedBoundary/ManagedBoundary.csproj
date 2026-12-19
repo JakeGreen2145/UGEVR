@@ -46,6 +46,7 @@
     <Compile Include="../../src/GamepadDiagnosticBinding.cs" Link="GamepadDiagnosticBinding.cs" />
     <Compile Include="../../src/OpenVrPulseOutput.cs" Link="OpenVrPulseOutput.cs" />
     <Compile Include="../../src/OpenVrLegacyPairReader.cs" Link="OpenVrLegacyPairReader.cs" />
+    <Compile Include="../../src/PublicOwnedGamepadFeedback.cs;../../src/OpenVrLegacyFeedback.cs" />
     <Compile Include="../../src/PublicOwnedGamepad.cs" Link="PublicOwnedGamepad.cs" />
     <Compile Include="../../src/OuterGamepadCompatibilityProfile.cs" Link="OuterGamepadCompatibilityProfile.cs" />
     <Compile Include="../../src/OpenVrLegacyRightReader.cs" Link="OpenVrLegacyRightReader.cs" />
