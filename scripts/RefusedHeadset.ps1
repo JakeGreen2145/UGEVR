@@ -12,9 +12,10 @@ function Get-BootBrowserRole([string]$CommandLine,[string]$Image) {
     # Store a narrow role only. Quoted values may contain spaces, so match
     # switches at argument boundaries and reject ambiguous quoting.
     if (!$CommandLine -or $CommandLine -match '\\+"') { return }
-    $tokens = [regex]::Matches($CommandLine,'(?:[^\s"]|"[^"]*")+')
+    # Windows separates arguments with ASCII space and tab only.
+    $tokens = [regex]::Matches($CommandLine,'(?:[^ \t"]|"[^"]*")+')
     if (!$tokens.Count -or $tokens[0].Value.Trim('"') -ne $Image -or
-        ($tokens.Value -join ' ') -cne ($CommandLine.Trim() -replace '\s+(?=(?:[^"]*"[^"]*")*[^"]*$)',' ')) { return }
+        ($tokens.Value -join ' ') -cne ($CommandLine.Trim([char[]](32,9)) -replace '[ \t]+(?=(?:[^"]*"[^"]*")*[^"]*$)',' ')) { return }
     $argsOnly = @($tokens | Select-Object -Skip 1 | ForEach-Object { $_.Value.Trim('"') })
     if ($argsOnly -ccontains '--') { return }
     $types = @($argsOnly -cmatch '^--type(?:=|$)')

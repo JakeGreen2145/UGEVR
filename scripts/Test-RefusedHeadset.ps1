@@ -214,11 +214,16 @@ Assert-Refused { Invoke-BootShutdown $boot }
 $image=$boot.Images.vrwebhelper
 foreach ($argsCase in @(
     @{Args='--type=gpu-process --lang=en_us';Role='gpu-process'},
+    @{Args="--type=gpu-process$([char]9)--lang=en_us";Role='gpu-process'},
     @{Args='--type=utility --utility-sub-type=audio.mojom.AudioService --user-data-dir="C:\test folder"';Role='audio.mojom.AudioService'},
     @{Args='--example="quoted --type=gpu-process value"';Role=$null},
     @{Args='--type=gpu-process --type=renderer';Role=$null},
     @{Args='--type=utility --utility-sub-type=other';Role=$null},
-    @{Args='--type=gpu-process "unterminated';Role=$null}
+    @{Args='--type=gpu-process "unterminated';Role=$null},
+    @{Args="--lang=en_us$([char]0xa0)--type=gpu-process";Role=$null},
+    @{Args="--lang=en_us$([char]0x0b)--type=gpu-process";Role=$null},
+    @{Args="--type=utility --lang=en_us$([char]0xa0)--utility-sub-type=audio.mojom.AudioService";Role=$null},
+    @{Args="--type=gpu-process$([char]0xa0)";Role=$null}
 )) {
     if ((Get-BootBrowserRole ('"{0}" {1}' -f $image,$argsCase.Args) $image) -cne $argsCase.Role) {
         throw "Wrong browser role for $($argsCase.Args)"
