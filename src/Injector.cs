@@ -441,15 +441,22 @@ public partial class Injector : BaseUnityPlugin
                 recoverRewiredExpiry=rewiredFiveDiagnostic!=null && rewiredFiveDiagnostic.RepeatResume;
                 if(!recoverRewiredExpiry) Logger.LogWarning("RecoverRewiredExpiryOnce requires paired Rewired gameplay and ResumeGameplayInput.");
             }
-            if(Config.Bind("Input","CameraShortcuts",false,"Reserve right ApplicationMenu and sticks for viewpoint selection and adjustment on session gameplay profiles. Requires saved profile launch.").Value || game!=null)
+            bool cameraShortcuts=Config.Bind("Input","CameraShortcuts",false,"Reserve right ApplicationMenu and sticks for viewpoint selection and adjustment on session gameplay profiles. Requires saved profile launch.").Value || game!=null;
+            bool rightTriggerShortcuts=Config.Bind("Input","CameraShortcutsUseRightTrigger",false,"Replace ApplicationMenu with right trigger pressure on the paired analog gamepad profile. Reserves right trigger from gameplay.").Value;
+            if (rightTriggerShortcuts && !cameraShortcuts)
+                throw new InvalidOperationException("CameraShortcutsUseRightTrigger requires CameraShortcuts.");
+            if(cameraShortcuts)
             {
                 string slots=Environment.GetEnvironmentVariable(CameraOffset.SlotsKey);
                 bool dual=route==GameplayRoute.Gamepad && gamepadBinding!=null && gamepadBinding.Dual!=null;
                 bool five=route==GameplayRoute.Rewired && rewiredFiveDiagnostic!=null;
+                if (rightTriggerShortcuts && (!session.Available || slots==null || !dual ||
+                    !gamepadBinding.Dual.SupportsRightTriggerShortcuts))
+                    throw new InvalidOperationException("RT CameraShortcuts requires saved viewpoints and generic paired analog gameplay without menu-trigger Confirm.");
                 if(session.Available && slots!=null && (dual || five))
                 {
                     cameraSlots=CameraOffset.ReadSlots(slots);
-                    var shortcuts=new CameraShortcuts(AdjustCamera,RequestShortcutRecenter);
+                    var shortcuts=new CameraShortcuts(AdjustCamera,RequestShortcutRecenter,rightTriggerShortcuts);
                     if(dual) gamepadBinding.Dual.Shortcuts=shortcuts;
                     else rewiredFiveDiagnostic.Shortcuts=shortcuts;
                     session.CameraShortcutCount=0;

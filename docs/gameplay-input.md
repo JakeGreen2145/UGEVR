@@ -100,6 +100,25 @@ To recenter position and yaw, face forward and center both sticks. Hold the modi
 
 Adjustments are session-local and preserve the forward offset. The paired adapter sends neutral gameplay controls through the gesture and release. This covers only the injector-owned gamepad or Rewired feed. SteamVR and any independent game input paths can still see the original controller. The controller status shows `camera_offset` and `camera_shortcut_count` when shortcuts are configured. The count tracks accepted gestures, separate from desktop command revisions.
 
+### Opt-in right-trigger modifier
+
+Set `CameraShortcutsUseRightTrigger = true` alongside `CameraShortcuts = true`
+in `[Input]` for the paired analog gamepad profile
+`outer-1.4.1-dual-hand-left-a-south-right-trigger-analog-v1` with saved viewpoints.
+This selects RT for the camera page in place of ApplicationMenu and reserves
+all RT pressure above 0.02 from the owned gameplay feed. Menu-trigger Confirm,
+Rewired and other gamepad routes refuse this setting.
+
+Start with both controllers neutral. Pull RT to at least 0.8, then use the
+same stick directions or hold right A for recenter. The page remains active
+until pressure falls below 0.6. Sticks and buttons must stay neutral through
+activation. A partial pull, a pull during existing gameplay input, movement
+or buttons before activation, and release of an active page suppress owned
+gameplay until both sticks, buttons and RT return to neutral. Re-pressing
+before neutral cannot act. Tracking or focus loss ends the page with the existing owned-device
+cleanup. A resumed route needs explicit recovery and fresh neutral samples.
+ApplicationMenu remains the default modifier when this option is off.
+
 ## Lifetime
 
 The paired gameplay adapters require three neutral reads. They ignore the diagnostic duration and retain source identity, runtime generation and focus checks. Rewired samples still expire after 500 ms without refresh. Release both sticks, buttons and trigger before admission. A source fault, focus loss after activation, or session teardown ends input. A stall can delay cleanup until Unity processes updates again.

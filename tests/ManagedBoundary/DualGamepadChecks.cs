@@ -152,6 +152,7 @@ static partial class DualGamepadChecks
     {
         PulseChecks(check);
         ShortcutGameplayTrace(check);
+        RightTriggerShortcutTrace(check);
         Hub.Reset();
         OpenVrDualGamepadDiagnostic SessionPad() => new OpenVrDualGamepadDiagnostic(()=>Backend(),5,.2,"prefer-owned",true,true);
         var retry=SessionPad();Hub.ThrowBeforeAdd=true;

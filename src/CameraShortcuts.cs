@@ -8,30 +8,68 @@ namespace Ugevr
     {
         readonly Action<int,int,int> adjust;
         readonly Action recenter;
+        internal bool UsesRightTrigger { get; private set; }
+        enum TriggerPage { Idle, Pulling, Active, Release }
+        TriggerPage triggerPage;
+        bool triggerCanStart = true;
         double? holdStart;
         double lastSample;
         bool consuming, fired;
 
-        internal CameraShortcuts(Action<int,int,int> adjust, Action recenter)
+        internal CameraShortcuts(Action<int,int,int> adjust, Action recenter, bool rightTrigger = false)
         {
             this.adjust=adjust;
             this.recenter=recenter;
+            UsesRightTrigger=rightTrigger;
         }
 
         // Replacement devices pass their own neutral admission before routing.
-        internal CameraShortcuts Fresh() { return new CameraShortcuts(adjust,recenter); }
+        internal CameraShortcuts Fresh() { return new CameraShortcuts(adjust,recenter,UsesRightTrigger); }
 
         internal bool Consume(ulong pressed, double lx, double ly, double rx, double ry, bool neutral,
-            bool otherControlsReleased, double now)
+            bool otherControlsReleased, double now, double pressure = 0)
         {
             const ulong modifier = 1UL << (int)EVRButtonId.k_EButton_ApplicationMenu;
-            const ulong center = modifier | (1UL << (int)EVRButtonId.k_EButton_A);
+            const ulong buttonA = 1UL << (int)EVRButtonId.k_EButton_A;
+            const ulong triggerClick = 1UL << (int)EVRButtonId.k_EButton_Axis1;
+            bool centered=lx*lx+ly*ly<=.04 && rx*rx+ry*ry<=.04;
+            if (!UsesRightTrigger)
+                return ConsumePage((pressed & modifier)!=0,pressed==(modifier | buttonA) && otherControlsReleased && centered,
+                    lx,ly,rx,ry,neutral,now);
+
+            neutral = neutral && centered;
+            bool cleanPull = centered && otherControlsReleased && (pressed & ~triggerClick)==0;
+            if (neutral)
+            {
+                triggerPage=TriggerPage.Idle;
+                triggerCanStart=true;
+            }
+            else if (triggerPage==TriggerPage.Idle)
+            {
+                if (pressure<=.02) triggerCanStart=false;
+                else triggerPage=triggerCanStart && cleanPull
+                    ? TriggerPage.Pulling : TriggerPage.Release;
+            }
+            if (triggerPage==TriggerPage.Pulling)
+            {
+                if (!cleanPull || pressure<=.02) triggerPage=TriggerPage.Release;
+                else if (pressure>=.8) triggerPage=TriggerPage.Active;
+            }
+            if (triggerPage==TriggerPage.Active && pressure<.6) triggerPage=TriggerPage.Release;
+            bool consumed=ConsumePage(triggerPage==TriggerPage.Active,(pressed & ~triggerClick)==buttonA &&
+                otherControlsReleased && centered,lx,ly,rx,ry,neutral,now);
+            // Reserve partial pulls and the release tail, even if the page
+            // never activated or an earlier gameplay action blocked it.
+            return consumed || triggerPage!=TriggerPage.Idle;
+        }
+
+        bool ConsumePage(bool active, bool holding, double lx, double ly, double rx, double ry, bool neutral, double now)
+        {
             // Never carry a hold across a gap in validated controller samples.
             if (now < lastSample || now-lastSample > .2) holdStart=null;
             lastSample=now;
-            bool holding=pressed==center && otherControlsReleased && lx*lx+ly*ly<=.04 && rx*rx+ry*ry<=.04;
-            if (!holding) holdStart=null;
-            if ((pressed & modifier)==0)
+            if (!active || !holding) holdStart=null;
+            if (!active)
             {
                 if (!consuming) return false;
                 // Cover the release tail even when the modifier comes up first.
