@@ -196,6 +196,30 @@ public class Injector : BaseUnityPlugin
     UniversalCameraPass universal;
     HighDefinitionCameraPass highDefinition;
     ulong submittedPairs;
+    readonly SpectatorOutput spectator = new SpectatorOutput();
+    BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
+    BepInEx.Configuration.ConfigEntry<SpectatorSource> desktopOrientation;
+    SpectatorStatus desktopStatus;
+    bool desktopFailed;
+
+    void PresentDesktop(ulong pairGeneration, ulong pairFrame)
+    {
+        if (desktopFailed || desktopEye.Value == SpectatorEye.Off) return;
+        var result = spectator.Present(generation, pairGeneration, pairFrame,
+            eyes[0], eyes[1], desktopEye.Value, desktopOrientation.Value);
+        if (result.Failure != null || result.TargetRestoreFailure != null || result.ColorRestoreFailure != null)
+        {
+            desktopFailed = true;
+            Logger.LogWarning("SPECTATOR_DISABLED draw=" + result.Failure +
+                " targetRestore=" + result.TargetRestoreFailure + " colorRestore=" + result.ColorRestoreFailure);
+        }
+        else if (desktopStatus != result.Status)
+        {
+            desktopStatus = result.Status;
+            Logger.LogInfo("SPECTATOR status=" + desktopStatus + " eye=" + desktopEye.Value +
+                " orientation=" + desktopOrientation.Value + " crop=center");
+        }
+    }
 
     bool enablePoseHost;
     public OpenVrPoseHost PoseHost { get; private set; }
@@ -245,6 +269,10 @@ public class Injector : BaseUnityPlugin
             captureEyeHierarchy=Config.Bind("Diagnostics","CaptureEyeHierarchy",false,"Record up to 32 camera-to-root local transforms per eye on requested captures. Requires CaptureImages and a controller session.").Value && capturesEnabled && session.Available;
             captureUncroppedUi=Config.Bind("Diagnostics","CaptureUncroppedUi",false,"Save both full UI scratch targets and panel coverage for comparison. Requires CaptureBeforeUi and CopyPanelOnly.").Value && captureBeforeUi;
             captureOpaqueLeft=Config.Bind("Diagnostics","CaptureOpaqueLeft",false,"Also sample the left camera at BeforeImageEffectsOpaque. Requires CaptureBeforeUi. The camera event can change rendering behavior.").Value && captureBeforeUi;
+            desktopEye = Config.Bind("Spectator", "Eye", SpectatorEye.Off,
+                "Primary desktop eye. Off preserves the original game output.");
+            desktopOrientation = Config.Bind("Spectator", "SourceOrientation", SpectatorSource.Unspecified,
+                "Specify Upright or UpsideDown for the eye texture. Unspecified skips the desktop copy.");
             bool captureGuardedFailures=Config.Bind("Diagnostics","CaptureGuardedCameraFailures",false,"Save up to eight private cached transform failure records with guarded-local restoration, CaptureImages and a controller session. Does not limit ordinary image requests.").Value;
             bool captureCameraRestorationPose=Config.Bind("Diagnostics","CaptureCameraRestorationPoseDetails",false,"Private passive transform evidence for at most eight capture requests admitted before an eye pair. Requires CaptureImages and a controller session; late requests defer to the next pair and exhausted capacity preserves requests without image capture. Also emits at most eight cached guarded-failure records without a capture request. Records world/local pose and parent instance identity; does not change restoration or its aggregate comparison.").Value && capturesEnabled;
             captureNativeUiState=Config.Bind("Diagnostics","CaptureNativeUiState",false,"Opt-in cached CanvasRenderer cull/clipping/alpha and render-context observations only for capture requests admitted before the eye pair. No native UI state is restored; requires CaptureImages.").Value && capturesEnabled;
@@ -1291,6 +1319,7 @@ public class Injector : BaseUnityPlugin
         bool captureReady=captureWriter.Ready(out captureError) && capturesEnabled;
         if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);
         poseRequest=poseRequests==null?null:poseRequests.BeforePair(captureReady,poseDiagnostics.Attempts<CameraRestorationPoseDiagnostics.MaximumCaptures);
+        ulong pairGeneration = generation, pairFrame = frameId;
         string admittedRequest=poseRequest==null?request:poseRequest.RequestPath;
         bool pairCaptureEnabled=captureReady && (poseRequests==null || poseRequest!=null);
         if((refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
@@ -1596,6 +1625,7 @@ public class Injector : BaseUnityPlugin
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         GL.IssuePluginEvent(renderEvent,1);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        PresentDesktop(pairGeneration, pairFrame);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
         bool consumeCapture=false;
