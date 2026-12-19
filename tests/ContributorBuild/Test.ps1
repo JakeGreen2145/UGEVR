@@ -5,11 +5,6 @@ param(
     [Parameter(Mandatory)][string]$BepInExArchive,
     [string]$PackageCache, [string]$CompilerRoot, [string]$SdkRoot, [string]$LuaSourceArchive
 )
-$nativeSymbols = @('UnityVRRenderBridge.pdb')
-if ($PSBoundParameters.ContainsKey('LuaSourceArchive')) {
-    $expected += 'lua-pose.exe','lua-pose.pdb','height.lua','Lua-5.4.8-notices.html'
-    $nativeSymbols += 'lua-pose.pdb'
-}
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot '..\..\scripts\Build-Contributor.ps1'
 $inputs = @{} + $PSBoundParameters
@@ -21,6 +16,11 @@ $expected = @(
     'UGEVR.Controller.runtimeconfig.json','UGEVR.Pose.dll','UGEVR.Pose.pdb','pose-client.obj',
     'PoseRegistration.dll','PoseRegistration.pdb'
 )
+$nativeSymbols = @('UnityVRRenderBridge.pdb')
+if ($PSBoundParameters.ContainsKey('LuaSourceArchive')) {
+    $expected += 'lua-pose.exe','lua-pose.pdb','height.lua','Lua-5.4.8-notices.html'
+    $nativeSymbols += 'lua-pose.pdb'
+}
 
 function Assert-Refusal($Options, $Path, $Message) {
     try { & $build @Options -Destination $Path }
