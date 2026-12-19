@@ -1,5 +1,7 @@
 """Offline end-to-end tests using disposable Git repositories and queue files."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent
 CLI = ROOT / "validation_queue.py"
+WINDOWS_AUDIT = unittest.skipUnless(os.name == "nt", "SteamVR log auditor uses Windows paths")
 
 
 class QueueTests(unittest.TestCase):
@@ -181,18 +184,48 @@ class QueueTests(unittest.TestCase):
         request_file.write_text(json.dumps(spec), encoding="utf-8")
         matrix = self.payload.with_name(f"{identifier}-matrix.json")
         profiles = {}
-        for name in ("quest3", "quest2", "quest3s", "index", "frame"):
+        for pid, name in enumerate(("quest3", "quest2", "quest3s", "index", "frame"), start=9208):
             receipt = self.evidence.with_name(f"{identifier}-{name}.json")
             run = f"{identifier}-{name}"
-            receipt.write_text(json.dumps({"run": run}), encoding="utf-8")
+            binding = self.simulator_fixture(run, name, pid)
+            self.write_gameplay_replay(receipt, binding)
             profiles[name] = {"run_id": run, "status": "passed", "save_isolation_verified": True,
-                              "replay_receipt": str(receipt)}
+                              "replay_receipt": str(receipt),
+                              "driver_isolation": binding}
         matrix.write_text(json.dumps({"scope": "simulated_gameplay_matrix", "replayPassed": True,
                                       "runs": {name: entry["run_id"] for name, entry in profiles.items()},
                                       "saveIsolationVerified": dict.fromkeys(profiles, True)}),
                           encoding="utf-8")
         return spec, request_file, matrix, {**self.passed(), "profiles": profiles}
 
+    def write_gameplay_replay(self, path, binding):
+        path.write_text(json.dumps({"replayPassed": True, "saveIsolationVerified": True,
+                                    "driverIsolation": binding}), encoding="utf-8")
+
+    def simulator_fixture(self, run, profile, pid):
+        session_id = "openvr-" + hashlib.sha256(run.encode()).hexdigest()[:32]
+        session = self.payload.parent / session_id
+        config = session / "config"
+        config.mkdir(parents=True)
+        log = session / "logs" / "vrserver.txt"
+        log.parent.mkdir()
+        runtime = r"C:\SteamVR"
+        driver = r"C:\fixture\driver\bin\win64\driver_unityvrtest.dll"
+        prefix = "Fri Dec 18 2026 22:09:47.967 [Info] - "
+        records = [
+            f"vrserver 2.19.7 startup with PID={pid}, config={config}, runtime={runtime}, arch=win64",
+            "Driver 'unityvrtest' started activation of tracked device with serial number "
+            "'unityvr-diagnostic-simulated-hmd-001'",
+            f"Loaded server driver unityvrtest (IServerTrackedDeviceProvider_004) from {driver}",
+            "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001",
+            "[vrserver] Graceful exit",
+        ]
+        log.write_text("".join(prefix + line + "\n" for line in records), encoding="utf-8")
+        return {"run_id": run, "profile": profile, "session": session_id, "server_pid": pid,
+                "config": str(config), "runtime": runtime, "driver": driver, "server_log": str(log),
+                "server_log_sha256": hashlib.sha256(log.read_bytes()).hexdigest()}
+
+    @WINDOWS_AUDIT
     def test_gameplay_requires_digest_bound_coordinator_attestation(self):
         self.cli("enqueue", self.save(self.spec("gameplay", kind="gameplay")), code=1)
         _, request_file, matrix, payload = self.gameplay_fixture("gameplay")
@@ -221,6 +254,27 @@ class QueueTests(unittest.TestCase):
         self.save(payload)
         self.cli(*attest, code=1)
         profiles["index"]["run_id"] = run_id
+        binding = profiles["index"].pop("driver_isolation")
+        self.cli("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix,
+                 "--attempt", 1, code=1)
+        profiles["index"]["driver_isolation"] = {**binding, "session": "openvr-" + "0" * 32}
+        self.write_gameplay_replay(index, profiles["index"]["driver_isolation"])
+        self.save(payload)
+        self.cli(*attest, code=1)
+        profiles["index"]["driver_isolation"] = binding
+        log = Path(binding["server_log"])
+        original_log = log.read_bytes()
+        original_sha = binding["server_log_sha256"]
+        lines = original_log.splitlines(keepends=True)
+        log.write_bytes(b"".join(lines[:3] + [lines[2].replace(b"unityvrtest", b"SlimeVR")] + lines[3:]))
+        binding["server_log_sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
+        self.write_gameplay_replay(index, binding)
+        self.save(payload)
+        refused = self.cli(*attest, code=1)
+        self.assertIn("Expected one server driver", refused["error"])
+        log.write_bytes(original_log)
+        binding["server_log_sha256"] = original_sha
+        index.write_bytes(original)
         self.save(payload)
         self.assertTrue(self.cli(*attest)["created"])
         self.assertFalse(self.cli(*attest)["created"])
@@ -231,6 +285,9 @@ class QueueTests(unittest.TestCase):
         matrix.write_bytes(matrix_bytes + b" ")
         self.cli(*complete, code=1)
         matrix.write_bytes(matrix_bytes)
+        log.write_bytes(original_log + b"changed")
+        self.cli(*complete, code=1)
+        log.write_bytes(original_log)
         item = self.cli(*complete)["item"]
         self.assertEqual(item["status"], "passed")
         self.assertEqual(item["result"]["gameplay_proof"]["request"]["commit"], self.head)
@@ -242,6 +299,7 @@ class QueueTests(unittest.TestCase):
         self.cli("attest-gameplay", other_request, "--result", self.payload, "--matrix", matrix,
                  "--historical", code=1)
 
+    @WINDOWS_AUDIT
     def test_retry_requires_new_gameplay_runs_and_current_attempt(self):
         _, request_file, matrix, payload = self.gameplay_fixture("retry-gameplay")
         self.cli("enqueue", request_file)
@@ -266,6 +324,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(item["result"]["gameplay_proof"]["scope"], {"source": "claim", "attempt": 2})
         self.assertEqual([attempt["status"] for attempt in item["attempts"]], ["interrupted", "passed"])
 
+    @WINDOWS_AUDIT
     def test_historical_attestation_cannot_authorize_live_claim(self):
         _, request_file, matrix, payload = self.gameplay_fixture("preapproved")
         attest = ("attest-gameplay", request_file, "--result", self.save(payload), "--matrix", matrix)
@@ -277,6 +336,7 @@ class QueueTests(unittest.TestCase):
         self.cli(*attest, "--attempt", 1, code=1)
         self.assertEqual(self.cli("list")["lease"]["id"], "preapproved")
 
+    @WINDOWS_AUDIT
     def test_historical_gameplay_requires_same_proof(self):
         spec, request_file, matrix, payload = self.gameplay_fixture("archived-gameplay")
         history = {"request": spec, "outcome": "passed", "result": payload}
@@ -291,6 +351,20 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(item["status"], "passed")
         self.assertEqual(item["attempts"], [])
         self.assertEqual(item["result"]["gameplay_proof"]["request"], spec)
+        dep = {"type": "request", "id": spec["id"], "commit": self.head, "description": "Isolated gameplay"}
+        self.assertTrue(self.enqueue("dependent", prerequisites=[dep])["item"]["ready"])
+        Path(payload["profiles"]["frame"]["driver_isolation"]["server_log"]).unlink()
+        self.assertFalse(self.cli("inspect", "dependent")["item"]["ready"])
+
+    def test_legacy_gameplay_pass_cannot_unlock_dependencies(self):
+        gate = {"type": "gate", "id": "save-isolation", "commit": self.head, "description": "Isolated saves"}
+        self.enqueue("legacy-gameplay", kind="gameplay", prerequisites=[gate])
+        state = json.loads(self.queue.read_text())
+        row = state["requests"]["legacy-gameplay"]
+        row.update(status="passed", result={"gameplay_proof": {"scope": {"source": "historical_import"}}})
+        self.queue.write_text(json.dumps(state))
+        dep = {"type": "request", "id": "legacy-gameplay", "commit": self.head, "description": "Isolated gameplay"}
+        self.assertFalse(self.enqueue("dependent", prerequisites=[dep])["item"]["ready"])
 
 
 if __name__ == "__main__":

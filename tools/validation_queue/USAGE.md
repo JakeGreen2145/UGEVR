@@ -110,6 +110,15 @@ absolute `replay_receipt` path. The exact-SHA `save-isolation` gate comes before
 claim. Use pinned disposable saves and stop on isolation or restoration
 failure.
 
+Each profile also carries `driver_isolation`, copied from the
+`driverIsolation` field of that run's retained replay JSON. It binds the
+gameplay `run_id` and `profile` to a private `session` (the `openvr-...`
+directory name), `server_pid`, absolute `config`, `runtime`, `driver` and
+`server_log` paths, and the lowercase `server_log_sha256`. Use the recorded
+runner identity and the full retained server log through graceful exit.
+The coordinator checks the run-to-session association against the original
+runner receipts. A separate session and log are required for each run.
+
 Before accepting a gameplay pass, the coordinator verifies that the
 distribution and all five replay receipts match the request commit, game,
 settings, route and headset manifest. Each receipt must demonstrate save
@@ -128,13 +137,18 @@ before importing the archive. Historical attestations apply only to that
 archive. A retry needs five fresh runs, new receipts and an attestation
 for the current attempt. A rejected completion retains the active lease.
 
-The CLI matches the matrix's profile/run mapping and verifies that the
-matrix reports successful replay and isolation for every profile. It binds
-the exact request, matrix and individual receipts by recording their
-identities and artifact SHA-256 digests. It refuses empty, changed or reused
-evidence. Completion and historical gameplay pass import both require the
-matching attestation and recheck the artifact digests. The verified proof
-is retained in the admitted result.
+The CLI matches the matrix's profile/run mapping and verifies successful
+replay and save restoration for every profile. It compares each driver's
+session binding with the retained replay, then invokes the repository's
+`Assert-SteamVRDriverInventory.ps1` on each pinned log. The audit requires
+the exact simulator driver inventory, matching headset serial and graceful
+exit. An extra driver or missing log refuses admission.
+
+Completion and historical gameplay pass import require the matching
+attestation and recheck replay, matrix and server log digests. Dependency
+checks also require this evidence. Older replay stays available for
+diagnosis. A legacy gameplay pass without driver proof cannot satisfy a
+dependency.
 
 ## Interrupted work
 
