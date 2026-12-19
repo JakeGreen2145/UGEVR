@@ -159,6 +159,8 @@ The publisher stopped after posting readiness for #393. The two #393 results bel
 
 The [standalone BGRA8 tests](https://github.com/JakeGreen2145/UGEVR/pull/466) at `139e298` checked single-sample copying and four-sample resolve on CPU WARP. The two eyes used different channel values to catch swaps. An RGBA-only runtime refused BGRA before swapchain creation. The separate Mono player used the default single-sample RGBA8 path. It verified 48 pairs, 96 draws and 8,192 pixels per eye, restored and released the targets, and exited cleanly.
 
+The [single-sample sRGB copy test](../diagnostics/UnityV5OpenXR/Resolve.md#single-sample-srgb-copy-on-cpu-warp) checked both 13 x 7 eye images on CPU WARP. RGBA8 and BGRA8 preserved encoded midtones and linear alpha. Mismatched formats were refused before scheduling. Four-sample sRGB resolve remains unsupported.
+
 The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged player at that revision excluded this export and required single-sample eyes.
 
 A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained.
@@ -213,6 +215,8 @@ The [software feedback host](openxr-local-player.md#consume-feedback-with-a-soft
 
 An opt-in host can [navigate the placement editor](recenter-panel.md#navigate-the-placement-editor) with directional input. Moving focus leaves the applied placement unchanged. Submit previews Fixed or Follow, Apply commits the preview, and Back discards it. Offline tests check that holding a direction cannot repeatedly move focus and a pointer press cancels navigation. The host must reserve the controls before gameplay.
 
+The first [panel player check](https://github.com/JakeGreen2145/UGEVR/pull/472) at `3922e87` stopped after staging. The validator passed the Mono dial build method and the staging root to Unity instead of the panel build method and the staged `Project` directory. The editor exited with code 1. No player or replay ran, and cleanup found no remaining processes.
+
 The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
 
 A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#opt-in-menu-entry) for the recenter panel or placement editor. Offline checks covered a held button at binding, opening once per press, dismissal and cancellation on loss of context. A new render generation needs a new binding. Long presses and saved open state remain open.
@@ -246,6 +250,8 @@ An author can [save separate selectors](object-authoring.md) for an attachment a
 The [headless IL2CPP dial player](../diagnostics/UnityIl2CppDial/README.md) at `7aa96da` retained the `Level` property and `Capture()` method. The approved call captured 37 once. Unloading the scene invalidated an unused approval. A replacement with the same selector rejected the old handle and accepted a fresh approval once. Replay verified nine events. This fixture preserves a known type explicitly. It does not establish access to stripped methods or other applications.
 
 The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. The corresponding Mono player check is still open.
+
+The first [Mono dial check](https://github.com/JakeGreen2145/UGEVR/pull/475) at `8b60ed7` failed replay. Staging, the editor and the player exited successfully. Each of the five expected log messages ended with one ASCII space, which the exact reader rejected. Cleanup found no remaining processes. The retained log alone does not establish a pass.
 
 [Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated material slots. The [separate-pass player](../diagnostics/UnityRendererVisibility/README.md) at `e17c7ff` used its own controller build and a disposable profile. Replay checked 17 ordered 160 by 120 RGB frames on Built-in Mono D3D11. Only the selected body disappeared from the two eye images. The sibling stayed visible, and the shadow receiver and additional camera matched their baselines even after a color draw threw. Turning the caster off brightened the shadow region without changing the lit control.
 
