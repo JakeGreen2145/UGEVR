@@ -1,0 +1,15 @@
+<linker>
+  <assembly fullname="UnityEngine.CoreModule">
+    <type fullname="UnityEngine.Rendering.CommandBuffer" preserve="all"/>
+    <type fullname="UnityEngine.Graphics" preserve="all"/>
+    <type fullname="UnityEngine.Rendering.GraphicsSettings" preserve="all"/>
+    <type fullname="UnityEngine.Camera" preserve="all"/>
+    <type fullname="UnityEngine.Camera/CameraCallback" preserve="all"/>
+    <type fullname="UnityEngine.RenderTexture" preserve="all"/>
+    <type fullname="UnityEngine.Texture" preserve="all"/>
+    <type fullname="UnityEngine.Matrix4x4" preserve="all"/>
+    <type fullname="UnityEngine.GameObject" preserve="all"/>
+    <type fullname="UnityEngine.SceneManagement.SceneManager" preserve="all"/>
+    <type fullname="UnityEngine.SceneManagement.Scene" preserve="all"/>
+  </assembly>
+</linker>
