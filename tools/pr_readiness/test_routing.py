@@ -47,6 +47,20 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
+    def test_local_action_observer_requires_player_for_executable_inputs(self):
+        folder = "diagnostics/UnityOpenXR/"
+        route = r.plan(subject(folder + "ReadLocalActions.ps1"))
+        self.assertEqual(route["route"], "repo")
+        self.assertIn("actions-offline", route["tests"])
+        for paths in (["LocalActionObserver.cs"], ["BuildLocalActionObserver.ps1"],
+                      ["LocalActionObserver.cs", "ReadLocalActions.ps1", "BuildLocalActionObserver.ps1"]):
+            change = subject(*(folder + name for name in paths))
+            route = r.plan(change)
+            self.assertEqual(route["route"], "mixed")
+            self.assertIn("actions-offline", route["tests"])
+            self.assertEqual(route["exclusive"], ["openxr-actions"])
+            self.assertFalse(r.evaluate(change, **dict(decisions(change), exclusive={}))["ready"])
+
     def test_cooperative_stereo_separates_offline_control_from_player(self):
         folder = "diagnostics/UnityIl2CppStereo/"
         for name in ("test_stereo.py", "StereoOffline.cs"):
@@ -252,7 +266,18 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
         self.assertEqual(route["route"], "triage")
         self.assertEqual(route["exclusive"], ["openxr-actions", "openxr-depth", "v5-mono"])
 
-    def test_actions_worker_uses_only_fixed_offline_commands(self):
+    @patch.object(Path, "is_file", return_value=True)
+    def test_local_action_observer_needs_both_contract_lines(self, _):
+        markers = [b"PASS independent local component compile against the managed injector and Unity references",
+                   b"PASS local component stereo, isolation, cancellation and receipt controls"]
+        for single_marker in markers:
+            with patch.object(openxr_offline, "run_check", return_value=single_marker), self.assertRaises(ValueError):
+                openxr_offline.run("actions-offline")
+        with patch.object(openxr_offline, "run_check", return_value=b"\n".join(markers)):
+            self.assertIn(markers[0], openxr_offline.run("actions-offline"))
+
+    @patch.object(Path, "is_file", return_value=False)
+    def test_actions_worker_uses_only_fixed_offline_commands(self, _):
         outputs = [b"\n".join(markers) for _, _, markers in openxr_offline.ACTION_CHECKS]
         with patch.object(openxr_offline.shutil, "which", return_value=str(Path(sys.executable).resolve())), \
              patch.object(openxr_offline.subprocess, "check_output", side_effect=outputs) as run:
@@ -264,8 +289,8 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
             self.assertTrue(all("-RunPlayer" not in command for command in commands))
 
     def test_refused_headset_routes_as_repo_only_without_changing_boot_hold(self):
-        paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-RefusedHeadset.ps1"]
-        for changed in ([paths[0]], [paths[1]], paths):
+        paths = ["scripts/RefusedHeadset.ps1", "scripts/Test-BootOwnership.ps1", "scripts/Test-RefusedHeadset.ps1"]
+        for changed in ([paths[0]], [paths[1]], [paths[2]], paths):
             route = r.plan(dict(subject(*changed), pr=332))
             self.assertEqual(route["route"], "repo")
             self.assertEqual(route["tests"], ["refused-headset-offline", "syntax"])
