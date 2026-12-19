@@ -38,6 +38,26 @@ if (browser.Resolve(approvedRoots, savedSelector, out handle) == AuthoringStatus
 
 Supply a stable array of approved GameObjects for each call, including every relevant root in the intended scope. Each root starts its own path. Descendants include inactive children. No parent, global registry or other scene is searched. Repeated roots can produce ambiguity. A GameObject row has a null ComponentType. Component rows identify cameras and game-specific player scripts by type. The host must supply player semantics. Reads use scene validity, load state and name, object name, transforms, attached components, Unity null checks and CLR type identity. No script property inspection, method invocation, value editing or tracing is provided.
 
+## Inspect the selected camera
+
+Browsing lists camera component types. To compare candidate cameras before
+choosing one, resolve a camera row in the complete approved scope and call
+`browser.InspectCamera(approvedRoots, handle, out var info)` on the browser's
+Unity thread. On `Complete`, present the selector, component-enabled and
+object-active flags, orthographic flag, depth and layer culling mask. The two
+flags can differ for an enabled component on an inactive object. These are
+observations of one camera, independent of whether it actually renders a
+frame or is the gameplay camera.
+
+Inspection takes the exact handle from the opted-in browser. A replacement
+requires a fresh resolution and a new inspection. Duplicate object paths
+remain ambiguous even when only one holds a camera. Non-camera handles
+return `UnsupportedComponent`. All refusals, including a scope overflow or
+engine read failure, return no observation. The bounded browser validates
+the handle and the object path before reading the fixed, built-in Unity
+properties. The observation contains no live component and grants no edit
+approval. It does not change the desktop export schema or inspect scripts.
+
 ## Saving and rediscovering a selection
 
 The offline controller stores one explicitly selected row per game and build under `games/<game-id digest>/personal/selectors/<build-sha256>.yaml` in the specified profile store. It does not change profile settings, launch a player or grant permission to edit objects. The author supplies the approved row and build identity. The controller cannot verify the live scope, uniqueness or installed build.

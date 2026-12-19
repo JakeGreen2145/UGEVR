@@ -11,6 +11,8 @@ namespace UnityEngine
         public int Value = 17, Gets, Sets, Calls;
         public int ViewResets;
         public bool CustomView = true;
+        public bool enabled = true, orthographic;
+        public float depth;
         public bool FailRead, FailEffect;
         public Action Callback;
         public int cullingMask
@@ -170,6 +172,7 @@ class Program
         root.scene = new("Map", 1);
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
         CameraViewChecks.Run();
+        CameraInspectionChecks.Run();
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
