@@ -1,27 +1,28 @@
 # Saved renderer visibility across separate passes
 
-This private fixture source exercises the [saved eye-color renderer rule](../../docs/renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host)
-on a Built-in D3D11 Mono scene. No launcher or automatic Unity callback is
-included. The implementation has offline source and replay checks only.
+This private fixture exercises the [saved eye-color renderer rule](../../docs/renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host)
+on a disposable Built-in D3D11 Mono scene. Default invocation checks managed
+references, the isolated controller profile and synthetic replay offline.
+The editor and player paths are opt-in and have not been run.
 
 ## Controlled host boundary
 
-A future separately authorized disposable host would create an empty scene
-named `Visibility`, disable automatic cameras, and supply the built-in
-`Unlit/Color` and `Standard` shaders as retained references. The project
-must use Gamma color space and a fixed Built-in D3D11 configuration. Call
-`VisibilityPassProbe.Run` once on the Unity thread with a new empty
-capture directory, the shader references and the game/build identity of
-the disposable profile. The scene and resources live until disposable
-process teardown.
+The editor builder creates an empty scene named `Visibility` and supplies
+the built-in `Unlit/Color` and `Standard` shaders as serialized references.
+The project uses Gamma color space and Built-in D3D11. The disposable
+player host calls `VisibilityPassProbe.Run` once on the Unity thread
+with an empty capture directory and the reviewed game/build identity.
+The scene and resources live until disposable process teardown. The
+generated scene is the only route with a startup callback.
 
-Before invocation, stage the real controller in a private pinned deployment
-and save one profile visibility rule from a renderer selector for scene
+Before the player invocation, the runner builds and pins the real controller
+in the temporary workspace and saves a profile visibility rule from a renderer selector for scene
 `Visibility`, path `["Rig", "Body/Inner"]` and the built player's exact
-assembly-qualified `MeshRenderer` type. Pin it to the built player hash.
-The load delegate must load the real saved record each time. The unsave
-delegate must use the expected visibility revision in the same isolated
-store. The fixture re-creates the approved root in the same scene and
+assembly-qualified `MeshRenderer` type. The profile is bound to the actual
+player assembly hash. The load delegate reads the controller record on every
+check, and unsave uses the expected revision in the same isolated store.
+The player holds verified read-share-only controller file handles across
+each call. The fixture re-creates the approved root in the same scene and
 starts a new explicit host. It does not launch a second process or
 exercise scene-unload scheduling.
 
@@ -39,12 +40,39 @@ fault pair. Reload, stale approval and unsave are checked before ordinary
 fallback draws. The player would also check enabled state, material reference
 and shadow mode after restoration.
 
-## Offline replay
+## Commands and routing scope
 
 ```powershell
-python -B -m unittest diagnostics.UnityRendererVisibility.test_replay
+python -B diagnostics/UnityRendererVisibility/run_fixture.py
+python -B -m unittest diagnostics.UnityRendererVisibility.test_replay diagnostics.UnityRendererVisibility.test_run_fixture
 python -B diagnostics/UnityRendererVisibility/replay.py PATH_TO_RETAINED_CAPTURES
+python -B diagnostics/UnityRendererVisibility/run_fixture.py --replay PATH_TO_RETAINED_EVIDENCE
 ```
+
+The pixel replay checks the images and ordered capture markers. The full
+replay also verifies recorded source and binary pin inventory, captured file
+hashes, controller context and the saved/unsaved profile records. Neither
+command launches Unity or rewrites evidence. Synthetic receipt inputs test
+replay independently of the actual player.
+
+For a separately authorized exclusive validator only:
+
+```powershell
+python -B diagnostics/UnityRendererVisibility/run_fixture.py --build-player --evidence PATH_TO_NEW_BUILD_EVIDENCE
+python -B diagnostics/UnityRendererVisibility/run_fixture.py --run-player --evidence PATH_TO_NEW_RUN_EVIDENCE
+```
+
+`--build-player` verifies one private editor build without starting a player.
+`--run-player` builds and runs the player once and emits a replayable
+receipt after removal of the disposable workspace. It does not consume
+outputs from a separate editor command. The editor limit is 240 seconds,
+the player limit is 60 seconds, and direct in-player controller calls have
+a 10-second limit. A failed invocation stops the workflow and retains the
+workspace. The runner checks known competing process names and command
+lines referring to its workspace before launch and before successful
+cleanup. Those checks and direct-child timeout handling do not establish
+descendant cleanup in a failed run. Cleanup and lease decisions remain
+with the exclusive validator.
 
 The verifier expects the exact ordered status and image markers and a closed
 inventory of 160×120 bottom-up RGB24 files. Eye checks compare the baseline
@@ -57,9 +85,11 @@ tests exercise missing captures, swapped eyes, sibling changes, failed
 shadow sensitivity, changed additional output, and an incorrectly accepted
 fault pair. Synthetic success does not establish Unity output.
 
-Replay checks image data and ordering. A future run also needs separately
-verified source, profile, shader and binary pins, capture hashes and cleanup
-evidence. No live run or deployment is requested by this source.
+Stage and classify these routes separately. The default command and both
+replays are repository-only. The opt-in editor build uses the Unity editor,
+and the opt-in player uses desktop D3D11. A future run also needs
+independently verified source, profile, shader and binary pins, capture hashes
+and cleanup evidence. No live run or deployment is authorized by this source.
 
 This fixture excludes engine paths with shadow or additional work inseparable
 from the eye-color draw. It does not qualify those paths, other rendering
