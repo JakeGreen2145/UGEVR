@@ -439,8 +439,10 @@ class ManagedChecks
         string[] command = new [] { "player", option, args[0] };
         if (mode == "scale75" || mode == "scale125" || mode == "msaa-scale125" || mode == "scale-limit")
             command = new [] { "player", "-ugevrV5EyeScale=" + (mode == "scale75" ? "0.75" : "1.25"), option, args[0] };
+        if (mode == "scale-unit")
+            command = new [] { "player", "-ugevrV5EyeScale=1", option, args[0] };
         string path = V5MonoOptions.Loader(command, out resolve, out scaleMilli);
-        Check(scaleMilli == (mode == "scale75" ? 750 : command.Length == 4 ? 1250 : 1000));
+        Check(scaleMilli == (mode == "scale75" ? 750 : mode == "scale-unit" || command.Length == 3 ? 1000 : 1250));
         Check(path == args[0] && resolve == request);
         WarpShape(mode == "msaa-mixed" ? Shape.Mixed : mode == "msaa-srgb" ? Shape.Srgb :
             mode == "msaa-reset" || mode == "msaa-lifetime" || mode == "msaa-recovery" ? Shape.Unity4x : mode == "default-4x" || (resolve && mode != "msaa-single") ?
@@ -546,12 +548,12 @@ class ManagedChecks
                 return;
             }
             if (mode == "msaa-lifetime" || mode == "msaa-recovery" || args[1] == "reset" || args[1] == "texture" || args[1] == "timeout" ||
-                args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
+                mode == "scale-unit" || args[1] == "resize" || args[1] == "private" || args[1] == "limit" || args[1] == "invalid" ||
                 args[1] == "target-loss" || args[1] == "target-private" || args[1] == "target-producer" ||
                 args[1] == "session-reset" || args[1] == "session-timeout" ||
                 args[1] == "format-producer" || args[1] == "format-private")
             {
-                Recovery(args[1], transport, deliver, () => queued, () => serial, a, b);
+                Recovery(mode == "scale-unit" ? "resize" : mode, transport, deliver, () => queued, () => serial, a, b);
                 return;
             }
             Check(V5Connect(a, b, 42) == (refuse ? 0 : 1));
