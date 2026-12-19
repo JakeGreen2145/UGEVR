@@ -20,7 +20,33 @@ UINT64 returned = 17;
 constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-Resource Multisampled(DXGI_FORMAT color = rgba, UINT w = width) {
+constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
+DXGI_FORMAT selected = rgba;
+
+// The shared script offers both formats, but its default creation check
+// accepts only RGBA. Require an actual BGRA swapchain for the BGRA cases.
+XrResult XRAPI_CALL RgbaOnly(XrSession s, uint32_t n, uint32_t* count, int64_t* out) {
+    CHECK(s == session);
+    *count = 1;
+    if (n) {
+        CHECK(n == 1);
+        out[0] = rgba;
+    }
+    return XR_SUCCESS;
+}
+
+XrResult XRAPI_CALL BgraColor(XrSession s, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
+    Header(info, XR_TYPE_SWAPCHAIN_CREATE_INFO);
+    CHECK(s == session && info->format == bgra && info->width == width && info->height == height);
+    CHECK(info->sampleCount == 1 && info->faceCount == 1 && info->mipCount == 1 && info->arraySize == 2);
+    CHECK(info->usageFlags == (XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                              XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT));
+    script.calls += 'K';
+    *out = chain;
+    return XR_SUCCESS;
+}
+
+Resource Multisampled(DXGI_FORMAT color, UINT w = width) {
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{};
@@ -41,20 +67,25 @@ Resource Multisampled(DXGI_FORMAT color = rgba, UINT w = width) {
 // cannot distinguish an arithmetic resolve from selecting sample zero.
 void DrawSamples(ID3D12CommandQueue* queue, Eyes eyes) {
     constexpr char code[] = R"(
-        cbuffer Params : register(b0) { uint eye; };
+        cbuffer Params : register(b0) { uint eye; uint isBgra; };
         float4 vs(uint id : SV_VertexID) : SV_Position {
             return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
         }
         float4 ps(uint index : SV_SampleIndex) : SV_Target {
             float value = 252.0 / 255.0;
-            return index < 1 + 2 * eye ? float4(value,0,0,1) : float4(0,0,value,1);
+            float4 color = index < 1 + 2 * eye ? float4(value,0,0,1) : float4(0,0,value,1);
+            if (isBgra) {
+                color.g = (eye ? 160.0 : 32.0) / 255.0;
+                color.a = (eye ? 240.0 : 128.0) / 255.0;
+            }
+            return color;
         })";
     ComPtr<ID3DBlob> vs, ps, blob;
     OK(D3DCompile(code, sizeof(code)-1, nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vs, nullptr));
     OK(D3DCompile(code, sizeof(code)-1, nullptr, nullptr, nullptr, "ps", "ps_5_0", 0, 0, &ps, nullptr));
     D3D12_ROOT_PARAMETER param{};
     param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    param.Constants.Num32BitValues = 1;
+    param.Constants.Num32BitValues = 2;
     param.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_ROOT_SIGNATURE_DESC root{};
     root.NumParameters = 1;
@@ -75,7 +106,7 @@ void DrawSamples(ID3D12CommandQueue* queue, Eyes eyes) {
     pipeline.SampleDesc.Count = 4;
     pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pipeline.NumRenderTargets = 1;
-    pipeline.RTVFormats[0] = rgba;
+    pipeline.RTVFormats[0] = selected;
     ComPtr<ID3D12PipelineState> state;
     OK(device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&state)));
     D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -87,6 +118,7 @@ void DrawSamples(ID3D12CommandQueue* queue, Eyes eyes) {
     Commands cmd(device);
     cmd.list->SetPipelineState(state.Get());
     cmd.list->SetGraphicsRootSignature(signature.Get());
+    cmd.list->SetGraphicsRoot32BitConstant(0, selected == bgra ? 1u : 0u, 1);
     cmd.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
     const D3D12_RECT rect{0, 0, width, height};
@@ -137,7 +169,12 @@ void VerifySamples(ID3D12CommandQueue* queue, ID3D12Resource* image) {
     cmd.Run(queue);
     void* mapped{};
     OK(readback->Map(0, nullptr, &mapped));
-    const BYTE expected[][4] = {{63, 0, 189, 255}, {189, 0, 63, 255}};
+    CHECK(desc.Format == selected && desc.DepthOrArraySize == 2 && desc.SampleDesc.Count == 1);
+    const BYTE rgbaBytes[][4] = {{63, 0, 189, 255}, {189, 0, 63, 255}};
+    // Distinct green and alpha values distinguish swapping both eyes and
+    // red/blue simultaneously from the intended byte order.
+    const BYTE bgraBytes[][4] = {{189, 32, 63, 128}, {63, 160, 189, 240}};
+    const auto* expected = selected == bgra ? bgraBytes : rgbaBytes;
     for (UINT i = 0; i < 2; ++i) {
         const auto& plane = layout[i];
         for (UINT y = 0; y < height; ++y) {
@@ -226,7 +263,7 @@ ProducerResult Observe(void* token, Eyes* eyes) {
     if (result == ProducerResult::Ready) {
         for (auto* eye : {eyes->left, eyes->right}) {
             const auto desc = eye->GetDesc();
-            CHECK(desc.Format == rgba && desc.SampleDesc.Count == 1 && desc.SampleDesc.Quality == 0 &&
+            CHECK(desc.Format == selected && desc.SampleDesc.Count == 1 && desc.SampleDesc.Quality == 0 &&
                   desc.Flags == D3D12_RESOURCE_FLAG_NONE);
         }
         observed[0] = eyes->left;
@@ -296,39 +333,52 @@ int main(int argc, char** argv) {
     expectedDevice = device;
     engineQueue = engine.Get();
     realTake = take;
-    const bool multisample = mode == "resolve";
+    const bool multisample = mode == "resolve" || mode == "resolve-bgra";
+    if (mode == "resolve-bgra" || mode == "copy-bgra") selected = bgra;
+    const auto other = selected == rgba ? bgra : rgba;
     v5xr::Producer producer{generation, multisample ? resolve : stage, Observe, cancel};
-    auto left = multisample ? Multisampled() : Texture2D(device);
-    auto right = multisample ? Multisampled() : Texture2D(device);
-    auto firstImage = Texture2D(device, 2);
-    target = Texture2D(device, 2);
+    auto left = multisample ? Multisampled(selected) : Texture2D(device, 1, width, selected);
+    auto right = multisample ? Multisampled(selected) : Texture2D(device, 1, width, selected);
+    auto firstImage = Texture2D(device, 2, width, selected);
+    target = Texture2D(device, 2, width, selected);
     script.images[0] = firstImage.Get();
     script.images[1] = target.Get();
     Eyes inputs{left.Get(), right.Get()};
     if (multisample) {
         const auto gen = generation();
-        auto single = Texture2D(device);
-        CHECK(!stage(gen, inputs, rgba).token && !resolve(0, inputs, rgba).token);
-        CHECK(!resolve(gen, {left.Get(), left.Get()}, rgba).token);
-        CHECK(!resolve(gen, {left.Get(), single.Get()}, rgba).token);
-        CHECK(!resolve(gen, {single.Get(), Texture2D(device).Get()}, rgba).token);
-        CHECK(!resolve(gen, {left.Get(), Multisampled(rgba, width + 1).Get()}, rgba).token);
-        CHECK(!resolve(gen, inputs, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB).token);
-        for (auto color : {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-                           DXGI_FORMAT_B8G8R8A8_UNORM}) {
+        auto single = Texture2D(device, 1, width, selected);
+        CHECK(!stage(gen, inputs, selected).token && !resolve(0, inputs, selected).token);
+        CHECK(!resolve(gen, {left.Get(), left.Get()}, selected).token);
+        CHECK(!resolve(gen, {left.Get(), single.Get()}, selected).token);
+        CHECK(!resolve(gen, {single.Get(), Texture2D(device, 1, width, selected).Get()}, selected).token);
+        CHECK(!resolve(gen, {left.Get(), Multisampled(selected, width + 1).Get()}, selected).token);
+        CHECK(!resolve(gen, inputs, other).token);
+        CHECK(!resolve(gen, {left.Get(), Multisampled(other).Get()}, selected).token);
+        const auto srgb = selected == rgba ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        const auto typeless = selected == rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        CHECK(!resolve(gen, inputs, srgb).token);
+        for (auto color : {typeless, srgb}) {
             auto x = Multisampled(color), y = Multisampled(color);
-            CHECK(!resolve(gen, {x.Get(), y.Get()}, rgba).token);
+            CHECK(!resolve(gen, {x.Get(), y.Get()}, selected).token);
             CHECK(!resolve(gen, {x.Get(), y.Get()}, color).token);
         }
         CHECK(!submitted && drain(false));
     }
     D3D12Dispatch frames{Enumerate, Wait, Begin, Locate, Acquire, WaitImage, Release, End};
-    D3D12SessionDispatch dispatch{Requirements, Capture, Local, Color, Poll, Start, Stop,
+    D3D12SessionDispatch dispatch{Requirements, Capture, Local, selected == bgra ? BgraColor : Color, Poll, Start, Stop,
         DestroyColor, DestroySpace, Destroy, frames, Formats};
     uint64_t counter = 0;
     std::array<XrView, 2> views{};
+    if (selected == bgra) {
+        auto limited = dispatch;
+        limited.formats = RgbaOnly;
+        v5xr::StagedD3D12OpenXR refused(producer, limited, counter);
+        CHECK(!refused.Create(instance, 9, device, width, height, selected));
+        CHECK(refused.Status().reason == D3D12Stage::Formats && !submitted && drain(false));
+        script.Expect("QSs");
+    }
     auto start = [&](auto& route) {
-        CHECK(route.Create(instance, 9, device, width, height, rgba));
+        CHECK(route.Create(instance, 9, device, width, height, selected));
         nextState = XR_SESSION_STATE_READY;
         CHECK(route.Poll());
         script.Expect("QSHKVGCI");
@@ -339,7 +389,9 @@ int main(int argc, char** argv) {
         auto stale = report.frame;
         ++stale.displayTime;
         CHECK(!route.Stage(stale, 8, inputs).token && !route.Stage(report.frame, 9, inputs).token);
-        Paint(device, engine.Get(), left.Get(), 0);
+        // The shared spatial oracle expects the left marker in memory
+        // byte 0, so draw logical blue for BGRA and red for RGBA.
+        Paint(device, engine.Get(), left.Get(), selected == bgra ? 2 : 0);
         Paint(device, engine.Get(), right.Get(), 1);
         if (multisample && number == 3) DrawSamples(engine.Get(), inputs);
         auto ticket = route.Stage(report.frame, 8, inputs);
@@ -358,8 +410,9 @@ int main(int argc, char** argv) {
         CHECK(References(inputs.left) > leftRefs && References(inputs.right) > rightRefs);
         CHECK(!drain(false));
         Complete(engine.Get(), frame, returned);
-        Paint(device, engine.Get(), left.Get(), 2);
-        Paint(device, engine.Get(), right.Get(), 2);
+        const UINT overwrite = selected == bgra ? 0 : 2;
+        Paint(device, engine.Get(), left.Get(), overwrite);
+        Paint(device, engine.Get(), right.Get(), overwrite);
     };
     {
         v5xr::StagedD3D12OpenXR route(producer, dispatch, counter);
@@ -412,7 +465,7 @@ int main(int argc, char** argv) {
         start(route);
         retained = expectedQueue;
         produce(route, 1);
-        Paint(device, expectedQueue, target.Get(), 2);
+        Paint(device, expectedQueue, target.Get(), selected == bgra ? 0 : 2);
         OK(expectedQueue->Wait(second.Get(), 2));
         script.end = XR_ERROR_RUNTIME_FAILURE;
         auto result = route.Finish(8);
@@ -430,11 +483,13 @@ int main(int argc, char** argv) {
     CHECK(D3D12Session::Collect(instance, status) && status.destroySession == XR_SUCCESS);
     for (auto& eye : observed) CHECK(References(eye.Get()) == 1);
     script.Expect("khs");
-    if (multisample) {
+    if (multisample || selected == bgra) {
         CHECK(drain(true));
         unload();
         CHECK(!notify && FreeLibrary(dll));
-        std::puts("PASS 4x RGBA8 resolve through private OpenXR WARP queue, guards, retirement and reset");
+        if (selected == bgra)
+            std::printf("Verified BGRA8 %s stereo bytes, guards, retirement and reset\n", mode.c_str());
+        else std::puts("PASS 4x RGBA8 resolve through private OpenXR WARP queue, guards, retirement and reset");
         return 0;
     }
     {
