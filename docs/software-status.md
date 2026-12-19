@@ -9,9 +9,11 @@
 
 ## Headset coverage
 
-**SteamVR hold.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all ten gameplay runs. Each pass below covers the historical scenario only. The [later boot](isolated-boot-check.md#controlled-boot-and-cleanup-refusal-at-084d8b4) loaded only unityvrtest, but a new Steam helper blocked automatic shutdown. Separate recovery closed the owned processes cleanly. A later preflight stopped before boot because the launcher could prune shared captures. [Boot and teardown suppression](https://github.com/JakeGreen2145/UGEVR/pull/303) passed offline checks. Client tests require a fresh simulator-only boot with automatic shutdown and unchanged shared captures.
+**Retained results.** The five diagnostic passes, ten gameplay passes and three stack results remain valid for the tested builds. The [driver audit](driver-isolation-audit.md) recorded both unityvrtest and SlimeVR. These sessions do not prove exclusive driver loading. Retest affected scenarios when changes warrant it. The audit alone requires no replacement runs.
 
-| Historical gameplay checks | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
+**New SteamVR sessions remain on hold.** The [later boot](isolated-boot-check.md#controlled-boot-and-cleanup-refusal-at-084d8b4) loaded only unityvrtest, but a new Steam helper blocked automatic shutdown. Separate recovery closed the owned processes cleanly. A later preflight stopped before boot because the launcher could prune shared captures. [Boot and teardown suppression](https://github.com/JakeGreen2145/UGEVR/pull/303) passed offline checks. Client tests require a fresh simulator-only boot with automatic shutdown and unchanged shared captures.
+
+| Simulated gameplay checks | Quest 3 | Quest 2 | Quest 3S | Index | Steam Frame |
 |---|---|---|---|---|---|
 | [Firewatch, 795ad9e](simulator-feedback.md#firewatch-five-profile-software-matrix-2026-12-18) | Pass | Pass | Pass | Pass | Pass |
 | [Outer Wilds, d0e1882](simulator-feedback.md#outer-wilds-ordered-shutdown-separate-package) | Pass | Pass | Pass | Pass | Pass |
