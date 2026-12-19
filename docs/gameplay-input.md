@@ -129,3 +129,11 @@ The [owned haptics work](https://github.com/JakeGreen2145/UGEVR/issues/46) inclu
 Each accepted call requests one axis-zero pulse of 1 to 3,999 microseconds. A device must wait at least 5 ms after the preceding call. The adapter queues nothing and never resets another controller. Stopping new requests leaves only the last bounded pulse, which the legacy API cannot retract. It cannot set frequency or amplitude independently. The SDK call returns no actuator acknowledgement, so `Requested` records a command only. Runtime queries are sequential and the controller can change after the final check.
 
 Run `dotnet run --project tests/ManagedBoundary -- --gamepad` to exercise the OpenVR function table with synthetic roles, serials, pose state and pulse recording. The fixture does not initialize SteamVR or drive a device.
+
+## Owned gamepad feedback
+
+The opt-in observer reads dual-motor rumble commands from the selected Unity gamepad. It checks both the object and Unity device ID, leaves the original command available to other listeners, and rejects malformed payloads. On the binding thread, call `Tick` whenever focus, menu state, source, device or session changes. Loss ends the subscription and requests a stop for each pending hand. Resume requires a new selection.
+
+The low motor requests the left hand at 80 Hz and the high motor requests the right at 160 Hz. Each command replaces the previous request for up to 100 ms, with intensity clamped to 0 through 1. Zero stops that hand. The game supplies motor levels only, so these frequencies and deadlines are a conversion policy. The output must enforce its own expiry. Check `OutputStatus`, `StopFailed` and `DetachFailed` separately.
+
+Run `dotnet run --project tests/OwnedFeedback -c Release -f net10.0` for the controlled callback and recording output. Gameplay does not subscribe yet. The legacy OpenVR pulse API cannot reproduce this frequency and duration contract directly.
