@@ -11,6 +11,7 @@ public partial class Injector
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectPairedActions(string loader);
     partial void StartPairedActions();
+    partial void CheckLocalActionOwner();
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
     partial void ClosePairedActions(bool replacing);
 
@@ -87,6 +88,8 @@ public partial class Injector
         pumpingXR = true;
         try
         {
+            CheckLocalActionOwner();
+            if (stopXR) return;
             ExistingXr.RequireInactive();
             Host.Status status;
             if (!openXR.Read(out status)) return; // The render callback still owns the host.
