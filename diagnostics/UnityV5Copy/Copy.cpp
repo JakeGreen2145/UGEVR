@@ -89,16 +89,30 @@ bool Compatible(DXGI_FORMAT source, DXGI_FORMAT target) {
     }
 }
 
-bool Valid(Eyes inputs, DXGI_FORMAT target) {
+bool CanResolve4x(DXGI_FORMAT target) {
+    if (target != DXGI_FORMAT_R8G8B8A8_UNORM) return false;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support{target};
+    constexpr auto required = D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE |
+                              D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET;
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels{target, 4};
+    return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) &&
+        (support.Support1 & required) == required &&
+        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &levels, sizeof(levels))) &&
+        levels.NumQualityLevels != 0;
+}
+
+bool Valid(Eyes inputs, DXGI_FORMAT target, bool resolve = false) {
     if (inputs.left == inputs.right || !Owned(inputs.left) || !Owned(inputs.right)) return false;
     const auto a = inputs.left->GetDesc(), b = inputs.right->GetDesc();
     return a.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && b.Dimension == a.Dimension &&
         a.Width == b.Width && a.Height == b.Height && a.Format == b.Format &&
         Compatible(a.Format, target) && a.DepthOrArraySize == 1 && b.DepthOrArraySize == 1 &&
-        a.MipLevels == 1 && b.MipLevels == 1 && a.SampleDesc.Count == 1 && b.SampleDesc.Count == 1 &&
+        a.MipLevels == 1 && b.MipLevels == 1 && a.SampleDesc.Count == (resolve ? 4u : 1u) &&
+        b.SampleDesc.Count == a.SampleDesc.Count &&
         !a.SampleDesc.Quality && !b.SampleDesc.Quality &&
         a.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && b.Layout == a.Layout &&
-        a.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && b.Flags == a.Flags;
+        a.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET && b.Flags == a.Flags &&
+        (!resolve || (a.Format == target && CanResolve4x(target)));
 }
 
 bool Record() {
@@ -107,22 +121,25 @@ bool Record() {
         FAILED(device->CreateCommandList(0, direct, job.allocator.Get(), nullptr,
                                          IID_PPV_ARGS(&job.list)))) return false;
     auto desc = job.inputs[0]->GetDesc();
+    const bool resolve = desc.SampleDesc.Count == 4;
+    desc.SampleDesc = {1, 0};
     desc.Format = job.format;
     desc.Alignment = 0;
     desc.Flags = D3D12_RESOURCE_FLAG_NONE;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-    constexpr auto src = D3D12_RESOURCE_STATE_COPY_SOURCE;
-    constexpr auto dst = D3D12_RESOURCE_STATE_COPY_DEST;
+    const auto src = resolve ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE;
+    const auto dst = resolve ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST;
     for (int i = 0; i < 2; ++i) {
         if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
             dst, nullptr, IID_PPV_ARGS(&job.outputs[i])))) return false;
         auto* eye = job.outputs[i].Get();
         job.states[i] = {job.inputs[i].Get(), src, src};
-        job.list->CopyResource(eye, job.inputs[i].Get());
+        if (resolve) job.list->ResolveSubresource(eye, 0, job.inputs[i].Get(), 0, job.format);
+        else job.list->CopyResource(eye, job.inputs[i].Get());
         D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Transition = {eye, 0, dst, src};
+        barrier.Transition = {eye, 0, dst, D3D12_RESOURCE_STATE_COPY_SOURCE};
         job.list->ResourceBarrier(1, &barrier);
     }
     return SUCCEEDED(job.list->Close());
@@ -193,9 +210,9 @@ UINT64 V5Generation() {
     return generation;
 }
 
-Ticket V5Stage(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+static Ticket Schedule(UINT64 gen, Eyes inputs, DXGI_FORMAT format, bool resolve) {
     std::lock_guard lock(guard);
-    if (!gen || gen != generation || job.token || serial == UINT64_MAX || !Valid(inputs, format))
+    if (!gen || gen != generation || job.token || serial == UINT64_MAX || !Valid(inputs, format, resolve))
         return {};
     job.token = reinterpret_cast<void*>(++serial);
     job.outstanding = true;
@@ -205,6 +222,16 @@ Ticket V5Stage(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
     job.inputs[1] = inputs.right;
     return {Render, eventId, job.token};
 }
+
+Ticket V5Stage(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    return Schedule(gen, inputs, format, false);
+}
+
+#ifndef UGEVR_V5_PLAYER
+Ticket V5Resolve4x(UINT64 gen, Eyes inputs, DXGI_FORMAT format) {
+    return Schedule(gen, inputs, format, true);
+}
+#endif
 
 Result V5Take(void* token, Eyes* output) {
     std::lock_guard lock(guard);

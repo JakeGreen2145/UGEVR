@@ -19,6 +19,10 @@ enum class Result { Unknown, Scheduled, Pending, Ready, Canceled, Failed, Uncert
 extern "C" {
 UNITY_INTERFACE_EXPORT UINT64 V5Generation();
 UNITY_INTERFACE_EXPORT v5copy::Ticket V5Stage(UINT64 generation, v5copy::Eyes inputs, DXGI_FORMAT format);
+#ifndef UGEVR_V5_PLAYER
+// Standalone native host only. Both sources must be typed linear RGBA8 at 4x.
+UNITY_INTERFACE_EXPORT v5copy::Ticket V5Resolve4x(UINT64 generation, v5copy::Eyes inputs, DXGI_FORMAT format);
+#endif
 UNITY_INTERFACE_EXPORT v5copy::Result V5Take(void* token, v5copy::Eyes* output);
 UNITY_INTERFACE_EXPORT bool V5Cancel(void* token, bool provenDiscard);
 UNITY_INTERFACE_EXPORT bool V5Drain(bool shutdown);

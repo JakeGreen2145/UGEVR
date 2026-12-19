@@ -29,14 +29,14 @@ try {
     $sources = 'D3D12Transfer','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Session' |
         ForEach-Object { "$repo\src\$_.cpp" }
     & $tools.Compiler @flags @sources "$PSScriptRoot\StagedD3D12OpenXR.cpp" `
-        "$PSScriptRoot\Checks.cpp" d3d12.lib dxgi.lib /FeChecks.exe
+        "$PSScriptRoot\Checks.cpp" d3d12.lib dxgi.lib d3dcompiler.lib /FeChecks.exe
     if ($LASTEXITCODE) { throw 'Contract build failed' }
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $build 'Checks.exe'))
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($mode in 'zero','max','removed') {
+    foreach ($mode in 'resolve','zero','max','removed') {
         $start.Arguments = $mode
         $process = [Diagnostics.Process]::Start($start)
         try {
