@@ -1,7 +1,7 @@
 ﻿"""Local validation queue. Run with Python 3.10+."""
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -316,7 +316,7 @@ def locked(path):
         yield
 
 
-def write(path, state):
+def write(path, state, before_replace=None):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                      prefix=".queue-", delete=False) as stream:
         pending = Path(stream.name)
@@ -328,6 +328,8 @@ def write(path, state):
             stream.close()
             for attempt in range(5):
                 try:
+                    if before_replace is not None:
+                        before_replace()
                     os.replace(pending, path)
                     break
                 except PermissionError:
@@ -473,8 +475,68 @@ def canonical_digest(value):
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()
 
 
-def authorize_admission(directory, spec, preparation, now):
-    """Read current reviewed authority from the protected desktop deployment."""
+def submission_id(identifier):
+    require(isinstance(identifier, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,95}", identifier),
+            "invalid request id")
+    return identifier
+
+
+def digest_pin(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), "expected lowercase SHA256 pin")
+    return value
+
+
+def inbox_path(queue, identifier, digest):
+    return queue.parent / "inbox" / f"{submission_id(identifier)}.{digest_pin(digest)}.json"
+
+
+def deposit(queue, file):
+    require(file.stat().st_size <= 1024 * 1024, "submission exceeds 1 MiB")
+    submission = read(file)
+    fields(submission, ("request", "preparation"))
+    request(submission["request"])
+    identifier = submission["request"]["id"]
+    digest = canonical_digest(submission)
+    path = inbox_path(queue, identifier, digest)
+    with locked(path):
+        if path.exists():
+            require(canonical_digest(read(path)) == digest, "inbox entry changed; restore the exact original bytes")
+        else:
+            write(path, submission)
+    return {"submitted": True, "id": identifier, "submission_sha256": digest, "ready": False}
+
+
+def verify_admission_sources(approval, current):
+    sources = [approval[key] for key in ("assignment_source", "review_source", "approval_source")]
+    for source in sources:
+        fields(source, ("thread_id", "item_id", "message_id", "recipient_thread_id", "updated_at", "message_sha256"))
+        require(all(nonempty(source[key]) for key in ("thread_id", "item_id", "message_id", "recipient_thread_id")),
+                "admission source identifiers are required")
+        digest_pin(source["message_sha256"])
+        updated = datetime.fromisoformat(source["updated_at"])
+        require(updated.utcoffset() == timedelta(0) and updated <= current, "invalid admission source timestamp")
+    require(len({source["message_id"] for source in sources}) == len(sources) and
+            sources[1]["thread_id"] == approval["reviewer"], "distinct original sources and exact reviewer are required")
+
+
+def require_authority_cutoff(binding, checked_at, now):
+    issued, expires, checked, current = (datetime.fromisoformat(value) for value in
+                                       (binding["issued_at"], binding["expires_at"], checked_at, now))
+    require(issued.utcoffset() == expires.utcoffset() == timedelta(0) and issued <= current < expires,
+            "exclusive authorization is not current")
+    require(checked.utcoffset() == timedelta(0) and timedelta(0) <= current - checked <= timedelta(minutes=2),
+            "original authority check is stale or future dated")
+    require(checked >= issued, "original authority check predates the grant")
+
+
+def authorize_admission(directory, spec, preparation, now, expected_digest, checked_at):
+    """Bind untrusted local bytes to authority obtained by the consuming dispatcher."""
+    digest_pin(expected_digest)
+    current = datetime.fromisoformat(now)
+    require(nonempty(checked_at), "fresh original authority check timestamp is required")
+    checked = datetime.fromisoformat(checked_at)
+    require(checked.utcoffset() == timedelta(0) and timedelta(0) <= current - checked <= timedelta(minutes=2),
+            "original authority check is stale or future dated")
     try:
         deployment = read(directory / "policy.json")
         approval = read(directory / f'{spec["id"]}.json')
@@ -482,7 +544,10 @@ def authorize_admission(directory, spec, preparation, now):
         raise ValueError("current protected deployment and exact request authorization are required") from error
     fields(deployment, ("base", "catalog_sha256"))
     fields(approval, ("subject", "plan_sha256", "test_id", "request_sha256", "preparation_sha256",
-                      "attempt", "issued_at", "expires_at", "author", "reviewer", "review_sha256"))
+                      "attempt", "issued_at", "expires_at", "author", "reviewer", "review_sha256",
+                      "assignment_source", "review_source", "approval_source"))
+    require(canonical_digest(approval) == expected_digest, "admission differs from authenticated out-of-band pin")
+    verify_admission_sources(approval, checked)
     subject = approval["subject"]
     sha(deployment["base"])
     require(subject["base"] == deployment["base"] and subject["head"] == spec["commit"],
@@ -494,14 +559,12 @@ def authorize_admission(directory, spec, preparation, now):
             "request or preparation differs from authorization")
     require(type(approval["attempt"]) is int and approval["attempt"] == 1,
             "authorization must be for one fresh attempt")
-    issued, expires, current = (datetime.fromisoformat(value) for value in
-                                (approval["issued_at"], approval["expires_at"], now))
-    require(issued.utcoffset() == expires.utcoffset() == timezone.utc.utcoffset(None) and
-            issued <= current < expires, "exclusive authorization is not current")
+    require_authority_cutoff(approval, checked_at, now)
     require(nonempty(approval["author"]) and nonempty(approval["reviewer"]) and
-            approval["author"] != approval["reviewer"] and
-            re.fullmatch(r"[0-9a-f]{64}", approval["review_sha256"]),
+            approval["author"] != approval["reviewer"],
             "independent authenticated review is required")
+    review = {"actor": approval["reviewer"], "decision": "approved", "plan_sha256": approval["plan_sha256"]}
+    require(approval["review_sha256"] == canonical_digest(review), "review projection differs from approved plan")
     # The deployed CLI and routing package must come from a protected checkout.
     root = Path(__file__).resolve().parents[2]
     def run_git(*args):
@@ -535,7 +598,8 @@ def authorize_admission(directory, spec, preparation, now):
     require(routing.exclusive_test(subject, approval["plan_sha256"], approval["test_id"]),
             "catalog test is portable, held, or outside the exact reviewed plan")
     return {"test_id": approval["test_id"], "plan_sha256": approval["plan_sha256"],
-            "authority_sha256": canonical_digest(approval)}
+            "authority_sha256": canonical_digest(approval), "issued_at": approval["issued_at"],
+            "expires_at": approval["expires_at"]}
 
 
 def reviewed_diff_paths(delta):
@@ -588,15 +652,18 @@ def execute(state, args):
     if command == "readiness":
         return readiness({**state, "direct_admission_required": authority is not None}, now)
     if command == "enqueue":
-        require(authority is None, "direct admission is enforced; use submit with a ready exclusive request")
+        require(authority is None, "direct admission is enforced; submit the request to the inbox")
         return add(state, read(args.file), now)
-    if command == "submit":
+    if command == "admit":
         require(authority is not None, "trusted exclusive admission is unavailable")
         submission = read(args.file)
+        if getattr(args, "submission_sha256", None):
+            require(canonical_digest(submission) == args.submission_sha256, "inbox submission digest changed")
         fields(submission, ("request", "preparation"))
         spec, preparation = submission["request"], submission["preparation"]
         request(spec)
         identifier = spec["id"]
+        require(getattr(args, "id", identifier) == identifier, "inbox request ID differs from admitted ID")
         require(spec["kind"] != "physical", "physical validation is deferred")
         binding = authority(spec, preparation, now)
         present = state["requests"].get(identifier)
@@ -609,11 +676,18 @@ def execute(state, args):
                     "only an identical untouched queued request can be enrolled")
         reasons = blockers({**state, "lease": None}, {"request": spec, "status": "queued"})
         require(not reasons, f"exclusive request is not ready: {json.dumps(reasons, sort_keys=True)}")
+        staged = {}
+        record_preparation(staged, present or {"request": spec, "status": "queued"}, preparation, now)
+        checked_at = getattr(args, "authority_checked_at", None)
+        if checked_at:
+            require_authority_cutoff(binding, checked_at, timestamp())
         if present is None:
             add(state, spec, now)
         row = state["requests"][identifier]
-        record_preparation(state, row, preparation, now)
+        state.setdefault("preparations", {}).update(staged["preparations"])
         row["admission"] = binding
+        if checked_at:
+            row["admission_checked_at"] = checked_at
         return {"created": True, "item": view(state, row)}
     if command == "import-history":
         historical = read(args.file)
@@ -693,10 +767,16 @@ def execute(state, args):
         if authority is not None or row.get("admission"):
             require(authority is not None and row.get("admission"), "current exclusive admission is required")
             require(not row["attempts"], "exclusive admission permits one attempt; use a fresh reviewed request")
+            if admitted_at := row.get("admission_checked_at"):
+                checked_at = getattr(args, "authority_checked_at", None)
+                require(nonempty(checked_at) and datetime.fromisoformat(checked_at) > datetime.fromisoformat(admitted_at),
+                        "claim requires a new original authority observation after admission")
             preparation = dict(state["preparations"][identifier])
             preparation.pop("recorded_at")
-            require(authority(row["request"], preparation, now) == row["admission"],
+            require(authority(row["request"], preparation, timestamp()) == row["admission"],
                     "exclusive admission has changed; use a fresh request ID")
+            if getattr(args, "authority_checked_at", None):
+                require_authority_cutoff(row["admission"], args.authority_checked_at, timestamp())
         token = uuid.uuid4().hex
         state["lease"] = {"id": identifier, "token": token, "worker": args.worker,
                           "claimed_at": now, "repository": repository,
@@ -769,6 +849,11 @@ def parser():
     commands.add_parser("init")
     commands.add_parser("readiness")
     commands.add_parser("submit").add_argument("file", type=Path)
+    admit = commands.add_parser("admit")
+    admit.add_argument("id")
+    admit.add_argument("--submission-sha256", required=True)
+    admit.add_argument("--admission-sha256", required=True)
+    admit.add_argument("--authority-checked-at", required=True)
     for name in ("enqueue", "import-history"):
         commands.add_parser(name).add_argument("file", type=Path)
     attest = commands.add_parser("attest-gameplay")
@@ -786,6 +871,8 @@ def parser():
     claim.add_argument("--worker", required=True)
     claim.add_argument("--id")
     claim.add_argument("--jit-confirmed", action="store_true")
+    claim.add_argument("--admission-sha256")
+    claim.add_argument("--authority-checked-at")
     commands.add_parser("inspect").add_argument("id")
     preparation = commands.add_parser("record-preparation")
     preparation.add_argument("id")
@@ -821,8 +908,15 @@ def main():
     path = args.queue.resolve()
     if path == default_queue().resolve():
         directory = path.parent / "admission"
-        args.authority = lambda spec, preparation, now: authorize_admission(directory, spec, preparation, now)
+        args.authority = lambda spec, preparation, now: authorize_admission(
+            directory, spec, preparation, now, getattr(args, "admission_sha256", None),
+            getattr(args, "authority_checked_at", None))
     try:
+        if args.command == "submit":
+            print(json.dumps(deposit(path, args.file), sort_keys=True))
+            return 0
+        if args.command == "admit":
+            args.file = inbox_path(path, args.id, args.submission_sha256)
         with locked(path):
             exists = path.exists()
             state = read(path) if exists else fresh()
@@ -830,7 +924,14 @@ def main():
             before = json.dumps(state, sort_keys=True)
             output = execute(state, args)
             if (args.command == "init" and not exists) or before != json.dumps(state, sort_keys=True):
-                write(path, state)
+                check = None
+                if ((args.command == "admit" and output.get("created")) or
+                        (args.command == "claim" and output.get("claimed"))):
+                    binding = output["item"].get("admission")
+                    checked_at = getattr(args, "authority_checked_at", None)
+                    if binding and checked_at:
+                        check = lambda: require_authority_cutoff(binding, checked_at, timestamp())
+                write(path, state, before_replace=check)
         print(json.dumps(output, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
