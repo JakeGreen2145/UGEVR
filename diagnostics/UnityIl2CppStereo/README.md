@@ -92,3 +92,24 @@ wrong threads, same-ID replacements, generation changes, destroyed cameras,
 pose mutation, publication during rendering, disable and nested stop.
 The retained 18-pass player above predates this follow-up. Its replay does
 not establish engine behavior for the new lifetime checks.
+
+## Supplemental generated-code inspection
+
+For the two retained projects, run the following from the repository root
+with the project path as $root. No player or native DLL is loaded.
+
+~~~powershell
+python -B diagnostics/UnityIl2CppStereo/inspect_aot.py $root
+python -B diagnostics/UnityIl2CppStereo/check_aot_faults.py $root
+~~~
+
+This optional audit requires the local aot-receipt copies of Assembly-CSharp.cpp
+and UnityEngine.CoreModule*.cpp collected from Temp/StagingArea/Data/il2cppOutput
+during compilation. Unity removes these temporary files on exit. Keep generated
+sources local. The audit checks both scheduler declarations, retained calls,
+matching generated bodies and engine dispatch, then matches generated P/Invoke
+names to the three staged DLLs with MSVC dumpbin. It reports source hashes at
+inspection time. These supplemental copies were collected manually and lack
+a build-time manifest association. They cannot prove final binary execution.
+Both builds passed this inspection, including the failed shader build.
+Only the D3D11 build with the serialized marker passed runtime replay.
