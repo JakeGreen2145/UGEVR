@@ -254,12 +254,53 @@ def capability_evidence(report):
                 stripping="unknown", native_callability="unknown")
 
 
+def declarations(report, exe):
+    facts = report["engine_adapter"]["il2_cpp"]
+    expected = player_files(report).get("il2cpp_metadata_candidate")
+    result = dict(metadata_sha256=expected, stripping="unknown", bodies="unknown",
+                  callability="unknown", callback_delivery="unknown")
+    if not expected:
+        return dict(result, state="metadata_unavailable")
+    # The cooperative 2019.4.31f1 fixtures report this full native PE value.
+    # A shared family or managed version cannot identify the metadata layout.
+    native_versions = [v.get("value") for v in report["unity"]["version_evidence"]
+                       if v["artifact"] == "UnityPlayer.dll" and v["source"] == "pe_fixed_product_version"]
+    if (reader_eligibility(report) != "eligible" or report["unity"]["version_family"] != "2019.4.31"
+            or native_versions != ["2019.4.31.23231"] or facts["metadata_header_version"] != 24):
+        return dict(result, state="unsupported_layout")
+    path = exe.parent / (exe.stem + "_Data") / "il2cpp_data/Metadata/global-metadata.dat"
+    limit = 32 * 1024 * 1024
+    try:
+        info = local(path).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return dict(result, state="refused")
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+    except (ValueError, OSError):
+        return dict(result, state="refused")
+    if len(raw) > limit or hashlib.sha256(raw).hexdigest() != expected:
+        return dict(result, state="identity_mismatch")
+
+    # -I omits the script directory. Import only from the trusted checkout.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from il2cpp_declarations import inventory
+    finally:
+        sys.path.pop(0)
+    try:
+        observed = inventory(raw, [row["signature"] for row in facts["interop_methods"]])
+    except ValueError:
+        return dict(result, state="malformed_or_unsupported")
+    return dict(result, state="inspected", **observed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-exe", type=Path, required=True, help="Executable in the prepared copy")
     parser.add_argument("--player", type=Path, help="Original build folder with retained il2cppOutput")
     parser.add_argument("--manifests", action="store_true", help="Compare shipped assembly and startup declarations")
     parser.add_argument("--capabilities", action="store_true", help="Separate dependency and wrapper evidence gaps")
+    parser.add_argument("--declarations", action="store_true", help="Inventory cooperative 2019.4.31 metadata declarations")
     args = parser.parse_args()
     try:
         report = enrich(inspect(args.game_exe), args.game_exe, args.player)
@@ -267,6 +308,8 @@ def main():
             report["engine_adapter"]["il2_cpp"]["shipped_manifests"] = shipped_manifests(args.game_exe)
         if args.capabilities:
             report["engine_adapter"]["il2_cpp"]["capability_evidence"] = capability_evidence(report)
+        if args.declarations:
+            report["engine_adapter"]["il2_cpp"]["declarations"] = declarations(report, args.game_exe)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
