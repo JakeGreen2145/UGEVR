@@ -170,6 +170,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 
 ### Input and feedback
 
+The [binding editor](openxr-binding-resolver.md#edit-bindings-offline) can display, set and remove Touch and Index overrides or reset one hand. Offline checks verified persistence in a fresh process, game isolation and all 24 suggested paths. Apply changes by relaunching with a newly resolved selection.
+
 The [pose feedback example](../sdk/examples/pose-feedback/README.md) tested a trusted extension on .NET 3.5 and .NET 10. With explicit permission for one hand, a matching pose callback can request a pulse. The recorder consumes an accepted request once. Revocation drops pending requests. These tests used synthetic input and a software recorder without an actuator.
 
 The [camera shortcut test](gameplay-input.md#camera-shortcuts) observed gameplay controls independently during four viewpoint changes, four nudges and one recenter. The ApplicationMenu chord suppressed ordinary input through release. Movement resumed after neutral. The [optional right-trigger modifier](gameplay-input.md#opt-in-right-trigger-modifier) reserves trigger pressure on the paired analog profile. It activates at 0.8 and releases below 0.6. The offline checks required fresh neutral input before gameplay resumed. ApplicationMenu remains the default.
@@ -191,6 +193,8 @@ Offline tests covered [switching one player between OpenXR and cached gamepad in
 The [software feedback host](openxr-local-player.md#consume-feedback-with-a-software-host) consumes the latest accepted reply once and keeps its original 100 ms deadline. The host reports unassigned hands and stops output on menu capture or ownership loss. For devices that share a component, [address each command](openxr-local-player.md#filter-commands-addressed-to-a-source) with its originating source and device ID. Offline tests switched gamepad slots from 42 to 43 and back. A mismatched command left the current offer available. Tests used simulated outputs only.
 
 ### Panel interaction
+
+A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#opt-in-menu-entry) for the recenter panel or placement editor. Offline checks covered a held button at binding, opening once per press, dismissal and cancellation on loss of context. A new render generation needs a new binding. Long presses and saved open state remain open.
 
 For a [cylindrical capture](ugui-pointer.md#cylindrical-captures), the pointer ray must start inside the cylinder. Switching between flat and curved mapping cancels capture until input returns to neutral. The offline fixture uses the original event camera's pixel rectangle.
 
@@ -215,6 +219,8 @@ Headless Unity passed [20 roomscale phases](../diagnostics/UnityRoomscale/Valida
 [All 20 turning phases](turning-validation-evidence.md) passed, including blocked pivots and roomscale rebasing. The [D3D11 contact fixture](../diagnostics/UnityHeadContactGraphics/Validation.md) at `dd199f9` passed 16 paired observations and 96 images covering world fade, panel visibility, pointer action and restoration.
 
 ### Object authoring
+
+The [component lookup example](../sdk/examples/component-lookup/README.md) accepts one explicitly supplied dial. The owner can permit one attempt to set an exact level and invoke `Capture()`. Offline checks rejected ambiguous or destroyed targets, scene replacement and off-thread calls. Player behavior and IL2CPP code retention remain unverified.
 
 [Saved renderer visibility](renderer-scope.md#save-eye-color-visibility-for-an-explicit-profile-host) requires fresh approval after reload. The managed fixture preserved unrelated slots, shadow settings and additional passes. Player pixels remain unverified.
 
