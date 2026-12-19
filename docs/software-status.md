@@ -161,6 +161,8 @@ The [standalone BGRA8 tests](https://github.com/JakeGreen2145/UGEVR/pull/466) at
 
 The [single-sample sRGB copy test](../diagnostics/UnityV5OpenXR/Resolve.md#single-sample-srgb-copy-on-cpu-warp) checked both 13 x 7 eye images on CPU WARP. RGBA8 and BGRA8 preserved encoded midtones and linear alpha. Mismatched formats were refused before scheduling. Four-sample sRGB resolve remains unsupported.
 
+The [standalone reuse check](../diagnostics/UnityV5OpenXR/Resolve.md#reusing-typeless-eyes-across-sessions) used the same eye textures across three CPU WARP sessions. Switching from linear to sRGB and back preserved the expected color bytes and linear alpha. Each session rejected stale identities. The Mono player still requires a linear RGBA8 view.
+
 The [standalone four-sample resolve](https://github.com/JakeGreen2145/UGEVR/pull/393) at `9a26b43` passed on CPU WARP. Each 13 by 7 eye used a different sample pattern. Readback matched the expected red and blue averages in every pixel of both scripted OpenXR slices. The packaged player at that revision excluded this export and required single-sample eyes.
 
 A separate single-sample Mono player run at the same revision verified 48 pairs, 96 draws and 8,192 pixels per eye. The desktop was restored and the session drained. All three processes exited zero, independent replay matched and no owned processes remained.
@@ -186,6 +188,8 @@ The [controlled Lua host](../tests/LuaHandoff/Handoff.md) rechecks selection bef
 ### Input and feedback
 
 A cooperative player can [reserve West for Select and Pause](openxr-local-player.md#split-west-into-select-and-pause). Release before one second sends Select. At or after one second the first accepted sample sends Pause once, even if it is the release. A direction mapping cannot reserve the same button. The tests used synthetic Touch and Index samples.
+
+A local binding can [set separate Confirm thresholds](openxr-local-player.md#map-a-digital-confirm-action). With a press threshold of 0.625 and a release threshold of 0.375, a held press remains active at 0.375 and releases below it. Pressure must return to 0.02 or less to rearm. Offline checks preserved the analog trigger values. The default thresholds remain 0.8 and 0.6.
 
 A cooperative player can [reserve one modified stick direction](openxr-local-player.md#map-one-modified-stick-direction-to-an-action) before neutral admission. For example, holding West and pushing Move right can produce Confirm. Releasing West clears Confirm immediately. Movement stays suppressed until the stick returns to center. A replacement binding needs its own mapping.
 
@@ -217,7 +221,9 @@ An opt-in host can [navigate the placement editor](recenter-panel.md#navigate-th
 
 The first [panel player check](https://github.com/JakeGreen2145/UGEVR/pull/472) at `3922e87` stopped after staging. The validator passed the Mono dial build method and the staging root to Unity instead of the panel build method and the staged `Project` directory. The editor exited with code 1. No player or replay ran, and cleanup found no remaining processes.
 
-A separate attempt used `BuildPanelNavigation.Build` and the correct staged project. Unity stopped at `PanelNavigationScenario.cs` with `CS1069`. The fixture reads `XRSettings`, but its staged project lacked the required `UnityEngine.VRModule` reference. Both-eye navigation and cancellation still need player verification. Both direct processes exited. A Unity compiler server started during the attempt, but the available records could not establish whether it belonged to this build.
+A separate attempt used `BuildPanelNavigation.Build` and the correct staged project. Unity stopped at `PanelNavigationScenario.cs` with `CS1069`. The fixture reads `XRSettings`, but its staged project lacked the required `UnityEngine.VRModule` reference. Both direct processes exited. A Unity compiler server started during the attempt, but the available records could not establish whether it belonged to this build.
+
+The [corrected panel fixture](https://github.com/JakeGreen2145/UGEVR/pull/472) at `ae36c30` staged the missing module. Replay checked 26 pairs of 800 x 600 RGB images on Built-in Mono D3D11. Focus moved independently of the preview. Back and source loss discarded the preview, a held Submit required neutral input, and Apply committed Head Follow in the fixture. Hidden frames matched the background and the renderer released its texture. The player used scripted input and private placement records. Gameplay routing and session persistence remain open.
 
 The controlled host can [set panel distance and size](recenter-panel.md) for one opening. Distance ranges from 0.05 to 5 metres. Scale ranges from 0.25 to 4 times the standard width and height. Offline checks compared stereo corners and hit testing while the game HUD camera, viewport and target stayed unchanged. Closing the panel discards the custom values.
 
