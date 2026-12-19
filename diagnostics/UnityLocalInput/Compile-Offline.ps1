@@ -11,7 +11,12 @@ $mono = "$Editor/Data/MonoBleedingEdge/lib/mono/4.7.1-api"
 $managed = "$Editor/Data/Managed"
 $builtIn = "$Editor/Data/Resources/PackageManager/BuiltInPackages"
 $dependencies = (Get-Content -Raw -LiteralPath "$projectPath/Packages/manifest.json" | ConvertFrom-Json).dependencies
+$playerSettings = Get-Content -Raw -LiteralPath "$projectPath/ProjectSettings/ProjectSettings.asset"
 $output = "$projectPath/OfflineCompile"
+if ($playerSettings -notmatch '(?m)^  apiCompatibilityLevelPerPlatform:\r?\n    Standalone: 3\r?$' -or
+    $playerSettings -notmatch '(?m)^  apiCompatibilityLevel: 3\r?$') {
+    throw "Expected the staged .NET 4.x API compatibility profile before compiling against its references."
+}
 if (-not (Test-Path -LiteralPath "$inputSource/Unity.InputSystem.asmdef")) {
     throw "Prepare the pinned local package first."
 }
@@ -22,7 +27,7 @@ $compiler = "$(Split-Path $dotnet)/sdk/$sdk/Roslyn/bincore/csc.dll"
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 
 $common = @('/nologo', '/target:library', '/unsafe', '/nostdlib', '/langversion:7.3',
-    '/define:UNITY_2019_4_OR_NEWER,UNITY_2019_3_OR_NEWER,UNITY_2019_2_OR_NEWER,UNITY_2019_1_OR_NEWER,UNITY_2018_4_OR_NEWER,UNITY_STANDALONE,UNITY_STANDALONE_WIN,UNITY_64')
+    '/define:NET_4_6,UNITY_2019_4_OR_NEWER,UNITY_2019_3_OR_NEWER,UNITY_2019_2_OR_NEWER,UNITY_2019_1_OR_NEWER,UNITY_2018_4_OR_NEWER,UNITY_STANDALONE,UNITY_STANDALONE_WIN,UNITY_64')
 $unityRefs = Get-ChildItem "$managed/UnityEngine/UnityEngine*.dll" | Where-Object {
     $_.Name -ne 'UnityEngine.UIElementsModule.dll' -or $dependencies.'com.unity.modules.uielements' -eq '1.0.0'
 }

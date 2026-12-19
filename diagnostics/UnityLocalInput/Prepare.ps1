@@ -60,6 +60,10 @@ PlayerSettings:
   serializedVersion: 20
   companyName: UGEVR
   productName: UGEVR Local Input Fixture
+  scriptingRuntimeVersion: 1
+  apiCompatibilityLevelPerPlatform:
+    Standalone: 3
+  apiCompatibilityLevel: 3
   enableNativePlatformBackendsForNewInputSystem: 1
   disableOldInputManagerSupport: 1
 '@
