@@ -203,6 +203,11 @@ changes described below. Arbitrary projection matrices, far-plane changes
 and live FOV edits are unavailable. `matched_depth: unavailable_openvr`
 refers to compositor submission. The UI depth slice is a separate feature.
 The controller rejects standalone OpenXR and depth flags in game arguments.
+For sessions reporting eye controls, `depth_check_apply` is `unavailable`.
+`depth_check_supported_route` identifies the separate standalone route.
+Use [depth-controls](openxr-d3d11-depth.md#discover-and-preview-the-check)
+to inspect its near and far distances in metres and its depth direction.
+The preview cannot apply a change to a running session.
 
 To diagnose near clipping, run `profile resolve` first. For example, on a
 new personal layer with revision 0, save a four-centimetre upper limit.

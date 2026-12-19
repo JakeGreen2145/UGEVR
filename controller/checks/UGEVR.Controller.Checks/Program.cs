@@ -207,8 +207,59 @@ async Task CheckMotion()
         "refuse unacknowledged motion");
     Require((await Cli("stop", "--session-dir", wrong.Directory, "--force", "true")).Code == 0, "stop wrong motion child");
 }
+async Task CheckDepthControls()
+{
+    const string route = "standalone-openxr-d3d11";
+    var description = await Cli("depth-controls");
+    Require(description.Code == 0 && Field(description.Output, "supported_route", route)
+        && Field(description.Output, "depth_check_apply", "startup")
+        && Field(description.Output, "depth_check_default", "off")
+        && Field(description.Output, "verification_phase", "before_each_eye_pair")
+        && Field(description.Output, "near_meters_type", "Meters")
+        && Field(description.Output, "far_meters_type", "Meters")
+        && Field(description.Output, "direction_choices", "forward,reversed")
+        && !description.Output.Contains("check_argument:"), "describe depth without selecting it");
+    string[] planes = ["--near-meters", "0.25", "--far-meters", "12"];
+    foreach (var direction in new[] { "forward", "reversed" })
+    {
+        var preview = await Cli(["depth-controls", "--route", route, ..planes, "--direction", direction]);
+        Require(preview.Code == 0 && Field(preview.Output, "operation", "preview")
+            && Field(preview.Output, "runtime_verified", "false")
+            && Field(preview.Output, "depth_argument", "-ugevrDepth")
+            && Field(preview.Output, "check_argument", "-ugevrDepthCheck=0.25,12," + direction),
+            "preserve physical plane order for " + direction);
+    }
+    foreach (var other in new[] { "openvr", "openxr-v5", "hosted-il2cpp" })
+    {
+        var unavailable = await Cli("depth-controls", "--route", other);
+        Require(unavailable.Code == 0 && Field(unavailable.Output, "depth_check_apply", "unavailable")
+            && unavailable.Output.Contains("reason:") && !unavailable.Output.Contains("check_argument:"),
+            "explain unsupported route " + other);
+        var denied = await Cli(["depth-controls", "--route", other, ..planes, "--direction", "forward"]);
+        Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains("check_argument:"),
+            "refuse depth on " + other);
+    }
+    foreach (var bad in new string[][]
+    {
+        [..planes, "--direction", "forward"],
+        ["--route", "unknown"],
+        ["--route", route, ..planes],
+        ["--route", route, "--direction", "forward"],
+        ["--route", route, ..planes, "--direction", "auto"],
+        ["--route", route, ..planes, "--direction", "forward", "--direction", "reversed"],
+        ["--route", route, ..planes, "--direction", "forward", "--units-per-meter", "2"],
+        ["--route", route, "--session-dir", root],
+        ["--route", route, "--apply", "true"]
+    })
+        Require((await Cli(["depth-controls", ..bad])).Code == 2, "refuse " + string.Join(' ', bad));
+    foreach (var near in new[] { "NaN", "Infinity", "-1", "0", "1e-2", "0,25", "12", "11.99999999", "13" })
+        Require((await Cli("depth-controls", "--route", route, "--near-meters", near, "--far-meters", "12",
+            "--direction", "reversed")).Code == 2, "reject invalid or collapsed clip " + near);
+}
+
 async Task CheckEyeControls()
 {
+    await CheckDepthControls();
     const string key = "Rendering.EyeNearClipLimitMeters";
     string[] profile = ["--storage-root", Path.Combine(root, "eye-controls"), "--game-id", "steam:300"];
     Task<(int Code, string Output)> Save(string value, string revision) =>
@@ -234,6 +285,8 @@ async Task CheckEyeControls()
         var baseline = await Launch("profile");
         Require(baseline.Code == 0 && Field(baseline.Output, "eye_near_clip_limit_meters", "0.08")
             && Field(baseline.Output, "eye_projection", "asymmetric")
+            && Field(baseline.Output, "depth_check_apply", "unavailable")
+            && Field(baseline.Output, "depth_check_supported_route", "standalone-openxr-d3d11")
             && Field(baseline.Output, "matched_depth", "unavailable_openvr"), "clear inherited cap and report OpenVR controls");
         Require((await Cli("stop", "--session-dir", baseline.Directory, "--force", "true")).Code == 0, "stop baseline");
     }

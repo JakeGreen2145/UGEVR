@@ -22,5 +22,7 @@ internal static partial class Program
         view["eye_projection"] = preset == Ugevr.RenderPreset.CopyEyeFov
             ? "asymmetric_with_eye_fov" : "asymmetric";
         view["matched_depth"] = "unavailable_openvr";
+        view["depth_check_apply"] = "unavailable";
+        view["depth_check_supported_route"] = DepthControls.Standalone;
     }
 }
