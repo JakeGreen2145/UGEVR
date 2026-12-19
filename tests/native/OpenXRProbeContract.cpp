@@ -39,13 +39,17 @@ template<class T> T Load(HMODULE dll, const char* name) {
 
 #include "OpenXRProbePixels.h"
 
-ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide, double distance = .395) {
+ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide, double distance = .395,
+    bool forward = false, bool staleRaster = false, bool wrongClear = false) {
     auto desc = Color(1, wide ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS);
     desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     desc.Width = desc.Height = 256;
     const UINT stride = wide ? 2 : 1;
-    std::vector<uint32_t> pixels(256 * 256 * stride);
-    const float sample = static_cast<float>(.05 * (10 - distance) / (distance * (10 - .05)));
+    std::vector<uint32_t> pixels(256 * 256 * stride, forward && !wrongClear ? 0xffffffu : 0u);
+    const double n = forward && !staleRaster ? .1 : .05;
+    const double f = forward && !staleRaster ? 8 : 10;
+    const float sample = static_cast<float>(forward ? f * (distance - n) / (distance * (f - n)) :
+        n * (f - distance) / (distance * (f - n)));
     uint32_t raw = static_cast<uint32_t>(sample * 16777215 + .5);
     if (wide) memcpy(&raw, &sample, sizeof(raw));
     for (int y = 115; y < 141; ++y)
@@ -57,8 +61,7 @@ ComPtr<Texture> DepthSquare(Warp& warp, int center, bool wide, double distance =
     return texture;
 }
 
-int wmain(int argc, wchar_t** argv) {
-    Check(argc == 3, "absolute loader path and case");
+static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* retiredFrame = nullptr) {
     auto dll = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     Check(dll != nullptr, "load local probe");
     auto bind = Load<int (__cdecl *)(Texture*)>(dll, "ProbeBind");
@@ -127,7 +130,7 @@ int wmain(int argc, wchar_t** argv) {
     if (depth) {
         auto verified = Load<int (__cdecl *)()>(dll, "ProbeDepthVerified");
         const bool swapped = !wcscmp(argv[2], L"depth-swapped");
-        const bool forward = !wcscmp(argv[2], L"depth-forward");
+        const bool wrongDirection = !wcscmp(argv[2], L"depth-forward");
         const bool expired = !wcscmp(argv[2], L"depth-expired");
         const bool wide = !wcscmp(argv[2], L"depth-float");
         const bool refused = !wcscmp(argv[2], L"depth-refused");
@@ -135,17 +138,32 @@ int wmain(int argc, wchar_t** argv) {
         const bool identity = !wcscmp(argv[2], L"depth-scale-identity");
         const bool baked = !wcscmp(argv[2], L"depth-scale-baked");
         const bool omitSkip = !wcscmp(argv[2], L"depth-scale-no-skip");
-        const bool mismatch = swapped || forward || expired || refused || identity || baked;
+        const bool oldRange = !wcscmp(argv[2], L"depth-scale-old-range");
+        const bool oldPixels = !wcscmp(argv[2], L"depth-scale-old-pixels");
+        const bool badClear = !wcscmp(argv[2], L"depth-scale-bad-clear");
+        const bool recalibrated = retiredFrame != nullptr || oldRange || oldPixels || badClear;
+        const bool mismatch = swapped || wrongDirection || expired || refused || identity || baked ||
+            oldRange || oldPixels || badClear;
         for (int i = 0; i < 8; ++i) {
             predict();
             left = Square(warp, 124 + 4*i);
             right = Square(warp, 103 + 4*i);
-            auto dl = DepthSquare(warp, 124 + 4*i, wide, baked ? .49375 : .395);
-            auto dr = DepthSquare(warp, 103 + 4*i - (expired && i == 1 ? 4 : 0), wide || refused);
+            auto dl = DepthSquare(warp, 124 + 4*i, wide, baked ? .49375 : .395, recalibrated);
+            auto dr = DepthSquare(warp, 103 + 4*i - (expired && i == 1 ? 4 : 0), wide || refused,
+                .395, recalibrated, oldPixels, badClear);
             if (swapped) dl.Swap(dr);
+            if (!i && firstFrame) *firstFrame = p.frame;
+            if (!i && retiredFrame) {
+                Check(p.frame.number == retiredFrame->number && p.frame.displayTime == retiredFrame->displayTime &&
+                    p.frame.generation > retiredFrame->generation, "new generation with repeated frame and time");
+                Check(!UgevrXr11QueueWithDepth(host, retiredFrame, left.Get(), right.Get(), dl.Get(), dr.Get(),
+                    .125f, 10.f, 0), "refuse retired prediction with current attachments");
+            }
+            const bool newRange = recalibrated && !oldRange;
+            const float nearMeters = newRange ? .125f : (scaled && !identity ? .0625f : .05f);
+            const float farMeters = newRange ? 10.f : (scaled && !identity ? 12.5f : 10.f);
             int ticket = UgevrXr11QueueWithDepth(host, &p.frame, left.Get(), right.Get(),
-                dl.Get(), dr.Get(), scaled && !identity ? .0625f : .05f,
-                scaled && !identity ? 12.5f : 10.f, forward ? 0u : 1u);
+                dl.Get(), dr.Get(), nearMeters, farMeters, recalibrated || wrongDirection ? 0u : 1u);
             Check(ticket > 0, "depth ticket");
             render(ticket, host);
             LossStatus state{};
@@ -178,7 +196,9 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t submitted{}, valid{}, time{};
         int error{};
         Check(UgevrXr11Release(host) && read(&submitted, &valid, &time, &error), "depth drain and read");
-        Check(verified() == !mismatch && error == (refused ? 4 : swapped || baked ? 5 : forward || identity ? 3 : expired ? 6 : 0) &&
+        const int expectedError = refused ? 4 : swapped || baked ? 5 : wrongDirection || identity || oldRange ? 3 :
+            expired || oldPixels || badClear ? 6 : 0;
+        Check(verified() == !mismatch && error == expectedError &&
             valid == (expired ? 1u : mismatch ? 0u : 8u), "depth receipt");
         if (scaled) {
             auto observed = Load<int (__cdecl *)(float*,float*,unsigned*,unsigned*)>(dll, "ProbeScaledDepth");
@@ -186,7 +206,7 @@ int wmain(int argc, wchar_t** argv) {
             unsigned raw{}, samples{};
             Check(observed(&n, &f, &raw, &samples) == (!mismatch && !omitSkip), "scale receipt");
             if (!mismatch && !omitSkip) {
-                Check(n == .0625f && f == 12.5f && samples == 7056 && raw &&
+                Check(n == (recalibrated ? .125f : .0625f) && f == (recalibrated ? 10.f : 12.5f) && samples == 7056 && raw &&
                       final.tick == 11 && final.finished == 11 && final.outcome == static_cast<int>(Outcome::Skipped),
                       "scaled endpoints, coverage and final skip");
                 std::printf("scaled raw=%u samples=%u\n", raw, samples);
@@ -451,4 +471,19 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("%ls: submitted=%llu pairs=%llu time=%llu failure=%d\n", argv[2], submitted, pairs, time, error);
     Check(submitted == 3 && pairs == (expected ? 2u : 3u) && time == last && error == expected, "probe result");
     FreeLibrary(dll);
+    return 0;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    Check(argc == 3 || argc == 4, "absolute loader path and case");
+    const bool recover = !wcscmp(argv[2], L"depth-scale-recover");
+    Check(recover == (argc == 4), "recovery requires both loaders");
+    if (!recover) return RunProbe(argv);
+    // Retire the original host before loading the independent forward chart.
+    // Keep the production host DLL loaded so its generation counter persists.
+    wchar_t baseline[] = L"depth-scale-original";
+    wchar_t* original[] = {argv[0], argv[3], baseline};
+    Frame retired{};
+    Check(RunProbe(original, &retired) == 0 && retired.generation, "original chart drained");
+    return RunProbe(argv, nullptr, &retired);
 }
