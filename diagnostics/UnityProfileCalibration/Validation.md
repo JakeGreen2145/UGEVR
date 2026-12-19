@@ -13,9 +13,11 @@ python -B tests/test_session_calibration.py
 
 The third command compiles the same runtime source and build entry point against Unity 2019.4.31f1 editor assemblies without running Unity. Set `-p:UnityEditorDir=PATH` for a different installation location of that release. The final command attaches the controller to the managed camera test surface. It uses the same scenario and assertions as the controlled player route. The exportable view receipt starts with the first pair composed before the first heartbeat. Scalar position and rotation checks use known offsets and trigonometry independent of the production quaternion implementation.
 
-## Exclusive headless validation
+## Headless player procedure
 
-Use the approved exact source commit, a fresh run directory, the repository's reviewed .NET and Python toolchains with PyYAML, and a trusted Unity 2019.4.31f1 editor. The queue's sole validator must have separate authorization to run both the headless editor build and its disposable player. Allow 180 seconds total with the desktop tools already built. The Firewatch request remains independent.
+The implementation worker runs the applicable self-contained repository checks above. Apply the [resource-based validation policy](../../docs/agents/pr-validation.md#resource-classification-and-exclusive-queue) before any headless run. The fixture uses Null graphics, synthetic inputs and a disposable project. Those facts alone establish no GPU or shared-resource requirement. If the editor installation, license or another resource is shared or its isolation is uncertain, stop for trusted classification. Only confirmed exclusive scope uses the queue.
+
+This procedure grants no launch authorization. The recorded attempt below has no retry. Any later authorized run requires the reviewed exact source commit, a fresh run directory, the repository's reviewed .NET and Python toolchains with PyYAML, and a trusted Unity 2019.4.31f1 editor. Retain the reviewed 120-second editor and 60-second runner caps unless separately authorized. An editor timeout ends the attempt before the player starts, even if that editor later exits successfully. Firewatch, SteamVR, saves and existing holds remain separate.
 
 From the reviewed repository root:
 
