@@ -3,11 +3,12 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from UnityD3D12.observe import VERSION, digest, load, read_bound, require, run_once, save
+from UnityD3D12.observe import VERSION, digest, load, read_bound, require, save
 
 PLUGIN = "Assets/Plugins/x86_64/UgevrV5Player.dll"
 EXE = "UnityV5PlayerProbe.exe"
@@ -66,15 +67,17 @@ def verify(log):
     events = [s for s in lines if s.startswith("UGEVR_V5")]
     require(len(events) == 1, "Expected one v5 observation")
     match = re.fullmatch(
-        r"UGEVR_V5 pass frames=(\d+) cleanup=(\d+) epoch=(\d+) boot=(\d+) render=(\d+) marker=(\d+) callbacks=1 "
+        r"UGEVR_V5 pass frames=(\d+) cleanup=(\d+) route=GL issuer=(\d+) epoch=(\d+) "
+        r"boot=(\d+) render=(\d+) marker=(\d+) callbacks=1 invalid=0 "
         r"left=13x7,(?P<fmt>27|28),1 right=13x7,(?P=fmt),1 before=(\d+) submitted=(\d+) completed=(\d+) "
         r"take=3 privateFence=1 matched=91,91 drained=1", events[0])
     require(match, events[0])
-    frames, cleanup, epoch, boot, render, marker, fmt, before, submitted, completed = map(int, match.groups())
+    frames, cleanup, issuer, epoch, boot, render, marker, fmt, before, submitted, completed = map(int, match.groups())
+    require(0 < issuer < 2**32 and issuer != boot, "Expected a separate rendering thread")
     require(2 <= frames <= 120 and 1 <= cleanup <= 30 and 0 < epoch < 2**64 and 0 < boot == render == marker < 2**32,
             "Invalid timing or callback identity")
     require(before < submitted <= completed < 2**64 - 1, "Invalid fence evidence")
-    return dict(unity=VERSION, renderer=versions[0], frames=frames, generation=epoch, thread=boot,
+    return dict(unity=VERSION, renderer=versions[0], frames=frames, generation=epoch, issuer=issuer, thread=boot,
                 format=fmt, before=before, submitted=submitted, completed=completed,
                 stereo="13x7 RGBA8 red/green", drained=True)
 
@@ -86,34 +89,84 @@ def commands(root, editor):
                         "-screen-width", "640", "-screen-height", "480"])
 
 
+def capture(root, name, args, cwd, limit):
+    log = root / (name + ".log")
+    command = args + ["-logFile", str(log)]
+    request = save(root / (name + "-request.json"), command)
+    try:
+        result = dict(exit=subprocess.run(command, cwd=cwd, timeout=limit).returncode)
+    except subprocess.TimeoutExpired:
+        result = dict(timeout=True)
+    return save(root / (name + "-exit.json"), dict(result, request=request,
+                log=digest(log) if log.is_file() else None))
+
+
+def read_stage(root, name, identity, args):
+    receipt = load(root / (name + "-exit.json"), identity)
+    path = root / (name + ".log")
+    command = load(root / (name + "-request.json"), receipt["request"])
+    require(command == args + ["-logFile", str(path)], "Unexpected " + name + " arguments")
+    require((type(receipt.get("exit")) is int and "timeout" not in receipt) or
+            (receipt.get("timeout") is True and "exit" not in receipt), "Invalid " + name + " receipt")
+    if receipt["log"] is None:
+        require(not path.exists(), "Unexpected " + name + " log")
+        return receipt, ""
+    return receipt, read_bound(path, receipt["log"]).decode("utf-8-sig", errors="replace")
+
+
+def outcome(stage, receipt, log):
+    code = receipt.get("exit")
+    if code != 0 or not log:
+        events = [s.strip() for s in log.splitlines() if s.strip().startswith("UGEVR_V5")]
+        return dict(status="failed", stage=stage, exit=code, timeout=code is None, observations=events)
+    if stage == "editor":
+        return None
+    try:
+        return dict(status="passed", stage=stage, exit=0, **verify(log))
+    except ValueError as error:
+        return dict(status="failed", stage=stage, exit=0, reason=str(error))
+
+
 def observe(root, expected, editor):
     plugin = preflight(root, expected, editor)
     args = commands(root, editor)
-    run_once(root, "editor", args["editor"], root, 240)
+    editor_id = capture(root, "editor", args["editor"], root, 240)
+    failure = outcome("editor", *read_stage(root, "editor", editor_id, args["editor"]))
+    if failure:
+        save(root / "run.json", dict(preflight=expected.lower(), editor=editor_id, outcome=failure))
+        return
     player = root / "Player"
     files = inventory(player, plugin)
     identity = save(root / "build.json", dict(preflight=expected.lower(), plugin=plugin, files=files,
-                    editor=digest(root / "editor-exit.json")))
-    run_once(root, "player", args["player"], player, 60)
-    save(root / "run.json", dict(build=identity, player=digest(root / "player-exit.json")))
+                    editor=editor_id))
+    player_id = capture(root, "player", args["player"], player, 60)
+    result = outcome("player", *read_stage(root, "player", player_id, args["player"]))
+    save(root / "run.json", dict(build=identity, player=player_id, outcome=result))
 
 
-def replay(root, expected):
-    run = json.loads((root / "run.json").read_bytes())
-    build = load(root / "build.json", run["build"])
+def replay(root, expected, failed_build=None, failed_exit=None):
+    legacy = failed_build is not None or failed_exit is not None
+    if legacy:
+        require(failed_build and failed_exit and not (root / "run.json").exists(), "Expected incomplete failed run")
+        run = dict(build=failed_build, player=failed_exit)
+    else:
+        run = json.loads((root / "run.json").read_bytes())
     info, files = inputs(root, expected)
+    args = commands(root, info["editorPath"])
+    if "editor" in run:
+        result = outcome("editor", *read_stage(root, "editor", run["editor"], args["editor"]))
+        require(result and result == run["outcome"] and run["preflight"] == expected.lower(), "Editor outcome drift")
+        return result
+    build = load(root / "build.json", run["build"])
     require(build["preflight"] == expected.lower() and build["plugin"] == files[PLUGIN] and
             inventory(root / "Player", files[PLUGIN]) == build["files"], "Player drift")
-    args = commands(root, info["editorPath"])
-    for name, identity in (("editor", build["editor"]), ("player", run["player"])):
-        receipt = load(root / (name + "-exit.json"), identity)
-        require(type(receipt.get("exit")) is int and receipt["exit"] == 0 and "timeout" not in receipt,
-                "Invalid " + name + " receipt")
-        path = root / (name + ".log")
-        log = read_bound(path, receipt["log"])
-        command = load(root / (name + "-request.json"), receipt["request"])
-        require(command == args[name] + ["-logFile", str(path)], "Unexpected " + name + " arguments")
-    return dict(verify(log.decode("utf-8-sig")), plugin=build["plugin"], build=run["build"])
+    require(not outcome("editor", *read_stage(root, "editor", build["editor"], args["editor"])), "Editor failed")
+    result = outcome("player", *read_stage(root, "player", run["player"], args["player"]))
+    if legacy:
+        require(result["exit"] not in (0, None), "Only failed player exits can be recovered")
+    else:
+        require(result == run["outcome"], "Player outcome drift")
+    return dict(result, plugin=build["plugin"], build=run["build"])
 
 
 if __name__ == "__main__":
@@ -122,9 +175,14 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--preflight-sha256", required=True)
     parser.add_argument("--editor", type=Path)
+    parser.add_argument("--failed-build-sha256")
+    parser.add_argument("--failed-exit-sha256")
     options = parser.parse_args()
     folder = options.root.resolve()
     if options.action == "observe":
-        require(options.editor, "Expected editor")
+        require(options.editor and not options.failed_build_sha256 and not options.failed_exit_sha256,
+                "Expected editor without replay arguments")
         observe(folder, options.preflight_sha256, options.editor.resolve())
-    print(json.dumps(replay(folder, options.preflight_sha256)))
+    result = replay(folder, options.preflight_sha256, options.failed_build_sha256, options.failed_exit_sha256)
+    print(json.dumps(result))
+    sys.exit(0 if result["status"] == "passed" else 1)
