@@ -97,7 +97,7 @@ try {
     Build-Managed src\UnityVRInjector.csproj
     Build-Managed controller\UGEVR.Controller\UGEVR.Controller.csproj
     if ($IncludeFrontend) {
-        Build-Managed frontend\UGEVR.Frontend\UGEVR.Frontend.csproj -p:BuildProjectReferences=false -p:UseAppHost=false
+        Build-Managed frontend\UGEVR.Frontend\UGEVR.Frontend.csproj '-p:BuildProjectReferences=false' '-p:UseAppHost=false'
     }
     Build-Managed sdk\managed\UGEVR.Pose.csproj '-p:TargetFrameworks=net35'
     Build-Managed tests\ContributorBuild\PoseRegistration.csproj
