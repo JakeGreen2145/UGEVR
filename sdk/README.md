@@ -92,6 +92,6 @@ dotnet ./tests/OpenVrPoseHost/bin/Release/net10.0/OpenVrPoseHost.dll
 The checks use synthetic matrices, the shipping bridge DLL and the managed
 host source. They cover coordinate conversion, generation replacement,
 callback failure, stale stop, reentrant teardown and expired borrows.
-Both game reference builds compile the integration. Actual Unity callback
+Both game reference builds compile the integration. The [controlled Unity Mono player](../diagnostics/UnityPoseHost/README.md) delivered four synthetic poses through the shipping bridge and verified borrow expiry, callback failure and deferred close. Independent client assembly registration was checked separately on the desktop CLR. Actual in-game callback
 timing, scene transitions, live game delivery and OpenXR publication remain
 unverified. Actions, frame resources, hooks and events remain open.
