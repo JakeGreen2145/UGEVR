@@ -18,19 +18,37 @@ try {
     $device = 'OPENXR_PROBE_DEPTH_DEVICE api=Direct3D11 vendor=1414 device=008c renderer=Microsoft Basic Render Driver '
     $depth = 'OPENXR_PROBE_DEPTH d24=8 reversed=yes near=0.05 far=10 drain=yes '
     $source = 'UGEVR OpenXR depth source DXGI left=19 right=19 writeRefusal=none '
-    $matched = @($start,$device,$source,$stop,$route,$depth,$cleanup,$ok)
+    $pairs = @(1..8 | ForEach-Object {
+        "OPENXR_PROBE_DEPTH_PAIR pair=$_ frame=$($_+1) time=$($_*11111111) pass=$($_*4+3) "
+    })
+    $prefix = @($start,$device,$source)
+    $suffix = @($stop,$route,$depth,$cleanup,$ok)
+    $matched = $prefix + $pairs + $suffix
     if (!(Read-Fixture $matched -Injected -MatchedDepth).passed) { throw 'Matched depth evidence rejected' }
+    $immediate = @(1..8 | ForEach-Object {
+        "OPENXR_PROBE_DEPTH_PAIR pair=$_ frame=$($_+1) time=$($_*11111111) pass=$($_+2) "
+    })
+    $fast = Read-Fixture ($prefix + $immediate + ($suffix -replace 'passes=35','passes=10')) -Injected -MatchedDepth
+    if (!$fast.passed -or ($fast.matchedDepth.pairPasses -join ',') -ne '3,4,5,6,7,8,9,10') {
+        throw 'Immediate depth completion sequence rejected'
+    }
     if ((Read-Fixture $matched -Injected).passed) { throw 'Unexpected depth evidence accepted' }
     foreach ($lines in @(
-        @($start,$device,$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$source,$source,$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$source.Replace('none','depth-format'),$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$source.Replace('right=19','right=44'),$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$source,$stop,$route,$cleanup,$ok),
-        @($start,$device.Replace('008c','0000'),$source,$stop,$route,$depth,$cleanup,$ok),
-        @($start,$device,$source,$stop,$route,$depth,$depth,$cleanup,$ok),
-        @($start,$device,$source,$stop,$depth,$route,$cleanup,$ok),
-        @($start,$device,$source,$stop,$route,$depth.Replace('near=0.05','near=0.5'),$cleanup,$ok)
+        ($prefix + $pairs[0..6] + $suffix),
+        ($prefix + $pairs[0] + $pairs + $suffix),
+        ($matched -replace 'frame=9','frame=8'),
+        ($matched -replace 'time=22222222','time=11111111'),
+        ($matched -replace 'pass=11 ','pass=7 '),
+        ($matched -replace 'passes=35','passes=36'),
+        ($matched -notmatch 'depth source'),
+        ($prefix + $source + $pairs + $suffix),
+        ($matched -replace 'writeRefusal=none','writeRefusal=depth-format'),
+        ($matched -replace 'right=19','right=44'),
+        ($matched -notmatch 'd24=8'),
+        ($matched -replace '008c','0000'),
+        ($prefix + $pairs + @($stop,$route,$depth,$depth,$cleanup,$ok)),
+        ($prefix + $pairs + @($stop,$depth,$route,$cleanup,$ok)),
+        ($matched -replace 'near=0.05','near=0.5')
     )) {
         if ((Read-Fixture $lines -Injected -MatchedDepth).passed) { throw 'Invalid depth evidence accepted' }
     }

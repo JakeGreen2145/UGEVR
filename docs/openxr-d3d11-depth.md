@@ -72,6 +72,23 @@ the same failure sequence on WARP, but the original player's backing format
 remains unknown. The host now reports source DXGI formats and a local write
 refusal independently of the XR call result.
 
+## Retained observations at b86dd8f
+
+The first player verified eight pairs with DXGI 19 on both inputs and D24
+output. The wrapper lost the numeric runner exit, so the attempt failed.
+The separate v2 attempt captured wrapper, runner and player exits of 1.
+The probe exceeded 360 desktop passes with no host snapshot available
+before drain. Cleanup reported tick 8 Submitted. Neither attempt passed
+all criteria.
+
+Only the matched-depth probe now synchronizes the render thread with a
+one-pixel readback after each injector pass, including startup. This prevents
+pending render work from consuming the desktop pass budget. Each submitted
+pair must complete at its scheduled frame and display time, with the next
+prediction issued, before the marker advances. The final empty prediction
+still drains on disable. This synchronization is for observation only and
+does not measure gameplay throughput.
+
 ## Exclusive controlled player procedure
 
 Only the assigned validator may run the following command after review and
@@ -91,9 +108,10 @@ the editor's device and pass record before it launches the player.
 
 Require a zero exit and a passing result under `evidence/unity-openxr-*`.
 Require one matching DXGI source record with `writeRefusal=none` before
-injector cleanup. The previous authorization was consumed by the failure
-at `4d57148`. Any replacement needs independent review and explicit new
-authorization for its exact commit and package.
+injector cleanup. Retain the eight `OPENXR_PROBE_DEPTH_PAIR` lines with
+their frame, display time and pass number. Prior authorizations are consumed.
+Any replacement needs independent review and explicit new authorization
+for its exact commit and package.
 Retain both engine revisions, both renderers and pass counts, the selected
 Microsoft WARP player device 1414:008c,
 package, binary, source and log hashes, distribution manifest and process

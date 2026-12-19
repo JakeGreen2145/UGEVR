@@ -89,7 +89,7 @@ public sealed class OpenXRProbe : MonoBehaviour
     }
     object owner;
     Behaviour injector;
-    bool injected;
+    bool injected, matchedDepth;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr GetModuleHandle(string name);
@@ -181,9 +181,8 @@ public sealed class OpenXRProbe : MonoBehaviour
         marker.transform.position = new Vector3(-10 * .4f / 128, 0, .4f);
     }
 
-    void FinishInjected()
+    void SynchronizeRenderThread()
     {
-        // Synchronize the eighth issued pair before OnDisable cancels queued work.
         var previous = RenderTexture.active;
         var pixel = new Texture2D(1, 1);
         try
@@ -192,6 +191,12 @@ public sealed class OpenXRProbe : MonoBehaviour
             pixel.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
         }
         finally { RenderTexture.active = previous; Destroy(pixel); }
+    }
+
+    void FinishInjected()
+    {
+        // Depth already synchronized this pair before advancing the marker.
+        if (!matchedDepth) SynchronizeRenderThread();
         var status = Status();
         if (status == null || (ulong)Field(status, "Finished") != lastFrame ||
             Field(status, "LastOutcome").ToString() != "Submitted")
@@ -202,7 +207,7 @@ public sealed class OpenXRProbe : MonoBehaviour
             GetModuleHandle("openvr_api.dll") != IntPtr.Zero || GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
             throw new InvalidOperationException("Missing disable drain or mixed runtime");
         Debug.Log("OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable");
-        if (Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevrDepth") >= 0)
+        if (matchedDepth)
         {
             var verified = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
                 GetProcAddress(module, "ProbeDepthVerified"), typeof(EnableCycle));
@@ -255,12 +260,13 @@ public sealed class OpenXRProbe : MonoBehaviour
             module = LoadLibraryExW(loader, IntPtr.Zero, 0x1100);
             if (module == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             string[] args = Environment.GetCommandLineArgs();
-            if (Array.IndexOf(args, "-ugevrDepth") >= 0 &&
+            matchedDepth = Array.IndexOf(args, "-ugevrDepth") >= 0;
+            if (matchedDepth &&
                 (!injected || SystemInfo.graphicsDeviceVendorID != 0x1414 || SystemInfo.graphicsDeviceID != 0x008c ||
                  SystemInfo.graphicsDeviceName != "Microsoft Basic Render Driver" ||
                  SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11))
                 throw new InvalidOperationException("Matched depth observation requires packaged D3D11 WARP");
-            if (Array.IndexOf(args, "-ugevrDepth") >= 0)
+            if (matchedDepth)
             {
                 CheckDepthShader();
                 Debug.Log(String.Format("OPENXR_PROBE_DEPTH_DEVICE api={0} vendor={1:x4} device={2:x4} renderer={3}",
@@ -447,6 +453,10 @@ public sealed class OpenXRProbe : MonoBehaviour
                     // Give each scheduled pair a distinct position. A delayed copy
                     // of a previous pair must fail even with correct frame metadata.
                     marker.transform.position = new Vector3(((int)scheduled * 4 - 14) * .4f / 128, 0, .4f);
+                    // The injector has already issued this pass. WARP readback
+                    // can outlast many desktop updates. Fence startup ticks too,
+                    // without pumping the owner or extending the pass budget.
+                    if (matchedDepth) SynchronizeRenderThread();
                     if (ObserveSubmission())
                     {
                         var frame = owner.GetType().GetProperty("LastScheduled", Instance).GetValue(owner, null);
@@ -454,6 +464,16 @@ public sealed class OpenXRProbe : MonoBehaviour
                         var number = (ulong)Field(frame, "Number");
                         if (time <= lastTime || number <= lastFrame)
                             throw new InvalidOperationException("Stale prediction");
+                        if (matchedDepth)
+                        {
+                            var completion = Status();
+                            if (completion == null) throw new InvalidOperationException("Depth host still busy after synchronization");
+                            OpenXRDepthProgress.Check(scheduled + 1, number, time,
+                                (int)Field(completion, "Tick"), (ulong)Field(completion, "Finished"),
+                                Field(completion, "LastOutcome").ToString(), Field(completion, "State").ToString());
+                            Debug.Log("OPENXR_PROBE_DEPTH_PAIR pair=" + (scheduled + 1) + " frame=" + number +
+                                " time=" + time + " pass=" + passes);
+                        }
                         if (focus != null)
                         {
                             // Restart adds two no-session ticks and two more empty periods.
@@ -612,6 +632,20 @@ public sealed class OpenXRProbe : MonoBehaviour
         done = true;
         if (failure != null) Debug.LogError("OPENXR_PROBE_FAILED " + failure);
         Application.Quit(failure == null ? 0 : 1);
+    }
+}
+
+internal static class OpenXRDepthProgress
+{
+    internal static void Check(ulong pair, ulong frame, ulong time, int tick, ulong finished, string outcome, string state)
+    {
+        // Tick 1 starts the session. The submit buffer ends with the next
+        // prediction, which remains outstanding until the next pair or stop.
+        if (pair < 1 || pair > 8 || frame != pair + 1 || time != pair * 11111111UL ||
+            tick != (int)pair + 2 || finished != frame || outcome != "Submitted" || state != "Running")
+            throw new InvalidOperationException("Depth completion mismatch for pair " + pair +
+                " frame=" + frame + " time=" + time + " tick=" + tick + " finished=" + finished +
+                " outcome=" + outcome + " state=" + state);
     }
 }
 
