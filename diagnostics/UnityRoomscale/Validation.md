@@ -49,3 +49,22 @@ Write-Output $run
 The replay checks the actual before/after body and interaction positions against known geometry and scripted inputs. The entry face of the closed door is at X=1.5 and the capsule radius is .25. A partial sweep stops at the face within the skin tolerance. A second push stays blocked, and opening the door while the pose is held produces no replay. Reverse movement and fresh displacement still work. Gravity, parent translation and teleport appear before the roomscale sweep. View observations verify that accepted horizontal movement does not double the tracked camera displacement and vertical tracking survives. The other controller remains at its original position.
 
 Retain the build and player logs, source commit, binary hashes, phase receipt, replay result and process cleanup result. Replay is available without launching Unity by passing a retained receipt to `verify.py`. This fixture covers the cooperative movement authority and collision response. Production session activation, other motors, independent head contact and fade, physical qualification and compatibility with commercial games require separate evidence.
+
+## Controlled result at f2693d6
+
+One claimed Unity 2019.4.31f1 x64 Mono fixture passed with the Null graphics
+device. The editor built the fresh project in 84.09 s and the player ran
+in 4.97 s. Both exited zero. Independent replay accepted all 20 phase
+receipts, including the blocked sweep, fresh displacement after the door
+opened, view correction and the unchanged second controller.
+
+The queue recorded a pass. The checkout remained clean and no owned
+process remained. The disposable project and receipts are retained in
+`X:\roomscale-f2693d6`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| phases.jsonl | `9c830ae545208ffd9da4e962aa43c2722726fdf07e3f23815b521a8e95fedf05` |
+| player.log | `ac1a4a406f13ff34dec4d971da85f698244f7a4b99e3aa38f6459210feac948a` |
+| player-hashes.json | `fb193d52e3e949f1d85a3286594c963a8711910f3b5c77a30489c674cc2ebeb8` |
+| build.log | `afaef6622a12b894196087ea001eb1505845c550e0e39ec46e5e7f857a6965ad` |
