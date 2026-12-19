@@ -61,6 +61,15 @@ driver log separately for two active bindings, zero events, no drops or
 binding failures and graceful cleanup. The pulse replay requires actual
 events and cannot certify a read-only run.
 
+### Paired button control
+
+The separate `--inspect-isolated-controls` mode uses a different manifest.
+It adds two boolean actions bound to the simulated left and right A buttons
+in the same set as the vibration outputs. Each sample inspects outputs
+first, then inputs. The control tests binding visibility only. It neither
+presses buttons nor submits haptics. All four routes must independently
+resolve to qualify. No input origin can substitute for an output origin.
+
 ## Finite action mode (separate authorization required)
 
 The single argument `--send-isolated-finite-actions` opts into production
@@ -176,3 +185,24 @@ type. This does not reveal what SteamVR wrote. The updated inspector
 records mode, slot and source type, and treats two empty paths as missing
 data for continued observation only. The retained run cannot establish
 whether the paths or origins become available later.
+
+### Paired observation on SteamVR 2.19.7
+
+In `openvr-0fad225969944b4784f4c0ae921442a5`, the control manifest
+(SHA-256 prefix `7bc050178aef`, binding `4f385d82cce1`) produced 24
+observations with stable action and source handles. Legacy mode was false.
+All four actions returned `NoData` for both queries before the first update
+(22-39 ms). At each subsequent sample (76-78, 113-115, 271-273,
+1030-1031 and 2026-2028 ms), both queries succeeded for every action.
+
+| Route | Binding metadata | Origin |
+| --- | --- | --- |
+| Left and right A | One button/click row per hand with exact device and /input/a paths | One per hand matching its source and index (1, 2) |
+| Left and right vibration | One haptic/vibration row per hand with empty device, input path and source type | Zero for each hand |
+
+The inspector completed with `ready=False` and exit 1. Driver cleanup
+recorded zero events, drops and binding failures. Shutdown was graceful
+in 41.44 seconds. Waiting through two seconds exposed no vibration identity
+in this setup despite resolved button bindings. This does not establish
+whether other runtimes or manifests support vibration origin lookup.
+The vibration-only delivery requirements remain unchanged.
