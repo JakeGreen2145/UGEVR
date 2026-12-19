@@ -13,7 +13,8 @@ try {
         src\EngineCallbacks.cs src\CameraLifetime.cs src\RenderActivity.cs tests\OpenXRBuiltInSurface.cs `
         tests\OpenXRInjectorRecoveryContract.cs
     if ($LASTEXITCODE) { throw 'Recovery contract compilation failed.' }
-    foreach ($case in 'loss','frame','pending','changed','protocol','events','device','instance','exit','none','disable','stop',
+    foreach ($case in 'owner','scheduler','late-stop','late-protocol','camera',
+        'loss','frame','pending','changed','protocol','events','device','instance','exit','none','disable','stop',
         'conflict','escalate','release','timeout','color','space','session','destroy','missing','allocation') {
         & $exe $case -ugevrOpenXR $loader
         if ($LASTEXITCODE) { throw "Recovery check failed for $case" }

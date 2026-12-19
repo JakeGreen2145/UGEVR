@@ -168,6 +168,7 @@ namespace Ugevr
             Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0
         };
         internal static Action creating = delegate {};
+        internal static Action reading = delegate {};
         internal static int live, created;
         readonly int offset;
         internal static int destroyInstance;
@@ -200,6 +201,7 @@ namespace Ugevr
         }
         internal bool Read(out Status status)
         {
+            reading();
             status = snapshot;
             status.Tick = tick;
             status.DestroyInstance = destroyInstance;

@@ -36,7 +36,12 @@ public partial class Injector : UnityEngine.Object
     bool isActiveAndEnabled = true, runtimeReady = false;
     object system = null;
     Camera source = new GameObject("desktop").AddComponent<Camera>();
-    Camera SelectCamera() { return source; }
+    bool cameraError;
+    Camera SelectCamera()
+    {
+        if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }
+        return source;
+    }
     static class ExistingXr
     {
         internal static bool active;
@@ -88,8 +93,22 @@ public partial class Injector : UnityEngine.Object
         Host.snapshot.RequiredRestart = Host.Restart.Session;
         Host.snapshot.Stage = 9;
         Host.snapshot.SessionState = 7;
+        int reads = 0;
         switch (scenario)
         {
+            case "owner":
+            case "scheduler":
+            case "late-stop":
+            case "late-protocol":
+                Host.failed = false;
+                Host.reading = delegate {
+                    if (++reads != (scenario == "owner" ? 2 : 3)) return;
+                    Host.failed = true;
+                    if (scenario == "late-stop") StopOpenXR();
+                    if (scenario == "late-protocol") Host.snapshot.Failure = -37;
+                };
+                break;
+            case "camera": Host.failed = false; cameraError = true; break;
             case "frame":
             case "pending":
                 Host.snapshot.Stage = 14;
@@ -125,7 +144,8 @@ public partial class Injector : UnityEngine.Object
         };
         PumpOpenXR();
         Check(reserved, "early release");
-        if (scenario == "loss" || scenario == "frame" || scenario == "pending")
+        if (scenario == "loss" || scenario == "frame" || scenario == "pending" ||
+            scenario == "owner" || scenario == "scheduler")
         {
             Check(first.Drained && openXR != first && !openXR.Calibrated && !stopXR &&
                 Host.created == 2 && Host.takes == 1 && !rival.StartInjector(), "handoff");
