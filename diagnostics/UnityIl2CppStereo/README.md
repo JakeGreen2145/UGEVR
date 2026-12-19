@@ -114,3 +114,29 @@ inspection time. These supplemental copies were collected manually and lack
 a build-time manifest association. They cannot prove final binary execution.
 Both builds passed this inspection, including the failed shader build.
 Only the D3D11 build with the serialized marker passed runtime replay.
+
+## Merged ownership and event handling on 633b462
+
+A separate controlled Unity 2019.4.31f1 Windows x64 IL2CPP build included
+the retained startup camera identity check and the OpenXR LOCAL-space
+event handling from #134. The preflight refused an initial same-ID
+replacement as well as changes during rendering. The generated application
+C++ contained the StartupCamera.ReadSource call. Both scheduler signatures,
+their generated bodies and all twelve required native bindings passed the
+supplemental inspection before player startup.
+
+One D3D11 player run and offline replay verified eight moving stereo pairs
+in 18 passes, generation 1 frames 2 through 9. The final unconsumed
+prediction was skipped and tick 10 drained. All four teardown results
+were zero. Camera restoration, native camera cleanup and exit succeeded.
+This verifies the integrated steady-state route. Camera replacement and
+LOCAL-space changes were not induced in this player.
+
+| Artifact | SHA256 |
+| --- | --- |
+| Build manifest | 1da5d5bcad4afc87b1f1ff913526f86623b0ae64416d19aaf8fa5b7738e41d53 |
+| GameAssembly.dll | 2c22dfaf7fd6181c12bc0d93cca876d18a874e37aab0ec666ee8b3d71eb05137 |
+| UGEVR.OpenXR.dll | 0036de4dbb55f71503c6ae9785f62f4ca489ef5a78c657bb59a650e7ed991b29 |
+| Scripted loader | ca660da2d69b171f9caa48d661b809308b5a83ca0ab8c2e6278e6677c4d05bd7 |
+| UgevrCamera.dll | 18bdf05e0ef646bea0c5921919430d0b09f0c142f9d58bac85b848fda3081ed0 |
+| Player log | 4aee0d951c028f1b2cc9f66cb34380f77d377a504fe9627d03c3eec409646992 |
