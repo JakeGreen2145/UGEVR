@@ -130,6 +130,14 @@ managed host process with the same disposable store, and verifies relaunched
 composition and fresh approval after scene replacement or respawn. It checks
 missing and ambiguous paths, unsupported component types, and unsave without
 removing the selection.
+
+Run `python -B tests/CameraMount/run.py --selector-roles-only` for the standalone
+named-role lifecycle fixture. The disposable controller store and fresh managed
+host verify independent mount and attachment approvals. For each role the
+fixture exercises missing and ambiguous paths, refuses approval from before
+respawn, and resumes only after fresh approval while the other role stays
+active. It also checks saved rule removal and selector isolation. The same
+lifecycle runs in the full suite. These are managed stand-in scenarios.
 The fixture checks independent positions and axes for both composed and
 temporarily applied eye poses as the parent moves and turns about two axes.
 The managed bone fixture starts from a third-person chase pose with a

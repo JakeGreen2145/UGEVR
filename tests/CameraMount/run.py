@@ -40,6 +40,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unity-managed", type=Path,
                         help="Optional Unity 2019 Editor/Data/Managed path for reference compilation")
+    parser.add_argument("--selector-roles-only", action="store_true",
+                        help="Run only the named attachment and mount lifecycle fixture")
     args = parser.parse_args()
     dotnet = shutil.which("dotnet")
     if dotnet is None:
@@ -50,7 +52,8 @@ def main():
             run(dotnet, "build", project, "-c", "Release", "--artifacts-path", work / (name + "-artifacts"),
                 "-o", work / name, "-p:NuGetAudit=false", "-v:q")
         check_unity_references(work, args.unity_managed)
-        run(dotnet, work / "mount/CameraMount.dll", work / "controller/UGEVR.Controller.dll", work,
+        mode = ["--selector-roles-only"] if args.selector_roles_only else []
+        run(dotnet, work / "mount/CameraMount.dll", *mode, work / "controller/UGEVR.Controller.dll", work,
             timeout=60)
 
 
