@@ -53,6 +53,7 @@ var game = "assigned:802937e8-c98a-41cc-a06a-5cc65504e60d";
 var build = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(CameraMount).Assembly.Location)));
 MountPersistenceChecks.Run(cli, directory);
 SelectorRoleChecks.Run(cli, directory);
+TransformInspectionChecks.Run();
 
 Dictionary<string, string> Select(string action, bool wrongBuild = false)
 {

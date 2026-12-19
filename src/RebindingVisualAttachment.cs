@@ -93,7 +93,8 @@ namespace Ugevr
         public sealed class DetachPreview
         {
             public const int MaxTargets = 32;
-            public ReadOnlyCollection<AuthoringHandle> Targets { get; }
+            public ReadOnlyCollection<AuthoringHandle> Targets { get { return targets; } }
+            readonly ReadOnlyCollection<AuthoringHandle> targets;
             readonly RebindingVisualAttachment[] owners;
             readonly Thread thread;
             bool consumed;
@@ -102,7 +103,7 @@ namespace Ugevr
             {
                 this.thread = thread;
                 this.owners = owners;
-                Targets = Array.AsReadOnly(targets);
+                this.targets = Array.AsReadOnly(targets);
             }
 
             public AuthoringStatus Confirm()
