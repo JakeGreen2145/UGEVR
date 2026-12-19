@@ -58,6 +58,31 @@ the handle and the object path before reading the fixed, built-in Unity
 properties. The observation contains no live component and grants no edit
 approval. It does not change the desktop export schema or inspect scripts.
 
+## Export the selected component's field declarations
+
+For type investigation, resolve a component row and call
+`browser.ExportComponentFields(approvedRoots, handle, explicitlyEnabled: true, out var yaml)`
+on the Unity thread after the author opts into metadata export. The component
+and its owner must still be unique and match the original handle. A
+GameObject selection, ambiguity, replacement or destroyed component returns
+no export. Write or display the result only after `Complete`. The browser
+does not write files.
+
+The first flow-style YAML row contains `ugevr-component-fields-v1`, the scene
+name, the exact component type and literal path segments. Each subsequent
+row contains a declared public instance field name and its assembly-qualified
+type. Rows are sorted ordinally by their encoded text. Private, inherited
+and static fields, properties, methods, attributes and field values are
+outside this export. No game getter or method runs. An empty field list can
+reflect stripping and does not prove absence of fields in the source.
+
+The export accepts at most 64 field declarations, reuses the browser's
+512-code-unit text limit, and caps the escaped output at 128 KiB. CLR
+reflection returns one field array before the count check. An overflow or
+unavailable metadata returns no partial rows. This path targets Mono with
+available CLR metadata. It does not provide automatic event hooks or
+IL2CPP/AOT coverage.
+
 ## Saving and rediscovering a selection
 
 The offline controller stores one explicitly selected row per game and build under `games/<game-id digest>/personal/selectors/<build-sha256>.yaml` in the specified profile store. It does not change profile settings, launch a player or grant permission to edit objects. The author supplies the approved row and build identity. The controller cannot verify the live scope, uniqueness or installed build.

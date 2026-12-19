@@ -173,6 +173,7 @@ class Program
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
         CameraViewChecks.Run();
         CameraInspectionChecks.Run();
+        ComponentMetadataChecks.Run();
         Console.WriteLine("Authoring operations passed " + checks + " checks.");
         ReferenceChecks.Run();
         RendererScopeChecks.Run();
