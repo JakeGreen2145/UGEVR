@@ -35,7 +35,7 @@ $manifest = @(
 $packages = Join-Path $Destination 'Project/Packages'
 $settings = Join-Path $Destination 'Project/ProjectSettings'
 New-Item -ItemType Directory -Path $packages, $settings | Out-Null
-'{"dependencies":{"com.unity.modules.vr":"1.0.0"}}' | Set-Content -Encoding ascii -LiteralPath (Join-Path $packages 'manifest.json')
+'{"dependencies":{"com.unity.modules.ui":"1.0.0","com.unity.modules.vr":"1.0.0"}}' | Set-Content -Encoding ascii -LiteralPath (Join-Path $packages 'manifest.json')
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ascii -LiteralPath (Join-Path $settings 'ProjectVersion.txt')
 $manifest | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $Destination 'source-hashes.json')
 $revision | Set-Content -Encoding ascii -LiteralPath (Join-Path $Destination 'source-commit.txt')

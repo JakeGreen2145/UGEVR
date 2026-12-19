@@ -20,7 +20,7 @@ namespace Ugevr
         {
             var shader = Shader.Find("Unlit/Texture");
             if (!shader || !shader.isSupported) throw new InvalidOperationException("Flat display shader unavailable.");
-            material = new Material(shader);
+            material = new Material(shader) { name = "UGEVR Flat Display" };
         }
 
         internal void Draw(RenderTexture source, RenderTexture[] eyes, StereoOptics optics)

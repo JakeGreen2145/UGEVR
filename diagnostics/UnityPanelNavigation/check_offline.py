@@ -49,14 +49,14 @@ def check_unity_modules(stage, runtime_project):
     manifest = json.loads(
         (stage / "Project/Packages/manifest.json").read_text(encoding="utf-8-sig")
     )
-    if manifest.get("dependencies") != {"com.unity.modules.vr": "1.0.0"}:
-        raise RuntimeError("Expected only the built-in Unity VR module in the staged manifest.")
+    if manifest.get("dependencies") != {"com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}:
+        raise RuntimeError("Expected only the built-in Unity UI and VR modules in the staged manifest.")
 
-    vr = ElementTree.parse(runtime_project).findall(
-        "./ItemGroup/Reference[@Include='UnityEngine.VRModule']"
-    )
-    if len(vr) != 1 or vr[0].get("HintPath") != "$(UnityManaged)/UnityEngine/UnityEngine.VRModule.dll":
-        raise RuntimeError("Reference compile must explicitly bind the staged Unity VR module.")
+    project = ElementTree.parse(runtime_project)
+    for name in ("UnityEngine.UIModule", "UnityEngine.VRModule"):
+        matches = project.findall(f"./ItemGroup/Reference[@Include='{name}']")
+        if len(matches) != 1 or matches[0].get("HintPath") != f"$(UnityManaged)/UnityEngine/{name}.dll":
+            raise RuntimeError(f"Reference compile must explicitly bind staged {name}.")
 
 
 def check_fixture_sources(directory, compile_sources):

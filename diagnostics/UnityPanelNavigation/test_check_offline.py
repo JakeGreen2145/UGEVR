@@ -23,21 +23,23 @@ class OfflineChecks(unittest.TestCase):
 
             check_offline.check_fixture_sources(fixture, [known, added])
 
-    def test_staged_vr_module_matches_reference_compile(self):
+    def test_staged_ui_and_vr_modules_match_reference_compile(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             packages = stage / "Project/Packages"
             packages.mkdir(parents=True)
             manifest = packages / "manifest.json"
             project = check_offline.ROOT / check_offline.RUNTIME_PROJECT
-            for dependencies in ({}, {"com.unity.modules.vr": "2.0.0"},
-                                 {"com.unity.modules.vr": "1.0.0", "com.unity.xr.management": "4.0.0"}):
+            expected = {"com.unity.modules.ui": "1.0.0", "com.unity.modules.vr": "1.0.0"}
+            for dependencies in ({}, {"com.unity.modules.vr": "1.0.0"},
+                                 dict(expected, **{"com.unity.modules.vr": "2.0.0"}),
+                                 dict(expected, **{"com.unity.xr.management": "4.0.0"})):
                 with self.subTest(dependencies=dependencies):
                     manifest.write_text(json.dumps({"dependencies": dependencies}), encoding="utf-8")
                     with self.assertRaisesRegex(RuntimeError, "staged manifest"):
                         check_offline.check_unity_modules(stage, project)
 
-            manifest.write_text('{"dependencies":{"com.unity.modules.vr":"1.0.0"}}', encoding="utf-8")
+            manifest.write_text(json.dumps({"dependencies": expected}), encoding="utf-8")
             check_offline.check_unity_modules(stage, project)
             missing_reference = stage / "missing_reference.csproj"
             missing_reference.write_text("<Project><ItemGroup /></Project>", encoding="utf-8")
