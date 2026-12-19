@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using Ugevr;
 using State = Ugevr.ChartWire.State;
 
@@ -67,13 +68,59 @@ internal static partial class Program
             }
             await Refused(HostedChart(["stop", "--session-dir", dir, "--expected-run-id", current["run_id"]]),
                           "Missing --process-id");
-            FlatYaml.Write(state, new(current) { ["state"] = "unavailable" });
-            await Refused(HostedChart(["wait-invitation", "--session-dir", dir,
-                "--expected-run-id", current["run_id"]]), "window closed");
+            foreach (var (key, value) in new[] { ("state", "unavailable"), ("exit_code", "0"),
+                                                  ("cleanup_complete", "true") })
+            {
+                FlatYaml.Write(state, new(current) { [key] = value });
+                await Refused(HostedChart(["wait-invitation", "--session-dir", dir,
+                    "--expected-run-id", current["run_id"]]), "window closed");
+            }
+            // No retained fixture needed to exercise the pending-response
+            // cancellation path. The identity error must survive pipe cleanup.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
+            bool disposed = false;
+            async Task<State> Silent()
+            {
+                try { await Task.Delay(Timeout.Infinite, deadline.Token); return State.Invited; }
+                finally { disposed = true; }
+            }
+            var pending = WaitForReceiver(Silent(), () => throw new IOException("creation_time_mismatch"), deadline);
+            try { await pending; throw new Exception("Stale callback accepted"); }
+            catch (IOException e) when (e.Message == "creation_time_mismatch") { }
+            Require(disposed && deadline.IsCancellationRequested);
             Require(!File.Exists(Path.Combine(dir, "chart-owner")));
         }
         finally { folder.Delete(true); }
         Console.WriteLine("Selected desktop refused stale, reused, ambiguous and missed invitations.");
+    }
+
+    static async Task MissedStartup(string dir, Dictionary<string,string> running)
+    {
+        string state = Path.Combine(dir, "chart.yaml");
+        string id = running["run_id"];
+        Task<int> Wait() => HostedChart(["wait-invitation", "--session-dir", dir,
+            "--expected-run-id", id, "--timeout-seconds", "10"]);
+
+        // PID published but no receiver yet. Closing the session must end
+        // the outstanding connect without waiting out the original deadline.
+        FlatYaml.Write(state, running);
+        var missing = Wait();
+        Require(!missing.IsCompleted);
+        FlatYaml.Write(state, new(running) { ["state"] = "unavailable" });
+        await Refused(missing.WaitAsync(TimeSpan.FromSeconds(4)), "window closed");
+
+        // A pipe exists but no startup callback sends its challenge. Replace
+        // the process creation identity only after the client has connected.
+        FlatYaml.Write(state, running);
+        using var server = new NamedPipeServerStream(ChartWire.Name(Guid.Parse(id), Pid, Ticks),
+            PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var connected = server.WaitForConnectionAsync(Cancellation.Token);
+        var stalled = Wait();
+        await connected.WaitAsync(TimeSpan.FromSeconds(4));
+        FlatYaml.Write(state, new(running) { ["process_start_utc_ticks"] = Number(Ticks + 1) });
+        await Refused(stalled.WaitAsync(TimeSpan.FromSeconds(4)), "session replaced");
+        Require(await server.ReadAsync(new byte[1], Cancellation.Token) == 0);
+        Require(!File.Exists(Path.Combine(dir, "chart-owner")));
     }
 
     // Exercise public chart parsing and receipt I/O against a private prepared
@@ -94,13 +141,17 @@ internal static partial class Program
             string id = session["run_id"];
             using var text = new StringWriter();
             Console.SetOut(text);
-            var wait = HostedChart(["wait-invitation", "--session-dir", dir, "--expected-run-id", id]);
-            Require(!wait.IsCompleted);
+            var prepared = new Dictionary<string,string>(session);
             session["mode"] = "desktop";
             session["owned_process"] = "false";
             session["process_id"] = Number(Pid);
             session["process_start_utc_ticks"] = Number(Ticks);
             session["state"] = "running";
+            await MissedStartup(dir, session);
+            Require(text.ToString() == "");
+            FlatYaml.Write(state, prepared);
+            var wait = HostedChart(["wait-invitation", "--session-dir", dir, "--expected-run-id", id]);
+            Require(!wait.IsCompleted);
             FlatYaml.Write(state, session);
             var log = new List<string>();
             using var receiver = new Receiver(Guid.Parse(id), log.Add);

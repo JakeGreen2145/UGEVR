@@ -167,7 +167,7 @@ internal static partial class Program
             ["process_id"] = Pid.ToString(), ["process_start_utc_ticks"] = Ticks.ToString(),
             ["executable"] = Environment.ProcessPath, ["run_id"] = run.ToString("N"),
             ["state"] = "running", ["mode"] = "desktop", ["owned_process"] = "false",
-            ["receiver_sha256"] = ChartFiles.Receiver
+              ["receiver_sha256"] = ChartFiles.Receiver, ["cleanup_complete"] = "false"
         };
         var options = new Options(["--process-id", Pid.ToString(), "--process-start-utc-ticks", Ticks.ToString(),
                                    "--expected-run-id", run.ToString("N")]);
