@@ -8,12 +8,11 @@ cannot supply compositor evidence.
 ## Staging decision
 
 **Blocked for external delivery.** The shared driver and observation
-inventory is in `docs/openxr-steamvr-collector.md` at OpenXR candidate
-`4d6ade4a1a24e18baec56ce2bf5803132bc3af1c`. This section
+inventory is in the [SteamXR collector plan](../../docs/openxr-steamvr-collector.md). This section
 records the D3D12 inputs to that inventory. Neither staging nor replay
 authorizes a player build, a driver change or an external session.
 
-The 16 external-scene paths in `61ce754...65f06f5` require **triage**
+The original 16 external-scene paths in `61ce754...65f06f5` required **triage**
 under the deployed `60a67865` catalog. This comparison includes the
 optional physics reference from #557 in both trees. Recheck against
 the actual merge base before admission. The
@@ -30,7 +29,7 @@ The other eight paths select `controller`, `integrity`, `links`, `syntax`,
 `v5-mono-offline` and `v5-transport` plus exclusive `v5-mono` through
 `diagnostics/UnityV5Mono/Loader.inl`. That private scripted regression
 cannot exercise the external loader. Obtain trusted coverage for the
-eight paths above and recompute the exact plan before submission. Keep
+eight paths above and the new offline entry below. Recompute the exact plan before submission. Keep
 external delivery a separate obligation even if the scripted check passes.
 
 ## Controlled validation order
@@ -55,20 +54,27 @@ external delivery a separate obligation even if the scripted check passes.
 
 ## Offline preparation
 
-From a reviewed clean checkout, use a fresh output directory. Run only
-when local compiler and CPU WARP work is permitted.
+From a clean Windows checkout with Git, Python 3.10+, Windows PowerShell,
+Unity 2019.4.31f1 Hub references, VS x64 build tools, the Windows 10 SDK
+with x64 FXC, .NET SDK and cached net35 reference packages, place the
+[pinned BepInEx archive](../../docs/contributor-build.md) in `downloads`
+or the current user's `Downloads`. No prior build or unpacked vendor
+directory is required. The isolated check uses tracked sources, checks
+the ZIP digest and disables package feeds in its temporary workspace.
 
 ```powershell
-$env:MSBUILDDISABLENODEREUSE = '1'
-$env:UseSharedCompilation = 'false'
-./scripts/Test-OpenXRD3D12Session.ps1
-python -B -m unittest diagnostics.UnityV5External.test_receipt diagnostics.UnityV5Mono.test_observe.Package
-./diagnostics/UnityV5External/Prepare.ps1 -Root ./build/v5-external-stage
+python -I -S -B diagnostics/UnityV5External/check_offline.py
 ```
 
-Require each command to exit zero before proceeding. Preparation compiles
-the scene references and stages the shipping overlay without a loader.
-It does not compile the Unity shader or validate the compositor output.
+Require exit zero and exactly one of each marker, `PASS V5 external overlay and shader VS PS`
+and `PASS V5 external receipt controls`. FXC checks the extracted shader
+model 5 entry points. Unity shader import and rendering remain unverified.
+Run `scripts/Test-OpenXRD3D12Session.ps1` and the existing Mono package
+suite separately under their own CPU WARP checks.
+
+For separately approved staging use `diagnostics/UnityV5External/Prepare.ps1 -Root <fresh-directory>`
+with the pinned BepInEx references prepared. This creates a scene project
+and the shipping overlay without a loader.
 Keep the Project and Overlay directories separate. Retain the approved
 archive digest and bind the editor, the real external loader and the
 runtime installation to independently reviewed identities.
