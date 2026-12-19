@@ -19,8 +19,27 @@ profile suggestions, action spaces and session ordering. It logs one sync per
 focused prediction and independently checks view location, projection layer count
 and display time. A managed recipient checks copied poses and actual calls to a
 recording gamepad through the existing paired mapper. Expected results include
-four admissions, four mapped writes and four neutral releases for each handedness.
+six admissions, six mapped writes and six neutral releases for each handedness.
 The deliberately dropped release must end in a refusal with no second queue.
+
+### Independent hand pose checks
+
+Odd prediction ticks move the left hand and even ticks move the right.
+The managed contract reads the mapped pair from `OpenXRGameplay.Current`
+in both handedness modes. It derives each hand's step from predicted display
+time and checks all three coordinates and four quaternion components of
+each aim and grip. These are scripted LOCAL transforms in OpenXR coordinates.
+
+The final sequence keeps valid coordinates while removing right-grip
+position tracking on frames 32 and 33, then left-aim orientation tracking
+on frame 39. Each loss must clear the entire pair once, even when the other
+hand is tracked. Projection continues. Frame 34 restores fresh poses with
+the button held. Only three subsequent neutral samples allow gamepad
+readmission on frame 37. Separate managed checks reject repeated or older
+timestamps, a repeated frame with newer time and a previous generation.
+
+This checks a managed mapper recipient. It does not establish delivery
+of all four transforms to a public plugin, Unity component or game.
 
 ## Integration contract
 
