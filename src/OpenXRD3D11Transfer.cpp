@@ -9,7 +9,7 @@ static bool SupportedColor(DXGI_FORMAT format) noexcept {
 }
 
 TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
-    ID3D11Texture2D* right, ID3D11Texture2D* waitedImage) noexcept {
+    ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding) noexcept {
     if (!sessionDevice || !left || !right || !waitedImage)
         return TransferResult::MissingInput;
     if (left == right || left == waitedImage || right == waitedImage)
@@ -18,6 +18,7 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
     // Validate the complete pair before queuing even the first slice.
     ID3D11Texture2D* textures[] = {waitedImage, left, right};
     D3D11_TEXTURE2D_DESC target{};
+    DXGI_FORMAT leftFormat = DXGI_FORMAT_UNKNOWN;
     for (auto* texture : textures) {
         ID3D11Device* owner = nullptr;
         texture->GetDevice(&owner);
@@ -34,13 +35,21 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
             return TransferResult::UnsupportedLayout;
         if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0)
             return TransferResult::UnsupportedSamples;
-        if (!SupportedColor(desc.Format))
+        const bool linearSource = texture != waitedImage && encoding == EyeEncoding::LinearRGBA8;
+        if (linearSource) {
+            if (target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+                (desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS && desc.Format != target.Format))
+                return TransferResult::FormatMismatch;
+            if (texture == left) leftFormat = desc.Format;
+            if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
+        } else if (!SupportedColor(desc.Format)) {
             return TransferResult::UnsupportedFormat;
+        }
         if (texture == waitedImage) {
             target = desc;
             continue;
         }
-        if (desc.Format != target.Format)
+        if (!linearSource && desc.Format != target.Format)
             return TransferResult::FormatMismatch;
         if (desc.Width != target.Width || desc.Height != target.Height)
             return TransferResult::SizeMismatch;

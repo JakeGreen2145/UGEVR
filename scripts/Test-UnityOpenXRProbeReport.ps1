@@ -1,0 +1,44 @@
+# No Unity or runtime process. Exercise the same reader as -RunPlayer.
+$ErrorActionPreference = 'Stop'
+$reader = Join-Path $PSScriptRoot 'Read-UnityOpenXRProbe.ps1'
+$log = [IO.Path]::GetTempFileName()
+$cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
+$ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
+
+function Read-Fixture([string[]]$lines, [int]$code=0) {
+    [IO.File]::WriteAllLines($log, $lines)
+    & $reader -Log $log -ExitCode $code
+}
+
+try {
+    $report = Read-Fixture @($cleanup, $ok)
+    if (!$report.passed -or !$report.drained -or $report.pairs -ne 8 -or
+        $report.lastDisplayTime -ne 88888888 -or $report.passes -ne 35) { throw 'Valid projection rejected' }
+    foreach ($lines in @(
+        @($ok), @($cleanup), @($ok,$cleanup), @($cleanup,$cleanup,$ok), @($cleanup,$ok,$ok),
+        @($cleanup.Replace('finished=10','finished=9'),$ok),
+        @($cleanup.Replace('color=0','color=-1'),$ok),
+        @($cleanup.Replace('restart=None','restart=Device'),$ok),
+        @($cleanup,$ok.Replace('pairs=8','pairs=7')),
+        @($cleanup,$ok.Replace('88888888','88888889')),
+        @($cleanup,$ok.Replace('88888888','122222221')),
+        @($cleanup,$ok.Replace('passes=35','passes=361')),
+        @('OPENXR_PROBE_BEFORE_DRAIN phase=Failed',$cleanup,$ok),
+        @('OPENXR_PROBE_CLEANUP_FAILED timeout',$cleanup,$ok),
+        @($cleanup,$ok,'OPENXR_PROBE_FAILED release failed'),
+        @('Shader error in probe',$cleanup,$ok),
+        @('System.InvalidOperationException: injected',$cleanup,$ok)
+    )) {
+        if ((Read-Fixture $lines).passed) { throw "Accepted contradictory evidence $lines" }
+    }
+    $report = Read-Fixture @($cleanup,$ok) 1
+    if ($report.passed -or !$report.drained) { throw 'Exit failure lost' }
+    $first = 'OPENXR_PROBE_FAILED original failure'
+    $report = Read-Fixture @('OPENXR_PROBE_BEFORE_DRAIN phase=Failed',
+        $cleanup.Replace('color=0','color=-1'),$first,'OPENXR_PROBE_FAILED later failure') 1
+    if ($report.passed -or $report.failure -ne $first -or !$report.beforeDrain -or
+        !$report.cleanupFailure -or $report.drained) { throw 'Primary failure or cleanup evidence lost' }
+    Write-Output 'Probe report passed projection, timing, exit, cleanup and first-failure checks.'
+} finally {
+    Remove-Item -LiteralPath $log
+}

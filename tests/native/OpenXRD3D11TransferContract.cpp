@@ -19,8 +19,38 @@ static void Success(Warp& warp, DXGI_FORMAT format) {
         "caller retains texture ownership");
 }
 
+static void LinearUnityEyes(Warp& warp) {
+    using ugevr::openxr::EyeEncoding;
+    auto left = warp.Make(Color(1, DXGI_FORMAT_R8G8B8A8_TYPELESS), 11);
+    auto right = warp.Make(Color(1, DXGI_FORMAT_R8G8B8A8_TYPELESS), 123);
+    auto target = warp.Make(Color(2), 200);
+    auto copy = [&](Texture* r, Texture* dest) {
+        return CopyStereoD3D11(warp.device.Get(), left.Get(), r, dest, EyeEncoding::LinearRGBA8);
+    };
+    Check(CopyStereoD3D11(warp.device.Get(), left.Get(), right.Get(), target.Get()) ==
+        Result::UnsupportedFormat, "typeless storage needs explicit encoding");
+    for (auto format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                        DXGI_FORMAT_B8G8R8A8_TYPELESS}) {
+        auto mixed = warp.Make(Color(1, format), 123);
+        Check(copy(mixed.Get(), target.Get()) == Result::FormatMismatch, "mixed eye storage");
+    }
+    warp.Verify(target.Get(), 0, 200, "refusal left untouched");
+    warp.Verify(target.Get(), 1, 201, "refusal right untouched");
+    for (auto format : {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                        DXGI_FORMAT_B8G8R8A8_UNORM}) {
+        auto invalid = warp.Make(Color(2, format), 200);
+        Check(copy(right.Get(), invalid.Get()) != Result::CopiesIssued, "ambiguous or mismatched target");
+        warp.Verify(invalid.Get(), 0, 200, "invalid target left");
+        warp.Verify(invalid.Get(), 1, 201, "invalid target right");
+    }
+    Check(copy(right.Get(), target.Get()) == Result::CopiesIssued, "declared linear Unity pair");
+    warp.Verify(target.Get(), 0, 11, "linear left");
+    warp.Verify(target.Get(), 1, 123, "linear right");
+}
+
 int main() {
     Warp warp, other;
+    LinearUnityEyes(warp);
     for (auto format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
                         DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB})
         Success(warp, format);

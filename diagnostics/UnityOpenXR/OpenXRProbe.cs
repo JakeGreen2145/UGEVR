@@ -16,6 +16,8 @@ public sealed class OpenXRProbe : MonoBehaviour
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int Bind(IntPtr texture);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate void Describe(IntPtr texture, [Out] uint[] desc);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int ReadPixels(out ulong submitted, out ulong validPairs, out ulong lastDisplayTime, out int failure);
 
     IntPtr module;
@@ -86,7 +88,31 @@ public sealed class OpenXRProbe : MonoBehaviour
 
     void Fail(Exception ex)
     {
-        if (failure == null) failure = ex.GetBaseException().ToString();
+        if (failure == null)
+        {
+            failure = ex.GetBaseException().ToString();
+            if (owner != null && !stopping)
+            {
+                try
+                {
+                    Debug.Log("OPENXR_PROBE_BEFORE_DRAIN " + Status());
+                    var describe = (Describe)Marshal.GetDelegateForFunctionPointer(
+                        GetProcAddress(module, "ProbeDescribe"), typeof(Describe));
+                    foreach (string name in new[] { "left", "right" })
+                    {
+                        var texture = (RenderTexture)Field(owner, name);
+                        if (!texture || !texture.IsCreated()) continue;
+                        var d = new uint[11];
+                        describe(texture.GetNativeTexturePtr(), d);
+                        Debug.Log("OPENXR_PROBE_SOURCE " + name + " size=" + d[0] + "x" + d[1] +
+                            " mips=" + d[2] + " array=" + d[3] + " format=" + d[4] + " samples=" +
+                            d[5] + "/" + d[6] + " usage=" + d[7] + " bind=" + d[8] +
+                            " cpu=" + d[9] + " misc=" + d[10]);
+                    }
+                }
+                catch (Exception diagnostic) { Debug.LogWarning(diagnostic.Message); }
+            }
+        }
         stopping = true;
     }
 
@@ -134,6 +160,14 @@ public sealed class OpenXRProbe : MonoBehaviour
                 if (++drains < 120) return;
                 throw new TimeoutException("Render owner did not drain");
             }
+            if (owner != null)
+            {
+                var final = Status();
+                if (final != null)
+                    Debug.Log("OPENXR_PROBE_CLEANUP " + final + " color=" + Field(final, "DestroyColor") +
+                        " space=" + Field(final, "DestroySpace") + " session=" + Field(final, "DestroySession") +
+                        " instance=" + Field(final, "DestroyInstance"));
+            }
             exclusive = false;
             if (bootstrap) { bootstrap.Release(); Destroy(bootstrap); }
             if (failure == null)
@@ -155,7 +189,11 @@ public sealed class OpenXRProbe : MonoBehaviour
                 Debug.Log("OPENXR_PROBE_OK pairs=" + valid + " time=" + time + " passes=" + passes);
             }
         }
-        catch (Exception ex) { Fail(ex); }
+        catch (Exception ex)
+        {
+            if (failure != null) Debug.LogError("OPENXR_PROBE_CLEANUP_FAILED " + ex.GetBaseException());
+            Fail(ex);
+        }
         if (!exclusive && module != IntPtr.Zero && !FreeLibrary(module) && failure == null)
             failure = "Could not release the probe loader";
         done = true;

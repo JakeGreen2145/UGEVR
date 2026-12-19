@@ -26,6 +26,14 @@ namespace Ugevr
             internal uint LoaderError;
             internal int Failure, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
             internal IntPtr FailedCall;
+
+            public override string ToString()
+            {
+                return "phase=" + State + " tick=" + Tick + " failedCall=" +
+                    (FailedCall == IntPtr.Zero ? "none" : Marshal.PtrToStringAnsi(FailedCall)) +
+                    " loaderError=" + LoaderError + " failure=" + Failure + " restart=" + RequiredRestart +
+                    " reason=" + Stage + " outcome=" + LastOutcome + " finished=" + Finished;
+            }
         }
 
         const string Library = "UGEVR.OpenXR.dll";
@@ -35,6 +43,7 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11Tick(IntPtr token);
         [DllImport(Library)] static extern int UgevrXr11Take(IntPtr token, out Handoff.Prediction prediction);
         [DllImport(Library)] static extern int UgevrXr11Queue(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
+        [DllImport(Library)] static extern int UgevrXr11QueueLinearRGBA8(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
         [DllImport(Library)] static extern int UgevrXr11Stop(IntPtr token);
         [DllImport(Library)] static extern int UgevrXr11Read(IntPtr token, out Status status);
         [DllImport(Library)] static extern int UgevrXr11Release(IntPtr token);
@@ -60,10 +69,11 @@ namespace Ugevr
 
         internal bool Tick(Issue issue) { return Schedule(issue, UgevrXr11Tick(token)); }
         internal bool Take(out Handoff.Prediction prediction) { return UgevrXr11Take(token, out prediction) != 0; }
-        internal bool Submit(Issue issue, Handoff.Frame id, IntPtr left, IntPtr right)
+        internal bool Submit(Issue issue, Handoff.Frame id, IntPtr left, IntPtr right, bool linearRGBA8 = false)
         {
             return left != IntPtr.Zero && right != IntPtr.Zero &&
-                Schedule(issue, UgevrXr11Queue(token, ref id, left, right));
+                Schedule(issue, linearRGBA8 ? UgevrXr11QueueLinearRGBA8(token, ref id, left, right)
+                                            : UgevrXr11Queue(token, ref id, left, right));
         }
         internal bool Skip(Issue issue, Handoff.Frame id)
         {

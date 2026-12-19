@@ -13,7 +13,7 @@ The build leaves only `openxr_loader.dll`. Keep this scripted fixture out of dis
 
 Run `./scripts/Test-UnityOpenXRProbe.ps1` to compile the scene and editor code against local Unity 2019.4.31f1 references without starting Unity. The exclusive runtime worker can add `-RunPlayer` after other games and VR sessions have stopped. This creates a disposable Built-in Mono project, compiles the injector against that player, and puts the production D3D11 host and test loader beside the isolated executable. It uses no game saves, external runtime or OpenVR injector startup.
 
-The player waits for eight scheduled pairs and the native completion of the last numbered frame. It verifies the drain, all four destruction results, matching display time and eight valid stereo readbacks. The runner retains logs and a successful `result.json` with binary hashes under `evidence/unity-openxr-*`. A timeout keeps the project for inspection. This is controlled Unity evidence with scripted OpenXR calls only. It cannot qualify a SteamVR profile or a headset.
+The player waits for eight scheduled pairs and the native completion of the last numbered frame. It verifies the drain, all four destruction results, matching display time and eight valid stereo readbacks. The runner retains logs and writes `result.json` with binary hashes under `evidence/unity-openxr-*` after a normal or nonzero player exit. A timeout keeps the project for inspection. This is controlled Unity evidence with scripted OpenXR calls only. It cannot qualify a SteamVR profile or a headset.
 
 ## Player contract
 
@@ -44,4 +44,38 @@ Each image wait clears both slices. A projection requires one acquire, a 1 ms wa
 
 For the white 0.08 by 0.08 by 0.01 m box at Unity depth 0.4 m, the near face spans about 26 pixels. The check requires 576 to 784 white pixels per eye and centroids within two pixels of (138, 128) and (117, 128) plus a horizontal offset. The marker moves from -14 to +14 pixels in four-pixel steps over eight scheduled pairs. Each projection advances this sequence. A repeated pair from the previous frame fails the position check. A centered 21 by 21 core must be white and pixels outside a 31 by 31 box must be black. RGB thresholds are 224 and 16. Alpha is ignored.
 
-The test builds the actual UGEVR.OpenXR.dll and feeds synthetic CPU-generated squares through its event and queue exports on WARP. Separate runs cover valid, swapped, blank-right, stale and duplicated-left input, abandonment on tick and stop, and failure persistence. This proves the native transfer and inspection path only. Unity rendering, hardware, runtime timing and headset behavior remain untested.
+The test builds the actual UGEVR.OpenXR.dll and feeds synthetic CPU-generated squares through its event and queue exports on WARP. Separate runs cover valid, swapped, blank-right, stale and duplicated-left input, abandonment on tick and stop, and failure persistence. This proves the native transfer and inspection path only. The standalone player check below adds Unity rendering coverage.
+
+## Controlled Unity 2019.4.31f1 player
+
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-UnityOpenXRProbe.ps1 -RunPlayer`
+in an isolated session. Inspect `evidence/<run>/player.log` for host status
+before drain and cleanup status separately. Check `passed` in new receipts. File presence alone cannot establish success.
+The reader retains the first player error, the pre-drain snapshot and
+cleanup evidence independently. Here `drained` requires a single clean
+snapshot with all four destroy results zero. A failed projection can
+still have clean shutdown. A success marker alone is insufficient.
+
+Run `powershell -NoProfile -File scripts/Test-UnityOpenXRProbeReport.ps1`
+for offline fault controls. For retained logs, use
+`./scripts/Read-UnityOpenXRProbe.ps1 -Log <player.log> -ExitCode <observed-code>`
+with the recorded process exit code. This reads the log without launching
+Unity or changing evidence. It checks the scripted prediction period and
+tick bounds. Pixel validation remains in the scripted loader.
+
+- `unity-openxr-d914a8892e0b4b65982b17427ed1b24c` failed at tick 2
+  with WriteFailed. Both 256 by 256 eye textures had DXGI format 27.
+  The host requested a session restart and color destruction returned -1.
+  See [linear eye encoding](openxr-d3d11-transfer.md).
+- `unity-openxr-795cd33a35a24d0291d6327fe2f069d1` refused a completion
+  at tick 24 with frame 23 skipped. All four destroy calls succeeded.
+  The [scheduler](openxr-d3d11-scheduler.md) now waits for the preceding
+  tick before taking another prediction.
+- `unity-openxr-3382e90802054e768a0ce8712a5c0a0c` passed on D3D11
+  with the scripted loader. Eight projections passed the pixel and identity
+  checks in 35 Unity passes. The last projected display time was 88,888,888 ns.
+  Shutdown skipped the unused prediction at tick 10 and drained with all
+  four destroy calls returning zero.
+
+This exercises one controlled Built-in player. A real OpenXR runtime,
+game integration, runtime timing and physical headset behavior remain unverified.
