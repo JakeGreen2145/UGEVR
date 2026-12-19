@@ -9,6 +9,9 @@ public static class BuildLocalInputPlayer
 {
     public static void Build()
     {
+        if (PlayerSettings.GetApiCompatibilityLevel(BuildTargetGroup.Standalone) != ApiCompatibilityLevel.NET_4_6)
+            throw new InvalidOperationException("Local input fixture requires the .NET 4.x API compatibility profile");
+
         var settings = ScriptableObject.CreateInstance<InputSettings>();
         settings.updateMode = InputSettings.UpdateMode.ProcessEventsInDynamicUpdate;
         settings.supportedDevices = new[] { LocalInputProbe.DisabledNativeLayout };

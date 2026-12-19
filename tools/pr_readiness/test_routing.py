@@ -1,0 +1,392 @@
+"""Offline V3 controls. No hosted job, credential, queue mutation or runtime."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import openxr_offline, routing as r, worker
+from .routing import digest
+
+GPU = "diagnostics/UnityV5Mono/Loader.inl"
+CODE = "src/SpectatorOutput.cs"
+
+
+def subject(*paths):
+    return dict(repo=r.policy.REPO, pr=999990, head="a"*40, base="b"*40, head_ref="worker/demo",
+                dependencies={"gate": "c"*40}, paths=sorted(paths))
+
+
+def decisions(s, canary=False):
+    route = r.canary_plan(s, digest(s)) if canary else r.plan(s)
+    key = digest(route)
+    author, reviewer = (r.CANARY_AUTHOR, r.CANARY_REVIEWER) if canary else ("author", "reviewer")
+    review = dict(plan_sha256=key, actor=reviewer, decision="approved")
+    results = {name:dict(argv_sha256=digest(r.CATALOG["tests"][name]["argv"]), exit_code=0,
+                         output_sha256=digest(name)) for name in route["tests"]}
+    outcomes = dict(actor=author, plan_sha256=key, results=results)
+    exclusive = {name:dict(plan_sha256=key, request_sha256=digest(["request", name]),
+                           attempt=2, scope=name, validator="validator",
+                           evidence_sha256=digest(["proof", name]), verdict="passed")
+                 for name in route["exclusive"]}
+    pins = dict(review=digest(review), outcomes=digest(outcomes), hosted={},
+                exclusive={name:digest(row) for name, row in exclusive.items()})
+    return dict(author=author, reviewer=reviewer, review=review, outcomes=outcomes,
+                hosted={}, exclusive=exclusive, pins=pins)
+
+
+class Routing(unittest.TestCase):
+    def test_stored_replay_exception_is_exact(self):
+        probe, test = r.STORED_PROBE, r.STORED_TEST
+        s = dict(subject(probe, test), pr=324, dependencies={})
+        delta = r.STORED_REPLAY_DELTA
+        raw = "".join(f":{' '.join(delta[path])}\0{path}\0" for path in sorted(delta))
+        for base, head in (("b"*40, "a"*40), ("d"*40, "e"*40)):
+            refreshed = dict(s, base=base, head=head)
+            with patch.object(r.policy, "git", side_effect=[base + "\n", raw]):
+                route = r.plan(refreshed)
+            self.assertEqual(route["route"], "repo")
+            self.assertEqual(route["tests"], ["stored-attachment-replay", "syntax"])
+            self.assertEqual(route["exclusive"], [])
+        for change in (dict(pr=325), dict(paths=[probe]), dict(paths=sorted([probe, test, "docs/example.md"])),
+                       dict(dependencies={"gate": "d"*40})):
+            with patch.object(r.policy, "git") as git:
+                self.assertIn("stored-attachment-d3d11", r.plan(dict(s, **change))["exclusive"])
+                git.assert_not_called()
+        for unverified in ([s["base"] + "\n", raw.replace(delta[probe][2], "f"*40)],
+                           [s["base"] + "\n", raw.replace(delta[test][3], "f"*40)],
+                           [s["base"] + "\n", raw.replace("100644", "100755", 1)],
+                           [s["base"] + "\n", raw + ":100644\0other\0"],
+                           ["f"*40 + "\n"], OSError("missing trusted Git objects")):
+            with patch.object(r.policy, "git", side_effect=unverified):
+                self.assertEqual(r.plan(s)["exclusive"], ["stored-attachment-d3d11"])
+
+    def test_three_routes_and_resource_metadata(self):
+        for paths, expected in [([CODE], "repo"), ([GPU], "exclusive"), ([CODE, GPU], "mixed")]:
+            s = subject(*paths)
+            route = r.plan(s)
+            self.assertEqual(route["route"], expected)
+            self.assertTrue(r.evaluate(s, **decisions(s))["ready"])
+            self.assertEqual(bool(route["exclusive"]), GPU in paths)
+            self.assertEqual(bool(route["tests"]), CODE in paths)
+        self.assertEqual(r.plan(subject("docs/example.md"))["tests"], ["integrity", "links"])
+        self.assertEqual(r.plan(subject("diagnostics/UnityLocalInput/BuildLocalInputPlayer.cs"))["route"],
+                         "triage")
+        self.assertEqual(r.plan(subject("tests/Turning/Program.cs"))["route"], "repo")
+        self.assertIn("saves", r.plan(subject("scripts/SmokeSaveIsolation.ps1"))["tests"])
+
+    def test_syntax_is_not_staging_or_behavioral_coverage(self):
+        script = "diagnostics/UnityLocalInput/Prepare.ps1"
+        for path in (script, "diagnostics/UnityLocalInput/manifest.json",
+                     "diagnostics/Other/new.py", "diagnostics/Other/foo.csproj",
+                     "diagnostics/Other/build.props", "diagnostics/Other/package.xml"):
+            with self.subTest(path=path):
+                s = subject(path)
+                self.assertIn("syntax", r.plan(s)["tests"])
+                self.assertEqual(r.plan(s)["route"], "triage")
+                self.assertFalse(r.evaluate(s, **decisions(s))["ready"])
+        mixed = subject(script, CODE, GPU)
+        self.assertEqual(r.plan(mixed)["route"], "triage")
+        self.assertIsNone(r.exclusive_test(mixed, digest(r.plan(mixed)), "v5-mono"))
+        covered = subject("scripts/SmokeSaveIsolation.ps1")
+        self.assertTrue({"syntax", "saves"} <= set(r.plan(covered)["tests"]))
+        self.assertEqual(r.plan(covered)["route"], "repo")
+        self.assertTrue(r.evaluate(covered, **decisions(covered))["ready"])
+
+    def test_edge_occlusion_is_not_matched_depth(self):
+        for file in ("EdgeOcclusion.shader", "EdgeOcclusionProbe.cs"):
+            s = subject("diagnostics/UnityOpenXR/" + file)
+            route = r.plan(s)
+            self.assertEqual(route["route"], "triage")
+            self.assertEqual(route["exclusive"], [])
+            self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-depth"))
+
+    def test_depth_and_actions_share_offline_checks_only(self):
+        paths = """diagnostics/UnityOpenXR/BuildOpenXRProbe.cs
+diagnostics/UnityOpenXR/OpenXRProbe.cs
+docs/openxr-d3d11-depth.md
+docs/openxr-d3d11-host.md
+scripts/Build-OpenXRProbeLoader.ps1
+scripts/Read-UnityMatchedDepthEvidence.ps1
+scripts/Read-UnityOpenXRProbe.ps1
+scripts/Test-OpenXRDepth.ps1
+scripts/Test-OpenXRProbeLoader.ps1
+scripts/Test-UnityMatchedDepthEvidence.ps1
+scripts/Test-UnityOpenXRProbe.ps1
+scripts/Test-UnityOpenXRProbeReport.ps1
+src/OpenXRBuiltInEyes.cs
+src/OpenXRD3D11Depth.cs
+src/OpenXRD3D11Frame.cpp
+src/OpenXRD3D11Frame.h
+src/OpenXRD3D11Handoff.cpp
+src/OpenXRD3D11Handoff.h
+src/OpenXRD3D11Host.cpp
+src/OpenXRD3D11Host.cs
+src/OpenXRD3D11Instance.cpp
+src/OpenXRD3D11Instance.h
+src/OpenXRD3D11Scheduler.cs
+src/OpenXRD3D11Session.cpp
+src/OpenXRD3D11Session.h
+src/OpenXRD3D11Transfer.cpp
+src/OpenXRD3D11Transfer.h
+src/OpenXRFrame.cpp
+src/OpenXRFrame.h
+src/OpenXRInstance.h
+src/UnityVRInjector.csproj
+tests/OpenXRBuiltInSurface.cs
+tests/OpenXRDepthContract.cs
+tests/OpenXRProbeRefusalContract.cs
+tests/native/OpenXRDepthContract.cpp
+tests/native/OpenXRDepthProbe.h
+tests/native/OpenXRProbeContract.cpp
+tests/native/OpenXRProbeLoader.cpp""".splitlines()
+        old = r.CATALOG["historical"]["openxr-depth-71b7ee1"]
+        s = dict(subject(*paths), pr=258, head=old["head"])
+        route = r.plan(s)
+        self.assertEqual(route["route"], "mixed")
+        self.assertEqual(route["exclusive"], ["openxr-depth"])
+        self.assertEqual(route["tests"], ["controller", "depth-evidence", "depth-warp",
+                         "integrity", "links", "probe-compile", "probe-loader", "probe-report", "syntax"])
+        self.assertEqual(r.exclusive_test(s, digest(route), "openxr-depth")["resource"], "gpu")
+        self.assertIsNone(r.exclusive_test(s, digest(route), "openxr-actions"))
+        self.assertEqual(r.plan(dict(s, head="f"*40))["route"], "mixed")
+        shared = subject("diagnostics/UnityOpenXR/OpenXRProbe.cs", "scripts/Test-UnityOpenXRProbe.ps1")
+        self.assertEqual(r.plan(shared)["tests"], ["probe-compile", "probe-report", "syntax"])
+        self.assertEqual(r.plan(shared)["exclusive"], [])
+        actions = r.CATALOG["historical"]["openxr-actions-62d4912"]
+        self.assertEqual(r.plan(dict(shared, pr=291, head=actions["head"]))["route"], "triage")
+
+    def test_reviewed_feature_paths_survive_main_refresh_without_evidence_reuse(self):
+        cases = {
+            258: ("openxr-depth", ["controller", "depth-evidence", "depth-warp", "integrity", "links",
+                                  "probe-compile", "probe-loader", "probe-report", "syntax"]),
+            286: ("chart-restart", ["chart-offline", "controller", "integrity", "links", "syntax"]),
+            291: ("openxr-actions", ["actions-offline", "controller", "integrity", "links",
+                                    "probe-compile", "probe-loader", "probe-report", "syntax"]),
+            292: ("v5-mono", ["controller", "integrity", "links", "syntax", "v5-camera", "v5-mono-offline", "v5-transport"]),
+        }
+        for pr, (exclusive, tests) in cases.items():
+            with self.subTest(pr=pr):
+                feature = r.FEATURES[str(pr)]
+                old = dict(subject(*feature["paths"]), pr=pr)
+                new = dict(old, base="e"*40, head="f"*40)
+                for candidate in (old, new):
+                    route = r.plan(candidate)
+                    self.assertEqual(route["route"], "mixed")
+                    self.assertEqual(route["exclusive"], [exclusive])
+                    self.assertEqual(route["tests"], tests)
+                self.assertNotEqual(digest(r.plan(new)), digest(r.plan(old)))
+                self.assertFalse(r.evaluate(new, **decisions(old))["ready"])
+                fresh = decisions(new)
+                fresh["exclusive"] = fresh["pins"]["exclusive"] = {}
+                self.assertEqual(r.evaluate(new, **fresh)["reasons"], ["EXCLUSIVE_REQUIRED"])
+                unnamed = dict(new, paths=["docs/new-scope.md"])
+                self.assertEqual(r.plan(unnamed)["route"], "triage")
+                expanded = dict(new, paths=sorted(new["paths"] + ["src/Unreviewed.cs"]))
+                self.assertEqual(r.plan(expanded)["route"], "triage")
+
+    def test_additional_exclusive_obligations_remain_visible_in_triage(self):
+        paths = r.FEATURES["291"]["paths"] + ["src/OpenXRD3D11Depth.cs", GPU]
+        route = r.plan(dict(subject(*paths), pr=291))
+        self.assertEqual(route["route"], "triage")
+        self.assertEqual(route["exclusive"], ["openxr-actions", "openxr-depth", "v5-mono"])
+
+    def test_actions_worker_uses_only_fixed_offline_commands(self):
+        outputs = [b"\n".join(markers) for _, _, markers in openxr_offline.ACTION_CHECKS]
+        with patch.object(openxr_offline.shutil, "which", return_value=str(Path(sys.executable).resolve())), \
+             patch.object(openxr_offline.subprocess, "check_output", side_effect=outputs) as run:
+            self.assertEqual(openxr_offline.run("actions-offline"), b"\n".join(outputs))
+            commands = [call.args[0][1:] for call in run.call_args_list]
+            self.assertEqual(commands[0], ["-NoProfile", "-NonInteractive", "-File", "scripts/Test-OpenXRActionHost.ps1"])
+            self.assertEqual(commands[3][-2:], ["-IncludeScheduler", "-IncludePoseSdk"])
+            self.assertEqual(len(commands), 6)
+            self.assertTrue(all("-RunPlayer" not in command for command in commands))
+
+    def test_exact_history_and_held_jobs(self):
+        jobs = r.CATALOG["historical"]
+        self.assertEqual(len({row["pr"] for row in jobs.values()}), 9)
+        held = set()
+        for request, old in jobs.items():
+            feature = r.FEATURES.get(str(old["pr"]))
+            s = dict(subject(*(feature["paths"] if feature else ["docs/history.md"])),
+                     pr=old["pr"], head=old["head"])
+            key = digest(r.plan(s))
+            selected = r.exclusive_test(s, key, old["test"])
+            if old["pr"] in (234, 303):
+                held.add(request)
+                self.assertIsNone(selected)
+                self.assertIn("HOLD", r.evaluate(s, **decisions(s))["reasons"])
+            else:
+                self.assertEqual(selected["resource"], "gpu")
+                self.assertEqual(selected["argv"], [])
+            self.assertIsNone(r.exclusive_test(s, "d"*64, old["test"]))
+            self.assertIsNone(r.exclusive_test(s, key, "links"))
+        self.assertEqual(held, {"isolated-boot-c25dfda", "firewatch-mono-calibration-e956c17"})
+
+    def test_no_self_exemption_or_stale_subject(self):
+        s = subject(CODE, GPU)
+        approved = decisions(s)
+        for override in [dict(paths=[CODE]),dict(paths=[GPU]),dict(pr=1),dict(base="e"*40),
+                         dict(head="e"*40),dict(head_ref="other"),dict(dependencies={}),
+                         dict(repo="fork/project"),dict(skip=[GPU]),dict(paths=[]),
+                         dict(paths=[CODE,CODE]),dict(head_ref="trial/proof")]:
+            self.assertFalse(r.evaluate(dict(s, **override), **approved)["ready"])
+        for path in ("docs/../test.md", "unknown/task.py", "docs/agents/review-trial-v3.md"):
+            bad = subject(CODE, path)
+            self.assertFalse(r.evaluate(bad, **decisions(bad))["ready"])
+        with patch.dict(r.CATALOG["tests"], {"controller":dict(r.CATALOG["tests"]["controller"],argv=[])}):
+            self.assertFalse(r.evaluate(s, **approved)["ready"])
+
+    def test_forged_review_or_worker_outcomes(self):
+        s = subject(CODE)
+        for change in (dict(exit_code=False),dict(exit_code=1),dict(argv_sha256="0"*64),
+                       dict(output_sha256=""),dict(skipped=True)):
+            args = decisions(s)
+            args["outcomes"]["results"]["controller"].update(change)
+            args["pins"]["outcomes"] = digest(args["outcomes"])
+            self.assertFalse(r.evaluate(s, **args)["ready"])
+        for item in ("review", "outcomes"):
+            args = decisions(s)
+            args["pins"][item] = "0"*64
+            self.assertFalse(r.evaluate(s, **args)["ready"])
+        args = decisions(s)
+        args["review"]["actor"] = args["reviewer"] = args["author"]
+        args["pins"]["review"] = digest(args["review"])
+        self.assertFalse(r.evaluate(s, **args)["ready"])
+        args = decisions(s)
+        args["exclusive"] = decisions(subject(GPU))["exclusive"]
+        self.assertFalse(r.evaluate(s, **args)["ready"])
+
+    def test_mixed_requires_both_and_current_exclusive_attempt(self):
+        for s in (subject(GPU), subject(GPU,CODE)):
+            good = decisions(s)
+            name = "v5-mono"
+            self.assertFalse(r.evaluate(s, **dict(good, exclusive={}))["ready"])
+            for change in (dict(scope="other"),dict(attempt=0),dict(verdict="held"),
+                           dict(validator="reviewer"),dict(validator="author"),
+                           dict(evidence_sha256=""),dict(plan_sha256="a"*64)):
+                args = deepcopy(good)
+                args["exclusive"][name].update(change)
+                args["pins"]["exclusive"][name] = digest(args["exclusive"][name])
+                self.assertFalse(r.evaluate(s, **args)["ready"])
+            for change in (dict(attempt=1),dict(request_sha256="8"*64),dict(evidence_sha256="7"*64)):
+                args = deepcopy(good)
+                args["exclusive"][name].update(change)
+                self.assertFalse(r.evaluate(s, **args)["ready"])
+        del good["outcomes"]["results"]["controller"]
+        good["pins"]["outcomes"] = digest(good["outcomes"])
+        self.assertFalse(r.evaluate(s, **good)["ready"])
+
+    def test_registered_canary_cannot_be_reprojected(self):
+        head = "d81662212daac6e32041feb058c204438073e3b1"
+        for change in (dict(pr=319), dict(head=head), dict(base=head), dict(dependencies={"gate":head})):
+            with self.assertRaises(ValueError):
+                r.plan(dict(subject(CODE), **change))
+        s = dict(subject(r.CANARY_PATH), head_ref=r.CANARY_REF, dependencies={})
+        with self.assertRaises(ValueError):
+            r.canary_plan(s, digest(s))
+        for value in r.single_app.TRIAL_EVIDENCE:
+            args = decisions(subject(CODE))
+            args["outcomes"]["results"]["controller"]["output_sha256"] = value
+            args["pins"]["outcomes"] = digest(args["outcomes"])
+            self.assertFalse(r.evaluate(subject(CODE), **args)["ready"])
+
+    @patch.object(r, "CANARY_PATH", "docs/agents/review-trial-synthetic.md")
+    def test_canary_never_enters_production(self):
+        s = dict(subject(r.CANARY_PATH), head_ref=r.CANARY_REF, dependencies={})
+        args = decisions(s, True)
+        self.assertTrue(r.evaluate_canary(s, digest(s), **args)["ready"])
+        self.assertFalse(r.evaluate(s, **args)["ready"])
+        self.assertFalse(r.evaluate_canary(s, "e"*64, **args)["ready"])
+        for override in (dict(paths=[CODE]),dict(head_ref="worker/other"),dict(dependencies={"x":"d"*40})):
+            bad = dict(s, **override)
+            self.assertFalse(r.evaluate_canary(bad, digest(bad), **args)["ready"])
+
+    def test_hosted_requires_separate_workflow_identity_policy(self):
+        s = subject(CODE)
+        catalog = dict(r.CATALOG, hosted=["check"])
+        with patch.object(r,"CATALOG",catalog), patch.object(r,"CATALOG_SHA256",digest(catalog)):
+            args = decisions(s)
+            row = dict(plan_sha256=digest(r.plan(s)), run_id=1, job_id=2, conclusion="success")
+            args["hosted"]["check"] = row
+            args["pins"]["hosted"]["check"] = digest(row)
+            self.assertFalse(r.evaluate(s, **args)["ready"])
+
+
+class Worker(unittest.TestCase):
+    def test_offline_probe_commands_have_no_player_switch_and_require_output(self):
+        for name, (script, markers) in openxr_offline.CHECKS.items():
+            argv = r.CATALOG["tests"][name]["argv"]
+            self.assertEqual(argv, ["python", "-I", "-S", "-B", worker.OFFLINE, name])
+            with patch.object(openxr_offline.shutil, "which", return_value=sys.executable), \
+                    patch.object(Path, "is_file", return_value=False), \
+                    patch.object(subprocess, "check_output", return_value=b"\n".join(markers)) as run:
+                openxr_offline.run(name)
+                self.assertEqual(run.call_args.args[0][1:],
+                                 ["-NoProfile", "-NonInteractive", "-File", f"scripts/{script}.ps1"])
+                run.return_value = b"success"
+                with self.assertRaises(ValueError):
+                    openxr_offline.run(name)
+        with self.assertRaises(KeyError):
+            openxr_offline.run("-RunPlayer")
+
+    def test_reject_skips_failures_and_empty_runs(self):
+        for raw, code in [(b"Ran 0 tests in 1s\nOK",0), (b"Ran 1 test in 1s\nOK (skipped=1)",0),
+                          (b"Ran 1 test in 1s\nOK",1), (b"success",0)]:
+            with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],code,raw)):
+                with self.assertRaises(ValueError):
+                    worker.command_output(["python","-B","-m","unittest","tests"])
+
+    def test_worker_from_separate_base_recomputes_diff_and_rejects_catalog_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git",*args],cwd=directory).decode().strip()
+            git("init","-q")
+            git("config","user.name","Fixture")
+            git("config","user.email","fixture@example.invalid")
+            for name in ("worker.py","policy.py","replay.py","routing.py","single_app.py","openxr_offline.py",
+                         "catalog.json","trial_exclusions.json"):
+                target = directory/"tools/pr_readiness"/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes((Path(__file__).parent/name).read_bytes())
+            for name in ("tools/validation_queue/publisher/__init__.py","docs/validation.json"):
+                target = directory/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes((worker.ROOT/name).read_bytes())
+            git("add","docs/validation.json")
+            git("commit","-qm","before policy files")
+            fork = git("rev-parse","HEAD")
+            git("add",".")
+            git("commit","-qm","trusted base")
+            base = git("rev-parse","HEAD")
+            def run():
+                head = git("rev-parse","HEAD")
+                return subprocess.run([sys.executable,"-I","-S","-B",str(worker.ROOT/"tools/pr_readiness/worker.py"),
+                                       "--author","fixture","--head",head,"--pr","999990","--base",base,
+                                       "--head-ref","worker/fixture"],capture_output=True,cwd=directory)
+            git("checkout","-q","--detach",fork)
+            (directory/"docs/test.md").write_text("[result](validation.json)")
+            git("add",".")
+            git("commit","-qm","documentation")
+            result = run()
+            self.assertEqual(result.returncode,0,result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["subject"]["paths"],["docs/test.md"])
+            self.assertEqual(set(data["outcomes"]["results"]),{"links","integrity"})
+            (directory/"docs/test.md").write_text("[broken](missing.md)")
+            self.assertNotEqual(run().returncode,0)
+            git("restore","docs/test.md")
+            git("checkout","-q","--detach",base)
+            git("rm","tools/pr_readiness/trial_exclusions.json")
+            git("commit","-qm","remove registry")
+            self.assertNotEqual(run().returncode,0)
+            git("checkout","-q","--detach",base)
+            (directory/"tools/pr_readiness/catalog.json").write_text("{}")
+            git("commit","-qam","attempt to exempt checks")
+            rejected = run()
+            self.assertNotEqual(rejected.returncode,0)
+            self.assertFalse(rejected.stdout)

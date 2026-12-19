@@ -1,10 +1,13 @@
 """Shadow policy. All arguments except receipt bodies come from the trusted caller."""
 from dataclasses import dataclass
+from pathlib import Path
 import re
+import shutil
 import subprocess
 
 NAME = "UGEVR readiness"
 REPO = "JakeGreen2145/UGEVR"
+SINGLE_APP_ID = 6294629
 SHA = re.compile("[0-9a-f]{40}")
 UNSAFE = re.compile(r'[\x00-\x1f\x7f-\x9f<>:"\\|?*]')
 DEVICE = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", re.I)
@@ -15,7 +18,10 @@ EXTENSIONS = set("cs csproj props py ps1 cmd lua json cfg txt shader c cpp h hpp
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args]).decode("utf-8")
+    executable = shutil.which("git")
+    if not executable or Path(executable).resolve().is_relative_to(Path.cwd()):
+        raise ValueError("trusted Git installation required")
+    return subprocess.check_output([executable, "--no-replace-objects", *args]).decode("utf-8")
 
 
 def changes(base, head):
@@ -154,6 +160,10 @@ def evaluate(subject, paths, results, proofs, *, trusted, revoked):
             if proof.base != subject.base:
                 statuses[kind] = "rebind_required"
                 reasons.append("REBIND_REQUIRED")
+                continue
+            if proof.receipt.get("app_id") == SINGLE_APP_ID:
+                statuses[kind] = "independent_decisions_required"
+                reasons.append("INDEPENDENT_DECISIONS_REQUIRED")
                 continue
             passed = verified(subject, kind, proof, trusted, revoked)
         except Exception:

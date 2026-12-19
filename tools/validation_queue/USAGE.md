@@ -1,14 +1,10 @@
 # Desktop validation queue
 
-Use Python 3.10+ and Git. Run the CLI from any UGEVR checkout that contains
-this tool. On Windows, every worker under the desktop account uses
-`%LOCALAPPDATA%\UGEVR\validation-queue\queue.json` by default. On other
-platforms the fallback is `~/.local/state/UGEVR/validation-queue/queue.json`.
-Use `--queue <absolute-path>` before the command for an isolated test queue
-or a single coordinator-designated desktop path. Use the default registry
-for production unless the coordinator designates a replacement shared
-path. Locks are scoped to a registry, so an alternate path has its own
-lease. Runtime ownership depends on all participants sharing one registry.
+Use Python 3.10+ and Git. Invoke the protected checkout's CLI by absolute
+path from any worker checkout. On Windows the shared registry is
+`%LOCALAPPDATA%\UGEVR\validation-queue\queue.json`. Elsewhere it defaults
+to `~/.local/state/UGEVR/validation-queue/queue.json`. Use `--queue` only
+for isolated offline tests. Alternate registries carry no desktop authority.
 
 The file is a versioned JSON registry with `requests`, `gates` and a single
 `lease`. A persistent sidecar file holds a short OS lock for each CLI
@@ -26,13 +22,54 @@ omit the token.
 
 Follow [PR readiness and validation](../../docs/agents/pr-validation.md) for review and merge gates.
 
-1. After independent review, the author sends the queue operator the PR, exact SHA and reviewer READY evidence, pinned prerequisites, runtime target, estimate, priority, runbook, acceptance criteria and expected retained and cleanup evidence.
-2. The queue operator verifies each prerequisite with the trusted merged CLI, records separate exact-SHA review, authorization and staging gates, and retires superseded work. Only the operator records authorization and notifies the exclusive validator. If review or authorization is withdrawn, revoke the affected gate and stop the run safely if one is active.
-3. The sole validator claims the authorized request in a clean pinned checkout and keeps the token local. Record the attempt, result, first divergence on failure, replay and cleanup evidence. Send the outcome to the author and queue operator. Send evidence PRs to an independent reviewer.
+Authors run applicable portable checks and obtain independent code review.
+The queue accepts only reviewed GPU, singleton or shared-resource tests from
+the trusted catalog. For mixed work, submit only the exclusive test. Keep
+unfinished inputs and held scope outside new submissions.
 
-Standing authorization covers exact-SHA independently reviewed, isolated and disposable primary-desktop Unity editor and player fixtures using `-batchmode -nographics` for both. Verify staging and conflicts before claim. This scope excludes GPU, VR, games, changes to installs or shared settings, personal data and saves. Other runs require an exact exception. The [SteamVR hold](../../docs/isolated-boot-check.md) remains in effect, with a separate boot-only exception that grants no subsequent client or gameplay permission. Preserve any narrower title, save or deployment restrictions.
+1. Owners use `validation_queue.py submit <file>` with a JSON object containing
+   `request` and `preparation`. Supply the exact SHA, verified prerequisites
+   and immutable artifact pins. Submission returns an inbox digest and does
+   not create a queue request or lease.
+2. The trusted dispatcher reads the original authenticated assignment, independent
+   review and one-attempt approval in T3, and checks current revocations. Pin
+   each source as `thread_id`, `item_id`, `message_id`, `recipient_thread_id`,
+   `updated_at` and `message_sha256` (exact UTF-8 text). The reviewed admission
+   JSON resides in `admission/` beside the registry. Its `policy.json` pins the trusted
+   `base` and `catalog_sha256`. An `<id>.json` record pins `subject`,
+   `plan_sha256`, `test_id`, `request_sha256`, `preparation_sha256`,
+   `attempt`, `issued_at`, `expires_at`, `author`, `reviewer` and
+   `review_sha256`, `assignment_source`, `review_source` and `approval_source`.
+   `review_sha256` is the canonical SHA-256 of `actor` set to the reviewer,
+   `decision` set to `approved`, and `plan_sha256` set to the exact plan digest.
+   The original review source separately pins its exact message bytes.
+   The file is an untrusted transport. The dispatcher gets the canonical
+   admission digest from the authenticated decision channel, independently
+   rechecks those original sources and current revocations, then uses
+   `admit <id> --submission-sha256 <inbox-digest> --admission-sha256 <trusted-digest> --authority-checked-at <UTC-time>`.
+   An identical queued request with zero attempts can be enrolled at its existing ID.
+   The CLI checks the raw Git diff with replacement refs disabled and refuses
+   changed symlinks, gitlinks and unsupported file modes.
+   Worker submissions cannot choose the authority location or test classification.
+3. After rechecking conflicts, exact inputs and current original authority, the
+   sole validator uses `claim --id <id> --jit-confirmed --admission-sha256 <trusted-digest> --authority-checked-at <UTC-time> --repo <checkout> --worker <name>`.
+   Both authority observations must follow grant issuance and be within two
+   minutes of the operation. The claim requires a new observation after admission.
+   The CLI rechecks authority and artifact digests under the shared lock.
+   Preserve first divergence, result, replay and cleanup. Keep the token local.
+   A submitted ID permits one attempt.
 
-Use the shared CLI for state changes. Thread messages carry notifications. The coordinator handles integration, priorities, gameplay attestations and exceptional recovery. A failed run needs a new decision before retry.
+The trusted dispatcher owns the original-source and revocation checks. The
+local CLI cannot authenticate T3 messages or distinguish users on a shared OS
+account. A digest printed by a worker or read from the inbox has no authority.
+Use the separately trusted dispatcher and protected deployment as the execution
+boundary. Without those checks, keep the job unclaimed.
+
+Keep the [SteamVR hold](../../docs/isolated-boot-check.md), title and save
+constraints, and exact exceptions. Finish or recover an active lease under its
+original scope. Revocation blocks a fresh claim and requires safe owned cleanup
+if a run is active. The legacy examples below require an isolated offline queue
+when they use `enqueue` or `retry`.
 
 ## Coordinator setup
 
@@ -78,6 +115,53 @@ repeated for additional artifacts. Revocation uses
 `revoke-gate GATE --commit SHA --reason REASON`. The CLI records local
 attestations. The queue operator verifies external review and artifact contents
 before attesting.
+
+## Offline preparation
+
+Record reusable private inputs with `record-preparation ID PREPARATION.json`.
+This records an owner, exact commit, reviewed command text, immutable input
+digests and expiry independently of the request payload. It leaves all review,
+authorization and fixture gates in place. Commands are for the operator to
+read in the reviewed runbook. The queue never executes command text from a
+preparation.
+
+```json
+{
+  "commit": "0123456789012345678901234567890123456789",
+  "owner": "fixture owner",
+  "commands": ["See the exact-commit Validation.md for build and replay"],
+  "inputs": [
+    {
+      "path": "X:/private/staging/preflight.json",
+      "sha256": "0123456789012345678901234567890123456789012345678901234567890123"
+    }
+  ],
+  "staging_gates": ["fixture-preflight"],
+  "expires_at": "2026-12-19T06:00:00+00:00"
+}
+```
+
+List only existing prerequisite gate IDs in `staging_gates`. Use a UTC
+timestamp if the owner supplied a deadline, or `null` for digest-only expiry.
+Update the preparation after any checkout, input, scope or approval change.
+The queue verifies file digests when recording the handoff and again at
+claim. Include the actual immutable inputs or a pinned manifest the validator
+will verify transitively.
+
+`readiness` shows separate ready, preparing, blocked and running views.
+Preparing means only declared staging gates or an expired preparation remain.
+Other unverified prerequisites appear under blocked. Older requests
+without a preparation record retain their ordinary claim workflow. The view
+reports offline readiness and slot availability separately. A ready entry
+still requires the validator to verify the exact checkout, current pins,
+conflicts and applicable authorization immediately before claim.
+
+For an enrolled request, use `claim --id <checked-request-id> --jit-confirmed` after these checks.
+The confirmation applies only to that request. A refusal leaves any other ready requests unclaimed.
+The queue records that timestamp on the attempt. An expired, changed or
+unavailable preparation blocks claim. Expiry affects admission and does
+not release an active lease. Keep this private view local because it
+includes paths and operator command text.
 
 ## Worker flow
 
