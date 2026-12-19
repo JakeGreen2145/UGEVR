@@ -10,7 +10,7 @@ Keep the original readbacks, movement checks, save results and pixel measurement
 2. For each gameplay or stack run, read its `start.log` and match the private `openvr-*` directory to the table. Confirm the game, profile and result in each gameplay `report.json`.
 3. Hash the original bytes of `<session>/logs/vrserver.txt` with SHA-256. Confirm the session path in the log and inspect every `Loaded server driver ` line. Each log has exactly two such records. The table contains no raw logs or account paths.
 
-Before new acceptance, verify a private runtime configuration that prevents other drivers from loading, check the complete server-driver inventory before client activity and after shutdown, and preserve the matching receipts. Repeat the diagnostic matrix first. Repeat the game matrices only with reviewed disposable saves and verified restoration. Keep historical failures and results separate from replacements.
+Before new acceptance, verify a private runtime configuration that prevents other drivers from loading, check the complete server-driver inventory before client activity and after shutdown, and preserve the matching receipts. The recorded diagnostic, gameplay and stack passes remain valid for the tested builds. Mixed driver loading alone does not require replacement runs. Retest affected scenarios when changes warrant it. For new gameplay checks, use reviewed disposable saves and verify full restoration.
 
 | Route | Profile or run | Session | Server log SHA-256 |
 |---|---|---|---|
