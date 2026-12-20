@@ -48,6 +48,20 @@ duplicate roles, inconsistent observations and different signature sets
 fail the comparison. Report paths and recorded filenames are omitted from
 the result.
 
+Read `method_changes.wrappers.changes` for each changed signature and its
+`before` and `after` body markers. The reader checks exact membership of
+the core list and each hosted group, ignores row order and counts shared
+requirements once. Two builds of a synthetic wrapper had identical body
+totals but switched which scene event had a throwing removal method.
+
+`method_changes.generated` compares up to 40 generated method observations.
+The two projected `onPreRender` field accessors occur only in the wrapper
+comparison. Check `compared` and `not_compared` before interpreting an
+empty change list. An older reader may have recorded only 19 or 26 methods.
+An unverified source reader contributes none. A recorded `not_observed`
+can participate in a change, but cannot establish stripping. Injected pose
+targets and disposal call arguments remain separate checks in the views below.
+
 Use trusted reports and check their file digests against independent
 records. The internal digest covers input identities, not every observation.
 Matching reports cannot authenticate a wrapper's origin. Require separate

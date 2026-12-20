@@ -427,7 +427,10 @@ namespace UnityEngine {
             for key in audit.TARGET_SETUP:
                 rows[key].pop("generated_cpp", None)
             changed.write_text(json.dumps(report))
-            legacy = audit.compare_reports(good, changed)["after"]["target_allocation"]
+            comparison = audit.compare_reports(good, changed)
+            self.assertEqual(comparison["method_changes"]["generated"], dict(
+                compared=26, not_compared=sorted(audit.TARGET_SETUP.values()), changes=[]))
+            legacy = comparison["after"]["target_allocation"]
             self.assertEqual(legacy["missing_generated_markers"], list(audit.TARGET_SETUP))
             self.assertEqual(legacy["generated"]["created"], "engine_dispatch_marker")
             self.assertEqual(legacy["generated"]["constructor"], "not_recorded")
@@ -512,7 +515,9 @@ namespace UnityEngine {
             for row in rows[1:]:
                 del row["generated_cpp"]
             other.write_text(json.dumps(report))
-            legacy = audit.compare_reports(good, other)["after"]["eye_target"]
+            comparison = audit.compare_reports(good, other)
+            self.assertEqual(comparison["method_changes"]["generated"]["compared"], 19)
+            legacy = comparison["after"]["eye_target"]
             self.assertEqual(legacy["missing_generated_markers"], list(audit.EYE_STATE))
             self.assertEqual(legacy["generated"]["restore_active"], "not_recorded")
 
@@ -594,6 +599,38 @@ namespace UnityEngine {
                 self.assertIn("dispose_bool", buffer["missing_wrapper_markers"])
                 self.assertEqual(buffer["generated"]["dispose_bool"], "not_observed")
                 self.assertIn("record", buffer["missing_generated_markers"])
+
+    def test_named_target_changes_with_equal_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            getter, setter = (audit.TARGET_SETUP[k] for k in ("get_mips", "set_mips"))
+            before = capture("read", target_definition(getter))
+            after = capture("write", target_definition(setter))
+            cpp.unlink()
+            changes = audit.compare_reports(before, after)["method_changes"]
+            self.assertEqual(changes["wrappers"], dict(compared=42, not_compared=[], changes=[]))
+            self.assertEqual(changes["generated"], dict(compared=40, not_compared=[], changes=[
+                dict(signature=getter, before="engine_dispatch_marker", after="not_observed"),
+                dict(signature=setter, before="not_observed", after="engine_dispatch_marker")]))
+            reverse = audit.compare_reports(after, before)["method_changes"]["generated"]
+            self.assertEqual(reverse["changes"], [dict(signature=c["signature"], before=c["after"], after=c["before"])
+                                                  for c in changes["generated"]["changes"]])
+
+    def test_retained_group_membership_is_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, capture = generated_capture(temp)
+            path = capture("members", target_definition(audit.EYE_DRAW["pointer"]))
+            report = json.loads(path.read_bytes())
+            groups = report["engine_adapter"]["il2_cpp"]["hosted_capabilities"]
+            scheduler = groups["render_scheduler"]["required_methods"]
+            scene = groups["scene_callbacks"]["required_methods"]
+            scheduler.reverse()
+            path.write_text(json.dumps(report))
+            self.assertEqual(audit.compare_reports(path, path)["unchanged"], 42)
+            scheduler[0], scene[0] = scene[0], scheduler[0]
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
+                audit.compare_reports(path, path)
 
     def test_compare_disposal_with_unchanged_bodies(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -720,6 +757,7 @@ namespace UnityEngine {
                     self.assertEqual(legacy["after"]["command_buffer"]["generated"], {})
                     self.assertEqual(legacy["after"]["command_buffer"]["dispose_call"], "not_recorded")
                     self.assertEqual(legacy["dispatch_comparison"], dict(source_relation="not_comparable", changes={}))
+                    self.assertEqual(legacy["method_changes"]["generated"]["compared"], 0)
                 else:
                     with self.subTest(fault=fault), self.assertRaises(ValueError):
                         audit.compare_reports(before, after)
@@ -752,6 +790,9 @@ namespace UnityEngine {
         self.assertEqual(summary["after"]["finding"], "wrapper_gap")
         self.assertEqual(summary["after"]["report_sha256"], hashlib.sha256(wrapped).hexdigest())
         self.assertEqual(summary["unchanged"], 0)
+        self.assertEqual(len({c["signature"] for c in summary["method_changes"]["wrappers"]["changes"]}), 42)
+        generated = summary["method_changes"]["generated"]
+        self.assertEqual((generated["compared"], len(generated["not_compared"]), generated["changes"]), (0, 40, []))
         self.assertIn(dict(before="unknown", after="throwing_stub", count=2), summary["transitions"])
         self.assertEqual(summary["wrapper_provenance"], "unverified")
         self.assertFalse(summary["launch_supported"])
@@ -881,6 +922,11 @@ namespace UnityEngine.SceneManagement {
             comparison = audit.compare_reports(*reports)
             self.assertEqual(comparison["wrapper_relation"], "different_hash")
             self.assertEqual(comparison["before"]["bodies"], comparison["after"]["bodies"])
+            self.assertEqual(comparison["method_changes"]["wrappers"]["changes"], [
+                dict(signature=audit.SCENE_ACCESSORS["activeSceneChanged"]["remove"],
+                     before="throwing_stub", after="runtime_invoke_marker"),
+                dict(signature=audit.SCENE_ACCESSORS["sceneUnloaded"]["remove"],
+                     before="runtime_invoke_marker", after="throwing_stub")])
             for side, gap, intact in (("before", "activeSceneChanged", "sceneUnloaded"),
                                       ("after", "sceneUnloaded", "activeSceneChanged")):
                 pairs = comparison[side]["callback_pairs"]

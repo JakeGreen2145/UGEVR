@@ -616,6 +616,33 @@ def retained_dispatch(report):
     return dict(state=state, markers=markers if state == "inspected" else {})
 
 
+def retained_inventory(facts):
+    # Equal counts can hide substitutions, including a swap between groups
+    # that leaves the union of all signatures unchanged.
+    dispatchers = {"System.Void " + api for api in CALLBACKS}
+    accessors = {sig for pair in SCENE_ACCESSORS.values() for sig in pair.values()}
+    core = {*CAMERA_READ.values(), *EYE_DRAW.values(), *SCHEDULER.values(),
+            *dispatchers, *accessors, PRE_RENDER_GET, PRE_RENDER_SET}
+    lifetime = {EYE_STATE["destroy"], TARGET_SETUP["hide"]}
+    expected = {
+        "object_lifetime": lifetime,
+        "render_targets": {*EYE_STATE.values(), *TARGET_SETUP.values(), EYE_DRAW["pointer"]} - lifetime,
+        "render_scheduler": set(SCHEDULER.values()),
+        "scene_callbacks": accessors | {s for s in dispatchers if "SceneManager::" in s},
+    }
+    groups = facts["hosted_capabilities"]
+    if groups.keys() != expected.keys():
+        raise ValueError()
+    for rows, required in [(facts["interop_methods"], core)] + [
+            (groups[k]["required_methods"], signatures) for k, signatures in expected.items()]:
+        if len(rows) != len(required) or {r["signature"] for r in rows} != required:
+            raise ValueError()
+    methods = wrapper_methods(facts)
+    if not set(methods.values()) <= BODY_STATES:
+        raise ValueError()
+    return methods
+
+
 def report_snapshot(path):
     # Only the two supplied JSON files are inputs. Never resolve recorded paths.
     if not stat.S_ISREG(local(path).lstat().st_mode):
@@ -657,20 +684,15 @@ def report_snapshot(path):
         if (not all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
                 or identity_digest(identity) != saved["identity_sha256"]):
             raise ValueError()
-        groups = facts["hosted_capabilities"]
-        counts = {"render_targets": 20, "object_lifetime": 2, "render_scheduler": 5, "scene_callbacks": 6}
-        if set(groups) != set(counts):
-            raise ValueError()
-        for rows, count in [(facts["interop_methods"], 21)] + [
-                (groups[k]["required_methods"], size) for k, size in counts.items()]:
-            if len(rows) != count or len({r["signature"] for r in rows}) != count:
-                raise ValueError()
-        methods = wrapper_methods(facts)
-        if (len(methods) != 42
-                or any(not isinstance(s, str) or not s or len(s) > 512 for s in methods)
-                or not set(methods.values()) <= BODY_STATES):
-            raise ValueError()
+        methods = retained_inventory(facts)
         capabilities = capability_evidence(report)
+        generated = {}
+        if capabilities["generated_dispatch"]["state"] == "inspected":
+            # Read validated primary rows once. Projected field accessors
+            # are wrapper-only and older readers recorded fewer targets.
+            rows = [*facts["interop_methods"], *target_rows(facts).values()]
+            generated = {r["signature"]: r["generated_cpp"] for r in rows
+                         if "generated_cpp" in r and r["signature"] not in (PRE_RENDER_GET, PRE_RENDER_SET)}
         summary = dict(report_sha256=hashlib.sha256(raw).hexdigest(), wrapper_sha256=wrapper["sha256"],
                        wrapper_length=wrapper["length"] if wrapper["state"] == "observed" else None,
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
@@ -679,18 +701,24 @@ def report_snapshot(path):
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
                        target_allocation=capabilities["target_allocation"])
-        return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
+        player = {k: (files[k], roles[k]["length"]) for k in PLAYER}
+        return player, methods, summary, saved["generated_sha256"], generated
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
 
 
+def method_changes(left, right, expected):
+    shared = left.keys() & right.keys()
+    return dict(compared=len(shared), not_compared=sorted(expected - shared),
+                changes=[dict(signature=s, before=left[s], after=right[s])
+                         for s in sorted(shared) if left[s] != right[s]])
+
+
 def compare_reports(original, prepared):
-    before, old, first, old_sources = report_snapshot(original)
-    after, new, second, new_sources = report_snapshot(prepared)
+    before, old, first, old_sources, old_generated = report_snapshot(original)
+    after, new, second, new_sources, new_generated = report_snapshot(prepared)
     if before != after:
         raise ValueError("Player identity mismatch: " + ", ".join(k for k in PLAYER if before[k] != after[k]))
-    if old.keys() != new.keys():
-        raise ValueError("Reports cover different signature sets.")
     left, right = first["wrapper_sha256"], second["wrapper_sha256"]
     if left is None:
         relation = "both_absent" if right is None else "added"
@@ -703,7 +731,9 @@ def compare_reports(original, prepared):
         if (first["wrapper_length"] != second["wrapper_length"]
                 or first["core_wrapper_identity"] != second["core_wrapper_identity"] or old != new):
             raise ValueError("Conflicting observations for the same wrapper SHA-256. Check the original reports and reader versions.")
-    changes = Counter((body, new[key]) for key, body in old.items() if body != new[key])
+    wrappers = method_changes(old, new, old.keys())
+    generated = method_changes(old_generated, new_generated, old.keys() - {PRE_RENDER_GET, PRE_RENDER_SET})
+    changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
     dispatch = dict(source_relation="not_comparable", changes={})
@@ -732,6 +762,7 @@ def compare_reports(original, prepared):
                         changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 dispatch_comparison=dispatch,
+                method_changes=dict(wrappers=wrappers, generated=generated),
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
                 wrapper_provenance="unverified", native_callability="unknown", stripping="unknown",
