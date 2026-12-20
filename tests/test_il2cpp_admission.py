@@ -347,6 +347,97 @@ class Admission(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting"):
             audit.capability_evidence(report)
 
+    def test_callback_pairs_with_equal_body_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            player = root / "Sample"
+            write(player / "Sample.exe", native())
+            write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2020, 3, 12, 45766), dll=True))
+            write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
+            write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", struct.pack("<II", 0xfab11baf, 27))
+            runtime = build_managed(root / "runtime", "Il2CppInterop.Runtime", "1.0.0.0", "1.0", """
+namespace Il2CppInterop.Runtime {
+    public static class IL2CPP {
+        public static void il2cpp_field_static_get_value() {}
+        public static void il2cpp_field_static_set_value() {}
+        public static void il2cpp_runtime_invoke() {}
+    }
+}""")
+            (root / "Directory.Build.targets").write_text(
+                '<Project><ItemGroup><Reference Include="Il2CppInterop.Runtime">'
+                f'<HintPath>$(MSBuildThisFileDirectory){runtime.relative_to(root)}</HintPath>'
+                '</Reference></ItemGroup></Project>')
+            source = """
+using static Il2CppInterop.Runtime.IL2CPP;
+using UnityEngine.Events;
+namespace UnityEngine {
+    public class Camera {
+        public delegate void CameraCallback(Camera cam);
+        public static CameraCallback onPreRender {
+            get { il2cpp_field_static_get_value(); return null; }
+            set { il2cpp_field_static_set_value(); }
+        }
+    }
+}
+namespace UnityEngine.Events {
+    public delegate void UnityAction<T>(T a);
+    public delegate void UnityAction<T,U>(T a, U b);
+}
+namespace UnityEngine.SceneManagement {
+    public struct Scene {}
+    public static class SceneManager {
+        public static event UnityAction<Scene> sceneUnloaded {
+            add { il2cpp_runtime_invoke(); } remove { UNLOAD }
+        }
+        public static event UnityAction<Scene, Scene> activeSceneChanged {
+            add { il2cpp_runtime_invoke(); } remove { CHANGE }
+        }
+    }
+}"""
+            reports = []
+            for gap, intact in (("CHANGE", "UNLOAD"), ("UNLOAD", "CHANGE")):
+                wrapper = build_managed(root / gap, "UnityEngine.CoreModule", "1.0.0.0", "1.0",
+                                        source.replace(gap, "throw new System.NotSupportedException();")
+                                        .replace(intact, "il2cpp_runtime_invoke();"))
+                write(player / "BepInEx/interop/UnityEngine.CoreModule.dll", wrapper.read_bytes())
+                result = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py",
+                                         "--game-exe", player / "Sample.exe", "--capabilities", "--declarations"],
+                                        cwd=player, capture_output=True, check=True, timeout=45)
+                report = json.loads(result.stdout)
+                facts = report["engine_adapter"]["il2_cpp"]
+                self.assertFalse(facts["launch_supported"])
+                self.assertEqual(facts["declarations"]["state"], "unsupported_layout")
+                evidence = facts["capability_evidence"]
+                self.assertEqual(evidence["callback_delivery"], "unknown")
+                self.assertEqual(evidence["callback_pairs"]["onPreRender"], dict(
+                    state="paired_markers", get="static_field_marker", set="static_field_marker"))
+                # The retained reader must derive its own result from the signature rows.
+                evidence["callback_pairs"] = {}
+                reports.append(root / (gap + ".json"))
+                reports[-1].write_text(json.dumps(report))
+            comparison = audit.compare_reports(*reports)
+            self.assertEqual(comparison["before"]["bodies"], comparison["after"]["bodies"])
+            for side, gap, intact in (("before", "activeSceneChanged", "sceneUnloaded"),
+                                      ("after", "sceneUnloaded", "activeSceneChanged")):
+                pairs = comparison[side]["callback_pairs"]
+                self.assertEqual(pairs[gap], dict(state="wrapper_gap", add="runtime_invoke_marker",
+                                                  remove="throwing_stub"))
+                self.assertEqual(pairs[intact]["state"], "paired_markers")
+            for row in facts["interop_methods"]:
+                if row["signature"] == audit.PRE_RENDER_SET:
+                    row["body"] = "unknown_il"
+            reports[-1].write_text(json.dumps(report))
+            camera = audit.compare_reports(*reports)["after"]["callback_pairs"]["onPreRender"]
+            self.assertEqual(camera["state"], "inconclusive")
+
+    def test_partial_camera_wrappers(self):
+        for setter, state in (("not_observed", "wrapper_gap"), ("ambiguous", "wrapper_gap"),
+                              ("no_il_body", "wrapper_gap"), ("unknown_il", "inconclusive"),
+                              ("runtime_invoke_marker", "inconclusive"), ("unknown", "inconclusive")):
+            pairs = audit.callback_pairs({audit.PRE_RENDER_GET: "static_field_marker", audit.PRE_RENDER_SET: setter})
+            self.assertEqual(pairs["onPreRender"]["state"], state, setter)
+            self.assertEqual(pairs["sceneUnloaded"]["state"], "unavailable")
+
     def test_offline_cli(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

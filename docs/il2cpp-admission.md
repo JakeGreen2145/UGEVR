@@ -103,6 +103,30 @@ loader counts remain independent of wrapper inspection.
   invocation markers and matching producer evidence. Neither report option
   establishes stripping, native callability or launch eligibility.
 
+## Check paired callback accessors
+
+Read `callback_pairs` under `capability_evidence` with `--capabilities`, or
+under `before` and `after` with `--compare-reports`. Comparison recomputes
+the pairs from the recorded signatures. For example, if `sceneUnloaded.add`
+has a runtime invoke marker but `remove` throws, the pair has a `wrapper_gap`.
+Check removal before planning a subscription, even when body counts match.
+
+* `paired_markers` requires static field markers on both `onPreRender`
+  accessors, or runtime invoke markers on both add and remove for the
+  individual `sceneUnloaded` or `activeSceneChanged` event.
+* `wrapper_gap` identifies at least one missing or ambiguous signature,
+  missing body or throwing stub. The per-accessor values identify which.
+* `unavailable` means both observations are unknown. Other unresolved or
+  unexpected combinations, including undecodable IL, are `inconclusive`
+  unless there is an explicit gap.
+
+These markers describe wrapper IL only. Callback delivery, removal and
+silence after removal require separate execution evidence. Even a complete
+pair leaves wrapper provenance, native callability and launch eligibility
+unresolved. The synthetic test exchanges two removal bodies while keeping
+the body totals fixed. All three pairs were unavailable in each of the four
+retained shipped reports.
+
 ## Inventory cooperative metadata declarations
 
 Use `--declarations` only on an authorized local fixture copy. This adds
