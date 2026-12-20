@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using UGEVR.Examples;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -27,9 +28,47 @@ static class Controls
         throw new Exception("Expected refusal: " + message);
     }
 
+    static void LateControls()
+    {
+        const string late = "-ugevrDialLateProbe", original = "-ugevrDialProbe";
+        DialScenario.Require(LateDial.Mode(new[] { original }) == original &&
+            LateDial.Mode(new[] { "-batchmode", late }) == late &&
+            LateDial.Mode(new[] { "-batchmode" }) == null && LateDial.Mode(new[] { late, original }) == null &&
+            LateDial.Mode(new[] { late, late }) == null, "dial consent");
+        var target = Create(1);
+        var first = new LateDial(target, 1, null);
+        bool accepted = true;
+        var worker = new Thread(() => { int ignored; accepted = first.TryRead(1, out ignored); });
+        worker.Start();
+        worker.Join();
+        int value;
+        DialScenario.Require(!accepted && !first.TryRead(2, out value) && first.Reads == 0, "foreign callback");
+        DialScenario.Require(first.TryRead(1, out value) && value == 0, "initial reflection");
+        first.Edit();
+        Reject(first.Edit, "late edit");
+        DialScenario.Require(first.TryRead(1, out value) && value == 37 && target.Calls == 1, "second reflection");
+        Reject(() => new LateDial(Create(2), 2, first), "generation order");
+        first.Close();
+        DialScenario.Require(!first.TryRead(1, out value) && first.Reads == 2, "closed live read");
+        target.Dead = true;
+        Reject(() => new LateDial(Create(2), 3, first), "generation order");
+        Reject(() => new LateDial(Create(2, "Other"), 2, first), "late selector");
+        var replacement = Create(2);
+        var second = new LateDial(replacement, 2, first);
+        DialScenario.Require(!first.TryRead(1, out value) && !second.TryRead(1, out value) &&
+            second.Reads == 0 && second.TryRead(2, out value) && value == 0, "same-ID stale work");
+        second.Edit();
+        DialScenario.Require(second.TryRead(2, out value) && value == 37 && replacement.Calls == 1, "replacement read");
+        replacement.Dead = true;
+        DialScenario.Require(!second.TryRead(2, out value) && second.Reads == 2, "destroyed before close");
+        second.Close();
+        Console.WriteLine("SIMULATED late reflection, wrong thread, stale callback and replacement passed");
+    }
+
     static void Main(string[] args)
     {
         Prelink.Check(args[0], args[1]);
+        LateControls();
         DialRetention.CheckMetadata(typeof(ProbeDial));
         foreach (var type in new[] { typeof(Missing), typeof(Overload), typeof(ReadOnly) })
             Reject(() => DialRetention.CheckMetadata(type), "missing retained Level or Capture");
