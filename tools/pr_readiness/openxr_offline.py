@@ -1,4 +1,7 @@
 """Protected worker helper for independently reviewed, unprivileged checkouts."""
+import hashlib
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -108,7 +111,52 @@ def local_input_offline():
                           b"UIElements pinned, NUnit suite omitted.",))
 
 
+def srp_d3d12_bridge_offline():
+    expected = [
+        b"PASS SRP stereo 91/91 and both original retirements",
+        b"PASS SRP left-eye abort and original Unity fence",
+        b"PASS SRP queue identity refusal and retained custody",
+        b"PASS SRP fence identity refusal and retained custody",
+        b"PASS SRP reset identity refusal and retained custody",
+        b"PASS SRP issuer refusal",
+        b"PASS SRP native and managed references. Package assets and exact hashes recorded.",
+    ]
+    managed = b"PASS synthetic SRP admission, input fallback, ordered pairs, invalidation and retirement"
+    with tempfile.TemporaryDirectory(prefix="srp-bridge-") as scratch:
+        root = Path(scratch) / "package"
+        package = run_check("scripts/Prepare-UnitySrpD3D12.ps1", ("-Root", str(root)), expected)
+        if [line for line in package.splitlines() if line.startswith(b"PASS ")] != expected:
+            raise ValueError("unexpected SRP bridge WARP results")
+        manifest = json.loads((root / "srp-d3d12-package.json").read_text(encoding="ascii"))
+        assets = {"Assets/Plugins/x86_64/UgevrSrpD3D12.dll",
+                  "Assets/RetainedApi.cs", "Assets/SrpCapture.cs", "Assets/SrpD3D12.cs"}
+        actual = {p.relative_to(root).as_posix() for p in (root / "Assets").rglob("*") if p.is_file()}
+        if (manifest["unity"] != "6000.0.64f1" or manifest["pipeline"] != "URP"
+                or set(manifest["assets"]) != assets or actual != assets):
+            raise ValueError("unexpected SRP bridge package inventory")
+        for path in assets:
+            if hashlib.sha256((root / path).read_bytes()).hexdigest() != manifest["assets"][path]:
+                raise ValueError(f"SRP bridge asset pin mismatch: {path}")
+        dotnet = shutil.which("dotnet.exe")
+        if not dotnet or not Path(dotnet).is_absolute() or Path(dotnet).resolve().is_relative_to(Path.cwd()):
+            raise ValueError("missing or checkout-local .NET SDK")
+        controls = subprocess.check_output(
+            [dotnet, "run", "--project", "tests/Il2CppSrp", "-c", "Release",
+             "-p:NuGetAudit=false", "--disable-build-servers", "--artifacts-path", str(Path(scratch) / "managed")],
+            stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+            env=dict(os.environ, MSBUILDDISABLENODEREUSE="1", UseSharedCompilation="false",
+                     DOTNET_CLI_USE_MSBUILD_SERVER="0"))
+        if [line for line in controls.splitlines() if line.startswith(b"PASS ")] != [managed]:
+            raise ValueError("unexpected managed SRP control results")
+        # The prepare script's PowerShell header map has no stable JSON key order.
+        inventory = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
+        receipt = f"SRP package inventory SHA256 {hashlib.sha256(inventory).hexdigest()}\n".encode("ascii")
+        return b"\n".join((package, controls, receipt))
+
+
 def run(name):
+    if name == "srp-d3d12-bridge-offline":
+        return srp_d3d12_bridge_offline()
     if name == "local-input-offline":
         return local_input_offline()
     if name == "sleep-eyes-offline":
