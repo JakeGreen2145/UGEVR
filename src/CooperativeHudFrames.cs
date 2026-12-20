@@ -99,6 +99,15 @@ namespace Ugevr
             ordinary=ordinaryTarget;
         }
 
+        /// <summary>Retire the exact frame withdrawn from composition between draws.</summary>
+        public bool RetirePresentation(Presentation presented)
+        {
+            RequireIdle();
+            if (presented==null || !ReferenceEquals(published,presented)) return false;
+            published=null;
+            return true;
+        }
+
         /// <summary>Revokes the visible frame before focus loss, teardown, or target recreation.</summary>
         public void Reset()
         {

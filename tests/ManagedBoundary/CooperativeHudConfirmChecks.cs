@@ -130,6 +130,43 @@ internal static class CooperativeHudConfirmChecks
             ActionSample(CooperativeHudAction.None,false,false);
             ActionSample(CooperativeHudAction.Cancel,false,true);
 
+            // Retire only the exact receipt removed from composition, even across buffer reuse.
+            var hidden=active;
+            frames.Render(true,otherSource,otherTarget);
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            check(active.Texture==hidden.Texture,"retirement control reuses the backing buffer");
+            ActionSample(CooperativeHudAction.None,false,false);
+            check(!frames.RetirePresentation(hidden) && !frames.RetirePresentation(null),
+                "stale or missing receipts cannot retire the current presentation");
+            check(ReferenceEquals(frames.CurrentPresentation(otherSource,otherTarget),active),
+                "stale retirement leaves the replacement visible");
+            ActionSample(CooperativeHudAction.Confirm,true,false);
+            ActionSample(CooperativeHudAction.None,false,false);
+            check(frames.RetirePresentation(active) && !frames.RetirePresentation(active) &&
+                frames.CurrentPresentation(otherSource,otherTarget)==null,
+                "exact retirement hides the frame once");
+            ActionSample(CooperativeHudAction.None,false,true);
+            draw=() => {throw new InvalidOperationException("controlled hidden draw failure");};
+            try {frames.Render(true,otherSource,otherTarget); check(false,"hidden draw must fail");}
+            catch (InvalidOperationException error) when (error.Message=="controlled hidden draw failure") {}
+            check(frames.CurrentPresentation(otherSource,otherTarget)==null,
+                "failed replacement cannot resurrect a withdrawn frame");
+            draw=null;
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            ActionSample(CooperativeHudAction.None,false,true);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.Cancel,false,true);
+
+            ActionSample(CooperativeHudAction.None,false,false);
+            check(frames.RetirePresentation(active),"composition withdraws after arming");
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            ActionSample(CooperativeHudAction.None,true,false);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.Confirm,true,false);
+
             void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
             {
                 frames.Render(true,otherSource,otherTarget);

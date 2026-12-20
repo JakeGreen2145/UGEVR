@@ -87,7 +87,9 @@ the backing texture was reused. Managed input-only source and target changes
 also revoked the old output until a fresh draw and neutral sample. The managed
 recovery fixture rejects an in-flight draw after observed resource loss, even
 if the target is recreated before the callback returns. Managed controls
-also cover opt-in Cancel, chord suppression and shared neutral rearm. Private
+also cover opt-in Cancel, chord suppression and shared neutral rearm.
+Receipt-scoped withdrawal keeps a HUD hidden through failed redraws and
+requires a fresh frame and neutral before input returns. Private
 IMGUI pixels from a Unity player remain unverified.
 
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
