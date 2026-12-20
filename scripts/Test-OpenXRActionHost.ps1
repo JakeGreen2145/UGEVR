@@ -32,6 +32,9 @@ function Test-LocalObserverBuild {
         & "$repo\diagnostics\UnityOpenXR\BuildLocalActionObserver.ps1" -Injector "$private\bin\UnityVRInjector.dll" `
             -Core "$core\BepInEx.dll" -Output "$private\LocalActionObserver.dll" -UnityManaged $unity
         if (!(Test-Path -LiteralPath "$private\LocalActionObserver.dll" -PathType Leaf)) { throw 'Missing local observer' }
+        & "$repo\diagnostics\UnityOpenXR\BuildLocalActionObserver.ps1" -Injector "$private\bin\UnityVRInjector.dll" `
+            -Core "$core\BepInEx.dll" -Output "$private\WestConfirmObserver.dll" -UnityManaged $unity -Jitter
+        if (!(Test-Path -LiteralPath "$private\WestConfirmObserver.dll" -PathType Leaf)) { throw 'Missing jitter observer' }
         Write-Output 'PASS independent local component compile against the managed injector and Unity references'
     } finally {
         if ($private.Parent.FullName -ne $root.FullName -or $private.Name -ne 'observer') { throw 'Unexpected observer output path' }
@@ -257,6 +260,7 @@ function Build-ActionContract([string]$Entry) {
     $managed += "$repo\tests\OpenXRLocalPlayerContract.cs"
     $managed += "$repo\tests\OpenXRLocalConfirmContract.cs"
     $managed += "$repo\diagnostics\UnityOpenXR\LocalActionObserver.cs"
+    $managed += "$repo\diagnostics\UnityOpenXR\WestConfirmObserver.cs"
     & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /warnaserror /unsafe /platform:x64 /main:$Entry /out:Contract.exe @managed "$repo\vendor\openvr_api.cs" "$repo\tests\OpenXRGameplayContract.cs" "$repo\tests\OpenXRActionHostContract.cs"
     if ($LASTEXITCODE) { throw 'Managed contract compilation failed' }
 }
@@ -385,6 +389,21 @@ try {
         $component = @(& .\Contract.exe component -ugevrPairedActions)
         if ($LASTEXITCODE) { throw 'Local component delivery failed' }
         Test-LocalActionTrace $component
+        foreach ($profile in 1,2) {
+            $mode = if ($profile -eq 1) { 'touch-jitter' } else { 'index-jitter' }
+            & .\Contract.exe $mode -ugevrPairedActions > "$mode.log"
+            if ($LASTEXITCODE) { throw "West/Confirm host failed in $mode" }
+            $check = "$repo/diagnostics/UnityOpenXR/ReadWestConfirmHost.ps1"
+            & $check -Log "$mode.log" -Profile $profile
+            $trace = Get-Content "$mode.log"
+            $trace
+            foreach ($mutation in @('epoch=1','frame=23 time=244444442','pair=16 generation=2','eyes=2','peer=0','poses=92')) {
+                $trace.Replace($mutation,'invalid') | Set-Content bad-jitter.log
+                try { & $check -Log bad-jitter.log -Profile $profile | Out-Null }
+                catch { if ($_.Exception.Message -like 'Wrong West/Confirm host row*') { continue }; throw }
+                throw "Accepted altered West/Confirm host $mutation"
+            }
+        }
     } finally { Pop-Location }
 } finally {
     $env:INCLUDE = $oldInclude

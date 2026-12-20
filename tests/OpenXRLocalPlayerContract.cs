@@ -19,7 +19,8 @@ namespace UnityEngine
     public class MonoBehaviour : Behaviour
     {
         public GameObject gameObject = new GameObject("stub");
-        protected static void Destroy(GameObject obj) {}
+        internal static int Destroyed;
+        protected static void Destroy(GameObject obj) { ++Destroyed; }
         public bool isActiveAndEnabled = true;
     }
     public static class Time { public static int frameCount; }
@@ -31,6 +32,7 @@ namespace UnityEngine
         public bool enabled = false;
         public RenderTexture targetTexture;
         public static event Action<Camera> onPreRender, onPostRender;
+        internal static bool Detached { get { return onPreRender == null && onPostRender == null; } }
         public static void Eye(RenderTexture target)
         {
             var camera = new Camera { targetTexture = target };

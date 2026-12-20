@@ -21,3 +21,39 @@ WEST_CONFIRM profile=1 generation=1 frame=6 phase=Sample source=OpenXR device=0 
 ~~~
 
 `tests/OpenXRBindings/ReadWestConfirmJitter.ps1 -Log <path> -Profile <1-or-2>` accepts one profile per log and compares the complete ordered sequence of 17 records, including the neutral cancellations. Keep independent player checks for eye pairing, peer isolation and disposal. The managed `Test-OpenXRActionHost.ps1 -ConfirmOnly` contract supplies the same input sequence and emits the two profile traces. Run `tests/OpenXRBindings/Test-WestConfirmJitter.ps1` to compare both traces with the oracle and verify it rejects missing and duplicate records, early Confirm re-press, cancellation presented as a release, held reconnect admission, and the wrong source. This prepares a software oracle and sequence for player integration. It establishes no player runtime result.
+
+## Native handoff check
+
+The offline action-host contract also runs each profile through the private
+loader, WARP stereo submissions, injector and cooperative component using
+Unity callback stand-ins. Each run has 22 pairs, 23 syncs and 92 locations.
+The first idle tick offsets the host frame by one. Pair 16 belongs to the
+new generation and cancels the held binding before explicit reselection.
+It has no scenario sample. Steps 16 to 21 therefore occupy pairs 17 to 22.
+The reader checks raw frame, epoch, time and event order alongside the
+17 scenario rows. Both cancellations retain the preceding sample identity.
+The remaining gap is actual callbacks in the packaged Unity player.
+
+## Scripted player controls
+
+The private packaged probe accepts one explicit `-JitterProfile Touch` or
+`-JitterProfile Index` per separately authorized run. This selects the local
+component, excludes other action recipients, and retains the pinned archive
+and passive process custody requirements in [the action runbook](openxr-action-client.md).
+Use a fresh distribution with the button mapping API. Recording, pose-only,
+sleep and binding-editor receipts cannot qualify this mode.
+
+Check the original player log with `Read-UnityOpenXRProbe.ps1 -Injected -Jitter`
+and the actual numeric player exit, then with
+`diagnostics/UnityOpenXR/ReadWestConfirmHost.ps1 -Profile 1` for Touch or
+`-Profile 2` for Index. Require 22 stereo pairs ending at 244444442 ns,
+tick 24 drain, 23 syncs, 92 pose locations, four released spaces and 17
+ordered events. The host marker repeats every eight pairs. Reject a
+neighboring stale pair by position and check every pair's own frame and
+timestamp independently. Pair 16 carries restart cancellation and the
+explicit rebind. It does not advance the scenario sample counter.
+
+The offline host exercises the observer against simulated eye callbacks,
+including disposal after a missing draw and a second disposal after drain.
+These tests cannot establish Unity player scheduling, physical input or
+commercial game behavior. No player success is claimed here.

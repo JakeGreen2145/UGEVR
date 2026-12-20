@@ -19,6 +19,7 @@ class ActionHostContract
     [DllImport("openxr_loader")] static extern void ProbeFailActionCleanup();
     [DllImport("openxr_loader")] static extern void ProbeFailActionSync();
     [DllImport("openxr_loader")] static extern void ProbeExpectCustomBindings();
+    [DllImport("openxr_loader")] static extern int ProbeEnableJitter(uint profile);
     [DllImport("openxr_loader")] static extern IntPtr ProbeSuggestedPath(uint row);
     static void CheckSelection()
     {
@@ -82,7 +83,8 @@ class ActionHostContract
         bool local = args.Length > 0 && (refusedSwitch || args[0] == "local" || args[0] == "disable" ||
             args[0] == "pad" || args[0] == "dpad" || args[0] == "switch" || args[0] == "return" || args[0].StartsWith("menu-"));
         var recipient = local ? new LocalPlayerContract(host, args[0]) : null;
-        var injector = bound ? previous : args.Length > 0 && args[0] == "component" ? new Injector(host) : null;
+        uint jitter = args.Length == 0 ? 0u : args[0] == "touch-jitter" ? 1u : args[0] == "index-jitter" ? 2u : 0u;
+        var injector = bound ? previous : (jitter != 0 || args.Length > 0 && args[0] == "component") ? new Injector(host) : null;
         if (bound) {
             Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 16, 0) == 0 &&
                 OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 256) == 0, "reserved bits");
@@ -91,7 +93,23 @@ class ActionHostContract
         var route = bound ? injector.StartReplacement(host) : injector != null ? injector.Enable() :
             local ? recipient.Route : new OpenXRActionRoute(host.ActionToken);
         if (bound) Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 0) == 0, "duplicate enable");
-        var observe = !bound && injector != null ? LocalActionObserver.Attach(injector) : null;
+        if (jitter != 0)
+            Check(ProbeEnableJitter(3) == 0 && ProbeEnableJitter(jitter) == 1 &&
+                ProbeEnableJitter(jitter) == 0, "jitter profile selection");
+        if (jitter != 0)
+        {
+            var failed = WestConfirmObserver.Attach(injector, jitter);
+            bool rejected = false;
+            try { failed(1,1,2,11111111,null,null); }
+            catch (InvalidOperationException ex) { rejected = ex.Message == "Unexpected jitter delivery at pair 1"; }
+            var cleanup = (IDisposable)failed.Target;
+            cleanup.Dispose();
+            cleanup.Dispose();
+            Check(rejected && UnityEngine.Camera.Detached && UnityEngine.MonoBehaviour.Destroyed == 2,
+                "fault left jitter camera or recipient");
+        }
+        var observe = jitter != 0 ? WestConfirmObserver.Attach(injector, jitter) :
+            !bound && injector != null ? LocalActionObserver.Attach(injector) : null;
         var leftTarget = new UnityEngine.RenderTexture();
         var rightTarget = new UnityEngine.RenderTexture();
         Host.Status status;
@@ -99,7 +117,7 @@ class ActionHostContract
         if (bound) Check(OpenXRActionRoute.UgevrXr11EnableBoundActions(host.ActionToken, 0, 0) == 0, "late enable");
         bool syncFault = args.Length > 0 && args[0] == "sync";
         if (syncFault) ProbeFailActionSync();
-        int count = syncFault || refusedSwitch || revoke ? 4 : 8;
+        int count = jitter != 0 ? 22 : syncFault || refusedSwitch || revoke ? 4 : 8;
         for (int i = 0; i < count; ++i)
         {
             OpenXRD3D11Handoff.Prediction prediction;
@@ -124,15 +142,15 @@ class ActionHostContract
             }
             route.Capture(id);
             Check(OpenXRActionRoute.UgevrXr11ReadActions(host.ActionToken,ref id,out pair,out epoch)==0, "duplicate");
-            var left = EyeAt(124+4*i);
-            var right = EyeAt(103+4*i);
+            var left = EyeAt(124+4*(i%8));
+            var right = EyeAt(103+4*(i%8));
             Check(host.Submit(Issue,id,left,right) && host.Tick(Issue), "submit");
             Marshal.Release(left);
             Marshal.Release(right);
             if (observe != null)
             {
                 injector.Pass(OpenXRD3D11Scheduler.Pass.Submitted, id);
-                if (i == 0)
+                if (i == 0 && jitter == 0)
                 {
                     bool refusedOrder = false;
                     try { observe(1, id.Generation, id.Number, (ulong)id.DisplayTime, rightTarget, leftTarget); }
@@ -182,6 +200,11 @@ class ActionHostContract
         {
             Check(route.Receipts.Length == 0, "mixed recording and component");
             observe(0,0,0,0,null,null);
+            if (jitter != 0)
+            {
+                ((IDisposable)observe.Target).Dispose();
+                Check(UnityEngine.Camera.Detached && UnityEngine.MonoBehaviour.Destroyed == 4, "jitter cleanup");
+            }
         }
         foreach (var line in route.Receipts) Console.WriteLine("OPENXR_ACTION " + line);
         ulong frames, valid, time;
@@ -189,6 +212,7 @@ class ActionHostContract
         Check(ProbeRead(out frames,out valid,out time,out error)==1 && frames==(ulong)count && valid==frames && time==frames*11111111 && error==0,"pixels");
         uint syncs, poses, spaces;
         Check(ProbeReadActions(out syncs,out poses,out spaces)==1, "lifecycle");
+        if (jitter != 0) Check(syncs == 23 && poses == 92 && spaces == 4, "jitter lifecycle");
         if (syncFault) {
             var lines = route.Receipts;
             Check(syncs == 5 && poses == 16 && spaces == 4 && lines.Length == 9 &&

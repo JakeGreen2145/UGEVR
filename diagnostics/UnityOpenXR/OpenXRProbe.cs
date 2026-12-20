@@ -35,6 +35,16 @@ public sealed partial class OpenXRProbe : MonoBehaviour
     delegate int ReadLoss(out uint created, out uint lost, out uint retired);
     ReadLoss loss;
     ReadLoss actionCounts;
+    uint jitter;
+    ulong TargetPairs { get { return jitter == 0 ? 8UL : 22UL; } }
+    void CloseJitter()
+    {
+        if (jitter == 0 || localPlayer == null) return;
+        var observer = (IDisposable)localPlayer.Target;
+        localPlayer = null;
+        observer.Dispose();
+    }
+    void OnDestroy() { CloseJitter(); }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void ExpectBindings();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -212,7 +222,7 @@ public sealed partial class OpenXRProbe : MonoBehaviour
         var status = Status();
         if (status == null || (ulong)Field(status, "Finished") != lastFrame ||
             Field(status, "LastOutcome").ToString() != "Submitted")
-            throw new InvalidOperationException("Eighth completion missing");
+            throw new InvalidOperationException("Final completion missing");
         bool deferred = false;
         ArmClipChange(ref deferred);
         if (deferred) return;
@@ -221,7 +231,7 @@ public sealed partial class OpenXRProbe : MonoBehaviour
             Field(injector, "system") != null || (bool)Field(injector, "runtimeReady") ||
             GetModuleHandle("openvr_api.dll") != IntPtr.Zero || GetModuleHandle("UnityVRRenderBridge.dll") != IntPtr.Zero)
             throw new InvalidOperationException("Missing disable drain or mixed runtime");
-        Debug.Log("OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable");
+        Debug.Log("OPENXR_PROBE_INJECTOR camera=main pairs=" + TargetPairs + " openvr=absent stop=disable");
         if (matchedDepth)
         {
             var verified = (EnableCycle)Marshal.GetDelegateForFunctionPointer(
@@ -291,6 +301,17 @@ public sealed partial class OpenXRProbe : MonoBehaviour
             if (Array.IndexOf(args, "-ugevrPairedActions") >= 0)
                 actionCounts = (ReadLoss)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadActions"), typeof(ReadLoss));
+            int choice = Array.IndexOf(args, "-ugevrProbeJitter");
+            if (choice >= 0)
+            {
+                if (!injected || actionCounts == null || Array.IndexOf(args, "-ugevrLocalActionClient") < 0 ||
+                    Array.LastIndexOf(args, "-ugevrProbeJitter") != choice || choice + 1 >= args.Length)
+                    throw new InvalidOperationException("Invalid jitter route");
+                jitter = args[choice+1] == "Touch" ? 1u : args[choice+1] == "Index" ? 2u : 0u;
+                var enable = (EnableColor)Marshal.GetDelegateForFunctionPointer(
+                    GetProcAddress(module, "ProbeEnableJitter"), typeof(EnableColor));
+                if (jitter == 0 || enable(jitter) != 1) throw new InvalidOperationException("Invalid jitter profile");
+            }
             if (Array.IndexOf(args, "-ugevrProbeBindings") >= 0)
             {
                 if (!injected || actionCounts == null || Array.IndexOf(args, "-ugevrLocalActionClient") >= 0)
@@ -399,8 +420,8 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                 {
                     if (actionCounts == null) throw new InvalidOperationException("Missing paired action source");
                     var observer = Assembly.LoadFrom(Path.Combine(root, "LocalActionObserver.dll"));
-                    localPlayer = (Action<ulong, ulong, ulong, ulong, RenderTexture, RenderTexture>)observer.GetType("LocalActionObserver", true)
-                        .GetMethod("Attach", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { injector });
+                    localPlayer = (Action<ulong, ulong, ulong, ulong, RenderTexture, RenderTexture>)observer.GetType(jitter == 0 ? "LocalActionObserver" : "WestConfirmObserver", true)
+                        .GetMethod("Attach", BindingFlags.Public | BindingFlags.Static).Invoke(null, jitter == 0 ? new object[] { injector } : new object[] { injector, jitter });
                     if (localPlayer == null) throw new InvalidOperationException("Missing local player observer");
                 }
                 marker.transform.position = new Vector3(-14 * .4f / 128, 0, .4f);
@@ -498,11 +519,11 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                 if (loss != null) { ObserveLoss(); return; }
                 if (refused) { ObserveRefusal(); return; }
                 if (overlap && scheduled == 1) { ObserveRefusal(); return; }
-                if (scheduled < (resize != null && !replacedOwner ? 4UL : 8UL))
+                if (scheduled < (resize != null && !replacedOwner ? 4UL : TargetPairs))
                 {
                     // Give each scheduled pair a distinct position. A delayed copy
                     // of a previous pair must fail even with correct frame metadata.
-                    marker.transform.position = new Vector3(((int)scheduled * 4 - 14) * .4f / 128, 0, .4f);
+                    marker.transform.position = new Vector3(((int)(scheduled % 8) * 4 - 14) * .4f / 128, 0, .4f);
                     // The injector has already issued this pass. WARP readback
                     // can outlast many desktop updates. Fence startup ticks too,
                     // without pumping the owner or extending the pass budget.
@@ -563,8 +584,8 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                         if (edgeOcclusion) edgeOcclusion.VerifyPair(scheduled, number, time);
                         if (injected)
                         {
-                            if (scheduled == 8) FinishInjected();
-                            else marker.transform.position = new Vector3(((int)scheduled * 4 - 14) * .4f / 128, 0, .4f);
+                            if (scheduled == TargetPairs) FinishInjected();
+                            else marker.transform.position = new Vector3(((int)(scheduled % 8) * 4 - 14) * .4f / 128, 0, .4f);
                         }
                     }
                     return;
@@ -637,7 +658,7 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                         Debug.Log("OPENXR_ACTION " + line);
                     uint syncs, poses, spaces;
                     if (!injected || actionCounts(out syncs, out poses, out spaces) != 1 ||
-                        syncs != 9 || poses != 36 || spaces != 4)
+                        syncs != TargetPairs + 1 || poses != 4 * (TargetPairs + 1) || spaces != 4)
                         throw new InvalidOperationException("Action lifecycle mismatch");
                     Debug.Log("OPENXR_ACTION native syncs=" + syncs + " poses=" + poses + " spaces=" + spaces);
                     if (readBinding != null)
@@ -728,6 +749,8 @@ public sealed partial class OpenXRProbe : MonoBehaviour
         }
         if (!exclusive && module != IntPtr.Zero && !FreeLibrary(module) && failure == null)
             failure = "Could not release the probe loader";
+        try { CloseJitter(); }
+        catch (Exception cleanup) { Fail(cleanup); }
         done = true;
         if (failure != null) Debug.LogError("OPENXR_PROBE_FAILED " + failure);
         Application.Quit(failure == null ? 0 : 1);

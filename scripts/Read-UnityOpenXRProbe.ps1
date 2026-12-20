@@ -6,6 +6,7 @@ param(
     [Parameter(ParameterSetName='Log')][switch]$FocusCycle,
     [Parameter(ParameterSetName='Log')][switch]$RestartCycle,
     [Parameter(ParameterSetName='Log')][switch]$ResizeCycle,
+    [Parameter(ParameterSetName='Log')][switch]$Jitter,
     [Parameter(ParameterSetName='Log')][switch]$Injected,
     [Parameter(ParameterSetName='Log')][switch]$MatchedDepth,
     [Parameter(ParameterSetName='Log')][switch]$ScaledDepth,
@@ -126,7 +127,14 @@ $depthSource = $null
 $depthPasses = @()
 $depthResult = $null
 $bound = $armed = $refusal = $null
-$expectedTick = 10
+$expectedPairs = 8
+if ($Jitter) {
+    if (!$Injected -or $SleepCycle -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $MatchedDepth -or $ScaledDepth) {
+        throw 'Jitter requires isolated injected evidence.'
+    }
+    $expectedPairs = 22
+}
+$expectedTick = $expectedPairs + 2
 $stopMode = 'disable'
 if ($ScaledDepth) {
     if (!$MatchedDepth -or !$Injected -or $FocusCycle -or $RestartCycle -or $ResizeCycle) {
@@ -140,7 +148,7 @@ $hostCleanup = $null
 $completed = 0
 $cleanups = 0
 $period = 11111111L # Scripted loader xrWaitFrame, nanoseconds
-$expectedTime = 8*$period
+$expectedTime = $expectedPairs*$period
 $clockGap = 0L
 if ($SleepCycle) {
     if (!$Injected -or $FocusCycle -or $RestartCycle -or $ResizeCycle -or $MatchedDepth -or $ScaledDepth) {
@@ -255,7 +263,7 @@ foreach ($line in $lines) {
         ++$injections
         if ($Injected -and !$cleanups -and !$completed -and
             (!$ScaledDepth -or ($hostCleanup -and $refusal)) -and (!$SleepCycle -or $hostCleanup) -and
-            $line.TrimEnd() -ceq "OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=$stopMode") {
+            $line.TrimEnd() -ceq "OPENXR_PROBE_INJECTOR camera=main pairs=$expectedPairs openvr=absent stop=$stopMode") {
             $report.injected = $true
         }
     } elseif ($line -cmatch '^OPENXR_PROBE_BEFORE_DRAIN\b' -and !$report.beforeDrain) {
@@ -342,8 +350,8 @@ if (!$report.failure) {
             ($FocusCycle -and (!$report.focusCycle -or $report.lastDisplayTime -ne 9*$period -or $report.tick -ne 11))) {
         $report.failure = 'Unexpected or incomplete focus cycle'
     }
-    elseif ($completed -ne 1 -or $report.pairs -ne 8 -or $report.passes -lt 8 -or $report.passes -gt 360 -or
-            ($report.lastDisplayTime - $clockGap) % $period -ne 0 -or $report.lastDisplayTime -lt 8*$period -or
+    elseif ($completed -ne 1 -or $report.pairs -ne $expectedPairs -or $report.passes -lt $expectedPairs -or $report.passes -gt 360 -or
+            ($report.lastDisplayTime - $clockGap) % $period -ne 0 -or $report.lastDisplayTime -lt $expectedPairs*$period -or
             $totalTicks -gt $report.passes -or ($report.lastDisplayTime - $clockGap) -gt $totalTicks*$period) {
         $report.failure = 'Invalid projection counts or display time'
     }
