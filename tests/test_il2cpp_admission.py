@@ -319,7 +319,119 @@ def generated_capture(temp):
     return cpp, capture
 
 
+def target_definition(signature):
+    result, api = signature.split(" ")
+    symbol = api.split("(")[0].removeprefix("UnityEngine.").replace("::", "_").replace(".", "_") + "_mAB"
+    body = (f'  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");\n'
+            '  _il2cpp_icall_func();')
+    if api == "UnityEngine.Object::Destroy(UnityEngine.Object)" or "::.ctor(" in api:
+        body = "  forward();"
+    kind = {"System.Void": "void", "System.IntPtr": "intptr_t", "System.Boolean": "bool",
+            "System.Int32": "int32_t", "UnityEngine.RenderTextureFormat": "int32_t",
+            "UnityEngine.Rendering.TextureDimension": "int32_t", "UnityEngine.RenderTexture": "RenderTexture_t *"}[result]
+    return (f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind} {symbol} (void)\n"
+            "{\n" + body + "\n}\n")
+
+
 class Admission(unittest.TestCase):
+    def test_target_allocation_setup_and_readback(self):
+        source = """
+using static Il2CppInterop.Runtime.IL2CPP;
+namespace UnityEngine.Rendering { public enum TextureDimension { Tex2D } }
+namespace UnityEngine {
+    public enum RenderTextureFormat { ARGB32 }
+    public enum RenderTextureReadWrite { Linear }
+    public enum HideFlags { HideAndDontSave }
+    public static class SystemInfo {
+        public static int maxTextureSize { get { il2cpp_runtime_invoke(); return 1; } }
+    }
+    public class Object {
+        public HideFlags hideFlags { set { il2cpp_runtime_invoke(); } }
+    }
+    public class Texture : Object {
+        public System.IntPtr GetNativeTexturePtr() { il2cpp_runtime_invoke(); return default; }
+    }
+    public class RenderTexture : Texture {
+        public RenderTexture(int w, int h, int d, RenderTextureFormat format, RenderTextureReadWrite rw) {
+            il2cpp_runtime_invoke();
+        }
+        public bool Create() { il2cpp_runtime_invoke(); return true; }
+        public bool IsCreated() { il2cpp_runtime_invoke(); return true; }
+        public int width { get { il2cpp_runtime_invoke(); return 1; } }
+        public int height { get { il2cpp_runtime_invoke(); return 1; } }
+        public int depth { get { il2cpp_runtime_invoke(); return 24; } }
+        public RenderTextureFormat format { get { il2cpp_runtime_invoke(); return default; } }
+        public Rendering.TextureDimension dimension { get { il2cpp_runtime_invoke(); return default; } }
+        public bool sRGB { get { il2cpp_runtime_invoke(); return false; } }
+        public int antiAliasing {
+            get { il2cpp_runtime_invoke(); return 1; }
+            set { il2cpp_runtime_invoke(); }
+        }
+        public bool useMipMap {
+            get { il2cpp_runtime_invoke(); return false; }
+            set { SET_MIPS }
+        }
+    }
+}"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cpp, capture = generated_capture(root)
+            compile_interop_runtime(root)
+            parts = {k: target_definition(v) for k, v in audit.TARGET_SETUP.items()}
+            parts["created"] = target_definition(audit.EYE_STATE["created"])
+            parts["pointer"] = target_definition(audit.EYE_DRAW["pointer"])
+            full = "".join(parts.values())
+            for name, code in (("other", source.replace("RenderTextureReadWrite rw", "int rw")
+                                       .replace("SET_MIPS", "throw new System.NotSupportedException();")),
+                               ("good", source.replace("SET_MIPS", "il2cpp_runtime_invoke();"))):
+                dll = build_managed(root / name, "UnityEngine.CoreModule", "1.0.0.0", "1.0", code)
+                write(root / "Player/BepInEx/interop/UnityEngine.CoreModule.dll", dll.read_bytes())
+                capture(name, full)
+            good = root / "good.json"
+            result = audit.compare_reports(root / "other.json", good)
+            first, second = (result[side]["target_allocation"] for side in ("before", "after"))
+            self.assertEqual(first["missing_wrapper_markers"], ["constructor", "set_mips"])
+            self.assertEqual(first["wrappers"]["constructor"], "not_observed")
+            self.assertEqual(first["wrappers"]["set_mips"], "throwing_stub")
+            self.assertEqual(first["generated"], second["generated"])
+            self.assertEqual(len(second["wrappers"]), 16)
+            self.assertEqual(second["missing_wrapper_markers"], [])
+            self.assertEqual(second["missing_generated_markers"], [])
+            self.assertEqual((second["allocated"], second["linear_argb32"]), ("unknown", "unknown"))
+            self.assertFalse(result["launch_supported"])
+            for key, replacement, marker in (
+                    ("constructor", parts["constructor"].replace("UnityEngine.RenderTextureReadWrite", "System.Int32"),
+                     "not_observed"),
+                    ("srgb", parts["srgb"] * 2, "ambiguous"),
+                    ("get_samples", parts["get_samples"].replace("_il2cpp_icall_func();", ""), "body_only")):
+                with self.subTest(key=key):
+                    changed = capture(key, full.replace(parts[key], replacement))
+                    cpp.unlink()
+                    compared = audit.compare_reports(good, changed)
+                    self.assertEqual(compared["unchanged"], 42)
+                    view = compared["after"]["target_allocation"]
+                    self.assertEqual(view["missing_generated_markers"], [key])
+                    self.assertEqual(view["generated"][key], marker)
+            report = json.loads(good.read_bytes())
+            facts = report["engine_adapter"]["il2_cpp"]
+            self.assertEqual(facts["capability_evidence"].pop("target_allocation"), second)
+            rows = audit.target_rows(facts)
+            rows["create"]["generated_cpp"] = "not_observed"
+            changed.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Conflicting eye target"):
+                audit.compare_reports(good, changed)
+            del rows["create"]["generated_cpp"]
+            changed.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
+                audit.compare_reports(good, changed)
+            for key in audit.TARGET_SETUP:
+                rows[key].pop("generated_cpp", None)
+            changed.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, changed)["after"]["target_allocation"]
+            self.assertEqual(legacy["missing_generated_markers"], list(audit.TARGET_SETUP))
+            self.assertEqual(legacy["generated"]["created"], "engine_dispatch_marker")
+            self.assertEqual(legacy["generated"]["constructor"], "not_recorded")
+
     def test_eye_target_wrappers_and_generated_cleanup(self):
         source = """
 using static Il2CppInterop.Runtime.IL2CPP;
@@ -347,24 +459,12 @@ namespace UnityEngine {
         public static void Destroy(Object obj) { il2cpp_runtime_invoke(); }
     }
 }"""
-        def dispatch(signature):
-            result, api = signature.split(" ")
-            symbol = api.split("(")[0].split(".")[-1].replace("::", "_") + "_mAB"
-            body = (f'  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");\n'
-                    '  _il2cpp_icall_func();')
-            if api == "UnityEngine.Object::Destroy(UnityEngine.Object)":
-                body = "  forward();"
-            kind = {"System.Void": "void", "System.IntPtr": "intptr_t", "System.Boolean": "bool",
-                    "UnityEngine.RenderTexture": "RenderTexture_t *"}[result]
-            return (f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind} {symbol} (void)\n"
-                    "{\n" + body + "\n}\n")
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             cpp, capture = generated_capture(root)
             compile_interop_runtime(root)
             core = root / "Player/BepInEx/interop/UnityEngine.CoreModule.dll"
-            parts = {k: dispatch(v) for k, v in {**audit.EYE_DRAW, **audit.EYE_STATE}.items()}
+            parts = {k: target_definition(v) for k, v in {**audit.EYE_DRAW, **audit.EYE_STATE}.items()}
             full = "".join(parts.values())
             for name, statement in (("stub", "throw new System.NotSupportedException();"),
                                     ("good", "il2cpp_runtime_invoke();")):
@@ -400,7 +500,7 @@ namespace UnityEngine {
             report = json.loads(good.read_bytes())
             facts = report["engine_adapter"]["il2_cpp"]
             self.assertEqual(facts["capability_evidence"].pop("eye_target"), second)
-            rows = list(audit.eye_state_rows(facts))
+            rows = list(audit.target_rows(facts).values())
             rows[0]["generated_cpp"] = "empty_body"
             other.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "Conflicting eye target"):
