@@ -101,7 +101,11 @@ namespace Ugevr.Il2Cpp
             Require(typeof(RenderTexture), "IsCreated", false, typeof(bool));
             Require(typeof(Texture), "get_width", false, typeof(int));
             Require(typeof(Texture), "get_height", false, typeof(int));
+            Require(typeof(Texture), "get_dimension", false, typeof(TextureDimension));
+            Require(typeof(Texture), "get_mipmapCount", false, typeof(int));
             Require(typeof(RenderTexture), "get_antiAliasing", false, typeof(int));
+            Require(typeof(RenderTexture), "get_volumeDepth", false, typeof(int));
+            Require(typeof(RenderTexture), "get_useDynamicScale", false, typeof(bool));
             Require(typeof(RenderTexture), "get_graphicsFormat", false, typeof(UnityEngine.Experimental.Rendering.GraphicsFormat));
         }
 

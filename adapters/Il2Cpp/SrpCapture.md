@@ -38,16 +38,20 @@ restoration succeed. Camera target and enabled state are restored before
 the synchronous sink receives the pair. A replaced target remains untouched.
 
 The native owner must keep both registrations stable and distinguish every
-allocation lifetime. Supply two distinct, created, equal-size, single-sample
-linear RGBA8 targets and exact registered identities. D3D12 must separately
+allocation lifetime. Supply two distinct, created, equal-size, fixed-size
+2D linear RGBA8 targets with one slice, mip and sample, plus exact registered
+identities. The adapter checks those properties before arming, during camera
+callbacks and before use of a borrowed pair. D3D12 must separately
 track resource state, stage the copy through Unity and observe its original
 fence. An end event does not establish COPY_SOURCE or GPU completion.
 A failed Arm before assignment leaves resources with the caller. After
 assignment, pre-submit abort restores and detaches the cameras and calls
 Aborted with the exact pair. This ends CPU capture ownership. The registration
-waits for the original Unity frame fence before acknowledging Retire, including
-when just one eye rendered. The pair and both allocations stay in custody
-across that interval.
+orders a native render event after the last possible use of either target.
+On Unity's submission thread, the event captures the original Unity frame
+fence and completion value. Wait for that exact point before acknowledging
+Retire, including when just one eye rendered. If reset or detachment makes
+the original completion unprovable, retain both allocations.
 After Submit begins, even an exception may mean a native event was queued.
 Keep the pair and registration alive until the sink verifies both the original
 Unity frame fence and completion on the original DIRECT queue, then calls

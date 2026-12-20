@@ -160,6 +160,8 @@ namespace Ugevr.Il2Cpp
         static bool Target(SrpPair p, RenderTexture target, IntPtr id)
         {
             return target != null && target.IsCreated() && target.antiAliasing == 1 &&
+                target.dimension == TextureDimension.Tex2D && target.volumeDepth == 1 &&
+                target.mipmapCount == 1 && !target.useDynamicScale &&
                 target.graphicsFormat == GraphicsFormat.R8G8B8A8_UNorm &&
                 target.width == p.Width && target.height == p.Height && p.Registration.Matches(target, id);
         }
@@ -192,7 +194,8 @@ namespace Ugevr.Il2Cpp
                 leftId != IntPtr.Zero && rightId != IntPtr.Zero, "Require two registered targets");
             var next = new SrpPair(this, epoch, api.Generation, revision, predictedTime, Time.frameCount,
                 registration, a, b, leftId, rightId);
-            Require(next.Width > 0 && next.Height > 0 && Intact(next), "Lost, mismatched or unsupported targets");
+            Require(next.Width > 0 && next.Height > 0 && Intact(next),
+                "Require live registered equal-size, fixed-size 2D linear RGBA8 targets with one sample, slice and mip");
             pair = next;
             retirementAttempted = false;
             step = 0;

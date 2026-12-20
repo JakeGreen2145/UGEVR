@@ -14,12 +14,20 @@ namespace UnityEngine
     public static class Time { public static int frameCount { get; set; } }
     public class Behaviour { public bool enabled { get; set; } }
     public class Camera : Behaviour { public RenderTexture targetTexture { get; set; } }
-    public class Texture { public int width { get; set; } = 800; public int height { get; set; } = 600; }
+    public class Texture
+    {
+        public int width { get; set; } = 800;
+        public int height { get; set; } = 600;
+        public TextureDimension dimension { get; set; } = TextureDimension.Tex2D;
+        public int mipmapCount { get; set; } = 1;
+    }
     public class RenderTexture : Texture
     {
         public bool created = true;
         public bool IsCreated() => created;
         public int antiAliasing { get; set; } = 1;
+        public int volumeDepth { get; set; } = 1;
+        public bool useDynamicScale { get; set; }
         public GraphicsFormat graphicsFormat { get; set; } = GraphicsFormat.R8G8B8A8_UNorm;
     }
     public enum KeyCode { Space }
@@ -40,6 +48,7 @@ namespace UnityEngine.Experimental.Rendering { public enum GraphicsFormat { Othe
 namespace UnityEngine.Rendering
 {
     public enum GraphicsDeviceType { Unknown, Direct3D12 }
+    public enum TextureDimension { Tex2D, Tex2DArray }
     public enum RenderingThreadingMode { Direct, MultiThreaded }
     public class RenderPipeline { }
     public class RenderPipelineAsset { }
