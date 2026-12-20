@@ -248,8 +248,29 @@ def verify_collection(base, pins_sha256, journal_sha256, projections, *, recover
     return result
 
 
+def _check_cycle(cycle, row, previous, submit, graphics, transitions, boundary):
+    """Return whether this end contributes a projection to the grid search."""
+    xr.fields(cycle, "key outcome events")
+    key, events = row["key"], cycle["events"]
+    xr.exact(cycle["key"], key, "different cycle key")
+    xr.require(type(events) is list and events and type(events[0]) is dict, "missing cycle wait")
+    wait = xr.integer(events[0]["ticks"])
+    xr.require(not any(wait <= tick <= row["ticks"] for tick in transitions),
+               "transition during frame cycle")
+    if cycle["outcome"] == "Skipped":
+        # Only the LOCAL boundary can suppress a renderable prediction.
+        end = xr.check_empty_frame(events, submit["session"], key["predictedDisplayTime"],
+                                   previous, should_render=boundary, label="skip")
+        xr.exact(end, row["ticks"], "different skip end")
+        return False
+    xr.require(not boundary and cycle["outcome"] == "Submitted", "unexpected cycle outcome")
+    current = dict(submit, key=key, submitted=row["ticks"])
+    xr.check_frame(dict(key=key, events=events), current, graphics, previous)
+    return True
+
+
 def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
-                       first_frame, last_frame, recovery_sha256=None):
+                       first_frame, last_frame, recovery_sha256=None, cycles_sha256=None):
     """Derive candidates from every end call in an independently bounded D3D11 run."""
     first = xr.integer(first_frame, 1, 2**64 - 1)
     last = xr.integer(last_frame, first, 2**64 - 1)
@@ -279,7 +300,8 @@ def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
     stop = xr.integer(history[-3]["ticks"])
     selected = submit["key"]
     number = selected["frame"]
-    wait = retained("frame.json")["events"][0]["ticks"]
+    selected_frame = retained("frame.json")
+    wait = selected_frame["events"][0]["ticks"]
     changes = retained("space.json")["changes"]
     recovery = None
     if recovery_sha256 is not None:
@@ -288,12 +310,22 @@ def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
     final_witness = number if recovery is None else number + 2
     xr.require(first <= number and final_witness <= last, "witness outside trace")
 
+    cycles = None
+    if cycles_sha256 is not None:
+        packet = xr.document(xr.read(base / "frame-cycles.json", cycles_sha256, 8 << 20))
+        xr.fields(packet, "endFramesSha256 lostEvents cycles")
+        xr.exact(packet["endFramesSha256"], trace_sha256, "different end trace")
+        xr.exact(packet["lostEvents"], 0, "cycle event loss")
+        cycles = packet["cycles"]
+        xr.require(type(cycles) is list and len(cycles) == len(calls), "frame cycle count")
+        graphics = retained("graphics.json")
+        transitions = [xr.integer(event["ticks"]) for event in history + changes]
+
     projections = []
     prediction = 0
     for index, row in enumerate(calls, first):
         tick = xr.integer(row["ticks"])
         xr.require(previous < tick < stop and (index >= number or tick < wait), "end trace order")
-        previous = tick
         key = row["key"]
         xr.check_key(key)
         display = key["predictedDisplayTime"]
@@ -319,14 +351,31 @@ def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
             xr.exact(tick, resumed["submitted"], "different resumed end")
         elif changes and not advanced:
             xr.require(display < changes[0]["changeTime"], "unhandled LOCAL boundary")
-        layers = [] if skip else [dict(space=submit["space"], swapchain=submit["projection"]["swapchain"],
-                                       slices=[0, 1], type="PROJECTION")]
+        project = not skip
+        if cycles is not None:
+            cycle = cycles[index - first]
+            project = _check_cycle(cycle, row, previous, submit, graphics, transitions, skip)
+            if index == number:
+                xr.exact(cycle, dict(selected_frame, outcome="Submitted"), "different selected cycle")
+            elif skip:
+                xr.exact(cycle, recovery["boundary"], "different boundary cycle")
+            elif advanced and index == number + 2:
+                xr.exact(cycle, dict(recovery["resumed"]["frame"], outcome="Submitted"),
+                         "different resumed cycle")
+        previous = tick
+        layers = []
+        if project:
+            layers.append(dict(space=submit["space"], swapchain=submit["projection"]["swapchain"],
+                               slices=[0, 1], type="PROJECTION"))
         xr.exact(row, dict(call="xrEndFrame", session=submit["session"], key=key, ticks=tick,
                            result=0, displayTime=display, blend="OPAQUE", layers=layers), "end trace call")
-        if not skip:
+        if project:
             projections.append(key)
 
     result = verify_collection(base, pins_sha256, journal_sha256, projections,
                                recovery_sha256=recovery_sha256)
+    if cycles is not None:
+        skipped = len(calls) - len(projections)
+        result.update(frameCyclesSha256=cycles_sha256, runtimeSkips=skipped - int(recovery is not None))
     return dict(result, endFramesSha256=trace_sha256, endFrameCount=len(calls),
                 projectionCount=len(projections))
