@@ -143,7 +143,10 @@ focus state and synthetic confirm level. Only a new edge after a valid
 neutral sample returns true. The host owns the resulting action. The
 interface does not poll keys, send gameplay input, or emulate a pointer.
 
-A failed replacement keeps the same receipt for the still-visible frame.
+A failed replacement keeps the same receipt for the still-visible frame
+while its resources remain valid. If a presentation read observes resource
+loss during a draw, both the old receipt and that draw are invalidated.
+Restoring the resource inside the callback still requires a fresh draw.
 A complete replacement gets its own receipt even when it reuses a texture.
 Submitting an outdated receipt, losing focus, or sampling during a capture
 disarms confirm. A source change, ordinary-target change, reset, or observed

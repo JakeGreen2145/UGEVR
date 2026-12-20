@@ -123,6 +123,20 @@ internal static class CooperativeHudFrameChecks
             Refuse(() => session.Render(true,replacement,first),"lost its source or target");
             check(session.Current(replacement,alternate)==null,"target alias revokes instead of presenting stale pixels");
             check(session.Render(true,replacement,alternate),"recovery after a rejected route succeeds");
+            insideDraw=() =>
+            {
+                first.created=false;
+                check(session.CurrentPresentation(replacement,alternate)==null,
+                    "observed resource loss retires the front during the draw");
+                first.created=true;
+            };
+            Refuse(() => session.Render(true,replacement,alternate),"changed during rendering");
+            check(session.Current(replacement,alternate)==null &&
+                RenderTexture.active==alternate && !GL.sRGBWrite && GL.invertCulling && GL.MatrixDepth==initialStack,
+                "restoring the resource inside the callback cannot publish from the interrupted draw");
+            insideDraw=null;
+            check(session.Render(true,replacement,alternate) && session.Current(replacement,alternate)!=null,
+                "a separate complete draw recovers after observed in-flight loss");
             session.Reset();
             check(session.Current(replacement,alternate)==null && !session.Render(false,replacement,alternate) &&
                 session.Current(replacement,alternate)==null,"reset requires a fresh successful private draw");
