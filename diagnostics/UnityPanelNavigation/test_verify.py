@@ -1,12 +1,60 @@
 import unittest
+import tempfile
+from pathlib import Path
 
 from verify import (
+    IMGUI_TRACE, IMGUI_ORDINARY, IMGUI_PRIVATE, verify_cooperative_imgui,
     ACCENT, BACKGROUNDS, CYAN, GREEN, HEIGHT, OWNED_TRACE, WHITE, WIDTH, YELLOW,
     check_display_frames, check_hud_presentation, check_owned_trace, check_screen_camera_capture, inspect_eye,
 )
 
 
 class OracleChecks(unittest.TestCase):
+    def test_cooperative_imgui_refuses_pixel_and_receipt_corruption(self):
+        def image(color, x, y, width, height):
+            data = bytearray(64 * 48 * 4)
+            for row in range(y, y + height):
+                start = (row * 64 + x) * 4
+                data[start:start + width * 4] = bytes(color) * width
+            return bytes(data)
+
+        ordinary = image((0, 0, 255, 255), 4, 4, 8, 8)
+        private = image((0, 255, 0, 255), 16, 12, 32, 24)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for names, pixels in ((IMGUI_ORDINARY, ordinary), (IMGUI_PRIVATE, private)):
+                for name in names:
+                    (root / (name + ".rgba")).write_bytes(pixels)
+            trace = root / "imgui-trace.txt"
+            trace.write_text(IMGUI_TRACE)
+            released = root / "released.txt"
+            released.write_text("released\n")
+            verify_cooperative_imgui(root)
+            for name, sample, offset, leak in (
+                    ("private", private, (4 * 64 + 4) * 4, b"\0\0\xff\xff"),
+                    ("ordinary-after-fault", ordinary, 0, b"\xff\0\0\xff"),
+                    ("ordinary-matrix-canary", ordinary, (4 * 64 + 4) * 4, bytes(4)),
+                    ("private-recovered", private, 0, b"\xff\0\0\xff")):
+                with self.subTest(name=name):
+                    file = root / (name + ".rgba")
+                    file.write_bytes(sample[:offset] + leak + sample[offset + 4:])
+                    with self.assertRaises(ValueError):
+                        verify_cooperative_imgui(root)
+                    file.write_bytes(sample)
+            for omitted in ("desktop-repaint-positive\n", "fault-discarded 2\n",
+                            "active-target-srgb-culling-restored\n"):
+                trace.write_text(IMGUI_TRACE.replace(omitted, ""))
+                with self.assertRaises(ValueError):
+                    verify_cooperative_imgui(root)
+            trace.write_text(IMGUI_TRACE)
+            (root / "private-fault.rgba").write_bytes(private)
+            with self.assertRaises(ValueError):
+                verify_cooperative_imgui(root)
+            (root / "private-fault.rgba").unlink()
+            released.unlink()
+            with self.assertRaises(ValueError):
+                verify_cooperative_imgui(root)
+
     def test_display_replay_requires_world_hud_and_correct_eye_pair(self):
         def frame(*markers):
             pixels = bytearray(WIDTH * HEIGHT * 3)

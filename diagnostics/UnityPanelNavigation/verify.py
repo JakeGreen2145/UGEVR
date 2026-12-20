@@ -404,8 +404,50 @@ def verify(root):
         raise ValueError("Unexpected evidence inventory")
 
 
+IMGUI_TRACE = (
+    "desktop-repaint-positive\nordinary-skipped 0\nprivate 1\nfault-discarded 2\nrecovered 3\n"
+    "repaint-count-unchanged\nactive-target-srgb-culling-restored\n"
+)
+IMGUI_ORDINARY = ("ordinary-before", "ordinary-refused", "ordinary-after-fault", "ordinary-matrix-canary")
+IMGUI_PRIVATE = ("private", "private-recovered")
+
+
+def check_cooperative_imgui(images, trace, released):
+    if trace != IMGUI_TRACE or released != "released\n":
+        raise ValueError("Cooperative IMGUI repaint, fault, restoration or release receipt mismatch")
+    for names, bounds, rgba in (
+        (IMGUI_ORDINARY, (4, 4, 12, 12), bytes((0, 0, 255, 255))),
+        (IMGUI_PRIVATE, (16, 12, 48, 36), bytes((0, 255, 0, 255))),
+    ):
+        x0, y0, x1, y1 = bounds
+        expected = b"".join(
+            rgba if x0 <= x < x1 and y0 <= y < y1 else bytes(4)
+            for y in range(48) for x in range(64)
+        )
+        for name in names:
+            if images(name + ".rgba") != expected:
+                raise ValueError(f"{name}: cooperative IMGUI pixel mismatch")
+
+
+def verify_cooperative_imgui(root):
+    expected = {name + ".rgba" for name in IMGUI_ORDINARY + IMGUI_PRIVATE}
+    expected.update({"imgui-trace.txt", "released.txt"})
+    entries = list(root.iterdir())
+    if {entry.name for entry in entries} != expected or any(
+            entry.is_symlink() or not entry.is_file() for entry in entries):
+        raise ValueError("Unexpected cooperative IMGUI evidence inventory")
+    check_cooperative_imgui(lambda name: (root / name).read_bytes(),
+                            (root / "imgui-trace.txt").read_text(), (root / "released.txt").read_text())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
-    verify(parser.parse_args().evidence)
-    print("PASS panel navigation trace, paired eye geometry, and teardown")
+    parser.add_argument("--cooperative-imgui", action="store_true")
+    args = parser.parse_args()
+    if args.cooperative_imgui:
+        verify_cooperative_imgui(args.evidence)
+        print("PASS cooperative IMGUI private pixels, repaint exclusion, and teardown")
+    else:
+        verify(args.evidence)
+        print("PASS panel navigation trace, paired eye geometry, and teardown")

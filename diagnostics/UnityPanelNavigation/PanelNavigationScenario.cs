@@ -18,6 +18,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     RenderTexture[] eyes;
     Texture2D readback;
     Action checkDisplayCleanup;
+    Action checkImguiCleanup;
     string output;
     long frame;
     int imguiPaints;
@@ -47,6 +48,14 @@ public sealed class PanelNavigationScenario : MonoBehaviour
         yield return null;
         try
         {
+            if (checkImguiCleanup != null)
+            {
+                checkImguiCleanup();
+                CheckModules();
+                File.WriteAllText(Path.Combine(output, "released.txt"), "released\n");
+                Application.Quit(0);
+                yield break;
+            }
             if (readback || Array.Exists(eyes, eye => eye))
                 throw new InvalidOperationException("Fixture render targets survived teardown.");
             checkDisplayCleanup();
@@ -75,6 +84,11 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             throw new InvalidOperationException("Supply one fresh absolute -panelEvidence directory.");
         Directory.CreateDirectory(args[index + 1]);
         output = args[index + 1];
+        if (Array.IndexOf(args, "-cooperativeImgui") >= 0)
+        {
+            checkImguiCleanup = CooperativeImguiScenario.Run(CaptureCoverageShader, output, () => imguiPaints);
+            return;
+        }
         panelDrawer = new RecenterPanelStereo();
         eyes = new RenderTexture[2];
         for (int i = 0; i < eyes.Length; i++)
