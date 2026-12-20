@@ -144,6 +144,55 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "producer and observer disagree"):
             compare()
 
+    def test_grid_interiors(self):
+        base, journal, expected, args = self.retained()
+        path = base / "present.bgra"
+        pitch = expected["pitch"]
+        pixels = bytearray(path.read_bytes())
+
+        def check():
+            # Even a newly agreed full-surface digest cannot establish cell coverage.
+            path.write_bytes(pixels)
+            expected["sha256"] = journal["events"][4]["sha256"] = fixtures.sha(pixels)
+            raw = json.dumps(journal).encode()
+            (base / "observer.json").write_bytes(raw)
+            return receipt.compare_grid_interiors(base, journal_sha256=fixtures.sha(raw),
+                                                  expected_present=expected, **args)
+
+        # The shared fixture contains exactly 16 isolated center samples per eye.
+        with self.assertRaisesRegex(ValueError, "L cell 0 interior"):
+            check()
+
+        # Independently rasterize whole cells from the shader's pixel-center rule.
+        # Leave alpha and row padding unrelated to the marker.
+        for eye, origin in (("L", 0), ("R", 1024)):
+            grid = fixtures.grid(eye)
+            for y in range(307, 717):
+                cy = (10 * y + 5) // 1024 - 3
+                for x in range(307, 717):
+                    cx = (10 * x + 5) // 1024 - 3
+                    index = cy * 4 + cx
+                    b = 223 if grid[index][0] else 32
+                    pos = y * pitch + (origin + x) * 4
+                    pixels[pos:pos+4] = bytes((b, b, b, (x + y) % 256))
+            # Preserve the exact original observer samples, including RGB intensity.
+            for i, color in enumerate(grid):
+                x = (358, 460, 563, 665)[i % 4]
+                y = (358, 460, 563, 665)[i // 4]
+                pos = y * pitch + (origin + x) * 4
+                pixels[pos:pos+3] = bytes(color)
+        result = check()
+        self.assertEqual(result["interiorPixels"], {"L": 17424, "R": 17424})
+        self.assertFalse(result["producerProvenanceVerified"])
+        # Change one channel at opposite patch corners without touching any center.
+        for eye, x, y, channel in (("L", 342, 342, 2), ("R", 1024 + 681, 681, 0)):
+            pos = y * pitch + x * 4 + channel
+            original = pixels[pos]
+            pixels[pos] = 33 if original == 32 else 222
+            with self.subTest(eye=eye), self.assertRaisesRegex(ValueError, eye + " cell .* interior"):
+                check()
+            pixels[pos] = original
+
     def test_latest_return(self):
         base, journal, expected, args = self.retained()
         raw = json.dumps(journal).encode()
