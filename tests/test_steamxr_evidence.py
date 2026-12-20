@@ -678,16 +678,16 @@ class SteamXREvidence(unittest.TestCase):
             for eye in view["views"]:
                 eye["position"][1] = 1.4
         color = resumed["color"]
-        for ticks, event in enumerate(color["events"], 79):
-            event["ticks"] = ticks
+        for event in color["events"]:
+            event["ticks"] += 15
         color["events"][0]["index"] = 1
         color["events"][2]["texture"] = 302
         color["projection"]["ticks"] = 85
         formats = resumed["formats"]
-        formats["transfer"].update(ticks=81, texture=302)
+        formats["transfer"].update(ticks=color["events"][2]["ticks"], texture=302)
         formats["resources"]["producer"]["key"] = fresh.copy()
         write = formats["resources"]["write"]
-        write["ticks"] = 81
+        write["ticks"] = color["events"][2]["ticks"]
         write["target"]["texture"] = 302
         record = dict(pinsSha256=pins, lostEvents=0, boundary=boundary, stale=stale, resumed=resumed)
         if focus is not None:
@@ -820,13 +820,13 @@ class SteamXREvidence(unittest.TestCase):
             trace["calls"].append(dict(call="xrEndFrame", session=81, key=key, ticks=tick,
                                        result=0, displayTime=display, blend="OPAQUE", layers=layers))
 
-        def verify(record, first=6, last=10, pin=None, cycles_pin=None, images_pin=None):
+        def verify(record, first=6, last=10, pin=None, cycles_pin=None, images_pin=None, renders_pin=None):
             raw = json.dumps(record).encode()
             (self.base / "end-frames.json").write_bytes(raw)
             return collector.verify_d3d11_trace(
                 self.base, pins_sha256=pins, journal_sha256=sha(data), trace_sha256=pin or sha(raw),
                 first_frame=first, last_frame=last, recovery_sha256=recovery_pin, cycles_sha256=cycles_pin,
-                images_sha256=images_pin)
+                images_sha256=images_pin, renders_sha256=renders_pin)
 
         return trace, verify
 
@@ -857,10 +857,10 @@ class SteamXREvidence(unittest.TestCase):
         packet = dict(endFramesSha256=sha(json.dumps(trace).encode()), lostEvents=0,
                       cycles=[selected, empty(calls[1], 72, recovering), later, empty(calls[3], 87, False)])
 
-        def verify(data, pin=None, images_pin=None):
+        def verify(data, pin=None, images_pin=None, renders_pin=None):
             encoded = json.dumps(data).encode()
             (self.base / "frame-cycles.json").write_bytes(encoded)
-            return replay(trace, first=7, cycles_pin=pin or sha(encoded), images_pin=images_pin)
+            return replay(trace, first=7, cycles_pin=pin or sha(encoded), images_pin=images_pin, renders_pin=renders_pin)
 
         return packet, verify
 
@@ -881,9 +881,9 @@ class SteamXREvidence(unittest.TestCase):
         later = copy.deepcopy(first)
         later["key"] = frames[2]["key"].copy()
         later["resources"]["producer"]["key"] = later["key"].copy()
-        for event, tick in zip(later["events"], (79, 80, 81, 82)):
-            event["ticks"] = tick
-        later["transfer"]["ticks"] = later["resources"]["write"]["ticks"] = 81
+        for event in later["events"]:
+            event["ticks"] += 15
+        later["transfer"]["ticks"] = later["resources"]["write"]["ticks"] = later["events"][2]["ticks"]
         later["projection"]["ticks"] = 85
         if recovering:
             self.choose_target(later, 1)
@@ -891,12 +891,109 @@ class SteamXREvidence(unittest.TestCase):
                   later, dict(key=frames[3]["key"], events=[])]
         series = dict(frameCyclesSha256=sha(json.dumps(packet).encode()), lostEvents=0, images=images)
 
-        def verify(data, pin=None):
+        def verify(data, pin=None, renders_pin=None):
             raw = json.dumps(data).encode()
             (self.base / "image-series.json").write_bytes(raw)
-            return replay(packet, images_pin=pin or sha(raw))
+            return replay(packet, images_pin=pin or sha(raw), renders_pin=renders_pin)
 
         return series, verify
+
+    def render_series(self, recovering=False):
+        # Reserve a separate tick for the borrowed Render return before each copy.
+        events = self.docs["color.json"]["events"]
+        events[2]["ticks"], events[3]["ticks"] = 67, 68
+        self.docs["formats.json"]["transfer"]["ticks"] = 67
+        self.docs["formats.json"]["resources"]["write"]["ticks"] = 67
+        images, replay = self.image_series(recovering)
+        renders = []
+        for i, image in enumerate(images["images"]):
+            key = image["key"]
+            if i in (1, 3):
+                renders.append(dict(key=key.copy(), calls=[]))
+                continue
+            record = copy.deepcopy(self.docs["views.json"])
+            record["key"] = key.copy()
+            if i == 2:
+                for stage, ticks in (("located", 78), ("projected", 85)):
+                    record[stage].update(ticks=ticks, displayTime=99999999)
+                    for eye in record[stage]["views"]:
+                        eye["position"][1] = 1.4
+            frame = dict(generation=2 if recovering and i else 1, number=7+i,
+                         displayTime=99999999 if i else 77777777)
+            record["calls"] = [dict(call="StereoSource::Render", ticks=81 if i else 66,
+                                    frame=frame, views=copy.deepcopy(record["located"]["views"]),
+                                    eyes=[401, 402])]
+            renders.append(record)
+        series = dict(imageSeriesSha256=sha(json.dumps(images).encode()), lostEvents=0, renders=renders)
+
+        def verify(data, pin=None):
+            raw = json.dumps(data).encode()
+            (self.base / "render-series.json").write_bytes(raw)
+            return replay(images, renders_pin=pin or sha(raw))
+
+        return series, verify
+
+    def test_stereo_render_series(self):
+        for recovering in (False, True):
+            series, verify = self.render_series(recovering)
+            result = verify(series)
+            self.assertEqual(result["renderSeriesSha256"], sha(json.dumps(series).encode()))
+            self.assertEqual((result["stereoRenders"], result["stereoWrites"]), (2, 2))
+            self.assertFalse(result["openXRBindingVerified"])
+            with self.assertRaisesRegex(ValueError, "render-series.json"):
+                verify(series, pin="0"*64)
+
+    def test_render_series_requires_each_image_cycle(self):
+        trace, end_only = self.end_trace(False)
+        with self.assertRaisesRegex(ValueError, "requires image series"):
+            end_only(trace, renders_pin="f"*64)
+        series, verify = self.render_series(True)
+        rows = series["renders"]
+        for field, value in (("imageSeriesSha256", "0"*64), ("lostEvents", False),
+                             ("renders", rows[:-1]), ("renders", rows[::-1])):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(dict(series, **{field: value}))
+        for i, count in ((0, 0), (1, 1), (2, 2), (3, 1)):
+            changed = copy.deepcopy(series)
+            changed["renders"][i]["calls"] = rows[0]["calls"] * count
+            with self.subTest(index=i), self.assertRaisesRegex(ValueError, "render call count|render on skipped"):
+                verify(changed)
+
+    def test_repinned_render_return(self):
+        series, verify = self.render_series(True)
+        call = series["renders"][2]["calls"][0]
+        for patch in (dict(ticks=80), dict(ticks=82), dict(ticks=True), dict(eyes=[402, 401]),
+                      dict(eyes=[401, 302]), dict(eyes=[401, 401]), dict(call="WriteStereo"),
+                      dict(frame=dict(call["frame"], generation=1)),
+                      dict(frame=dict(call["frame"], number=8)),
+                      dict(frame=dict(call["frame"], displayTime=88888888))):
+            changed = copy.deepcopy(series)
+            changed["renders"][2]["calls"][0].update(patch)
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                verify(changed)
+        for i in (0, 2):
+            changed = copy.deepcopy(series)
+            row = changed["renders"][i]
+            for views in (row["located"]["views"], row["calls"][0]["views"], row["projected"]["views"]):
+                views[0]["position"][1] = 1.7
+            with self.subTest(witness=i), self.assertRaisesRegex(ValueError, "different (selected|resumed) views"):
+                verify(changed)
+
+    def test_unwitnessed_render_geometry(self):
+        series, verify = self.render_series()
+        for stage in ("located", "render", "projected"):
+            for field in ("position", "orientation", "fov"):
+                changed = copy.deepcopy(series)
+                row = changed["renders"][2]
+                sample = row["calls"][0] if stage == "render" else row[stage]
+                sample["views"][1][field][0] += 0.01
+                with self.subTest(stage=stage, field=field), self.assertRaises(ValueError):
+                    verify(changed)
+        for field, value in (("space", 92), ("session", 82), ("displayTime", 77777777), ("ticks", 63)):
+            changed = copy.deepcopy(series)
+            changed["renders"][2]["located"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "located view"):
+                verify(changed)
 
     def test_serial_color_reuse_and_recovery(self):
         for recovering in (False, True):
