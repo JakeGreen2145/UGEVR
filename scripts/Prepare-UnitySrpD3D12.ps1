@@ -30,7 +30,7 @@ try {
     $actual = @($exports | ForEach-Object {
         if ($_ -match '^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\w+)\s*$') { $Matches[1] }
     } | Sort-Object)
-    $expected = 'SrpCanBind','SrpImage','SrpOffer','SrpPixels','SrpPost','SrpRead','SrpRelease','UnityPluginLoad','UnityPluginUnload'
+    $expected = 'SrpCanBind','SrpCancelOffer','SrpConfirmOffer','SrpImage','SrpOffer','SrpPixels','SrpPost','SrpRead','SrpRelease','UnityPluginLoad','UnityPluginUnload'
     if (($actual -join ',') -cne ($expected -join ',')) { throw 'Unexpected native SRP exports' }
     & $tools.Compiler @flags "$repo/tests/native/UnitySrpD3D12Contract.cpp" UgevrSrpD3D12.lib d3d12.lib dxgi.lib /FeCheck.exe
     if ($LASTEXITCODE) { throw 'Native contract build failed' }

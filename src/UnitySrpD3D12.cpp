@@ -19,6 +19,7 @@ bool registered, failed, closed, closing;
 DWORD issuer, renderer, submitter;
 int directEvent;
 uintptr_t serial;
+UINT64 lastOffer;
 SrpStep outstanding{};
 HMODULE module;
 
@@ -37,9 +38,10 @@ struct Pair {
     ComPtr<ID3D12Fence> unityFence, directFence;
     UnityGraphicsD3D12ResourceState states[2]{};
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[2]{};
-    UINT64 unityValue{};
+    UINT64 unityValue{}, offer{};
+    SrpStep operation{};
     UINT width{}, height{};
-    bool stagedAttempted{}, abort{}, directAttempted{}, signaled{};
+    bool armed{}, stagedAttempted{}, abort{}, directAttempted{}, signaled{};
 };
 Pair* pair;
 
@@ -117,6 +119,7 @@ bool Stage(bool abort) {
     const auto baseline = pair->unityFence->GetCompletedValue();
     if (baseline == UINT64_MAX) return false;
     pair->abort = abort;
+    pair->operation = abort ? SrpStep::Abort : SrpStep::Stage;
     if (!abort) {
         const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
         for (UINT i = 0; i < 2; ++i) {
@@ -265,7 +268,7 @@ SrpRequest UNITY_INTERFACE_API SrpPost(SrpStep step) {
     case SrpStep::Boot: if (renderer) return {}; break;
     case SrpStep::Bind: if (!registered || binding) return {}; break;
     case SrpStep::Stage:
-    case SrpStep::Abort: if (!pair || pair->stagedAttempted) return {}; break;
+    case SrpStep::Abort: if (!pair || !pair->armed || pair->stagedAttempted) return {}; break;
     case SrpStep::Direct: if (Read() != SrpStatus::FramePending) return {}; break;
     case SrpStep::Close: if (Read() != SrpStatus::Ready) return {}; break;
     default: return {};
@@ -278,13 +281,31 @@ bool UNITY_INTERFACE_API SrpOffer(ID3D12Resource* left, ID3D12Resource* right, U
     std::lock_guard lock(guard);
     if (issuer != GetCurrentThreadId() || Read() != SrpStatus::Ready || !width || !height ||
         width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-        left == right || !ValidEye(left, width, height) || !ValidEye(right, width, height)) return false;
+        lastOffer == UINT64_MAX || left == right || !ValidEye(left, width, height) || !ValidEye(right, width, height)) return false;
     pair = new (std::nothrow) Pair;
     if (!pair) return false;
+    pair->offer = ++lastOffer;
     pair->input[0] = left;
     pair->input[1] = right;
     pair->width = width;
     pair->height = height;
+    return true;
+}
+
+bool UNITY_INTERFACE_API SrpConfirmOffer() {
+    std::lock_guard lock(guard);
+    if (issuer != GetCurrentThreadId() || !pair || pair->armed || outstanding != SrpStep{} ||
+        failed || changed.load() || FAILED(binding->device->GetDeviceRemovedReason())) return false;
+    pair->armed = true;
+    return true;
+}
+
+bool UNITY_INTERFACE_API SrpCancelOffer() {
+    std::lock_guard lock(guard);
+    if (issuer != GetCurrentThreadId() || !pair || pair->armed || pair->stagedAttempted ||
+        outstanding != SrpStep{}) return false;
+    delete pair;
+    pair = nullptr;
     return true;
 }
 
@@ -302,9 +323,19 @@ SrpStatus UNITY_INTERFACE_API SrpRead(SrpProof* proof) {
             proof->unityValue = pair->unityValue;
             proof->directFence = reinterpret_cast<UINT64>(pair->directFence.Get());
             proof->directValue = pair->signaled ? 1 : 0;
+            proof->offer = pair->offer;
+            proof->operation = static_cast<UINT64>(pair->operation);
+            proof->unityCompleted = pair->unityFence ? pair->unityFence->GetCompletedValue() : 0;
+            proof->directCompleted = pair->directFence ? pair->directFence->GetCompletedValue() : 0;
         }
     }
-    return Read();
+    const auto state = Read();
+    // Caller may use the proof for final retirement only when all sampled
+    // fence observations already show the corresponding completion.
+    if (proof && (state == SrpStatus::Pixels || state == SrpStatus::Aborted) &&
+        (proof->unityCompleted < proof->unityValue || proof->unityCompleted == UINT64_MAX ||
+         (state == SrpStatus::Pixels && proof->directCompleted != proof->directValue))) return SrpStatus::Pending;
+    return state;
 }
 
 bool UNITY_INTERFACE_API SrpPixels(UINT eye, void* packed, UINT bytes) {

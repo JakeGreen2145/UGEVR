@@ -183,7 +183,7 @@ namespace Ugevr.Il2Cpp
         }
 
         internal void Arm(long predictedTime, ISrpRegistration registration,
-            RenderTexture a, RenderTexture b, IntPtr leftId, IntPtr rightId)
+            RenderTexture a, RenderTexture b, IntPtr leftId, IntPtr rightId, Action beforeAttach = null)
         {
             Owner();
             Require(!busy && Live() && pair == null && predictedTime > lastTime && Time.frameCount > lastFrame,
@@ -196,6 +196,10 @@ namespace Ugevr.Il2Cpp
                 registration, a, b, leftId, rightId);
             Require(next.Width > 0 && next.Height > 0 && Intact(next),
                 "Require live registered equal-size, fixed-size 2D linear RGBA8 targets with one sample, slice and mip");
+            // The native owner can commit the validated reserve before
+            // either Unity camera sees a target. After it commits, any
+            // ambiguous failure must follow the normal retirement path.
+            beforeAttach?.Invoke();
             pair = next;
             retirementAttempted = false;
             step = 0;

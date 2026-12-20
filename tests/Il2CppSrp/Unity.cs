@@ -13,7 +13,20 @@ namespace UnityEngine
     }
     public static class Time { public static int frameCount { get; set; } }
     public class Behaviour { public bool enabled { get; set; } }
-    public class Camera : Behaviour { public RenderTexture targetTexture { get; set; } }
+    public class Camera : Behaviour
+    {
+        RenderTexture target;
+        public bool RejectAttachment { get; set; }
+        public RenderTexture targetTexture
+        {
+            get => target;
+            set
+            {
+                if (value != null && RejectAttachment) throw new InvalidOperationException("Attachment refused");
+                target = value;
+            }
+        }
+    }
     public class Texture
     {
         public int width { get; set; } = 800;

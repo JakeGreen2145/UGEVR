@@ -32,11 +32,15 @@ plugin directory.
    thread. Startup obtains the configured DIRECT queue and checks its device
    and adapter before binding the SRP camera hooks.
 2. Arm two dedicated linear RGBA8 targets before camera collection. Keep
-   both allocations stable. The registration takes native references before
-   the cameras use the targets.
-3. Call Finish at the terminal SRP boundary. For a left-eye abort, latch the
-   intent and call Detach at that same boundary, after the last possible
-   write to either target. The enqueue callback must put the plugin event
+   both allocations stable. The registration reserves native references
+   before validation, then confirms the offer immediately before attaching
+   either camera target. A validation refusal can cancel only a still-reserved
+   offer with no queued event. UnarmedOfferDiscarded records that cancellation.
+   A confirmed offer stays in custody after a partial attach.
+3. Call Finish at the terminal SRP boundary. To request abort after the
+   left eye, latch the intent and call Detach at that same boundary, after
+   all writes to either target have been ordered. The right eye may already
+   have rendered. The enqueue callback must put the plugin event
    into the original SRP context after those writes and submit that ordered
    stream. A camera end notification alone cannot establish this order.
 4. Unity executes the staging command list with tracked COPY_SOURCE states.
@@ -45,7 +49,9 @@ plugin directory.
    completion value. Pump returns the packed pixels and binding proof only
    after DIRECT completion. The abort posts an empty ordered Unity command
    list. It waits for the original Unity fence and acknowledges retirement
-   with no pixel delivery or DIRECT submission.
+   with zero DIRECT fence, submission and completion fields. The proof
+   joins the operation to a unique offer number and records the values
+   observed on the original fences.
 5. Maintain the lease until Pump acknowledges retirement. After managed
    detach and retirement, poll Close to deliver the render-thread marker and
    unregister the device callback. Refusal or uncertain submitted work

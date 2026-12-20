@@ -12,6 +12,7 @@ struct SrpRequest {
 };
 struct SrpProof {
     UINT64 device, queue, luid, unityFence, unityValue, directFence, directValue;
+    UINT64 offer, operation, unityCompleted, directCompleted;
 };
 #ifdef UGEVR_SRP_BUILD
 #define SRP_API extern "C" UNITY_INTERFACE_EXPORT
@@ -20,6 +21,8 @@ struct SrpProof {
 #endif
 SRP_API SrpRequest UNITY_INTERFACE_API SrpPost(SrpStep step);
 SRP_API bool UNITY_INTERFACE_API SrpOffer(ID3D12Resource* left, ID3D12Resource* right, UINT width, UINT height);
+SRP_API bool UNITY_INTERFACE_API SrpConfirmOffer();
+SRP_API bool UNITY_INTERFACE_API SrpCancelOffer();
 SRP_API SrpStatus UNITY_INTERFACE_API SrpRead(SrpProof* proof);
 SRP_API bool UNITY_INTERFACE_API SrpPixels(UINT eye, void* packed, UINT bytes);
 SRP_API bool UNITY_INTERFACE_API SrpRelease();

@@ -29,12 +29,17 @@ namespace Ugevr.Il2Cpp
         internal struct Proof
         {
             internal ulong Device, Queue, Luid, UnityFence, UnityValue, DirectFence, DirectValue;
+            internal ulong Offer, Operation, UnityCompleted, DirectCompleted;
         }
 
         [DllImport(Library, ExactSpelling = true)] static extern Request SrpPost(Step step);
         [DllImport(Library, ExactSpelling = true)] static extern Status SrpRead(out Proof proof);
         [DllImport(Library, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.I1)]
         static extern bool SrpOffer(IntPtr left, IntPtr right, uint width, uint height);
+        [DllImport(Library, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool SrpConfirmOffer();
+        [DllImport(Library, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool SrpCancelOffer();
         [DllImport(Library, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.I1)]
         static extern bool SrpPixels(uint eye, [Out] byte[] bytes, uint count);
         [DllImport(Library, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.I1)]
@@ -53,6 +58,7 @@ namespace Ugevr.Il2Cpp
         bool bootPosted, bindPosted, directPosted, closePosted, detached, failed, delivering;
         Action<CommandBuffer> ordered;
         internal Proof LastProof { get; private set; }
+        internal bool UnarmedOfferDiscarded { get; private set; }
 
         static void Require(bool condition, string reason)
         {
@@ -160,7 +166,8 @@ namespace Ugevr.Il2Cpp
         internal void Arm(long time, RenderTexture a, RenderTexture b)
         {
             Owner();
-            Require(capture != null && !detached && left == null && Live(), "SRP pair cannot be armed.");
+            UnarmedOfferDiscarded = false;
+            Require(capture != null && !detached && ReferenceEquals(left, null) && Live(), "SRP pair cannot be armed.");
             Require(a != null && b != null && a.IsCreated() && b.IsCreated(), "Require allocated eye textures.");
             leftId = a.GetNativeTexturePtr();
             rightId = b.GetNativeTexturePtr();
@@ -169,8 +176,24 @@ namespace Ugevr.Il2Cpp
             right = b;
             // Hold both managed and native references before Unity sees either
             // target. An ambiguous partial arm must retain the offer.
-            try { capture.Arm(time, this, a, b, leftId, rightId); }
-            catch { failed = true; throw; }
+            try
+            {
+                capture.Arm(time, this, a, b, leftId, rightId,
+                    () => Require(SrpConfirmOffer(), "Native SRP offer could not be armed."));
+            }
+            catch
+            {
+                // Native cancellation checks the reserve has never been
+                // confirmed or queued. A partial arm cannot pass this gate.
+                failed = true;
+                if (SrpCancelOffer())
+                {
+                    left = right = null;
+                    leftId = rightId = IntPtr.Zero;
+                    UnarmedOfferDiscarded = true;
+                }
+                throw;
+            }
         }
 
         // The enqueue delegate records into the original context after the last

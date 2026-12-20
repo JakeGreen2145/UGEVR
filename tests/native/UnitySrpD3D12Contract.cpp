@@ -149,6 +149,10 @@ int main(int argc, char** argv) {
     }
     CHECK(SrpOffer(a.Get(), b.Get(), width, height));
     CHECK(!SrpOffer(a.Get(), b.Get(), width, height));
+    CHECK(!SrpPost(SrpStep::Stage).callback && !SrpPost(SrpStep::Abort).callback);
+    CHECK(SrpCancelOffer() && !SrpCancelOffer() && References(a.Get()) == 1 && References(b.Get()) == 1);
+    CHECK(SrpOffer(a.Get(), b.Get(), width, height));
+    CHECK(SrpConfirmOffer() && !SrpConfirmOffer() && !SrpCancelOffer());
     OK(unity->Wait(writerGate.Get(), 1));
     Commands leftWrite(device);
     ComPtr<ID3D12DescriptorHeap> leftView;
@@ -176,7 +180,10 @@ int main(int argc, char** argv) {
     WaitFor(aborting ? SrpStatus::Aborted : SrpStatus::FramePending);
     SrpProof proof{};
     if (aborting) {
-        CHECK(SrpRead(&proof) == SrpStatus::Aborted && proof.unityValue == 1 && !proof.directFence);
+        CHECK(SrpRead(&proof) == SrpStatus::Aborted && proof.offer == 2 && proof.operation == 4 &&
+              proof.unityValue == 1 && proof.unityCompleted == 1 &&
+              !proof.directFence && !proof.directValue && !proof.directCompleted);
+        CHECK(!SrpCancelOffer());
         CHECK(leftWrite.fence->GetCompletedValue() == 1);
         CHECK(!SrpPost(SrpStep::Direct).callback && SrpRelease());
         std::puts("PASS SRP left-eye abort and original Unity fence");
@@ -196,7 +203,9 @@ int main(int argc, char** argv) {
         WaitFor(SrpStatus::Pixels);
         CHECK(SrpRead(&proof) == SrpStatus::Pixels && proof.queue == reinterpret_cast<UINT64>(direct.Get()) &&
               proof.luid && proof.unityFence == reinterpret_cast<UINT64>(frame) && proof.unityValue == 1 &&
-              proof.directFence && proof.directValue == 1);
+              proof.offer == 2 && proof.operation == 3 && proof.unityCompleted == 1 &&
+              proof.directFence && proof.directValue == 1 && proof.directCompleted == 1);
+        CHECK(!SrpCancelOffer());
         VerifyPixels(0, 0);
         VerifyPixels(1, 1);
         CHECK(SrpRelease() && !SrpRelease() && SrpRead(nullptr) == SrpStatus::Ready);
