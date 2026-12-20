@@ -1294,14 +1294,65 @@ def retained_inventory(facts):
     return methods
 
 
-def report_snapshot(path):
-    # Only the two supplied JSON files are inputs. Never resolve recorded paths.
+DISCO_REPORT_SHA256 = "f1d8629265f18f2c1fd341c960f0878ea07fff346ecf2cadd29878588c151774"
+DISCO_BUILD_SHA256 = "8efa6ea8e8b348a048c15a9fe6e0c90d4fae8c942d71c3d5e4afba8394b6d96d"
+
+
+def disco_capabilities(report, roles, methods, report_hash):
+    adapter = report["engine_adapter"]
+    facts = adapter["il2_cpp"]
+    unit = report["unity"]
+    saved = facts["offline_evidence"]
+    native_versions = [row["value"] for row in unit["version_evidence"]
+                       if row["artifact"] == "UnityPlayer.dll" and row["source"] == "pe_fixed_product_version"]
+    if (saved["identity_sha256"] != DISCO_BUILD_SHA256 or unit["version_family"] != "2020.3.12"
+            or unit["version_state"] != "version_family_evidence" or native_versions != ["2020.3.12.45766"]
+            or type(facts["metadata_header_version"]) is not int or facts["metadata_header_version"] != 27
+            or facts["export_pair_observed"] is not True or facts["launch_supported"] is not False
+            or adapter["route"] != "il2cpp_host_unavailable"
+            or any(roles[k]["pe"]["machine"] != "x64" for k in PLAYER[:3])
+            or roles["interop_wrapper_candidate"]["state"] != "absent"
+            or saved["generated_sha256"] or saved["source_pairing"] != "not_supplied"
+            or set(methods.values()) != {"unknown"}):
+        raise ValueError("Unexpected retained Disco adapter evidence.")
+
+    def required(signatures):
+        return dict(state="unavailable", reason="build_matched_wrapper_unavailable",
+                    required=[dict(signature=s, wrapper_body=methods[s], native_implementation="unobserved")
+                              for s in sorted(set(signatures))])
+
+    groups = dict(
+        camera_selection_and_pose=required(CAMERA_READ.values()),
+        camera_draw=required([*EYE_DRAW.values(), PRE_RENDER_GET, PRE_RENDER_SET,
+                              "System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)"]))
+    for group in ("render_targets", "object_lifetime", "render_scheduler", "scene_callbacks"):
+        groups[group] = required(row["signature"] for row in facts["hosted_capabilities"][group]["required_methods"])
+    optional_keys = [dict(signature=f"System.Boolean UnityEngine.Input::GetKey({arg})",
+                          wrapper_body="not_in_inventory", native_implementation="unobserved")
+                     for arg in ("UnityEngine.KeyCode", "System.String")]
+    return dict(schema_version=1, command="disco-retained-capabilities", report_sha256=report_hash,
+                player_identity_sha256=DISCO_BUILD_SHA256, native_unity_version=native_versions[0],
+                metadata_version=27, launch_supported=False, route=adapter["route"],
+                camera_fallback="no_validated_alternative", stripping="unknown",
+                callback_delivery="unobserved", groups=groups,
+                optional_cooperative_legacy_input=dict(state="disabled", reason="input_wrapper_and_body_not_supplied",
+                                                       alternatives=optional_keys, fallback="disabled"),
+                title_input=dict(state="unobserved", reason="no_approved_title_input_source"),
+                next_step="Supply exact build-matched CoreModule and applicable input wrappers, "
+                          "plus attributable producer bodies before considering a controlled owner-thread proof.")
+
+
+def report_snapshot(path, *, disco=False):
+    # Only report bytes are inputs. Never resolve recorded paths.
     if not stat.S_ISREG(local(path).lstat().st_mode):
         raise ValueError("Expected a regular report file.")
     with path.open("rb") as stream:
         raw = stream.read(REPORT_LIMIT + 1)
     if len(raw) > REPORT_LIMIT:
         raise ValueError("Report exceeds 1 MiB.")
+    report_hash = hashlib.sha256(raw).hexdigest()
+    if disco and report_hash != DISCO_REPORT_SHA256:
+        raise ValueError("Expected the exact retained Disco Elysium inspection report.")
     try:
         report = json.loads(raw, object_pairs_hook=distinct_fields, parse_constant=invalid_constant)
         adapter = report["engine_adapter"]
@@ -1336,6 +1387,8 @@ def report_snapshot(path):
                 or identity_digest(identity) != saved["identity_sha256"]):
             raise ValueError()
         methods = retained_inventory(facts)
+        if disco:
+            return disco_capabilities(report, roles, methods, report_hash)
         capabilities = capability_evidence(report)
         generated = {}
         if capabilities["generated_dispatch"]["state"] == "inspected":
@@ -1344,7 +1397,7 @@ def report_snapshot(path):
             rows = [*facts["interop_methods"], *target_rows(facts).values()]
             generated = {r["signature"]: r["generated_cpp"] for r in rows
                          if "generated_cpp" in r and r["signature"] not in (PRE_RENDER_GET, PRE_RENDER_SET)}
-        summary = dict(report_sha256=hashlib.sha256(raw).hexdigest(), wrapper_sha256=wrapper["sha256"],
+        summary = dict(report_sha256=report_hash, wrapper_sha256=wrapper["sha256"],
                        wrapper_length=wrapper["length"] if wrapper["state"] == "observed" else None,
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
@@ -1482,16 +1535,20 @@ def main():
     selection.add_argument("--game-exe", type=Path, help="Executable in the prepared copy")
     selection.add_argument("--compare-reports", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
                            help="Compare retained report identities and wrapper observations without a player")
+    selection.add_argument("--disco-capabilities-report", type=Path,
+                           help="Read the exact retained Disco Elysium report and list unresolved adapter APIs")
     parser.add_argument("--player", type=Path, help="Original build folder with retained il2cppOutput")
     parser.add_argument("--manifests", action="store_true", help="Compare shipped assembly and startup declarations")
     parser.add_argument("--capabilities", action="store_true", help="Separate dependency and wrapper evidence gaps")
     parser.add_argument("--declarations", action="store_true", help="Inventory cooperative 2019.4.31 metadata declarations")
     args = parser.parse_args()
     try:
-        if args.compare_reports:
+        if args.compare_reports or args.disco_capabilities_report:
             if args.player or args.manifests or args.capabilities or args.declarations:
-                parser.error("Report comparison cannot inspect player inputs.")
-            print(json.dumps(compare_reports(*args.compare_reports), indent=2))
+                parser.error("Report-only commands cannot inspect player inputs.")
+            result = (compare_reports(*args.compare_reports) if args.compare_reports
+                      else report_snapshot(args.disco_capabilities_report, disco=True))
+            print(json.dumps(result, indent=2))
             return
         report = enrich(inspect(args.game_exe), args.game_exe, args.player)
         if args.manifests:
