@@ -76,8 +76,11 @@ evidence. Private-target pixels and IMGUI extraction are still unverified.
 exercises a host-owned immediate-mode routine on a private target. It
 checks ordinary-pass exclusion, target and graphics-state restoration on
 failures, and an authored synthetic image. Read-only replay of all 16 #580
-eye images separately confirmed desktop repaint exclusion. Private
-IMGUI pixels from a Unity player remain unverified.
+eye images separately confirmed desktop repaint exclusion. [Managed HUD recovery replay](ui-capture-boundaries.md#cooperative-hud-frame-recovery)
+also verified that a partial replacement leaves the prior complete image
+visible, recovery promotes a complete replacement, and source or target
+loss revokes stale frames. Private IMGUI pixels from a Unity player remain
+unverified.
 
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
 

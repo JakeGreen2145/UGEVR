@@ -2,11 +2,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from diagnostics.replay_cooperative_imgui_evidence import TRACE, replay_managed, replay_retained
+from diagnostics.replay_cooperative_imgui_evidence import (
+    RECOVERY_TRACE, TRACE, replay_managed, replay_recovery, replay_retained,
+)
 from tests import test_world_canvas_evidence as world_checks
 
 
-class CooperativeImguiReplayChecks(unittest.TestCase):
+class ManagedDrawFixture(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -21,6 +23,8 @@ class CooperativeImguiReplayChecks(unittest.TestCase):
         (self.root / "private.rgba").write_bytes(private)
         (self.root / "trace.txt").write_text(TRACE, encoding="utf-8")
 
+
+class CooperativeImguiReplayChecks(ManagedDrawFixture):
     def test_exact_ordinary_and_private_frames(self):
         result = replay_managed(self.root)
         self.assertEqual(result["scope"], "managed stand-in")
@@ -59,3 +63,38 @@ class CooperativeImguiReplayChecks(unittest.TestCase):
         path.write_bytes(bytes((0, 0, 255)) + data[3:])
         with self.assertRaisesRegex(ValueError, "desktop IMGUI marker"):
             replay_retained(evidence.root)
+
+
+class CooperativeHudRecoveryReplayChecks(ManagedDrawFixture):
+    def setUp(self):
+        super().setUp()
+        path = self.root / "private.rgba"
+        blue = path.read_bytes()
+        path.rename(self.root / "first.rgba")
+        (self.root / "after-failure.rgba").write_bytes(blue)
+        green = bytearray(16 * 12 * 4)
+        for row in range(4, 8):
+            start = (row * 16 + 5) * 4
+            green[start:start + 24] = bytes((0, 255, 0, 255)) * 6
+        (self.root / "recovered.rgba").write_bytes(green)
+        (self.root / "trace.txt").write_text(RECOVERY_TRACE, encoding="utf-8")
+
+    def test_recovery_publishes_only_complete_replacement(self):
+        frames = replay_recovery(self.root)["frames"]
+        self.assertEqual(frames["first.rgba"], frames["after-failure.rgba"])
+        self.assertNotEqual(frames["first.rgba"], frames["recovered.rgba"])
+
+    def test_partial_failed_target_never_qualifies_as_published(self):
+        path = self.root / "after-failure.rgba"
+        image = path.read_bytes()
+        (self.root / "after-failure.rgba").write_bytes(image[:16*6*4] + bytes(16*6*4))
+        with self.assertRaisesRegex(ValueError, "failed back-buffer"):
+            replay_recovery(self.root)
+
+    def test_recovery_requires_new_pixels_and_revocation_trace(self):
+        (self.root / "recovered.rgba").write_bytes((self.root / "first.rgba").read_bytes())
+        with self.assertRaisesRegex(ValueError, "private target marker"):
+            replay_recovery(self.root)
+        (self.root / "trace.txt").write_text(RECOVERY_TRACE.replace("source-revoked\n", ""), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "restoration trace"):
+            replay_recovery(self.root)

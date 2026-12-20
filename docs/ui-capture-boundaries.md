@@ -99,3 +99,36 @@ trace for desktop repaint exclusion. That result comes from the controlled
 player. The private capture's pixels are managed stand-ins. No stock
 offscreen `OnGUI` repaint, arbitrary game IMGUI extraction, or headset
 composition has been qualified.
+
+
+## Cooperative HUD frame recovery
+
+A host can wrap the private draw in `Ugevr.CooperativeHudFrames` with two
+matching, already-created private textures and one owned draw routine.
+Call `Render` on the Unity thread for every observed pass, passing a stable
+reference token for the current host source and its live ordinary target.
+`Current` returns the last complete private texture for that exact pair.
+Use it synchronously before the next update. The frame holder does not
+allocate or dispose the textures.
+
+While replacing the current frame, the host draws only into the other
+buffer. A same-route draw failure leaves the preceding complete image
+visible and the failed buffer stays private. A successful replacement
+promotes the new buffer. A source switch, ordinary-target switch, observed
+target loss, or `Reset` revokes the old frame. Call `Reset` explicitly on
+focus loss, teardown, or before recreating targets. An ordinary pass can
+revoke a frame but cannot draw or rearm it.
+
+The managed recovery fixture can emit a disposable three-frame sequence
+and ordinary before/after evidence. For example:
+
+```powershell
+dotnet run --project tests/ManagedBoundary -c Release -- --cooperative-hud-recovery X:/private/new-hud-recovery
+python -B -m diagnostics.replay_cooperative_imgui_evidence --recovery X:/private/new-hud-recovery
+```
+
+Replay requires an unchanged complete front image after an interrupted
+back-buffer draw, a distinct complete replacement, exact ordinary pixels,
+and the revocation trace. This is managed synthetic evidence. GPU buffer
+contents, Unity player appearance, and compositor delivery remain outside
+the test.
