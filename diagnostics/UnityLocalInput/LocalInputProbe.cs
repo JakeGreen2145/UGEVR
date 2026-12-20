@@ -5,7 +5,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
 
-public sealed class LocalInputProbe : MonoBehaviour
+public sealed partial class LocalInputProbe : MonoBehaviour
 {
     public const string DisabledNativeLayout = "UGEVRNoNativeDeviceLayout";
     const string LocalScheme = "OwnedGamepad";
@@ -23,12 +23,13 @@ public sealed class LocalInputProbe : MonoBehaviour
         var args = Environment.GetCommandLineArgs();
         bool inputMode = Array.IndexOf(args, "-ugevr-local-input") >= 0;
         feedbackMode = Array.IndexOf(args, "-ugevr-local-feedback") >= 0;
-        if (!inputMode && !feedbackMode) return;
+        vectorMode = Array.IndexOf(args, "-ugevr-local-vector") >= 0;
+        if (!inputMode && !feedbackMode && !vectorMode) return;
         active = true;
         deadline = Time.realtimeSinceStartup + 10;
         try
         {
-            Require(!(inputMode && feedbackMode), "Choose one local fixture mode");
+            Require(!(inputMode && feedbackMode) && (!vectorMode || inputMode), "Choose one local fixture mode");
             var settings = InputSystem.settings;
             Require(settings.updateMode == InputSettings.UpdateMode.ProcessEventsInDynamicUpdate &&
                 settings.supportedDevices.Count == 1 && settings.supportedDevices[0] == DisabledNativeLayout &&
@@ -61,6 +62,7 @@ public sealed class LocalInputProbe : MonoBehaviour
             Require(dynamicUpdates == 1, "Expected exactly one normal Dynamic input update");
             dynamicUpdates = 0;
             if (feedbackMode) StepFeedback();
+            else if (vectorMode) StepVector();
             else Step();
         }
         catch (Exception error) { Finish(error); }
@@ -245,7 +247,7 @@ public sealed class LocalInputProbe : MonoBehaviour
         reported = true;
         active = false;
         InputSystem.onAfterUpdate -= AfterInput;
-        try { Revoke(); }
+        try { vectorDelivery?.Close(); Revoke(); }
         catch (Exception cleanup) { Debug.LogException(cleanup); if (error == null) error = cleanup; }
         try
         {
@@ -255,7 +257,8 @@ public sealed class LocalInputProbe : MonoBehaviour
             Require(local?.CallbackFault != true && peer?.CallbackFault != true, "Late or rejected performed callback");
         }
         catch (Exception cleanup) { Debug.LogException(cleanup); if (error == null) error = cleanup; }
-        if (error == null) Debug.Log(feedbackMode ? "LOCAL_FEEDBACK passed" : "LOCAL_INPUT passed local=16 peer=1 dynamic=true");
+        if (error == null) Debug.Log(feedbackMode ? "LOCAL_FEEDBACK passed" : vectorMode ?
+            "LOCAL_VECTOR passed" : "LOCAL_INPUT passed local=16 peer=1 dynamic=true");
         else Debug.LogException(error);
         Application.Quit(error == null ? 0 : 1);
     }

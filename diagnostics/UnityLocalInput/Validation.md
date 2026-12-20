@@ -115,3 +115,21 @@ The layout now ends in `Pad`. The synthetic interface and serial retain the
 original token. The managed gamepad checks exercise a twelve-digit tail,
 the fixture matcher and restoration of the peer. A fresh player run is
 still needed to verify callback delivery. Both earlier attempts remain failed.
+
+## Conditional vector association
+
+The finite player accepts `-ugevr-local-input -ugevr-local-vector` for a
+separate I16 scenario. It feeds authored normalized samples through the
+production local delivery binding, maps West + Move right to Confirm, and
+offers that output to one owned public Input System gamepad. This is a
+synthetic source downstream of native action discovery. The peer has its own
+paired device and receives one positive control packet.
+
+Replay the retained player log with `verify_vector.py LOG --sha256 HASH
+--exit-code 0`. Require 12 numbered route samples and one cancellation,
+five local callbacks and one peer callback, each with an exact recipient
+receipt and Dynamic update stamp. Wrong direction and reversal stay
+suppressed, modifier release clears Confirm without leaking movement, and
+movement resumes after center. Revocation during the second Confirm
+discards the queued release. The existing input-only replay is separate.
+Reference compilation and synthetic replay controls are offline evidence.
