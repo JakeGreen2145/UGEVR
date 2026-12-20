@@ -100,6 +100,27 @@ internal static class CooperativeHudConfirmChecks
             Sample("resource-return-held",false,recovered,true,true,otherSource,otherTarget);
             Sample("resource-neutral",false,recovered,false,true,otherSource,otherTarget);
             Sample("resource-press",true,recovered,true,true,otherSource,otherTarget);
+
+            // Exercise an input-only route transition without changing the retained trace format.
+            CheckInputOnlyTransition(source,otherTarget);
+            CheckInputOnlyTransition(otherSource,ordinary);
+
+            void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
+            {
+                frames.Render(true,otherSource,otherTarget);
+                var prior=frames.CurrentPresentation(otherSource,otherTarget);
+                check(!confirm.Sample(prior,otherSource,otherTarget,true,false),"original route neutral");
+                check(!confirm.Sample(prior,switchedSource,switchedTarget,true,true),"changed route denies held input");
+                check(frames.CurrentPresentation(otherSource,otherTarget)==null,"input-only route change revokes old output");
+                check(!confirm.Sample(prior,otherSource,otherTarget,true,false),"stale neutral cannot rearm");
+                check(!confirm.Sample(prior,otherSource,otherTarget,true,true),"return without redraw cannot confirm");
+                frames.Render(true,otherSource,otherTarget);
+                var fresh=frames.CurrentPresentation(otherSource,otherTarget);
+                check(fresh!=null && !ReferenceEquals(fresh,prior),"return requires a new presentation");
+                check(!confirm.Sample(fresh,otherSource,otherTarget,true,true),"new frame rejects held input");
+                check(!confirm.Sample(fresh,otherSource,otherTarget,true,false),"fresh neutral rearms");
+                check(confirm.Sample(fresh,otherSource,otherTarget,true,true),"fresh press confirms once");
+            }
         }
         finally
         {

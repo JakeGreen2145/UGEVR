@@ -19,8 +19,8 @@ namespace Ugevr
         public bool Sample(CooperativeHudFrames.Presentation presented,object source,
                            RenderTexture ordinaryTarget,bool focused,bool down)
         {
-            var current=frames.CurrentPresentation(source,ordinaryTarget);
-            if (!focused || frames.Rendering || current==null || !ReferenceEquals(current,presented))
+            var current=frames.ObserveInputPresentation(source,ordinaryTarget);
+            if (!focused || current==null || !ReferenceEquals(current,presented))
             {
                 route=null;
                 armed=false;
