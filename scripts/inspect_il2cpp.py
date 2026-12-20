@@ -290,6 +290,52 @@ BUFFER_STEPS = {
     "release_and_clear": (SCHEDULER["dispose_bool"], BUFFER_LIFETIME["release"]),
     "release_receiver": (BUFFER_LIFETIME["release"],),
 }
+FLAGS = "UnityEngine.Rendering.CommandBufferExecutionFlags"
+EVENT_TARGETS = {
+    "validate": f"System.Boolean UnityEngine.Rendering.CommandBuffer::ValidateAgainstExecutionFlags({FLAGS},{FLAGS})",
+    "clear": BUFFER + "Clear()",
+}
+EVENT_STEPS = {
+    "record_arguments": (SCHEDULER["record"], EVENT_TARGETS["validate"], BUFFER_TARGETS[SCHEDULER["record"]]),
+    "validate_flags": (EVENT_TARGETS["validate"],),
+    "issue_arguments": (BUFFER_TARGETS[SCHEDULER["record"]],),
+    "execute_buffer": (SCHEDULER["execute"],),
+    "clear_receiver": (EVENT_TARGETS["clear"],),
+}
+EVENT_ICALLS = {
+    "validate_flags": ["bool retVal = _il2cpp_icall_func(__this, ___requiredFlags0, ___invalidFlags1);",
+                       "return retVal;"],
+    "issue_arguments": ["_il2cpp_icall_func(__this, ___callback0, ___eventID1, ___data2);"],
+    "execute_buffer": ["_il2cpp_icall_func(___buffer0);"],
+    "clear_receiver": ["_il2cpp_icall_func(__this);"],
+}
+
+
+def call_sequence(body, expected, *callees):
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    # A second call (including one with other arguments) is not the retained pattern.
+    for callee in callees:
+        if len(re.findall(r"\b" + re.escape(callee) + r"\s*\(", body)) != 1:
+            return "not_observed"
+    return "call_marker" if any(lines[i:i + len(expected)] == expected for i in range(len(lines))) else "not_observed"
+
+
+def event_step(index, step):
+    keys = EVENT_STEPS[step]
+    if any(not index.get(key) for key in keys):
+        return "unresolved"
+    symbol, body = index[keys[0]]
+    if step == "record_arguments":
+        validate, issue = (index[key][0] for key in keys[1:])
+        expected = [f"{validate}(__this, 0, 2, NULL);",
+                    "intptr_t L_4 = ___callback0;",
+                    "int32_t L_5 = ___eventID1;",
+                    "intptr_t L_6 = ___data2;",
+                    f"{issue}(__this, (intptr_t)L_4, L_5, (intptr_t)L_6, NULL);"]
+        return call_sequence(body, expected, validate, issue)
+    api = keys[0].split(" ", 1)[1]
+    resolve = f'_il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");'
+    return call_sequence(body, [resolve, *EVENT_ICALLS[step]], "il2cpp_codegen_resolve_icall", "_il2cpp_icall_func")
 
 
 def buffer_step(index, step):
@@ -310,12 +356,8 @@ def buffer_step(index, step):
     else:
         expected = [f'_il2cpp_icall_func = ({caller}_ftn)il2cpp_codegen_resolve_icall '
                     '("UnityEngine.Rendering.CommandBuffer::ReleaseBuffer()");', "_il2cpp_icall_func(__this);"]
-    lines = [line.strip() for line in body.splitlines() if line.strip()]
-    # A second call (including one with other arguments) is not the retained pattern.
     callee = "_il2cpp_icall_func" if step == "release_receiver" else target
-    if len(re.findall(r"\b" + re.escape(callee) + r"\s*\(", body)) != 1:
-        return "not_observed"
-    return "call_marker" if any(lines[i:i + len(expected)] == expected for i in range(len(lines))) else "not_observed"
+    return call_sequence(body, expected, callee)
 
 
 def disposal_call(index):
@@ -351,7 +393,8 @@ def enrich(report, exe, player):
             folder = player / (exe.stem + "_BackUpThisFolder_ButDontShipItWithYourGame") / "il2cppOutput"
             wanted = {m["signature"] for m in facts["interop_methods"]}
             index = definitions(sources(folder, hashes), wanted.union(
-                EYE_STATE.values(), TARGET_SETUP.values(), RESOURCE_TARGETS.values(), BUFFER_LIFETIME.values()))
+                EYE_STATE.values(), TARGET_SETUP.values(), RESOURCE_TARGETS.values(), BUFFER_LIFETIME.values(),
+                EVENT_TARGETS.values()))
             result = "inspected"
         else:
             result = "not_inspected"
@@ -374,6 +417,9 @@ def enrich(report, exe, player):
         facts["generated_buffer_lifetime"] = dict(
             bodies={name: evidence(index, sig) for name, sig in BUFFER_LIFETIME.items()},
             calls={name: buffer_step(index, name) for name in BUFFER_STEPS})
+        facts["generated_render_events"] = dict(
+            bodies={name: evidence(index, sig) for name, sig in EVENT_TARGETS.items()},
+            calls={name: event_step(index, name) for name in EVENT_STEPS})
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
                                               if a["role"] == "interop_wrapper_candidate"), None))
@@ -564,34 +610,37 @@ def camera_read_evidence(facts, state):
     return result
 
 
-def buffer_lifetime(facts, state, buffer):
-    result = dict(state=state, bodies={}, calls={}, pointer_cleared="unknown", native_release="unknown")
+def buffer_observations(facts, state, buffer, group, targets, steps, **outcomes):
+    result = dict(state=state, bodies={}, calls={}, **outcomes)
     if state != "inspected":
-        if state != "unverified_reader" and "generated_buffer_lifetime" in facts:
-            raise ValueError("Buffer lifetime requires inspected generated source.")
+        if state != "unverified_reader" and group in facts:
+            raise ValueError("Buffer observations require inspected generated source.")
         return result
-    if "generated_buffer_lifetime" not in facts:
+    if group not in facts:
         return dict(result, state="not_recorded")
-    raw = facts["generated_buffer_lifetime"]
+    raw = facts[group]
     bodies, calls = raw["bodies"], raw["calls"]
-    if (set(raw) != {"bodies", "calls"} or bodies.keys() != BUFFER_LIFETIME.keys()
-            or calls.keys() != BUFFER_STEPS.keys() or not set(bodies.values()) <= GENERATED_BODIES
+    if (set(raw) != {"bodies", "calls"} or bodies.keys() != targets.keys()
+            or calls.keys() != steps.keys() or not set(bodies.values()) <= GENERATED_BODIES
             or not set(calls.values()) <= {"call_marker", "unresolved", "not_observed"}):
-        raise ValueError("Invalid command buffer lifetime group.")
-    known = {sig: bodies[k] for k, sig in BUFFER_LIFETIME.items()}
+        raise ValueError("Invalid command buffer group.")
+    known = {sig: bodies[k] for k, sig in targets.items()}
     known.update({sig: buffer["generated"][k] for k, sig in SCHEDULER.items()})
     known.update(buffer["targets"])
-    for step, keys in BUFFER_STEPS.items():
+    for step, keys in steps.items():
         if calls[step] != "unresolved" and any(known[k] in ("not_observed", "ambiguous", "not_recorded") for k in keys):
             raise ValueError("Missing command buffer definition.")
-        if calls[step] == "call_marker" and known[keys[0]] == "empty_body":
+        if calls[step] != "call_marker":
+            continue
+        caller = known[keys[0]]
+        if caller == "empty_body":
             raise ValueError("Empty command buffer caller.")
-    init_body = known[BUFFER_TARGETS[SCHEDULER["create"]]]
-    if (calls["store_pointer"] == "call_marker" and init_body == "engine_dispatch_marker"
-            and buffer["generated"]["create"] != "engine_dispatch_marker"):
-        raise ValueError("Missing initializer dispatch.")
-    if calls["release_receiver"] == "call_marker" and bodies["release"] != "engine_dispatch_marker":
-        raise ValueError("Missing release dispatch.")
+        # A direct internal call must have a dispatch marker. For the two
+        # forwarding APIs evidence() follows the last step's linked target.
+        direct = len(keys) == 1
+        forwarded = keys[0] in BUFFER_TARGETS and known[keys[-1]] == "engine_dispatch_marker"
+        if (direct or forwarded) and caller != "engine_dispatch_marker":
+            raise ValueError("Missing command buffer dispatch.")
     return dict(result, calls=calls, bodies=bodies)
 
 
@@ -680,7 +729,12 @@ def capability_evidence(report):
         result["generated_dispatch"] = dispatch
         result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
         result["command_buffer"] = command_buffer_evidence(facts, dispatch["state"])
-        result["buffer_lifetime"] = buffer_lifetime(facts, dispatch["state"], result["command_buffer"])
+        result["buffer_lifetime"] = buffer_observations(
+            facts, dispatch["state"], result["command_buffer"], "generated_buffer_lifetime",
+            BUFFER_LIFETIME, BUFFER_STEPS, pointer_cleared="unknown", native_release="unknown")
+        result["render_events"] = buffer_observations(
+            facts, dispatch["state"], result["command_buffer"], "generated_render_events",
+            EVENT_TARGETS, EVENT_STEPS, delivered="unknown", cleared="unknown")
         result["camera_read"] = camera_read_evidence(facts, dispatch["state"])
         result.update(target_evidence(facts, dispatch["state"]))
     return result
@@ -862,6 +916,7 @@ def report_snapshot(path):
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
                        resource_lifecycle=capabilities["resource_lifecycle"],
                        buffer_lifetime=capabilities["buffer_lifetime"],
+                       render_events=capabilities["render_events"],
                        target_allocation=capabilities["target_allocation"])
         player = {k: (files[k], roles[k]["length"]) for k in PLAYER}
         return player, methods, summary, saved["generated_sha256"], generated
@@ -916,6 +971,7 @@ def compare_reports(original, prepared):
 
     resources = lifecycle_changes("resource_lifecycle", RESOURCE_TARGETS, RESOURCE_EDGES)
     buffers = lifecycle_changes("buffer_lifetime", BUFFER_LIFETIME, BUFFER_STEPS)
+    events = lifecycle_changes("render_events", EVENT_TARGETS, EVENT_STEPS)
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
@@ -926,6 +982,8 @@ def compare_reports(original, prepared):
             raise ValueError("Conflicting resource observations for the same generated sources.")
         if same and any(view["changes"] for view in buffers.values()):
             raise ValueError("Conflicting buffer lifetime observations for the same generated sources.")
+        if same and any(view["changes"] for view in events.values()):
+            raise ValueError("Conflicting render event observations for the same generated sources.")
         if same and targets["changes"]:
             raise ValueError("Conflicting command buffer or camera targets for the same generated sources.")
         if same and previous != current:
@@ -951,6 +1009,7 @@ def compare_reports(original, prepared):
                 dispatch_comparison=dispatch,
                 resource_comparison=resources,
                 buffer_comparison=buffers,
+                event_comparison=events,
                 method_changes=dict(wrappers=wrappers, generated=generated, targets=targets, dispose_call=disposal),
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],

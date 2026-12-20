@@ -380,7 +380,96 @@ def buffer_source():
             "_il2cpp_icall_func();", "_il2cpp_icall_func(__this);")))
 
 
+def event_source():
+    validate = target_definition(audit.EVENT_TARGETS["validate"]).replace(
+        "_il2cpp_icall_func();", "bool retVal = _il2cpp_icall_func(__this, ___requiredFlags0, ___invalidFlags1);\n"
+        "  return retVal;")
+    record = definition(ISSUE, "CommandBuffer_IssuePluginEventAndData_mAC", """
+  CommandBuffer_ValidateAgainstExecutionFlags_mAB(__this, 0, 2, /*hidden argument*/NULL);
+  intptr_t L_4 = ___callback0;
+  int32_t L_5 = ___eventID1;
+  intptr_t L_6 = ___data2;
+  CommandBuffer_IssuePluginEventAndDataInternal_mAB(__this, (intptr_t)L_4, L_5, (intptr_t)L_6, NULL);""")
+    internal = target_definition("System.Void " + INTERNAL).replace(
+        "_il2cpp_icall_func();", "_il2cpp_icall_func(__this, ___callback0, ___eventID1, ___data2);")
+    execute = target_definition(audit.SCHEDULER["execute"]).replace(
+        "_il2cpp_icall_func();", "_il2cpp_icall_func(___buffer0);")
+    clear = target_definition(audit.EVENT_TARGETS["clear"]).replace(
+        "_il2cpp_icall_func();", "_il2cpp_icall_func(__this);")
+    return validate + record + internal + execute + clear
+
+
 class Admission(unittest.TestCase):
+    def test_event_argument_changes_with_unchanged_dispatch_markers(self):
+        source = event_source()
+        clear = "_il2cpp_icall_func(__this);"
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", source)
+            for step, old, new in (
+                    ("record_arguments", "(intptr_t)L_4, L_5, (intptr_t)L_6", "(intptr_t)L_6, L_5, (intptr_t)L_4"),
+                    ("record_arguments", "L_5 = ___eventID1", "L_5 = 0"),
+                    ("record_arguments", "__this, 0, 2", "__this, 2, 0"),
+                    ("validate_flags", "___requiredFlags0, ___invalidFlags1", "___invalidFlags1, ___requiredFlags0"),
+                    ("validate_flags", "return retVal;", "return true;"),
+                    ("issue_arguments", "___callback0, ___eventID1, ___data2", "___data2, ___eventID1, ___callback0"),
+                    ("execute_buffer", "(___buffer0);", "(other);"),
+                    ("clear_receiver", clear, "_il2cpp_icall_func(other);"),
+                    ("clear_receiver", clear, clear + "\n  _il2cpp_icall_func (other);")):
+                with self.subTest(step=step, change=new):
+                    other = capture("other", source.replace(old, new))
+                    cpp.unlink()
+                    result = audit.compare_reports(good, other)
+                    view = result["before"]["render_events"]
+                    self.assertEqual(view["calls"], dict.fromkeys(audit.EVENT_STEPS, "call_marker"))
+                    self.assertEqual(view["bodies"], dict.fromkeys(audit.EVENT_TARGETS, "engine_dispatch_marker"))
+                    self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+                    self.assertEqual(result["method_changes"]["targets"]["changes"], [])
+                    self.assertEqual(result["event_comparison"]["bodies"]["changes"], [])
+                    self.assertEqual(result["event_comparison"]["calls"]["changes"],
+                                     [dict(check=step, before="call_marker", after="not_observed")])
+                    self.assertEqual((view["delivered"], view["cleared"]), ("unknown", "unknown"))
+                    self.assertFalse(result["launch_supported"])
+
+    def test_event_dependencies_and_retained_reader(self):
+        source = event_source()
+        with tempfile.TemporaryDirectory() as temp:
+            _, capture = generated_capture(temp)
+            good = capture("good", source)
+            duplicate = capture("duplicate", source + target_definition(audit.EVENT_TARGETS["validate"]))
+            missing = capture("missing", source.replace("CommandBuffer::Clear()", "CommandBuffer::Clear(int)"))
+            view = audit.compare_reports(good, duplicate)["after"]["render_events"]
+            self.assertEqual(view["bodies"]["validate"], "ambiguous")
+            self.assertEqual(view["calls"]["validate_flags"], "unresolved")
+            self.assertEqual(view["calls"]["record_arguments"], "unresolved")
+            self.assertEqual(view["calls"]["issue_arguments"], "call_marker")
+            view = audit.compare_reports(good, missing)["after"]["render_events"]
+            self.assertEqual(view["bodies"]["clear"], "not_observed")
+            self.assertEqual(view["calls"]["clear_receiver"], "unresolved")
+            other = Path(temp) / "changed.json"
+            for fault in ("incomplete", "unknown", "inconsistent", "missing", "conflict"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                raw = facts["generated_render_events"]
+                if fault == "incomplete":
+                    del raw["calls"]["execute_buffer"]
+                elif fault == "unknown":
+                    raw["calls"]["issue_arguments"] = "invoked"
+                elif fault == "inconsistent":
+                    raw["bodies"]["validate"] = "body_only"
+                elif fault == "missing":
+                    raw["bodies"]["clear"] = "not_observed"
+                else:
+                    raw["calls"]["execute_buffer"] = "not_observed"
+                other.write_text(json.dumps(report))
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    audit.compare_reports(good, other)
+            del facts["generated_render_events"]
+            other.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, other)
+            self.assertEqual(legacy["after"]["render_events"]["state"], "not_recorded")
+            self.assertEqual(legacy["event_comparison"]["calls"]["compared"], 0)
+
     def test_buffer_lifetime_changes_with_stable_method_markers(self):
         source = buffer_source()
         release = "  CommandBuffer_ReleaseBuffer_mAB(__this, NULL);"

@@ -219,6 +219,36 @@ field `not_recorded`. Without a verified reader the comparison withholds the
 generated observations. Even a matching line can be unreachable. Execution,
 native resource release and render-thread drain need separate runtime evidence.
 
+## Check render event arguments
+
+The [D3D11 scheduler](../src/OpenXRD3D11Scheduler.cs) records a callback,
+ticket and data pointer, executes a command buffer and clears discarded work.
+Since callback and data are both pointers, interchanging them can preserve
+the signature and every body classification. Check `render_events.calls`
+in the capability report or on each side of a retained comparison.
+
+| Check | Unity 2019 generated pattern |
+| --- | --- |
+| `record_arguments` | The caller validates flags 0 and 2 on its own buffer, then forwards the callback, event ID and data in order to the exact internal symbol. |
+| `validate_flags` | The validation call passes the receiver, required flags and invalid flags and returns the result. |
+| `issue_arguments` | The internal registration passes the same receiver and the three arguments in order to the resolved engine call. |
+| `execute_buffer` | The static execute method passes its supplied buffer. |
+| `clear_receiver` | Clear passes its own receiver. |
+
+Read `event_comparison.calls` separately from `event_comparison.bodies`.
+The two additional bodies are `ValidateAgainstExecutionFlags` and `Clear`.
+The other definitions come from the command buffer checks above.
+The reader looks for a single matching call and the retained statement
+sequence. Repeated calls or another local layout can yield `not_observed`.
+Missing or duplicate definitions yield `unresolved`. Older inspected
+reports without this group show `not_recorded` and contribute no comparable
+checks. Partial groups and contradictory observations for the same source
+hashes fail comparison.
+
+These source checks add no wrapper requirements. They cannot establish
+which buffer ran, the identity of a native callback, delivery on the render
+thread, or successful cancellation of queued work.
+
 ## Check command buffer ownership
 
 Read `buffer_lifetime` in the capability report or on each side of a
