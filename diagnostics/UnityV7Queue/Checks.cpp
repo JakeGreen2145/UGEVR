@@ -44,6 +44,147 @@ void UNITY_INTERFACE_API Configure(int id, const UnityD3D12PluginEventConfig* co
     ++configured;
     if (duringConfig) std::thread(changed, kUnityGfxDeviceEventBeforeReset).join();
 }
+
+// Exercise the same staging and DIRECT primitives repeatedly. The player ABI
+// remains one-shot. The driver below owns the sequence and the replacement gate.
+UINT serial;
+ID3D12GraphicsCommandList* paint;
+UINT64 UNITY_INTERFACE_API StagePaint(ID3D12GraphicsCommandList* list, int count,
+                                      UnityGraphicsD3D12ResourceState* states) {
+    REQUIRE(step == Stage && count == 2 && UINT(++executed) == serial);
+    for (UINT i = 0; i < 2; ++i) {
+        REQUIRE(states[i].resource == fixture->eyes[i].Get());
+        REQUIRE(states[i].expected == D3D12_RESOURCE_STATE_COPY_SOURCE &&
+                states[i].current == D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+    ID3D12CommandList* lists[] = {paint, list};
+    producer->ExecuteCommandLists(2, lists);
+    REQUIRE(SUCCEEDED(producer->Signal(activeFrame, serial)));
+    return serial;
+}
+
+void PaintEyes(bool first) {
+    auto handle = fixture->views->GetCPUDescriptorHandleForHeapStart();
+    for (UINT eye = 0; eye < 2; ++eye) {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition = {fixture->eyes[eye].Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, Flight::rt};
+        if (!first) paint->ResourceBarrier(1, &barrier);
+        // A unique red/green value on every draw, and a moving blue stripe.
+        float color[] = {0, 0, 0, 1};
+        color[eye] = float(serial) / 255.f;
+        paint->ClearRenderTargetView(handle, color, 0, nullptr);
+        color[2] = 1;
+        const LONG x = LONG((serial + eye * 5) % Flight::width);
+        const D3D12_RECT stripe{x, 0, x + 1, Flight::height};
+        paint->ClearRenderTargetView(handle, color, 1, &stripe);
+        barrier.Transition.StateBefore = Flight::rt;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        paint->ResourceBarrier(1, &barrier);
+        handle.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    }
+    REQUIRE(SUCCEEDED(paint->Close()));
+}
+
+bool Matches(UINT expected) {
+    void* bytes{};
+    const D3D12_RANGE range{0, flight->size};
+    REQUIRE(SUCCEEDED(flight->buffer->Map(0, &range, &bytes)));
+    bool ok = true;
+    for (UINT eye = 0; eye < 2; ++eye) {
+        const auto& layout = flight->layout[eye];
+        for (UINT y = 0; y < 7; ++y) {
+            auto row = static_cast<const BYTE*>(bytes) + layout.Offset + y * layout.Footprint.RowPitch;
+            for (UINT x = 0; x < 13; ++x) {
+                const BYTE* p = row + 4 * x;
+                ok &= p[0] == (eye ? 0 : expected) && p[1] == (eye ? expected : 0) &&
+                      p[2] == (x == (expected + (eye ? 5 : 0)) % 13 ? 255 : 0) && p[3] == 255;
+            }
+        }
+    }
+    const D3D12_RANGE none{};
+    flight->buffer->Unmap(0, &none);
+    return ok;
+}
+
+void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
+    ComPtr<ID3D12Fence> frame, writerGate;
+    REQUIRE(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&frame))));
+    REQUIRE(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&writerGate))));
+    producer = writer;
+    activeFrame = frame.Get();
+    v7.GetFrameFence = [] { return activeFrame; };
+    v7.ExecuteCommandList = StagePaint;
+    report.boot = report.bind = report.submit = GetCurrentThreadId();
+    REQUIRE(Initialize() && configured == 2);
+    const auto start = GetTickCount64();
+    UINT generations{}, retired{};
+    Flight* pending = nullptr;
+    for (serial = 1; serial <= 180; ++serial) {
+        REQUIRE(!sources && !flight && Transfer::Collect() == 0);
+        const bool replace = (serial - 1) % 60 == 0;
+        if (replace) {
+            if (!fixture) {
+                fixture = new Flight;
+                REQUIRE(fixture->Prepare(device, producer));
+            } else {
+                REQUIRE(pending && retired == serial - 1);
+                delete fixture;
+                fixture = pending;
+                pending = nullptr;
+            }
+            ++generations;
+        }
+        ComPtr<ID3D12CommandAllocator> alloc;
+        ComPtr<ID3D12GraphicsCommandList> commands;
+        constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        REQUIRE(SUCCEEDED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&alloc))));
+        REQUIRE(SUCCEEDED(device->CreateCommandList(0, direct, alloc.Get(), nullptr, IID_PPV_ARGS(&commands))));
+        paint = commands.Get();
+        PaintEyes(replace);
+        sources = new Sources;
+        for (UINT i = 0; i < 2; ++i) sources->input[i] = fixture->eyes[i];
+        step = Bind;
+        REQUIRE(Direct(Bind));
+        step = Stage;
+        REQUIRE(SUCCEEDED(writer->Wait(writerGate.Get(), serial)));
+        REQUIRE(StageInputs() && sources->before == serial - 1 && sources->value == serial);
+        REQUIRE(!sources->Retired() && !flight->issued);
+        if (serial == 60 || serial == 120) {
+            pending = new Flight;
+            REQUIRE(pending->Prepare(device, producer));
+            REQUIRE(pending->eyes[0] != fixture->eyes[0] && pending->eyes[1] != fixture->eyes[1]);
+        }
+        auto refused = [&] {
+            auto* candidate = pending ? pending : fixture;
+            REQUIRE(!V7Offer(candidate->eyes[0].Get(), candidate->eyes[1].Get()));
+            REQUIRE(sources->input[0] == fixture->eyes[0] && sources->input[1] == fixture->eyes[1]);
+        };
+        refused();
+        REQUIRE(SUCCEEDED(writerGate->Signal(serial)));
+        while (!sources->Retired()) REQUIRE(GetTickCount64() - start < 30000);
+        if (serial > 1) REQUIRE(SUCCEEDED(current->Wait(queueGate, serial)));
+        step = Submit;
+        REQUIRE(Direct(Submit) && !flight->Retired() && Transfer::Collect() == 1);
+        refused();
+        REQUIRE(SUCCEEDED(queueGate->Signal(serial)));
+        while (!flight->Retired()) REQUIRE(GetTickCount64() - start < 30000);
+        REQUIRE(Matches(serial) && !Matches(serial - 1));
+        REQUIRE(sources->completed == serial && Transfer::Collect() == 0);
+        delete sources;
+        sources = nullptr;
+        delete flight;
+        flight = nullptr;
+        ++retired;
+    }
+    delete fixture;
+    fixture = nullptr;
+    graphics->UnregisterDeviceEventCallback(Changed);
+    REQUIRE(!changed && !unexpectedCalls && reads == 360 && executed == 180 &&
+            retired == 180 && generations == 3 && !pending && !Transfer::Collect());
+    UnityPluginUnload();
+    std::puts("PASS V7 sustained pairs=180 generations=3 retired=180 stale=180 pixels=32760");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -89,6 +230,10 @@ int main(int argc, char** argv) {
         return current;
     };
     UnityPluginLoad(&unity);
+    if (mode("sustain")) {
+        Sustain(other.Get(), wait.Get());
+        return 0;
+    }
     const bool targets = !std::strncmp(argv[1], "target", 6);
     swapped = mode("target-pixels");
     Flight draw;
