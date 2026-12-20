@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import openxr_offline, routing as r, worker
+from . import inspection_offline, openxr_offline, routing as r, worker
 from .routing import digest
 
 GPU = "diagnostics/UnityV5Mono/Loader.inl"
@@ -963,6 +963,47 @@ class Worker(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     worker.command_output(["python","-B","-m","unittest","tests"])
 
+    def test_inspection_route_is_repo_only_and_separate_from_profiles(self):
+        name = "installed-player-inspection"
+        task = r.CATALOG["tests"][name]
+        route = r.plan(subject("controller/UGEVR.Controller/LoaderProduct.cs", "tests/test_inspect_cli.py"))
+        self.assertEqual(route["route"], "repo")
+        self.assertIn(name, route["tests"])
+        self.assertEqual(route["exclusive"], [])
+        self.assertNotIn("profile-cli", route["tests"])
+        self.assertNotIn(name, r.plan(subject("tests/test_profiles_cli.py"))["tests"])
+        self.assertEqual(task["argv"], ["python", "-I", "-S", "-B", worker.INSPECTION])
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"inspection")) as call:
+            self.assertEqual(worker.command_output(task["argv"]), b"inspection")
+            self.assertEqual(call.call_args.args[0][4], str(worker.ROOT / worker.INSPECTION))
+
+    def test_inspection_no_skip_requires_all_cases_successful(self):
+        for count, skipped, expected_failures in [(0, [], []), (1, [], []),
+                                                   (2, [("case", "missing zip")], []), (2, [], ["case"])]:
+            result = unittest.TestResult()
+            result.testsRun = count
+            result.skipped.extend(skipped)
+            result.expectedFailures.extend(expected_failures)
+            with self.assertRaises(ValueError):
+                inspection_offline.require_full_result(result, 2)
+        result = unittest.TestResult()
+        result.testsRun = 2
+        inspection_offline.require_full_result(result, 2)
+
+    def test_inspection_archive_pin_refuses_unknown_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            path = root / inspection_offline.ARCHIVE
+            path.parent.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                inspection_offline.verify_archive(root)
+            path.write_bytes(b"short")
+            with self.assertRaisesRegex(ValueError, "archive size"):
+                inspection_offline.verify_archive(root)
+            path.write_bytes(b"\0" * inspection_offline.ARCHIVE_BYTES)
+            with self.assertRaisesRegex(ValueError, "archive SHA-256"):
+                inspection_offline.verify_archive(root)
+
     def test_worker_from_separate_base_recomputes_diff_and_rejects_catalog_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -971,7 +1012,7 @@ class Worker(unittest.TestCase):
             git("init","-q")
             git("config","user.name","Fixture")
             git("config","user.email","fixture@example.invalid")
-            for name in ("worker.py","policy.py","replay.py","routing.py","single_app.py","openxr_offline.py",
+            for name in ("worker.py","policy.py","replay.py","routing.py","single_app.py","openxr_offline.py","inspection_offline.py",
                          "catalog.json","trial_exclusions.json"):
                 target = directory/"tools/pr_readiness"/name
                 target.parent.mkdir(parents=True,exist_ok=True)

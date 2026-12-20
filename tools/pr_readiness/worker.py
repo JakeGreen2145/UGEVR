@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 OFFLINE = "tools/pr_readiness/openxr_offline.py"
+INSPECTION = "tools/pr_readiness/inspection_offline.py"
 if __name__ == "__main__":
     if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         sys.exit("Use python -I -S -B with the reviewed base runner")
@@ -49,6 +50,7 @@ def verify_base(base):
         "single_app.py", "trial_exclusions.json")]
     files.append("tools/validation_queue/publisher/__init__.py")
     files.append(OFFLINE)
+    files.append(INSPECTION)
     for name in files:
         source = ROOT / name
         require(source.resolve() == source and source.read_bytes().replace(b"\r\n", b"\n")
@@ -104,8 +106,8 @@ def builtin(command, subject):
 
 def command_output(argv):
     command = [executable(argv[0]), *argv[1:]]
-    if argv[:5] == ["python", "-I", "-S", "-B", OFFLINE]:
-        command[4] = str(ROOT / OFFLINE)
+    if argv[:4] == ["python", "-I", "-S", "-B"] and len(argv) >= 5 and argv[4] in {OFFLINE, INSPECTION}:
+        command[4] = str(ROOT / argv[4])
     unit = argv[:4] == ["python", "-B", "-m", "unittest"]
     if unit:
         # Resolve the test harness before adding candidate imports in this child only.
