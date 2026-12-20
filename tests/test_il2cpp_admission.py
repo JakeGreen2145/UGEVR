@@ -420,6 +420,17 @@ class Admission(unittest.TestCase):
                 self.assertEqual(skipped["hosted_capabilities"], without["hosted_capabilities"])
                 self.assertEqual(skipped["interop_methods"],
                                  [dict(m, generated_cpp="not_inspected") for m in without["interop_methods"]])
+                if version:
+                    # Matching inputs and a readable wrapper cannot qualify a v27 layout.
+                    combined = run("--player", original, "--declarations")
+                    unqualified = combined.pop("declarations")
+                    self.assertEqual(combined, skipped)
+                    self.assertEqual(unqualified, dict(
+                        state="unsupported_layout", metadata_sha256=hashlib.sha256(
+                            struct.pack("<II", 0xfab11baf, 27)).hexdigest(),
+                        stripping="unknown", bodies="unknown", callability="unknown",
+                        callback_delivery="unknown"))
+                    self.assertTrue(any(row["body"] == "throwing_stub" for row in combined["interop_methods"]))
                 self.assertEqual(before, snapshot())
             core.unlink()
             self.assertEqual(run("--declarations")["declarations"]["state"], "unsupported_layout")
