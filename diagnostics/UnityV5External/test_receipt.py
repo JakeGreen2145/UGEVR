@@ -433,7 +433,7 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
             verify(trace)
 
-    def image_capture(self):
+    def image_capture(self, *, projections=False):
         base, args, transfer = self.transfer_capture(series=True)
 
         def store(name, obj):
@@ -444,6 +444,9 @@ class External(unittest.TestCase):
         returns, images = [], []
         for n, pair in enumerate(transfer["pairs"], 1):
             tick = 5900 + 20 * (n - 1) if n < 7 else 8100 + 20 * (n - 8)
+            if projections and n < 7:
+                # Fit the first six complete frames between attachment and frame 7.
+                tick = 6010 + 12 * (n - 1)
             times = [6400, 6500, 6600, 6700, 7000] if n == 7 else list(range(tick, tick + 5))
             acquire, wait, write, release, end = times
             index = (n + 1) % 3
@@ -460,6 +463,12 @@ class External(unittest.TestCase):
         record = dict(clock="observer-ticks", pinsSha256=args["pins_sha256"], lostEvents=0,
                       images=images, transfersSha256=store("transfers.json", transfer),
                       projectionReturnsSha256=store("projection-returns.json", trace))
+
+        if projections:
+            args.update(trace_sha256=record["projectionReturnsSha256"],
+                        transfer_sha256=record["transfersSha256"],
+                        lifetime_sha256=store("image-lifetimes.json", record))
+            return base, args, images, returns, store
 
         def verify(history, **changes):
             options = dict(args, trace_sha256=record["projectionReturnsSha256"],
@@ -541,6 +550,119 @@ class External(unittest.TestCase):
             bad = copy.deepcopy(record)
             bad["images"][0]["events"][event]["ticks"] = tick
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, "operation order"):
+                verify(bad)
+
+    def projection_capture(self):
+        base, args, images, returns, store = self.image_capture(projections=True)
+
+        def read(name):
+            return json.loads((base / name).read_bytes())
+
+        selected = dict(frame=read("frame.json"), views=read("views.json"),
+                        projection=read("color.json")["projection"], layer=read("submission.json")["projection"])
+        rows = []
+        for image, returned in zip(images, returns):
+            row = copy.deepcopy(selected)
+            rows.append(row)
+            key = image["key"]
+            if key == selected["frame"]["key"]:
+                continue
+            row["frame"]["key"] = key.copy()
+            row["views"]["key"] = key.copy()
+            acquire = image["events"][0]["ticks"]
+            wait, begin, locate, end = row["frame"]["events"]
+            wait.update(ticks=acquire-3, predictedDisplayTime=key["predictedDisplayTime"])
+            begin.update(ticks=acquire-2)
+            locate.update(ticks=acquire-1, displayTime=key["predictedDisplayTime"])
+            end.update(ticks=returned["ticks"], displayTime=key["predictedDisplayTime"])
+            row["projection"]["ticks"] = end["ticks"]
+            for name, event in (("located", locate), ("projected", end)):
+                sample = row["views"][name]
+                sample.update(ticks=event["ticks"], displayTime=event["displayTime"])
+                # Valid motion and asymmetric frusta must survive the join.
+                for view in sample["views"]:
+                    view["position"][2] += key["frame"] / 1000
+                    view["fov"][0] -= key["frame"] / 10000
+        series = dict(clock="observer-ticks", imageLifetimesSha256=args["lifetime_sha256"],
+                      lostEvents=0, projections=rows)
+
+        def verify(data, pin=None):
+            digest = store("projection-series.json", data)
+            return receipt.verify_projection_series(base, series_sha256=pin or digest, **args)
+        return series, verify
+
+    def test_projection_series(self):
+        series, verify = self.projection_capture()
+        result = verify(series)
+        self.assertEqual((48, 48, 48, 7), (result["checkedProjections"], result["retiredImages"],
+                                           result["retiredTransfers"], result["key"]["frame"]))
+        self.assertFalse(result["projectionProvenanceVerified"])
+        self.assertFalse(result["openXRBindingVerified"])
+        with self.assertRaisesRegex(ValueError, "projection-series.json"):
+            verify(dict(series, lostEvents=1), result["projectionSeriesSha256"])
+
+        for changes, reason in (
+            (dict(clock="XrTime"), "projection clock"),
+            (dict(imageLifetimesSha256="0"*64), "different image history"),
+            (dict(lostEvents=False), "incomplete projection"),
+            (dict(projections=series["projections"][:-1]), "series count"),
+        ):
+            with self.subTest(field=list(changes)), self.assertRaisesRegex(ValueError, reason):
+                verify(dict(series, **changes))
+        rows = series["projections"]
+        with self.assertRaisesRegex(ValueError, "different native frame"):
+            verify(dict(series, projections=[rows[1], *rows[1:]]))
+
+    def test_projection_timing(self):
+        series, verify = self.projection_capture()
+        # Change only the new history. All 48 image acquisitions and fence
+        # observations remain valid in the independently pinned records.
+        for n, event, change, reason in (
+            (1, 0, dict(ticks=6000), "frame event order"),  # tied with attachment
+            (2, 0, dict(ticks=6015), "frame event order"),  # preceding retirement
+            (3, 0, dict(shouldRender=False), "xrWaitFrame"),
+            (4, 0, dict(predictedDisplayTime=33333333), "xrWaitFrame"),
+            (5, 1, dict(result=1), "xrBeginFrame"),
+            (6, 2, dict(space=92), "xrLocateViews"),
+            (7, 0, dict(ticks=6101), "different selected frame"),
+            (8, 2, dict(orientationValid=False), "xrLocateViews"),
+            (29, 3, dict(session=82), "xrEndFrame"),
+            (47, 3, dict(projectionSlices=[1, 0]), "xrEndFrame"),
+            (48, 3, dict(ticks=8903), "end frame timestamp"),
+        ):
+            bad = copy.deepcopy(series)
+            bad["projections"][n-1]["frame"]["events"][event].update(change)
+            with self.subTest(pair=n, change=change), self.assertRaisesRegex(ValueError, reason):
+                verify(bad)
+        last = series["projections"][-1]
+        last["frame"]["events"][2]["ticks"] = last["views"]["located"]["ticks"] = 8900
+        with self.assertRaisesRegex(ValueError, "color event order"):
+            verify(series)  # locate tied with acquire
+
+    def test_projection_geometry(self):
+        series, verify = self.projection_capture()
+        for n, stages, change, reason in (
+            (1, ("projected",), dict(position=[0, 0, 0]), "changed projection views"),
+            (7, ("located", "projected"), dict(position=[0, 0, 0]), "different selected views"),
+            (8, ("located", "projected"), dict(orientation=[0, 0, 0, 0]), "view quaternion"),
+            (31, ("located", "projected"), dict(fov=[0.8, -0.7, 0.8, -0.7]), "view frustum"),
+            (47, ("projected",), dict(eye="L"), "view order"),
+        ):
+            bad = copy.deepcopy(series)
+            for stage in stages:
+                bad["projections"][n-1]["views"][stage]["views"][1].update(change)
+            with self.subTest(pair=n, change=change), self.assertRaisesRegex(ValueError, reason):
+                verify(bad)
+        for change in (dict(offset=[1, 0]), dict(extent=[1024, 1023]),
+                       dict(imageArrayIndex=0), dict(swapchain=102)):
+            bad = copy.deepcopy(series)
+            bad["projections"][-1]["projection"]["subImages"][1].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "color projection"):
+                verify(bad)
+        for change in (dict(layers=True), dict(blend="ALPHA_BLEND"), dict(views=["R", "L"])):
+            bad = copy.deepcopy(series)
+            bad["projections"][15]["layer"].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed projection layer"):
                 verify(bad)
 
     def module_capture(self):
