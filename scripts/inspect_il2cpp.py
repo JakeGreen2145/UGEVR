@@ -197,6 +197,19 @@ CAMERA_READ = {
 POSE_TARGETS = {CAMERA_READ[k]: target_key(LINKS[CAMERA_READ[k].split(" ", 1)[1]])
                 for k in ("position", "rotation")}
 POSE_TYPES = {"position": "Vector3", "rotation": "Quaternion"}
+OBJECT_TARGETS = {
+    "compare": "System.Boolean UnityEngine.Object::CompareBaseObjects(UnityEngine.Object,UnityEngine.Object)",
+    "alive": "System.Boolean UnityEngine.Object::IsNativeObjectAlive(UnityEngine.Object)",
+    "pointer": "System.IntPtr UnityEngine.Object::GetCachedPtr()",
+}
+OBJECT_STEPS = {
+    "equality": ("equality", "compare"),
+    "null_tests": ("compare",),
+    "surviving_operand": ("compare", "alive"),
+    "reference_pair": ("compare",),
+    "nonzero_pointer": ("alive", "pointer"),
+    "cached_field": ("pointer",),
+}
 POSE_CHECKS = {"main.return"} | {name + "." + step for name in POSE_TYPES
                                 for step in ("return", "output", "pair")}
 GENERATED_BODIES = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body",
@@ -323,6 +336,74 @@ def call_sequence(body, expected, *callees):
     return "call_marker" if any(lines[i:i + len(expected)] == expected for i in range(len(lines))) else "not_observed"
 
 
+def object_pattern(step, body, target):
+    """Recognize local statement sequences in the retained 2019 emitter."""
+    if step == "cached_field":
+        return body == ("intptr_t V_0; memset((&V_0), 0, sizeof(V_0)); { "
+                        "intptr_t L_0 = __this->get_m_CachedPtr_0(); V_0 = (intptr_t)L_0; "
+                        "goto IL_000a; } IL_000a: { intptr_t L_1 = V_0; return (intptr_t)L_1; }")
+
+    types = set(re.findall(r"\bObject_t[0-9A-F]+(?= |_)", body))
+    if len(types) != 1:
+        return False
+    obj = types.pop()
+    init = f"IL2CPP_RUNTIME_CLASS_INIT({obj}_il2cpp_TypeInfo_var);"
+    if target:
+        calls = re.findall(r"\b" + target.rsplit("_m", 1)[0] + r"_m[0-9A-F]+ *\(", body)
+        if len(calls) != (2 if step == "surviving_operand" else 1):
+            return False
+    if step == "equality":
+        return body.endswith(
+            f"{{ {obj} * L_0 = ___x0; {obj} * L_1 = ___y1; {init} "
+            f"bool L_2 = {target}(L_0, L_1, NULL); V_0 = L_2; goto IL_000b; }} "
+            "IL_000b: { bool L_3 = V_0; return L_3; }")
+    if step == "null_tests":
+        tests = "".join(
+            f"{obj} * L_{i} = ___{arg}; V_{i} = (bool)((((RuntimeObject*)({obj} *)L_{i}) "
+            "== ((RuntimeObject*)(RuntimeObject *)NULL))? 1 : 0); "
+            for i, arg in enumerate(("lhs0", "rhs1")))
+        return (tests + "bool L_2 = V_1; bool L_3 = V_0; V_2 = (bool)((int32_t)((int32_t)L_2&(int32_t)L_3)); "
+                "bool L_4 = V_2; if (!L_4) { goto IL_0016; } } { V_3 = (bool)1; goto IL_0043; } IL_0016:") in body
+    if step == "surviving_operand":
+        # When rhs is null inspect lhs. When lhs is null inspect rhs.
+        branches = ""
+        for flag, temp, n, arg, label in ((1, 4, 5, "lhs0", "0029"), (0, 5, 9, "rhs1", "003c")):
+            branches += (
+                f" {{ bool L_{n} = V_{flag}; V_{temp} = L_{n}; bool L_{n+1} = V_{temp}; "
+                f"if (!L_{n+1}) {{ goto IL_{label}; }} }} {{ {obj} * L_{n+2} = ___{arg}; {init} "
+                f"bool L_{n+3} = {target}(L_{n+2}, NULL); "
+                f"V_3 = (bool)((((int32_t)L_{n+3}) == ((int32_t)0))? 1 : 0); goto IL_0043; }} IL_{label}:")
+        return "IL_0016:" + branches in body
+    if step == "reference_pair":
+        return body.endswith(
+            f"IL_003c: {{ {obj} * L_13 = ___lhs0; {obj} * L_14 = ___rhs1; "
+            f"V_3 = (bool)((((RuntimeObject*)({obj} *)L_13) == ((RuntimeObject*)({obj} *)L_14))? 1 : 0); "
+            "goto IL_0043; } IL_0043: { bool L_15 = V_3; return L_15; }")
+    if step == "nonzero_pointer":
+        return re.search(
+            re.escape(f"{{ {obj} * L_0 = ___o0; NullCheck(L_0); intptr_t L_1 = {target}(L_0, NULL); ")
+            + r"bool L_2 = IntPtr_op_Inequality_m[0-9A-F]+"
+            + re.escape("((intptr_t)L_1, (intptr_t)(0), NULL); V_0 = L_2; goto IL_0014; } "
+                        "IL_0014: { bool L_3 = V_0; return L_3; }") + "$", body) is not None
+    raise ValueError("Unknown object check.")
+
+
+def object_observations(index):
+    refs = dict(OBJECT_TARGETS, equality=CAMERA_READ["equality"])
+    bodies = {k: evidence(index, sig) for k, sig in OBJECT_TARGETS.items()}
+    calls = {}
+    for step, names in OBJECT_STEPS.items():
+        if any(not index.get(refs[name]) for name in names):
+            calls[step] = "unresolved"
+            continue
+        caller = refs[names[0]]
+        target = index[refs[names[1]]][0] if len(names) == 2 else None
+        body = " ".join(index[caller][1].split())
+        match = evidence(index, caller) == "body_only" and object_pattern(step, body, target)
+        calls[step] = "call_marker" if match else "not_observed"
+    return dict(bodies=bodies, calls=calls)
+
+
 def camera_icall(index, signature, kind):
     """Capture the emitted result type only for the complete Unity 2019 internal call."""
     symbol, body = index[signature]
@@ -443,7 +524,7 @@ def enrich(report, exe, player):
             wanted = {m["signature"] for m in facts["interop_methods"]}
             index = definitions(sources(folder, hashes), wanted.union(
                 EYE_STATE.values(), TARGET_SETUP.values(), RESOURCE_TARGETS.values(), BUFFER_LIFETIME.values(),
-                EVENT_TARGETS.values()))
+                EVENT_TARGETS.values(), OBJECT_TARGETS.values()))
             result = "inspected"
         else:
             result = "not_inspected"
@@ -468,6 +549,7 @@ def enrich(report, exe, player):
             calls={name: buffer_step(index, name) for name in BUFFER_STEPS})
         facts["generated_callback_paths"] = callback_paths(index)
         facts["generated_camera_paths"] = camera_paths(index)
+        facts["generated_object_checks"] = object_observations(index)
         facts["generated_render_events"] = dict(
             bodies={name: evidence(index, sig) for name, sig in EVENT_TARGETS.items()},
             calls={name: event_step(index, name) for name in EVENT_STEPS})
@@ -756,6 +838,33 @@ def target_evidence(facts, state):
                 target_allocation=target_view(setup, state, allocated="unknown", linear_argb32="unknown"))
 
 
+def retained_object_checks(facts, camera):
+    state = camera["source_state"]
+    view = dict(state=state, bodies={}, calls={}, object_alive="unknown", camera_identity="unknown")
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_object_checks" in facts:
+            raise ValueError("Object checks require inspected source.")
+        return view
+    if "generated_object_checks" not in facts:
+        return dict(view, state="not_recorded")
+    raw = facts["generated_object_checks"]
+    bodies, calls = raw["bodies"], raw["calls"]
+    if (set(raw) != {"bodies", "calls"} or bodies.keys() != OBJECT_TARGETS.keys()
+            or calls.keys() != OBJECT_STEPS.keys() or not set(bodies.values()) <= GENERATED_BODIES):
+        raise ValueError("Invalid object check inventory.")
+    known = dict(bodies, equality=camera["generated"]["equality"])
+    for step, names in OBJECT_STEPS.items():
+        if any(known[name] in ("not_observed", "ambiguous") for name in names):
+            allowed = {"unresolved"}
+        elif known[names[0]] == "body_only":
+            allowed = {"call_marker", "not_observed"}
+        else:
+            allowed = {"not_observed"}
+        if calls[step] not in allowed:
+            raise ValueError("Inconsistent object check.")
+    return dict(view, bodies=bodies, calls=calls)
+
+
 def retained_camera_paths(facts, camera):
     state = camera["source_state"]
     view = dict(state=state, checks={})
@@ -953,6 +1062,7 @@ def capability_evidence(report):
             EVENT_TARGETS, EVENT_STEPS, delivered="unknown", cleared="unknown")
         result["camera_read"] = camera_read_evidence(facts, dispatch["state"])
         result["camera_paths"] = retained_camera_paths(facts, result["camera_read"])
+        result["object_checks"] = retained_object_checks(facts, result["camera_read"])
         result.update(target_evidence(facts, dispatch["state"]))
     return result
 
@@ -1133,6 +1243,7 @@ def report_snapshot(path):
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
                        camera_paths=capabilities["camera_paths"],
+                       object_checks=capabilities["object_checks"],
                        resource_lifecycle=capabilities["resource_lifecycle"],
                        buffer_lifetime=capabilities["buffer_lifetime"],
                        render_events=capabilities["render_events"],
@@ -1191,6 +1302,7 @@ def compare_reports(original, prepared):
     resources = lifecycle_changes("resource_lifecycle", RESOURCE_TARGETS, RESOURCE_EDGES)
     buffers = lifecycle_changes("buffer_lifetime", BUFFER_LIFETIME, BUFFER_STEPS)
     events = lifecycle_changes("render_events", EVENT_TARGETS, EVENT_STEPS)
+    objects = lifecycle_changes("object_checks", OBJECT_TARGETS, OBJECT_STEPS)
     camera = method_changes(first["camera_paths"]["checks"], second["camera_paths"]["checks"],
                             POSE_CHECKS, label="check")
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
@@ -1201,6 +1313,8 @@ def compare_reports(original, prepared):
     dispatch = dict(source_relation="not_comparable", changes={})
     if previous and current:
         same = old_sources == new_sources
+        if same and any(view["changes"] for view in objects.values()):
+            raise ValueError("Conflicting object checks for the same generated sources.")
         if same and any(view["changes"] for view in resources.values()):
             raise ValueError("Conflicting resource observations for the same generated sources.")
         if same and any(view["changes"] for view in buffers.values()):
@@ -1236,6 +1350,7 @@ def compare_reports(original, prepared):
                 dispatch_comparison=dispatch,
                 callback_path_comparison=paths,
                 camera_path_comparison=camera,
+                object_comparison=objects,
                 resource_comparison=resources,
                 buffer_comparison=buffers,
                 event_comparison=events,

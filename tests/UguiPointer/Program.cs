@@ -249,7 +249,25 @@ static class Program
         onUp=null;
         pointer.Cancel();
         Check("Aenter Adown Ainit Aup Aexit");
-        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll hit recheck, loss, reparenting and neutral rearm");
+        // Same raycast leaf, same canvas, different ancestor scroll handler.
+        onEnter=_ => leaf.transform.parent=b.transform;
+        Sample(false,scroll:true);
+        Check("Aenter");
+        onEnter=null;
+        Sample(false,scroll:true);
+        pointer.Cancel();
+        Check("Aexit Benter Bscroll Bexit");
+        leaf.transform.parent=a.transform;
+
+        Sample(false); Sample(true);
+        onUp=() => leaf.transform.parent=b.transform;
+        Sample(false,scroll:true);
+        onUp=null;
+        pointer.Cancel();
+        Check("Aenter Adown Ainit Aup Aexit");
+        leaf.transform.parent=a.transform;
+
+        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll hit and original handler recheck, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();
