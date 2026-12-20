@@ -165,11 +165,19 @@ namespace Ugevr
             data.pointerPress = capturedPress = handlers.Recipient;
             data.pointerDrag = capturedDrag = handlers.Drag;
             if (handlers.Down) ExecuteEvents.Execute(handlers.Down, data, ExecuteEvents.pointerDownHandler);
-            if (!Current() || !data.position.Equals(point) || !handlers.SameAs(ResolvePress(leaf)))
+            if (!Current() || !data.position.Equals(point))
             {
                 cancelled = true;
                 return;
             }
+            var refreshed = capturedDrag ? Pick() : data.pointerCurrentRaycast;
+            if (refreshed.gameObject != leaf || !Current() || !data.position.Equals(point) ||
+                !handlers.SameAs(ResolvePress(leaf)))
+            {
+                cancelled = true;
+                return;
+            }
+            data.pointerCurrentRaycast = refreshed;
             if (capturedDrag) ExecuteEvents.Execute(capturedDrag, data, ExecuteEvents.initializePotentialDrag);
         }
 

@@ -152,8 +152,9 @@ Scroll pins the handler before callbacks and rechecks the authored pointer
 position, hit and handler afterward. A changed hit or handler drops the
 event, and a stable target receives the original scroll delta.
 A new press also pins its down, press and drag recipients before hover.
-A recipient change before down cancels the press. A change during down
-cancels before drag initialization and still sends the owed up.
+A changed recipient before down cancels the press. After down, drag
+initialization requires the live raycast to still hit the same leaf and
+handler. Cancellation still sends the owed up.
 
 ## Offline replay
 

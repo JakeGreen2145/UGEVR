@@ -286,7 +286,16 @@ static class Program
         leaf.transform.parent=a.transform;
         Sample(false); Sample(true); Sample(false); pointer.Cancel();
         Check("Aenter Adown Ainit Aup Aclick Aexit");
-        Console.WriteLine("PASS 252000 pixel centres, ordered input, hover ownership, press route, click, owned drop, scroll, loss, reparenting and neutral rearm");
+        // The leaf and handlers remain owned, but down changed which UI is hit.
+        onDown=() => caster.Leaf=b;
+        Sample(false); Sample(true);
+        onDown=null;
+        Check("Aenter Adown Aup Aexit");
+        Sample(true); Sample(false);
+        Check("Aenter");
+        Sample(true); Sample(false); pointer.Cancel();
+        Check("Adown Ainit Aup Aclick Aexit");
+        Console.WriteLine("PASS 252000 pixel centres, ordered input, hover ownership, live press hit, click, owned drop, scroll, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();
