@@ -7,6 +7,14 @@ Only a test that needs the GPU, a singleton or a shared resource uses the
 [durable queue](../validation_queue/USAGE.md). Keep unready or held work
 outside the runnable queue. See [current controls](../../docs/agents/pr-validation.md).
 
+Before protected publication, verify the original authenticated author and
+independent reviewer identities against the installed actor format. The
+protected route accepts a lowercase UUID or a `mcp:launch:` identity
+followed by 64 lowercase hexadecimal digits. A project-thread alias
+cannot supply the protected review identity. Obtain the review through an
+eligible independently authenticated identity, and preserve the original
+association between the reviewer, exact head, and plan.
+
 ## Trusted runner
 
 Use Python 3.12, Git, Windows PowerShell, .NET 10 and the required Python
@@ -33,6 +41,24 @@ trusted executable paths and no secrets. The runner executes candidate
 code, including test files and build targets. It is not a sandbox. Never
 invoke it from a privileged issuer, or give the candidate write access to
 the policy, protected output channel, installed tools or authority records.
+
+### Installed-player inspection
+
+The `installed-player-inspection` route runs the original inspection
+suite in a disposable Windows checkout on NTFS. Use the approved external
+.NET and PowerShell executables and a working external PyYAML installation.
+The worker uses a separately verified copy of the inspection runner from the
+protected base. It builds the Release controller before loading the tests.
+
+Provision only the approved offline BepInEx Windows x64 5.4.23.5 release ZIP
+at `downloads/BepInEx_win_x64_5.4.23.5.zip`. The runner requires 639,118
+bytes and SHA-256
+`82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4`.
+It reads that copy before and after the test suite. It never downloads or
+installs an archive. Missing prerequisites, missing loader regression
+cases, an empty suite and every skipped or failed case block worker success.
+The tests use generated data and disposable controller helpers. This route
+uses no GPU, runtime lease, installed game or save.
 A candidate may change a test. Review its substance and refuse weakened,
 missing or misclassified checks. Resolve gaps through an independently
 reviewed base catalog update before accepting a dependent candidate.
