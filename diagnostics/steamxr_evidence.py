@@ -20,7 +20,7 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", LOG}
+         "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", LOG}
 
 
 def require(ok, reason):
@@ -202,6 +202,42 @@ def check_graphics(record, submit, opened):
           {"type": "DIRECT", "owner": device, "nodes": 1, "removedReason": 0},
           "graphics queue or device")
     return call
+
+
+def check_lifecycle(record, submit, frame):
+    """One uninterrupted visible interval, bounded by READY and STOPPING."""
+    fields(record, "key lostEvents events")
+    exact(record["key"], frame["key"], "different lifecycle frame")
+    exact(record["lostEvents"], 0, "session event loss")
+    events = record["events"]
+    require(type(events) is list and all(type(row) is dict for row in events),
+            "session history")
+
+    # Only these two stable paths qualify this fixture. Keep changes out of
+    # the entire wait-to-end interval, even if the final state would match.
+    focused = submit["projection"]["state"] == "FOCUSED"
+    before = [dict(state="IDLE"), dict(state="READY"),
+              dict(call="xrBeginSession", configuration="PRIMARY_STEREO", result=0),
+              dict(state="SYNCHRONIZED"), dict(state="VISIBLE")]
+    after = [dict(state="SYNCHRONIZED"), dict(state="STOPPING"),
+             dict(call="xrEndSession", result=0)]
+    if focused:
+        before.append(dict(state="FOCUSED"))
+        after.insert(0, dict(state="VISIBLE"))
+    if submit["api"] == "d3d12":
+        after.insert(0, dict(call="xrRequestExitSession", result=0))
+    require(len(events) == len(before) + len(after), "session history length")
+    wait, _, _, end = frame["events"]
+    for rows, expected, previous, limit in (
+        (events[:len(before)], before, submit["created"], wait["ticks"]),
+        (events[len(before):], after, end["ticks"], submit["destroyed"]),
+    ):
+        for row, detail in zip(rows, expected):
+            tick = integer(row.get("ticks"))
+            require(previous < tick < limit, "session event order")
+            exact(row, dict(session=submit["session"], ticks=tick, **detail),
+                  "session transition")
+            previous = tick
 
 
 def check_frame(frame, submit, graphics, attached):
@@ -404,15 +440,17 @@ def replay(base, pins_sha256):
     exact(submit["runtime"], images["client"], "wrong OpenXR runtime")
     exact(submit["adapter"], key["luid"], "adapter mismatch")
     query = check_graphics(files["graphics.json"], submit, trace["open"])
+    exit_calls = ("xrRequestExitSession",) if route == "d3d12" else ()
     exact(submit["calls"], [[op, 0] for op in (
         "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
-        "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", "xrEndSession",
+        "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", *exit_calls, "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
     exact(submit["projection"], {"swapchain": submit["projection"]["swapchain"],
                                  "layers": 1, "views": ["L", "R"], "shouldRender": True,
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
     check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
+    check_lifecycle(files["lifecycle.json"], submit, files["frame.json"])
     check_views(files["views.json"], files["frame.json"])
     check_color(files["color.json"], files["frame.json"], submit, files["graphics.json"])
     exact(visible["key"], key, "stale compositor frame")
@@ -428,6 +466,7 @@ def replay(base, pins_sha256):
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
             "session": submit["session"], "frameSha256": pins["frame.json"],
+            "lifecycleSha256": pins["lifecycle.json"],
             "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}
 
 
