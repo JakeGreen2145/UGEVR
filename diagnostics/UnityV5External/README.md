@@ -383,6 +383,37 @@ This checks the 48 submitted pairs only. It cannot account for unrecorded
 predictions, authenticate an observer or establish that the compositor
 displayed any pair. Older histories retain their existing scope.
 
+## Optional prediction history replay
+
+For a fresh V5 process with one active session, call
+`receipt.verify_prediction_history` with the [projection series](#optional-projection-series-replay)
+arguments, an independently observed `expected_last_frame` (48 through 4096)
+and `history_sha256` for `prediction-history.json` (at most 4 MiB).
+Use the final native prediction number, including waits that produced no
+projection. Polling yields before prediction consume no number.
+
+The record binds `projectionSeriesSha256`, `clock` equal to `observer-ticks`,
+zero `lostEvents` and ordered `zeroLayerFrames`. Supply one row for each gap
+from prediction 1 through the last submitted pair. Each row carries the full
+frame `key`, the private `fence`, its `completed` value at frame end and the
+following normalized `events` with successful results on the original session.
+
+* A false `shouldRender` requires wait, begin and end only.
+* A true `shouldRender` additionally requires a successful stereo locate in
+  the original LOCAL space with fewer than two views or invalid orientation
+  or position. A failed locate or two usable views cannot justify this gap.
+* Both paths end at the predicted display time with `layers=0`. No color
+  operations belong in the gap. Completion stays at the count of previously
+  retired pairs, including zero before the first transfer.
+
+This strict profile starts after attachment and the active transition.
+Waits must follow the prior zero-layer end or submitted pair's CPU retirement.
+Display times increase across both paths. The final prediction submits pair
+48 before exit. The [synthetic example](test_receipt.py) skips prediction 8,
+loses position validity at 9 and resumes at 10 with transfer 8. This checks
+consistency of supplied records only. Observer completeness and external
+presentation require independent evidence.
+
 ## Optional D3D12 resource replay
 
 Call `receipt.verify_resource_history` with the [projection series](#optional-projection-series-replay)

@@ -485,6 +485,84 @@ def verify_projection_series(session, *, series_sha256, **lifetimes):
                 projectionProvenanceVerified=False)
 
 
+def verify_prediction_history(session, *, history_sha256, expected_last_frame, **projections):
+    """Account for every prediction in a fresh, single-session V5 capture."""
+    result = verify_projection_series(session, **projections)
+    last = xr.integer(expected_last_frame, result["checkedProjections"], 4096)
+    history = xr.document(xr.read(session / "prediction-history.json", history_sha256, 4 * 1024 * 1024))
+    xr.fields(history, "clock projectionSeriesSha256 lostEvents zeroLayerFrames")
+    xr.exact(history["projectionSeriesSha256"], result["projectionSeriesSha256"], "different series")
+    xr.exact(history["clock"], "observer-ticks", "unrelated prediction clock")
+    xr.exact(history["lostEvents"], 0, "incomplete prediction history")
+    gaps = history["zeroLayerFrames"]
+    require(type(gaps) is list and len(gaps) == last - result["checkedProjections"], "prediction count")
+    series = xr.document(xr.read(session / "projection-series.json", result["projectionSeriesSha256"]))
+    images = xr.document(xr.read(session / "image-lifetimes.json", result["imageLifetimesSha256"]))
+    pins = xr.document(xr.read(session / "pins.json", result["pinsSha256"]))
+    attached = xr.document(xr.read(session / "lineage.json", pins["lineage.json"]))["checkpoints"][1]
+    lifecycle = xr.document(xr.read(session / "lifecycle.json", pins["lifecycle.json"]))
+    frames = [row["frame"] for row in series["projections"]]
+    start = max(attached["ticks"], _active_start(lifecycle["events"], frames[0]))
+    skipped, unavailable = _prediction_gaps(frames, images["images"], gaps, start, last)
+    return dict(result, predictionHistorySha256=history_sha256, checkedPredictions=last,
+                skipped=skipped, viewsUnavailable=unavailable, predictionProvenanceVerified=False)
+
+
+def _prediction_gaps(frames, images, gaps, previous, last):
+    # Only Predict increments sequence. Event polling yields have no frame
+    # number. The exit request after pair 48 forbids trailing predictions.
+    xr.exact(frames[-1]["key"]["frame"], last, "unexpected final prediction")
+    session = frames[0]["events"][0]["session"]
+    space = frames[0]["events"][2]["space"]
+    ordinal = skipped = unavailable = display = 0
+    pending = iter(gaps)
+    for serial, (frame, image) in enumerate(zip(frames, images)):
+        key = frame["key"]
+        retirement = image["retirement"]
+        while ordinal + 1 < key["frame"]:
+            ordinal += 1
+            row = next(pending, None)
+            xr.fields(row, "key events fence completed")
+            xr.fields(row["key"], " ".join(key))
+            time = xr.integer(row["key"].get("predictedDisplayTime"), display + 1)
+            xr.exact(row["key"], dict(key, frame=ordinal, predictedDisplayTime=time), "zero-layer identity")
+            xr.exact(row["fence"], retirement["fence"], "different private fence")
+            xr.exact(row["completed"], serial, "transfer on zero-layer frame")
+            previous, located = _zero_layer(row["events"], previous, session, space, time)
+            display = time
+            skipped += int(not located)
+            unavailable += int(located)
+        require(previous < frame["events"][0]["ticks"] and display < key["predictedDisplayTime"],
+                "prediction overlaps next projection")
+        previous = retirement["ticks"]
+        display = key["predictedDisplayTime"]
+        ordinal += 1
+    return skipped, unavailable
+
+
+def _zero_layer(events, previous, session, space, time):
+    require(type(events) is list and len(events) in (3, 4), "zero-layer event count")
+    require(all(type(e) is dict for e in events), "zero-layer event")
+    located = len(events) == 4
+    expected = [dict(call="xrWaitFrame", predictedDisplayTime=time, shouldRender=located),
+                dict(call="xrBeginFrame")]
+    if located:
+        sample = events[2]
+        count = xr.integer(sample.get("viewCount"), 0, 2)
+        orientation, position = sample.get("orientationValid"), sample.get("positionValid")
+        require(type(orientation) is bool and type(position) is bool and
+                not (count == 2 and orientation and position), "expected unavailable stereo views")
+        expected.append(dict(call="xrLocateViews", configuration="PRIMARY_STEREO", space=space,
+                             displayTime=time, viewCount=count, orientationValid=orientation,
+                             positionValid=position))
+    expected.append(dict(call="xrEndFrame", displayTime=time, layers=0))
+    for event, details in zip(events, expected):
+        tick = xr.integer(event.get("ticks"), previous + 1)
+        xr.exact(event, dict(details, result=0, ticks=tick, session=session), "zero-layer call")
+        previous = tick
+    return previous, located
+
+
 def verify_resource_history(session, *, resource_sha256, expected_eyes, **projections):
     """Check the single-sample V5 resource and command history against the submitted series."""
     result = verify_projection_series(session, **projections)

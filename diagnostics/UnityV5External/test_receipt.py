@@ -170,7 +170,7 @@ class External(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt.match_witness(projections, dict(witness, **bad))
 
-    def retained(self, *, series=False):
+    def retained(self, *, series=False, frames=range(1, 49)):
         case = fixtures.SteamXREvidence()
         self.addCleanup(case.doCleanups)
         case.setUp()
@@ -201,7 +201,7 @@ class External(unittest.TestCase):
         expected = copy.deepcopy({k: v for k, v in present.items() if k not in ("kind", "sequence")})
         luid = expected["luid"]
         lines = [f"V5_EXTERNAL begin {case.base.name} 9500 30"]
-        for n in range(1, 49):
+        for n in frames:
             t = n * 11111111
             codes = [fixtures.sha(f"1:{n}:{t}:{eye}".encode())[:4] for eye in "LR"]
             lines.append(f"V5_EXTERNAL retired 1 1 1 {n} {t} {luid} {codes[0]} {codes[1]}")
@@ -337,17 +337,17 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "projection-returns.json"):
             receipt.correlate_latest(base, trace_sha256=result["projectionReturnsSha256"], **args)
 
-    def transfer_capture(self, *, series=False):
-        base, journal, expected, args = self.retained(series=series)
+    def transfer_capture(self, *, series=False, frames=range(1, 49)):
+        base, journal, expected, args = self.retained(series=series, frames=frames)
         raw = json.dumps(journal).encode()
         (base / "observer.json").write_bytes(raw)
         binding = dict(session=81, device=35, queue=41, unityFence=42, privateFence=43)
         args.update(journal_sha256=fixtures.sha(raw), expected_present=expected,
                     expected_binding=binding.copy())
         pairs = []
-        for n in range(1, 49):
+        for n, frame in enumerate(frames, 1):
             key = dict(run=base.name, pid=9500, startTicks=30, generation=1, revision=1, epoch=1,
-                       frame=n, predictedDisplayTime=n * 11111111, luid=args["luid"])
+                       frame=frame, predictedDisplayTime=frame * 11111111, luid=args["luid"])
             # Unity can advance beyond a ticket before collection and between offers.
             eyes = [500+n*2, 501+n*2]
             pairs.append(dict(key=key, events=[
@@ -433,8 +433,8 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
             verify(trace)
 
-    def image_capture(self, *, projections=False):
-        base, args, transfer = self.transfer_capture(series=True)
+    def image_capture(self, *, projections=False, frames=range(1, 49)):
+        base, args, transfer = self.transfer_capture(series=True, frames=frames)
 
         def store(name, obj):
             data = json.dumps(obj).encode()
@@ -552,8 +552,8 @@ class External(unittest.TestCase):
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, "operation order"):
                 verify(bad)
 
-    def projection_capture(self, *, resources=False):
-        base, args, images, returns, store = self.image_capture(projections=True)
+    def projection_capture(self, *, nested=False, frames=range(1, 49)):
+        base, args, images, returns, store = self.image_capture(projections=True, frames=frames)
 
         def read(name):
             return json.loads((base / name).read_bytes())
@@ -586,7 +586,7 @@ class External(unittest.TestCase):
         series = dict(clock="observer-ticks", imageLifetimesSha256=args["lifetime_sha256"],
                       lostEvents=0, projections=rows)
 
-        if resources:
+        if nested:
             args["series_sha256"] = store("projection-series.json", series)
             return base, args, store, read
 
@@ -669,8 +669,100 @@ class External(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed projection layer"):
                 verify(bad)
 
+    def prediction_capture(self, contiguous=False):
+        numbers = range(1, 49) if contiguous else [*range(1, 8), *range(10, 51)]
+        base, args, store, read = self.projection_capture(nested=True, frames=numbers)
+        frames = [p["frame"] for p in read("projection-series.json")["projections"]]
+        images = read("image-lifetimes.json")["images"]
+        gaps = []
+        if not contiguous:
+            for n, ticks in ((8, 7100), (9, 7200)):
+                time = n * 11111111
+                key = dict(frames[6]["key"], frame=n, predictedDisplayTime=time)
+                events = [dict(call="xrWaitFrame", predictedDisplayTime=time, shouldRender=n == 9),
+                          dict(call="xrBeginFrame")]
+                if n == 9:
+                    events.append(dict(call="xrLocateViews", configuration="PRIMARY_STEREO",
+                                       displayTime=time, space=frames[6]["events"][2]["space"],
+                                       viewCount=2, positionValid=False, orientationValid=True))
+                events.append(dict(call="xrEndFrame", displayTime=time, layers=0))
+                gaps.append(dict(key=key, fence=43, completed=7, events=[
+                    dict(e, ticks=ticks+i, session=81, result=0) for i, e in enumerate(events)]))
+        history = dict(clock="observer-ticks", projectionSeriesSha256=args["series_sha256"],
+                       lostEvents=0, zeroLayerFrames=gaps)
+
+        def verify(data, last=numbers[-1]):
+            pin = store("prediction-history.json", data)
+            return receipt.verify_prediction_history(base, history_sha256=pin, expected_last_frame=last, **args)
+
+        def check(rows):
+            return receipt._prediction_gaps(frames, images, rows, 6000, numbers[-1])
+        return history, verify, check
+
+    def test_prediction_history(self):
+        for contiguous in (True, False):
+            history, verify, _ = self.prediction_capture(contiguous)
+            result = verify(history)
+            self.assertEqual((result["checkedPredictions"], result["skipped"], result["viewsUnavailable"]),
+                             (48, 0, 0) if contiguous else (50, 1, 1))
+            self.assertEqual(result["retiredTransfers"], 48)
+            self.assertFalse(result["predictionProvenanceVerified"])
+        for change in (dict(lostEvents=1), dict(projectionSeriesSha256="0"*64),
+                       dict(clock="other"), dict(zeroLayerFrames=[])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify(dict(history, **change))
+        with self.assertRaisesRegex(ValueError, "final prediction"):
+            verify(dict(history, zeroLayerFrames=history["zeroLayerFrames"]*2), last=52)
+        history["zeroLayerFrames"][1]["completed"] = 9
+        with self.assertRaisesRegex(ValueError, "transfer on zero-layer"):
+            verify(history)
+
+    def test_prediction_order(self):
+        history, _, check = self.prediction_capture()
+        gaps = history["zeroLayerFrames"]
+        for mutate in (
+            lambda rows: rows.reverse(),
+            lambda rows: rows[1]["key"].update(frame=8),
+            lambda rows: rows[0]["key"].update(epoch=2),
+            lambda rows: rows[0]["key"].update(luid="0000000000000001"),
+            lambda rows: rows[0]["key"].update(predictedDisplayTime=77777777),
+            lambda rows: rows[0].update(fence=42),
+            lambda rows: rows[0].update(completed=6),
+            lambda rows: rows[0]["events"][0].update(ticks=7001),
+            lambda rows: rows[0]["events"][-1].update(ticks=7200),
+            lambda rows: rows[1]["events"][-1].update(ticks=8097),
+        ):
+            rows = copy.deepcopy(gaps)
+            mutate(rows)
+            with self.assertRaises(ValueError):
+                check(rows)
+
+    def test_prediction_dispositions(self):
+        history, _, check = self.prediction_capture()
+        gaps = history["zeroLayerFrames"]
+        for valid in (dict(viewCount=1, positionValid=True), dict(orientationValid=False, positionValid=True)):
+            rows = copy.deepcopy(gaps)
+            rows[1]["events"][2].update(valid)
+            self.assertEqual(check(rows), (1, 1))
+        for index, event, change in (
+            (0, 0, dict(shouldRender=True)), (1, 0, dict(shouldRender=False)),
+            (0, 1, dict(session=82)), (1, 1, dict(result=9)),
+            (1, 2, dict(positionValid=True)), (1, 2, dict(viewCount=3)),
+            (1, 2, dict(positionValid=0)), (1, 2, dict(space=99)),
+            (1, 2, dict(result=-1)), (1, 2, dict(displayTime=77777777)),
+            (0, -1, dict(layers=False)), (1, -1, dict(layers=1)),
+            (1, -1, dict(result=1)), (0, -1, dict(projectionSlices=[0, 1])),
+        ):
+            rows = copy.deepcopy(gaps)
+            rows[index]["events"][event].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(rows)
+        gaps[1]["events"].insert(3, dict(call="xrAcquireSwapchainImage"))
+        with self.assertRaisesRegex(ValueError, "event count"):
+            check(gaps)
+
     def resource_capture(self):
-        base, args, store, read = self.projection_capture(resources=True)
+        base, args, store, read = self.projection_capture(nested=True)
         transfer = read("transfers.json")
         chain = read("color.json")["chain"]
         formats = read("formats.json")
