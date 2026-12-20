@@ -120,6 +120,8 @@ The [scene lifecycle check](il2cpp-admission.md#check-scene-subscription-and-tea
 
 The [command buffer check](il2cpp-admission.md#check-command-buffer-disposal) distinguishes a broken caller link from a missing or duplicated internal target in synthetic source. The retained cooperative graphics snapshot records both disposal bodies but lacks the call argument and separate initialization and recording target observations. Shipped execution and resource release remain unverified.
 
+The [buffer ownership reader](il2cpp-admission.md#check-command-buffer-ownership) matched pointer storage, finalizer routing, release followed by clearing and the release receiver in retained #370 source. These observations leave actual native release and render-thread drain unknown.
+
 Both cooperative snapshots contain the four [camera read markers](il2cpp-admission.md#check-camera-pose-reads). Synthetic checks distinguish a broken rotation link from a missing injected method. Shipped camera identity and same-frame pose remain unknown.
 
 The [eye target check](il2cpp-admission.md#check-eye-target-restoration) caught a throwing restoration setter in a compiled fixture. All four retained title reports lack the ten wrapper markers and matching generated source evidence. Restoration and release remain unverified.

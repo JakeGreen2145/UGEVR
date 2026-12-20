@@ -219,6 +219,33 @@ field `not_recorded`. Without a verified reader the comparison withholds the
 generated observations. Even a matching line can be unreachable. Execution,
 native resource release and render-thread drain need separate runtime evidence.
 
+## Check command buffer ownership
+
+Read `buffer_lifetime` in the capability report or on each side of a
+comparison. The Unity 2019 reader checks two additional generated definitions,
+`Finalize()` and `ReleaseBuffer()`. Their body markers alone cannot show
+where the initialization result goes or which object a release targets.
+
+| Check | Cooperative emitter pattern |
+| --- | --- |
+| `store_pointer` | The constructor stores the local returned by `InitBuffer()` in the same receiver's pointer field. |
+| `finalize_false` | The finalizer calls the exact Boolean disposal overload with false. Check the separate `command_buffer.dispose_call` for explicit disposal with true. |
+| `release_and_clear` | The Boolean overload calls `ReleaseBuffer()` on itself and immediately clears the pointer field. |
+| `release_receiver` | The release implementation resolves the exact internal call and passes its own receiver. |
+
+`call_marker` requires a single matching call site and the expected
+statement sequence. Changed locals, a different receiver, repeated calls
+or a reordered clear can give `not_observed`. Missing or ambiguous definitions
+give `unresolved`. Compare `buffer_comparison.calls` separately from
+`buffer_comparison.bodies`. A changed call can leave the body totals intact.
+An older inspected report without the group contributes no comparisons
+and shows `not_recorded`. The reader rejects partial inventories and
+conflicting markers for the same generated source hashes.
+
+These are static patterns in a specific emitter. Even all four together
+cannot establish branch reachability, pointer validity, finalizer execution,
+successful release or completion of queued rendering work.
+
 ## Check scene subscription and teardown
 
 Read `scene_lifecycle` in `--capabilities` or on each side of

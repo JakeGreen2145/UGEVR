@@ -360,7 +360,96 @@ def resource_source():
     return allocate + fmt + forward + target_definition(targets["create"]) + destroy + target_definition(targets["destroy"])
 
 
+def buffer_source():
+    def method(sig, symbol, code):
+        return definition(sig.split(" ", 1)[1], "CommandBuffer_" + symbol, code)
+
+    return "".join((
+        target_definition(audit.BUFFER_TARGETS[audit.SCHEDULER["create"]]),
+        method(audit.SCHEDULER["create"], "_ctor_mAC",
+               "  intptr_t L_0 = CommandBuffer_InitBuffer_mAB(/*hidden argument*/NULL);\n"
+               "  __this->set_m_Ptr_0((intptr_t)L_0);"),
+        method(audit.SCHEDULER["dispose"], "Dispose_mAD",
+               "  CommandBuffer_Dispose_mAE(__this, (bool)1, NULL);"),
+        method(audit.BUFFER_LIFETIME["finalizer"], "Finalize_mAF",
+               "  CommandBuffer_Dispose_mAE(__this, (bool)0, NULL);"),
+        method(audit.SCHEDULER["dispose_bool"], "Dispose_mAE",
+               "  CommandBuffer_ReleaseBuffer_mAB(__this, NULL);\n"
+               "  __this->set_m_Ptr_0((intptr_t)(0));"),
+        target_definition(audit.BUFFER_LIFETIME["release"]).replace(
+            "_il2cpp_icall_func();", "_il2cpp_icall_func(__this);")))
+
+
 class Admission(unittest.TestCase):
+    def test_buffer_lifetime_changes_with_stable_method_markers(self):
+        source = buffer_source()
+        release = "  CommandBuffer_ReleaseBuffer_mAB(__this, NULL);"
+        clear = "  __this->set_m_Ptr_0((intptr_t)(0));"
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", source)
+            for step, old, new in (
+                    ("store_pointer", "(intptr_t)L_0", "(intptr_t)L_1"),
+                    ("store_pointer", "__this->set_m_Ptr_0((intptr_t)L_0)", "other->set_m_Ptr_0((intptr_t)L_0)"),
+                    ("finalize_false", "(bool)0", "(bool)1"),
+                    ("release_and_clear", release, release.replace("__this", "other")),
+                    ("release_and_clear", release, release + "\n" + release.replace("mAB(", "mAB (")),
+                    ("release_and_clear", release + "\n" + clear, clear + "\n" + release),
+                    ("release_and_clear", clear, "  // " + clear),
+                    ("release_receiver", "_il2cpp_icall_func(__this);", "_il2cpp_icall_func(other);")):
+                with self.subTest(step=step, change=new):
+                    other = capture("other", source.replace(old, new))
+                    cpp.unlink()
+                    result = audit.compare_reports(good, other)
+                    view = result["before"]["buffer_lifetime"]
+                    self.assertEqual(view["calls"], dict.fromkeys(audit.BUFFER_STEPS, "call_marker"))
+                    self.assertEqual(view["bodies"], dict(release="engine_dispatch_marker", finalizer="body_only"))
+                    self.assertEqual((view["pointer_cleared"], view["native_release"]), ("unknown", "unknown"))
+                    self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+                    self.assertEqual(result["buffer_comparison"]["bodies"]["changes"], [])
+                    self.assertEqual(result["buffer_comparison"]["calls"]["changes"],
+                                     [dict(check=step, before="call_marker", after="not_observed")])
+                    self.assertEqual(result["after"]["command_buffer"]["dispose_call"], "direct_true_marker")
+                    self.assertFalse(result["launch_supported"])
+
+    def test_buffer_release_retention_and_legacy_reports(self):
+        source = buffer_source()
+        with tempfile.TemporaryDirectory() as temp:
+            _, capture = generated_capture(temp)
+            good = capture("good", source)
+            for code, expected in ((source + target_definition(audit.BUFFER_LIFETIME["release"]), "ambiguous"),
+                                   (source.replace("::ReleaseBuffer()", "::Clear()"), "not_observed")):
+                other = capture("other", code)
+                result = audit.compare_reports(good, other)
+                view = result["after"]["buffer_lifetime"]
+                self.assertEqual(view["bodies"]["release"], expected)
+                self.assertEqual(view["calls"]["release_and_clear"], "unresolved")
+                self.assertEqual(view["calls"]["release_receiver"], "unresolved")
+            for fault in ("conflict", "partial", "invalid", "no_dispatch", "missing", "empty"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                raw = facts["generated_buffer_lifetime"]
+                if fault == "partial":
+                    del raw["calls"]["store_pointer"]
+                elif fault == "invalid":
+                    raw["calls"]["release_receiver"] = "released"
+                elif fault == "no_dispatch":
+                    raw["bodies"]["release"] = "body_only"
+                elif fault == "missing":
+                    raw["bodies"]["release"] = "not_observed"
+                elif fault == "empty":
+                    raw["bodies"]["finalizer"] = "empty_body"
+                else:
+                    raw["calls"]["finalize_false"] = "not_observed"
+                other.write_text(json.dumps(report))
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    audit.compare_reports(good, other)
+            del facts["generated_buffer_lifetime"]
+            other.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, other)
+            self.assertEqual(legacy["after"]["buffer_lifetime"]["state"], "not_recorded")
+            self.assertEqual(legacy["buffer_comparison"]["calls"]["compared"], 0)
+
     def test_resource_argument_and_receiver_changes(self):
         source = resource_source()
         with tempfile.TemporaryDirectory() as temp:
