@@ -355,6 +355,34 @@ overlapping leases, a stale completion or a different selected acquisition.
 The check establishes consistency among supplied records. It does not
 authenticate the observer, prove full capture or establish external delivery.
 
+## Optional projection series replay
+
+Use `receipt.verify_projection_series` with the [image lifetime replay](#optional-image-lifetime-replay)
+arguments and an independent `series_sha256` for `projection-series.json`.
+The record contains `clock` set to `observer-ticks`, `imageLifetimesSha256`,
+zero `lostEvents` and 48 ordered `projections`. The [synthetic example](test_receipt.py)
+in `projection_capture` varies poses and asymmetric frusta across frames.
+
+Each row contains the native `frame` and `views` records, the submitted
+`layer` summary and the color `projection` with both subimages. The replay
+uses the same checks as the independently recorded selected frame.
+
+1. Require the first frame wait after attachment and the active session
+   transition. Each later wait must follow the preceding private retirement.
+   Match the prediction and successful begin, locate and end calls to the
+   original session, LOCAL space and independent projection return.
+2. Require valid positions, unit quaternions and flat frusta for both
+   located eyes. Their poses and frusta must reach projection unchanged
+   in left/right order. Motion between frames is allowed.
+3. Require location before color acquisition, release before frame end
+   and the original opaque stereo layer with full-size subimages at zero
+   offset on array slices 0 and 1. The selected row must also match the
+   separate frame, view and projection records exactly.
+
+This checks the 48 submitted pairs only. It cannot account for unrecorded
+predictions, authenticate an observer or establish that the compositor
+displayed any pair. Older histories retain their existing scope.
+
 ## Shutdown and refusal
 
 Only the issuer may call `V5ExitAfter`, using the final retired identity.
