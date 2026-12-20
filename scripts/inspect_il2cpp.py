@@ -233,6 +233,38 @@ def wrapper_methods(facts):
     return methods
 
 
+CALLBACK = "UnityEngine.Camera/CameraCallback"
+PRE_RENDER_GET = f"{CALLBACK} UnityEngine.Camera::get_onPreRender()"
+PRE_RENDER_SET = f"System.Void UnityEngine.Camera::set_onPreRender({CALLBACK})"
+SCENE = "UnityEngine.SceneManagement.Scene"
+WRAPPER_GAPS = {"not_observed", "ambiguous", "no_il_body", "throwing_stub"}
+
+
+def callback_pairs(methods):
+    # A field projection needs both directions even to remove a delegate.
+    # Scene events instead have separate add and remove methods.
+    def pair(marker, **signatures):
+        bodies = {name: methods.get(signature, "unknown") for name, signature in signatures.items()}
+        values = set(bodies.values())
+        if values & WRAPPER_GAPS:
+            state = "wrapper_gap"
+        elif values == {marker}:
+            state = "paired_markers"
+        elif values == {"unknown"}:
+            state = "unavailable"
+        else:
+            state = "inconclusive"
+        return dict(state=state, **bodies)
+
+    result = {"onPreRender": pair("static_field_marker", get=PRE_RENDER_GET, set=PRE_RENDER_SET)}
+    for event, arg in (("sceneUnloaded", f"UnityAction`1<{SCENE}>"),
+                       ("activeSceneChanged", f"UnityAction`2<{SCENE},{SCENE}>")):
+        owner = f"System.Void {SCENE}Manager::"
+        suffix = f"_{event}(UnityEngine.Events.{arg})"
+        result[event] = pair("runtime_invoke_marker", add=owner + "add" + suffix, remove=owner + "remove" + suffix)
+    return result
+
+
 def capability_evidence(report):
     facts = report["engine_adapter"]["il2_cpp"]
     state = next((a["state"] for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"),
@@ -241,10 +273,10 @@ def capability_evidence(report):
 
     gaps = {}
     for signature, body in methods.items():
-        if body in ("not_observed", "ambiguous", "no_il_body", "throwing_stub"):
+        if body in WRAPPER_GAPS:
             gaps.setdefault(body, []).append(signature)
-    unknown = sum(body == "unknown" for body in methods.values())
-    if state != "observed" or unknown == len(methods):
+    unknown = sum(body in ("unknown", "unknown_il") for body in methods.values())
+    if state != "observed" or all(body == "unknown" for body in methods.values()):
         finding = "dependency_unavailable"
         action = "Supply readable CoreModule interop attributable to this exact build."
     elif gaps:
@@ -258,6 +290,7 @@ def capability_evidence(report):
         action = "Review individual invocation markers and compare matching producer evidence."
     return dict(core_wrapper_state=state, finding=finding, next_step=action,
                 unique_signatures=len(methods), unknown_signatures=unknown, wrapper_gaps=gaps,
+                callback_pairs=callback_pairs(methods), callback_delivery="unknown",
                 missing_loader_files=len(facts["missing_loader_files"]),
                 unverified_loader_files=len(facts["unverified_loader_files"]),
                 stripping="unknown", native_callability="unknown")
@@ -303,9 +336,8 @@ def declarations(report, exe):
     # Keep wrapper and generated dispatcher observations independent of the
     # nested Invoke declaration. None establishes that delivery occurred.
     rows = {row["signature"]: row for row in facts["interop_methods"]}
-    callback = "UnityEngine.Camera/CameraCallback"
-    getter = rows.get(f"{callback} UnityEngine.Camera::get_onPreRender()", {})
-    setter = rows.get(f"System.Void UnityEngine.Camera::set_onPreRender({callback})", {})
+    getter = rows.get(PRE_RENDER_GET, {})
+    setter = rows.get(PRE_RENDER_SET, {})
     fire = rows.get("System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)", {})
     observed["camera_callback"].update(
         getter_wrapper=getter.get("body", "unknown"), setter_wrapper=setter.get("body", "unknown"),
@@ -314,8 +346,8 @@ def declarations(report, exe):
 
 
 REPORT_LIMIT = 1024 * 1024
-BODY_STATES = {"unknown", "ambiguous", "no_il_body", "throwing_stub", "not_observed",
-               "runtime_invoke_marker", "static_field_marker", "delegate_invoke_marker", "other_il"}
+BODY_STATES = WRAPPER_GAPS | {"unknown", "unknown_il", "runtime_invoke_marker", "static_field_marker",
+                              "delegate_invoke_marker", "other_il"}
 
 
 def report_snapshot(path):
@@ -371,8 +403,10 @@ def report_snapshot(path):
                 or not set(methods.values()) <= BODY_STATES
                 or (wrapper["state"] == "absent" and set(methods.values()) != {"unknown"})):
             raise ValueError()
+        capabilities = capability_evidence(report)
         summary = dict(report_sha256=hashlib.sha256(raw).hexdigest(), wrapper_sha256=wrapper["sha256"],
-                       finding=capability_evidence(report)["finding"], bodies=Counter(methods.values()))
+                       finding=capabilities["finding"], bodies=Counter(methods.values()),
+                       callback_pairs=capabilities["callback_pairs"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
