@@ -303,6 +303,7 @@ Managed pointer tests also cover cancellation of a press or drag when a
 buffered sample is missing. Callback edits to public hover data cannot add
 foreign exit recipients or suppress owned cleanup. Managed scroll tests
 also cover stale hits after callbacks and preservation of the authored delta.
+Press tests check same-canvas handler changes before down and drag initialization.
 
 ### Installation and recovery
 

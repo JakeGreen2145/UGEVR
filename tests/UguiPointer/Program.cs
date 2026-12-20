@@ -41,7 +41,7 @@ static class Program
         var dropLeaf=new GameObject("drop child",b);
         var trace=new List<string>();
         using var pointer=new SyntheticUguiPointer(events,caster);
-        Action onUp=null;
+        Action onUp=null, onDown=null;
         Action<PointerEventData> onEnter=null;
         var neighbor=new GraphicRaycaster();
         string reparentAt=null;
@@ -56,6 +56,7 @@ static class Program
             if (kind=="enter") onEnter?.Invoke(data);
             if (kind==reparentAt) a.transform.parent=neighbor.Root.transform;
             if (kind=="up") onUp?.Invoke();
+            if (kind=="down") onDown?.Invoke();
         };
         void Sample(bool pressed,bool moved=false,bool scroll=false)
         {
@@ -267,7 +268,34 @@ static class Program
         Check("Aenter Adown Ainit Aup Aexit");
         leaf.transform.parent=a.transform;
 
-        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll hit and original handler recheck, loss, reparenting and neutral rearm");
+        Sample(false,moved:true);
+        onEnter=_ => leaf.transform.parent=b.transform;
+        Sample(true);
+        onEnter=null;
+        Check("Benter Bexit Aenter Aexit");
+        leaf.transform.parent=a.transform;
+        Sample(true); Sample(false);
+        Check("Aenter");
+        Sample(true); Sample(false); pointer.Cancel();
+        Check("Adown Ainit Aup Aclick Aexit");
+
+        onDown=() => leaf.transform.parent=b.transform;
+        Sample(false); Sample(true);
+        onDown=null;
+        Check("Aenter Adown Aup Aexit");
+        leaf.transform.parent=a.transform;
+        Sample(false); Sample(true); Sample(false); pointer.Cancel();
+        Check("Aenter Adown Ainit Aup Aclick Aexit");
+        // The leaf and handlers remain owned, but down changed which UI is hit.
+        onDown=() => caster.Leaf=b;
+        Sample(false); Sample(true);
+        onDown=null;
+        Check("Aenter Adown Aup Aexit");
+        Sample(true); Sample(false);
+        Check("Aenter");
+        Sample(true); Sample(false); pointer.Cancel();
+        Check("Adown Ainit Aup Aclick Aexit");
+        Console.WriteLine("PASS 252000 pixel centres, ordered input, hover ownership, live press hit, click, owned drop, scroll, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();

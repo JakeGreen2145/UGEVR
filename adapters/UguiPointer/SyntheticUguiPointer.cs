@@ -134,21 +134,51 @@ namespace Ugevr
             data.pointerEnter = hoverLeaf;
         }
 
-        void Press(GameObject leaf)
+        struct PressHandlers
         {
-            data.pressPosition = data.position;
+            internal GameObject Down, Recipient, Drag;
+
+            internal bool SameAs(PressHandlers other) =>
+                ReferenceEquals(Down, other.Down) &&
+                ReferenceEquals(Recipient, other.Recipient) &&
+                ReferenceEquals(Drag, other.Drag);
+        }
+
+        PressHandlers ResolvePress(GameObject leaf)
+        {
+            var down = Handler<IPointerDownHandler>(leaf);
+            return new PressHandlers {
+                Down = down, Recipient = down ? down : Handler<IPointerClickHandler>(leaf),
+                Drag = Handler<IDragHandler>(leaf)
+            };
+        }
+
+        void Press(GameObject leaf, Vector2 point, PressHandlers handlers)
+        {
+            data.pressPosition = point;
             data.pointerPressRaycast = data.pointerCurrentRaycast;
             data.eligibleForClick = true;
             data.useDragThreshold = true;
             data.clickCount = 1;
             data.clickTime = Time.unscaledTime;
             data.rawPointerPress = capturedLeaf = leaf;
-            var down = Handler<IPointerDownHandler>(leaf);
-            data.pointerPress = capturedPress = down ? down : Handler<IPointerClickHandler>(leaf);
-            data.pointerDrag = capturedDrag = Handler<IDragHandler>(leaf);
-            if (down) ExecuteEvents.Execute(down, data, ExecuteEvents.pointerDownHandler);
-            if (Current() && data.pointerDrag)
-                ExecuteEvents.Execute(data.pointerDrag, data, ExecuteEvents.initializePotentialDrag);
+            data.pointerPress = capturedPress = handlers.Recipient;
+            data.pointerDrag = capturedDrag = handlers.Drag;
+            if (handlers.Down) ExecuteEvents.Execute(handlers.Down, data, ExecuteEvents.pointerDownHandler);
+            if (!Current() || !data.position.Equals(point))
+            {
+                cancelled = true;
+                return;
+            }
+            var refreshed = capturedDrag ? Pick() : data.pointerCurrentRaycast;
+            if (refreshed.gameObject != leaf || !Current() || !data.position.Equals(point) ||
+                !handlers.SameAs(ResolvePress(leaf)))
+            {
+                cancelled = true;
+                return;
+            }
+            data.pointerCurrentRaycast = refreshed;
+            if (capturedDrag) ExecuteEvents.Execute(capturedDrag, data, ExecuteEvents.initializePotentialDrag);
         }
 
         void Move()
@@ -308,12 +338,18 @@ namespace Ugevr
                 data.pointerCurrentRaycast = Pick();
                 var leaf = data.pointerCurrentRaycast.gameObject;
                 var scrollTarget = scroll.sqrMagnitude > 0 ? Handler<IScrollHandler>(leaf) : null;
+                bool startingPress = pressed && !held && armed;
+                var pressHandlers = startingPress ? ResolvePress(leaf) : default(PressHandlers);
                 Hover(leaf);
                 if (!Current()) return;
-                if (pressed && !held && armed)
+                if (startingPress)
                 {
-                    if (Pick().gameObject != leaf || !Current()) { cancelled = true; return; }
-                    Press(leaf);
+                    var refreshed = Pick();
+                    if (refreshed.gameObject != leaf || !Current() || !data.position.Equals(point) ||
+                        !pressHandlers.SameAs(ResolvePress(leaf)))
+                    { cancelled = true; return; }
+                    data.pointerCurrentRaycast = refreshed;
+                    Press(leaf, point, pressHandlers);
                 }
                 else if (held && armed && pressed) Move();
                 else if (!pressed && held && armed) Release(true);
