@@ -86,11 +86,24 @@ class Evidence(unittest.TestCase):
 class CallbackEvidence(unittest.TestCase):
     def setUp(self):
         source = {
-            "Update": (" StartupCamera_Disable_mAA(NULL);\n StartupCamera_Disable_mAA(NULL);\n"
+            "Update": (" Snapshot_tAA L_9 = CameraScenario_Read_mAA(__this, NULL);\n" * 8 +
+                       " StartupCamera_Disable_mAA(NULL);\n StartupCamera_Disable_mAA(NULL);\n"
                        " bool read = StartupCamera_Read_mAA(sample, NULL);\n"
                        " int32_t L_67 = StartupCamera_UgevrCameraV1_mAA(2, size, sample);\n"
                        " valid = ((((int32_t)L_67) == ((int32_t)2))? 1 : 0);"),
             "Boot": " StartupCamera_StartOwner_mAA(NULL);",
+            "Require": " if (!condition) fail();",
+            "ScenarioRead": """ bool L_0 = StartupCamera_Read_mAA((Snapshot_tAA *)(&V_0), NULL);
+ CameraScenario_Require_mAA(L_0, missing);
+ Snapshot_tAA L_1 = V_0;
+ int32_t L_2 = L_1.get_sequence_0();
+ int32_t L_3 = __this->get_sequence_7();
+ V_1 = ((int32_t)il2cpp_codegen_add((int32_t)L_3, (int32_t)1));
+ int32_t L_4 = V_1;
+ __this->set_sequence_7(L_4);
+ int32_t L_5 = V_1;
+ CameraScenario_Require_mAA((bool)((((int32_t)L_2) == ((int32_t)L_5))? 1 : 0), sequence);
+ Debug_Log_mAA(message);""",
             "StartOwner": " int32_t L_7 = StartupCamera_UgevrCameraV1_mAA(0, size, sample);\n self->set_running_1((bool)1);",
             "Capture": " camera = Camera_get_main_mAA(NULL);",
             "LateUpdate": " sample = StartupCamera_Capture_mAA(__this, NULL);\n int32_t L_6 = StartupCamera_UgevrCameraV1_mAA(1, size, sample);",
@@ -106,11 +119,44 @@ class CallbackEvidence(unittest.TestCase):
         for name, body in source.items():
             signature = replay.METHODS[name]
             result = {"Read": "bool", "Capture": "Snapshot_tAA", "UgevrCameraV1": "int32_t"}.get(name, "void")
-            owner = "CameraScenario" if name == "Update" else "StartupCamera"
-            self.cpp += (f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {result} {owner}_{name}_mAA ()"
+            if name == "ScenarioRead":
+                result = "Snapshot_tAA"
+            owner = "CameraScenario" if name in ("Update", "ScenarioRead", "Require") else "StartupCamera"
+            method = "Read" if name == "ScenarioRead" else name
+            self.cpp += (f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {result} {owner}_{method}_mAA ()"
                          "\n{\n" + body + "\n}\n")
         self.trace = [probe.PREFIX + item for item in probe.EXPECTED]
         self.trace[2:2] = [f"UGEVR_SAMPLE {n} 1 42 1 0 0" for n in range(1, 9)]
+        logger = "\nUnityEngine.Logger:Log(LogType, Object)\nUnityEngine.Debug:Log(Object)\n"
+        stacks = ["Ugevr.Il2Cpp.StartupCamera:StartOwner()", "Ugevr.Il2Cpp.StartupCamera:LateUpdate()"]
+        stacks += ["CameraScenario:Read()\nCameraScenario:Update()"] * 8
+        stacks += ["Ugevr.Il2Cpp.StartupCamera:OnDisable()\nUgevr.Il2Cpp.StartupCamera:Disable()\nCameraScenario:Update()",
+                   "CameraScenario:Update()"]
+        self.trace = [event + logger + stack + "\n " for event, stack in zip(self.trace, stacks, strict=True)]
+
+    def test_sample_attribution(self):
+        trace = "\r\n".join(self.trace)
+        result = replay.adapter_trace(trace)
+        self.assertEqual(result["sequences"], list(range(1, 9)))
+        self.assertEqual(result["pre_render_delivery"], "unknown")
+        for before, after in (("StartupCamera:LateUpdate()", "StartupCamera:OnPreRender()"),
+                              ("CameraScenario:Read()", "CameraScenario:Other()"),
+                              ("CameraScenario:Update()", "CameraScenario:Update()\nOther:Callback()"),
+                              ("CameraScenario:Read()\nCameraScenario:Update()", ""),
+                              ("StartupCamera:OnDisable()", "StartupCamera:Disable()")):
+            with self.subTest(before=before), self.assertRaisesRegex(SystemExit, "stack"):
+                replay.adapter_trace(trace.replace(before, after, 1))
+
+    def test_disconnected_sample_reader(self):
+        for before, after in (("= CameraScenario_Read_mAA", "= CameraScenario_Read_mBB"),
+                              ("= StartupCamera_Read_mAA", "= StartupCamera_Read_mBB"),
+                              ("Require_mAA(L_0,", "Require_mAA(L_1,"),
+                              ("L_1 = V_0;", "L_1 = V_3;"),
+                              ("L_3, (int32_t)1", "L_3, (int32_t)2"),
+                              ("L_2) ==", "L_3) =="), ("Debug_Log_mAA", "Other_mAA"),
+                              (" Snapshot_tAA L_9", " StartupCamera_Disable_mAA(NULL);\n Snapshot_tAA L_9")):
+            with self.subTest(before=before), self.assertRaises(SystemExit):
+                replay.adapter_markers(self.cpp.replace(before, after, 1))
 
     def test_missing_or_disconnected_method(self):
         replay.adapter_markers(self.cpp)
@@ -155,7 +201,15 @@ class CallbackEvidence(unittest.TestCase):
                          player={replay.SOURCE: put("Player/" + replay.SOURCE, self.cpp),
                                  replay.MANAGED: put("Player/" + replay.MANAGED, "fixture")})
             trace = "\n".join(self.trace)
-            replay.adapter_evidence(root, build, trace)
+            core = replay.BACKUP + "il2cppOutput/UnityEngine.CoreModule.cpp"
+            build["player"][core] = put("Player/" + core, "// no pre-render definition")
+            result = replay.adapter_evidence(root, build, trace)
+            self.assertEqual(result["generated_pre_render"], "not_observed")
+            self.assertEqual(result["runtime"]["pre_render_delivery"], "unknown")
+            put("Player/" + core, "// changed")
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                replay.adapter_evidence(root, build, trace)
+            put("Player/" + core, "// no pre-render definition")
             put("Player/" + replay.SOURCE, self.cpp + "\n")
             with self.assertRaisesRegex(SystemExit, "changed"):
                 replay.adapter_evidence(root, build, trace)

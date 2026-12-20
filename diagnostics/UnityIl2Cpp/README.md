@@ -99,6 +99,23 @@ scenario calls Disable twice and compares the native read result with
 Drained. Replay requires all eight samples between the first callback
 marker and the single successful cleanup, followed by final verification.
 
+For the retained 2019 build, replay also pairs the eight generated
+CameraScenario.Read call sites before disable with the ordered sample
+sequences. It checks that the reader guards the returned snapshot and
+compares its sequence with the incremented counter before logging. Keep
+the Unity stack lines and generated CoreModule fragments with the run.
+The first callback marker has a StartupCamera.LateUpdate stack. Each
+sample has its own CameraScenario.Read and Update stack. This identifies
+the consumer of each snapshot. Only the first LateUpdate logged a stack.
+
+On the retained run below, `adapter.generated_pre_render` reports
+`callback_dispatch_marker` while `adapter.runtime.pre_render_delivery`
+remains `unknown`. The graphics-free run cannot demonstrate invocation
+of Camera.onPreRender. A separate rendering-enabled cooperative test
+would need to subscribe for an explicit camera, record matching camera
+and frame IDs inside the callback, unsubscribe and verify silence on
+later renders. This reader neither prepares nor starts that test.
+
 Missing, changed or ambiguous evidence fails this optional check. It cannot
 establish why a definition is absent. Source markers alone cannot prove
 execution or control flow. The managed backup is identified by hash and
