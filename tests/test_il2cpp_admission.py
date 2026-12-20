@@ -321,7 +321,8 @@ def generated_capture(temp):
 
 def target_definition(signature):
     result, api = signature.split(" ")
-    symbol = api.split("(")[0].removeprefix("UnityEngine.").replace("::", "_").replace(".", "_") + "_mAB"
+    owner, method = api.split("(")[0].split("::")
+    symbol = owner.rsplit(".", 1)[-1] + "_" + method.replace(".", "_") + "_mAB"
     body = (f'  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");\n'
             '  _il2cpp_icall_func();')
     if api == "UnityEngine.Object::Destroy(UnityEngine.Object)" or "::.ctor(" in api:
@@ -570,6 +571,11 @@ namespace UnityEngine {
                     after = result["after"]["camera_read"]
                     self.assertEqual(after["missing_generated_markers"], ["main", "equality", "rotation"])
                     self.assertEqual(after["injected"], dict(position="engine_dispatch_marker", rotation=target))
+                    changes = result["method_changes"]["targets"]
+                    self.assertEqual(changes["compared"], 4)
+                    self.assertEqual(changes["changes"], [] if name == "wrong_link" else [
+                        dict(signature=audit.POSE_TARGETS[audit.CAMERA_READ["rotation"]],
+                             before="engine_dispatch_marker", after=target)])
                     self.assertFalse(result["launch_supported"])
             row = next(r for r in facts["interop_methods"] if r["signature"] == audit.CAMERA_READ["rotation"])
             row["generated_injected_body"] = "not_observed"
@@ -590,6 +596,7 @@ namespace UnityEngine {
         for name in ("camera", "graphics"):
             facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
             buffer = audit.command_buffer_evidence(facts, "inspected")
+            self.assertEqual(buffer["targets"], dict.fromkeys(audit.BUFFER_TARGETS.values(), "not_recorded"))
             self.assertEqual(buffer["dispose_call"], "not_recorded")
             self.assertEqual((buffer["execution"], buffer["release"]), ("unknown", "unknown"))
             if name == "graphics":
@@ -632,6 +639,59 @@ namespace UnityEngine {
             with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
                 audit.compare_reports(path, path)
 
+    def test_scheduler_targets_independent_of_public_links(self):
+        init, record = (audit.BUFFER_TARGETS[audit.SCHEDULER[k]] for k in ("create", "record"))
+        ctor = definition("UnityEngine.Rendering.CommandBuffer::.ctor()", "CommandBuffer__ctor_mAB",
+                          "  intptr_t L_0 = CommandBuffer_InitBuffer_mAB(NULL);")
+        initializer = target_definition(init)
+        issue = definition(ISSUE, "CommandBuffer_IssuePluginEventAndData_mCD",
+                           "  CommandBuffer_IssuePluginEventAndDataInternal_mAB();")
+        internal = target_definition(record)
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", ctor + initializer + issue + internal)
+            broken = capture("broken", ctor.replace("InitBuffer_mAB", "InitBuffer_mFF") + initializer + issue + internal * 2)
+            missing = capture("missing", ctor + issue)
+            cpp.unlink()
+            result = audit.compare_reports(good, broken)
+            self.assertEqual(result["before"]["command_buffer"]["targets"],
+                             {init: "engine_dispatch_marker", record: "engine_dispatch_marker"})
+            self.assertEqual(result["method_changes"]["targets"]["changes"], [
+                dict(signature=record, before="engine_dispatch_marker", after="ambiguous")])
+            self.assertEqual(len(result["method_changes"]["generated"]["changes"]), 2)
+            result = audit.compare_reports(broken, missing)
+            self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+            self.assertEqual(result["method_changes"]["targets"]["changes"], [
+                dict(signature=init, before="engine_dispatch_marker", after="not_observed"),
+                dict(signature=record, before="ambiguous", after="not_observed")])
+            self.assertEqual(result["after"]["command_buffer"]["execution"], "unknown")
+            self.assertFalse(result["launch_supported"])
+
+    def test_scheduler_target_report_integrity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, capture = generated_capture(temp)
+            source = capture("original", target_definition(audit.EYE_DRAW["pointer"]))
+            changed = Path(temp) / "changed.json"
+            report = json.loads(source.read_bytes())
+            rows = {row["signature"]: row for row in report["engine_adapter"]["il2_cpp"]["interop_methods"]}
+            create = rows[audit.SCHEDULER["create"]]
+            for field, value in (("generated_cpp", "engine_dispatch_marker"),
+                                 ("generated_target_body", "invalid"), ("generated_target_body", "body_only")):
+                original = create[field]
+                create[field] = value
+                changed.write_text(json.dumps(report))
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    audit.compare_reports(source, changed)
+                create[field] = original
+            del create["generated_target_body"]
+            changed.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
+                audit.compare_reports(source, changed)
+            del rows[audit.SCHEDULER["record"]]["generated_target_body"]
+            changed.write_text(json.dumps(report))
+            targets = audit.compare_reports(source, changed)["method_changes"]["targets"]
+            self.assertEqual(targets, dict(compared=2, not_compared=sorted(audit.BUFFER_TARGETS.values()), changes=[]))
+
     def test_compare_disposal_with_unchanged_bodies(self):
         with tempfile.TemporaryDirectory() as temp:
             cpp, capture = generated_capture(temp)
@@ -649,6 +709,8 @@ namespace UnityEngine {
             first, second = (result[side]["command_buffer"] for side in ("before", "after"))
             self.assertEqual(first["generated"], second["generated"])
             self.assertEqual(first["dispose_call"], "direct_true_marker")
+            self.assertEqual(result["method_changes"]["dispose_call"],
+                             dict(compared=True, before="direct_true_marker", after="not_observed"))
             self.assertEqual(second["dispose_call"], "not_observed")
             self.assertIn("dispose_call", second["missing_generated_markers"])
             self.assertEqual(first["missing_wrapper_markers"], list(audit.SCHEDULER))
@@ -665,6 +727,7 @@ namespace UnityEngine {
             after.write_text(json.dumps(report))
             legacy = audit.compare_reports(before, after)
             self.assertEqual(legacy["after"]["command_buffer"]["dispose_call"], "not_recorded")
+            self.assertFalse(legacy["method_changes"]["dispose_call"]["compared"])
 
     def test_retained_scene_lifecycle(self):
         # Original cooperative snapshots predate the report pairing gate.

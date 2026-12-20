@@ -231,6 +231,7 @@ TARGET_SETUP = {
 }
 SCHEDULER = dict(create=BUFFER + ".ctor()", record="System.Void " + ISSUE, execute="System.Void " + EXECUTE,
                  dispose=BUFFER + "Dispose()", dispose_bool=BUFFER + "Dispose(System.Boolean)")
+BUFFER_TARGETS = {SCHEDULER[k]: target_key(LINKS[SCHEDULER[k].split(" ", 1)[1]]) for k in ("create", "record")}
 
 
 def disposal_call(index):
@@ -277,6 +278,8 @@ def enrich(report, exe, player):
             method["generated_dispose_call"] = disposal_call(index)
         if index is not None and signature in POSE_TARGETS:
             method["generated_injected_body"] = evidence(index, POSE_TARGETS[signature])
+        if index is not None and signature in BUFFER_TARGETS:
+            method["generated_target_body"] = evidence(index, BUFFER_TARGETS[signature])
     if index is not None:
         for row in target_rows(facts).values():
             row["generated_cpp"] = evidence(index, row["signature"])
@@ -448,14 +451,23 @@ def camera_read_evidence(facts, state):
 def command_buffer_evidence(facts, state):
     rows = {r["signature"]: r for r in facts["interop_methods"]}
     missing = [name for name, signature in SCHEDULER.items() if rows[signature]["body"] != "runtime_invoke_marker"]
-    result = dict(missing_wrapper_markers=missing, source_state=state, generated={}, dispose_call="not_recorded",
+    result = dict(missing_wrapper_markers=missing, source_state=state, generated={}, targets={}, dispose_call="not_recorded",
                   execution="unknown", release="unknown")
     caller = rows[SCHEDULER["dispose"]]
+    recorded = {sig for sig, row in rows.items() if "generated_target_body" in row}
     if state != "inspected":
-        if state != "unverified_reader" and "generated_dispose_call" in caller:
-            raise ValueError("Disposal call requires inspected generated source.")
+        if state != "unverified_reader" and ("generated_dispose_call" in caller or recorded):
+            raise ValueError("Command buffer observations require inspected generated source.")
         return result
     bodies = {name: rows[signature]["generated_cpp"] for name, signature in SCHEDULER.items()}
+    if recorded and recorded != BUFFER_TARGETS.keys():
+        raise ValueError("Incomplete command buffer targets.")
+    for signature, target in BUFFER_TARGETS.items():
+        body = rows[signature]["generated_target_body"] if recorded else "not_recorded"
+        if recorded and (body not in GENERATED_BODIES or (
+                rows[signature]["generated_cpp"] == "engine_dispatch_marker" and body != "engine_dispatch_marker")):
+            raise ValueError("Inconsistent command buffer target.")
+        result["targets"][target] = body
     call = caller.get("generated_dispose_call", "not_recorded")
     if not set(bodies.values()) <= GENERATED_BODIES or call not in (
             "not_recorded", "unresolved", "direct_true_marker", "not_observed"):
@@ -714,6 +726,16 @@ def method_changes(left, right, expected):
                          for s in sorted(shared) if left[s] != right[s]])
 
 
+def linked_observations(summary):
+    # These target bodies and the argument at the disposal call site can
+    # change independently of the public method body classifications.
+    buffer = summary["command_buffer"]
+    targets = dict(buffer["targets"])
+    for name, body in summary["camera_read"]["injected"].items():
+        targets[POSE_TARGETS[CAMERA_READ[name]]] = body
+    return {sig: body for sig, body in targets.items() if body != "not_recorded"}
+
+
 def compare_reports(original, prepared):
     before, old, first, old_sources, old_generated = report_snapshot(original)
     after, new, second, new_sources, new_generated = report_snapshot(prepared)
@@ -733,12 +755,18 @@ def compare_reports(original, prepared):
             raise ValueError("Conflicting observations for the same wrapper SHA-256. Check the original reports and reader versions.")
     wrappers = method_changes(old, new, old.keys())
     generated = method_changes(old_generated, new_generated, old.keys() - {PRE_RENDER_GET, PRE_RENDER_SET})
+    targets = method_changes(linked_observations(first), linked_observations(second),
+                             {*POSE_TARGETS.values(), *BUFFER_TARGETS.values()})
+    calls = [side["command_buffer"]["dispose_call"] for side in (first, second)]
+    disposal = dict(compared="not_recorded" not in calls, before=calls[0], after=calls[1])
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
     dispatch = dict(source_relation="not_comparable", changes={})
     if previous and current:
         same = old_sources == new_sources
+        if same and targets["changes"]:
+            raise ValueError("Conflicting command buffer or camera targets for the same generated sources.")
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
         if same:
@@ -748,12 +776,10 @@ def compare_reports(original, prepared):
                 if any(len({body, right_eye[k]} - {"not_recorded"}) > 1 for k, body in left_eye.items()):
                     raise ValueError("Conflicting eye target observations for the same generated sources.")
             a, b = first["camera_read"], second["camera_read"]
-            if a["generated"] != b["generated"] or any(
-                    len({v, b["injected"][k]} - {"not_recorded"}) > 1 for k, v in a["injected"].items()):
+            if a["generated"] != b["generated"]:
                 raise ValueError("Conflicting camera observations for the same generated sources.")
         a, b = first["command_buffer"], second["command_buffer"]
-        calls = {a["dispose_call"], b["dispose_call"]}
-        if same and (a["generated"] != b["generated"] or len(calls - {"not_recorded"}) > 1):
+        if same and (a["generated"] != b["generated"] or (disposal["compared"] and calls[0] != calls[1])):
             raise ValueError("Conflicting command buffer observations for the same generated sources.")
         if same and any(first["scene_lifecycle"][event]["generated_accessors"] !=
                         second["scene_lifecycle"][event]["generated_accessors"] for event in SCENE_ACCESSORS):
@@ -762,7 +788,7 @@ def compare_reports(original, prepared):
                         changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 dispatch_comparison=dispatch,
-                method_changes=dict(wrappers=wrappers, generated=generated),
+                method_changes=dict(wrappers=wrappers, generated=generated, targets=targets, dispose_call=disposal),
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
                 wrapper_provenance="unverified", native_callability="unknown", stripping="unknown",
