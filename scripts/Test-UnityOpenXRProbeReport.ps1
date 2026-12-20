@@ -18,9 +18,9 @@ try {
     $frames = 2,3,4,5,6,12,13,14
     $times = 11111111,22222222,33333333,44444444,55555555,5122222221L,5133333332L,5144444443L
     $sleepTrace = @($start) + @(0..7 | ForEach-Object {
-        "OPENXR_PROBE_SLEEP_PAIR pair=$($_+1) generation=1 frame=$($frames[$_]) time=$($times[$_]) "
+        "OPENXR_PROBE_SLEEP_PAIR pair=$($_+1) generation=1 frame=$($frames[$_]) time=$($times[$_]) unity=$($frames[$_]+10) left=-7 right=5 eyes=$(2*($_+1)) "
     }) + @($stop.Replace('=10','=15'),$route,$cleanup.Replace('=10','=15'),
-        'OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 ',
+        'OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 eyes=16 ',
         $ok.Replace('88888888','5144444443'))
     $observed = Read-Fixture $sleepTrace -SleepCycle -Injected
     if (!$observed.passed -or $observed.sleepCycle.gapNs -ne 5000000000L -or $observed.tick -ne 15) {
@@ -30,6 +30,7 @@ try {
         throw 'Unexpected sleep trace or wrong process outcome accepted'
     }
     foreach ($mutation in @(
+        @('unity=22','unity=21'), @('left=-7','left=5'), @('eyes=12','eyes=10'), @('invalid=1 eyes=16','invalid=1'),
         @('generation=1','generation=2'), @('frame=12','frame=7'), @('5122222221','122222221'),
         @('5144444443','5144444444'), @('empty=4','empty=3'), @('invalid=1','invalid=0'),
         @('begins=1','begins=2'), @('=15 ','=14 '), @('session=0','session=-1')
@@ -55,6 +56,8 @@ try {
         $observed.run = $run
         $observed.archiveSha256 = $archive
         $observed.evidence = 'controlled-unity-scripted-openxr'
+        $sourcePin = (Get-FileHash -LiteralPath "$PSScriptRoot\..\diagnostics\UnityOpenXR\Sleep\OpenXRSleepEyes.cs").Hash
+        $observed.binaries = @{sleepEyesSource=$sourcePin}
         $observed.logs = [ordered]@{}
         $result = "$dir\result.json"
         $sleepTrace | Set-Content -LiteralPath "$dir\player.log" -Encoding UTF8
@@ -103,6 +106,13 @@ try {
         }
         Refuse-Sleep ('b' * 64) $archive 'Changed sleep evidence'
         Refuse-Sleep $pin ('b' * 64) 'Missing successful sleep result'
+        $observed.binaries.sleepEyesSource = 'b' * 64
+        Refuse-Sleep (Pin-Sleep) $archive 'Wrong sleep eye observer'
+        $observed.binaries.sleepEyesSource = $sourcePin
+        $observed.sleepCycle.eyeRows[5].unity = 999
+        Refuse-Sleep (Pin-Sleep) $archive 'Disagreeing sleep result sleepCycle'
+        $observed.sleepCycle.eyeRows[5].unity = 22
+        $pin = Pin-Sleep
         Add-Content -LiteralPath "$dir\player.log" -Value 'unrelated line' -Encoding UTF8
         Refuse-Sleep $pin $archive 'Changed sleep evidence'
         $observed.tick = 16

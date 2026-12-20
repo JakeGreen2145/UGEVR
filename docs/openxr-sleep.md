@@ -20,6 +20,23 @@ session ends. The fixture never sends STOPPING. Destruction on explicit
 disable is recorded separately. The last submitted display time is
 5,144,444,443 ns.
 
+## Eye-camera observation
+
+The sleep player alone includes [an eye observer](../diagnostics/UnityOpenXR/Sleep/OpenXRSleepEyes.cs).
+It counts pre-render and post-render callbacks on the disabled manual eye
+camera. Each scheduled pair must use the injector's exact left and right
+targets in order in the same Unity frame. Four empty periods and one
+invalid locate separate pairs five and six, so the Unity frame number
+must advance by at least six. Pending render work may increase that gap.
+An extra eye during inactivity or drain fails the observation.
+
+The eight pair records include the Unity frame, signed target instance IDs
+and cumulative eye count. The final count must be 16. Replay requires the
+same observer source bytes as the staged player and compares all eight
+rows with the saved result. Instance IDs are local to that player process.
+The offline tests use synthetic callbacks. They do not establish that
+Unity invoked either callback in a packaged player.
+
 ## Offline checks
 
 Run these from the checkout root in Windows PowerShell with compiler
@@ -28,6 +45,7 @@ server reuse disabled. No Unity editor or player is started.
     ./scripts/Test-OpenXRProbeLoader.ps1
     ./scripts/Test-UnityOpenXRProbe.ps1
     ./scripts/Test-UnityOpenXRProbeReport.ps1
+    ./diagnostics/UnityOpenXR/Sleep/TestSleepEyes.ps1
     ./scripts/Test-OpenXRActionHost.ps1
 
 The CPU WARP contract checks expired frame rejection during sleep and on

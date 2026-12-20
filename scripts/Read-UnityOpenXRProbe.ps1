@@ -61,6 +61,11 @@ if ($replay) {
             throw 'Missing successful sleep result or wrong run/archive'
         }
         Require-Integer $saved.exitCode 0
+        $source = "$PSScriptRoot\..\diagnostics\UnityOpenXR\Sleep\OpenXRSleepEyes.cs"
+        if ($saved.binaries.sleepEyesSource -isnot [string] -or
+            $saved.binaries.sleepEyesSource -ne (Get-FileHash -LiteralPath $source).Hash) {
+            throw 'Wrong sleep eye observer source'
+        }
         $names = @('editor.log','player.log','LogOutput.log','distribution.yaml')
         foreach ($phase in 'editor','player') {
             $names += @("$phase.log.intent.json","$phase.log.owned.json","$phase.log.outcome.json")
@@ -151,6 +156,8 @@ if ($SleepCycle) {
     $expectedTime = 13*$period + $clockGap
     $wakeFrames = @(2,3,4,5,6,12,13,14)
     $sleepPairs = 0
+    . "$PSScriptRoot\..\diagnostics\UnityOpenXR\Sleep\ReadSleepEyes.ps1"
+    $eyeRows = @()
     $report.sleepCycle = $null
 }
 $cleanupPattern = '^OPENXR_PROBE_CLEANUP phase=Drained tick=([1-9][0-9]{0,2}) failedCall=none loaderError=0 ' +
@@ -176,15 +183,15 @@ foreach ($line in $lines) {
             $time = ($frame - 1)*$period
             if ($frame -ge 12) { $time += $clockGap }
             $expected = "OPENXR_PROBE_SLEEP_PAIR pair=$($sleepPairs+1) generation=1 frame=$frame time=$time"
-            if ($hostCleanup -or $injections -or $cleanups -or
-                ($line -cne $expected -and $line -cne "$expected ")) {
-                $report.failure = 'Wrong sleep pair order, generation, frame or time'
-            } else { ++$sleepPairs }
+            $eyes = Read-SleepEyes $line $expected ($sleepPairs+1) $eyeRows[-1]
+            if ($hostCleanup -or $injections -or $cleanups -or !$eyes) {
+                $report.failure = 'Wrong sleep pair, generation, frame, time or eye callbacks'
+            } else { $eyeRows += $eyes; ++$sleepPairs }
         } elseif (!$hostCleanup -or !$report.injected -or $cleanups -ne 1 -or
-            $line -cnotmatch '^OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 ?$') {
+            $line -cnotmatch '^OPENXR_PROBE_SLEEP visible=2 empty=4 resumed=2 generation=1 begins=1 ends=0 invalid=1 eyes=16 ?$') {
             $report.failure = 'Wrong sleep lifecycle or drain order'
         } else {
-            $report.sleepCycle = [ordered]@{frames=$wakeFrames; generation=1; empty=4; invalid=1; gapNs=$clockGap}
+            $report.sleepCycle = [ordered]@{frames=$wakeFrames; generation=1; empty=4; invalid=1; gapNs=$clockGap; eyeRows=$eyeRows}
         }
     } elseif ($line -cmatch '^OPENXR_PROBE_DEPTH_DEVICE\b') {
         if (!$MatchedDepth -or $depthDevice -or $injections -or $hostCleanup -or
@@ -352,7 +359,7 @@ $report.passed = !$report.failure
 if ($replay) {
     if (!$report.passed) { throw "Sleep replay failed: $($report.failure)" }
     foreach ($key in $report.Keys) {
-        if (($report[$key] | ConvertTo-Json -Compress) -cne ($saved.$key | ConvertTo-Json -Compress)) {
+        if (($report[$key] | ConvertTo-Json -Depth 5 -Compress) -cne ($saved.$key | ConvertTo-Json -Depth 5 -Compress)) {
             throw "Disagreeing sleep result $key"
         }
     }
