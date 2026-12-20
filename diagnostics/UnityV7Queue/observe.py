@@ -26,11 +26,12 @@ def inputs(root, expected):
     require(set(files) == FILES and info["editor"] == str(EDITOR), "Wrong fixture")
     for path in SOURCES:
         require(files[path] == digest(HERE / Path(path).name), "Source drift")
-    return files, info["editorHash"].lower()
+    require(type(info.get("targets")) is bool, "Missing target selection")
+    return files, info["editorHash"].lower(), info["targets"]
 
 
 def preflight(root, expected):
-    files, editor_hash = inputs(root, expected)
+    files, editor_hash, _ = inputs(root, expected)
     require(digest(EDITOR) == editor_hash, "Editor drift")
     require(inventory(root / "Project") == files, "Project drift")
     require({p.name for p in root.iterdir()} <= {"preflight.json", "Project", "Offline"}, "Used stage")
@@ -77,15 +78,15 @@ def player(root, plugin):
     return files
 
 
-def commands(root):
+def commands(root, targets=False):
     project = root / "Project"
     return dict(editor=[str(EDITOR), "-batchmode", "-quit", "-projectPath", str(project),
                         "-buildTarget", "Win64", "-executeMethod", "BuildQueue.Build"],
                 player=[str(project / "Player/V7Queue.exe"), "-force-d3d12", "-screen-fullscreen", "0",
-                        "-screen-width", "640", "-screen-height", "480"])
+                        "-screen-width", "640", "-screen-height", "480"] + (["-v7-targets"] if targets else []))
 
 
-def verify(text):
+def verify(text, targets=False):
     rows = [s.strip() for s in text.splitlines()]
     require(len([s for s in rows if s.startswith("Initialize engine version:")]) == 1 and
             any(re.fullmatch(r"Initialize engine version: 6000\.0\.64f1 \([a-f0-9]+\)", s) for s in rows),
@@ -99,8 +100,27 @@ def verify(text):
     require([s for s in rows if "kGfxThreadingMode" in s] == [startup], "Unexpected engine threading")
     require([s for s in rows if s.startswith("V7_HOST")] == [HOST] and
             rows.index(startup) < rows.index(HOST) < rows.index(events[0]), "Unexpected host")
+    offers = [s for s in rows if s.startswith("V7_OFFER")]
+    require(len(offers) == int(targets), "Unexpected offer")
+    target_rows = [s for s in rows if s.startswith("V7_TARGETS")]
+    require(len(target_rows) == int(targets), "Unexpected target selection")
+    lease = {}
+    if targets:
+        line = target_rows[0]
+        require(rows.index(HOST) < rows.index(line) < rows.index(events[0]), "Target ordering")
+        receipt = re.fullmatch(r"V7_TARGETS left=([0-9a-f]{16}) right=([0-9a-f]{16}) before=(\d+) "
+                               r"value=(\d+) completed=(\d+) released=True", line)
+        require(receipt, "Missing eye release")
+        left, right = receipt.groups()[:2]
+        require(offers[0] == f"V7_OFFER left={left} right={right}" and
+                rows.index(HOST) < rows.index(offers[0]) < rows.index(line), "Offer identity")
+        before, value, done = map(int, receipt.groups()[2:])
+        require(int(left, 16) and int(right, 16) and left != right and
+                before < value <= done < 2**64 - 1, "Target lease")
+        lease = dict(sources=[left, right], frameFence=[before, value, done])
+    count = 4 if targets else 3
     match = re.fullmatch(r"V7_QUEUE state=2 issuer=(\d+) boot=(\d+) bind=(\d+) submit=(\d+) marker=(\d+) "
-                         r"first=(\d+) events=3 resets=0 luid=([0-9a-f]{16}) device=([0-9a-f]{16}) "
+                         r"first=(\d+) events=" + str(count) + r" resets=0 luid=([0-9a-f]{16}) device=([0-9a-f]{16}) "
                          r"queue=([0-9a-f]{16}) pixels=91,91", events[0])
     require(match, "Incomplete transfer")
     issuer, boot, bind, submit, marker, first = map(int, match.groups()[:6])
@@ -109,12 +129,12 @@ def verify(text):
             issuer not in {boot, submit} and 0 < first < 2**31-1, "Event identity")
     require(all(int(k, 16) for k in (luid, device, queue)) and device != queue, "Binding identity")
     return dict(host=HOST, issuer=issuer, renderer=boot, submission=submit, events=[first, first+1],
-                luid=luid, device=device, queue=queue, pixels=[91, 91])
+                luid=luid, device=device, queue=queue, pixels=[91, 91], **lease)
 
 
 def observe(root, expected):
     plugin = preflight(root, expected)
-    args = commands(root)
+    args = commands(root, inputs(root, expected)[2])
     project = root / "Project"
     run_once(root, "editor", args["editor"], project, 240)
     editor = digest(root / "editor-exit.json")
@@ -127,11 +147,11 @@ def observe(root, expected):
 
 
 def replay(root, expected):
-    files, _ = inputs(root, expected)
+    files, _, targets = inputs(root, expected)
     run = json.loads((root / "run.json").read_bytes())
     build = load(root / "build.json", run["build"])
     require(build["preflight"] == expected and player(root, files[PLUGIN]) == build["files"], "Build drift")
-    for name, args in commands(root).items():
+    for name, args in commands(root, targets).items():
         receipt = load(root / (name + "-exit.json"), (run if name == "player" else build)[name])
         require(type(receipt["exit"]) is int and receipt["exit"] == 0 and "timeout" not in receipt,
                 "Stage failed")
@@ -141,7 +161,7 @@ def replay(root, expected):
         log = read_bound(path, receipt["log"])
         if name == "editor":
             check_build(log.decode("utf-8-sig"))
-    return verify(log.decode("utf-8-sig"))
+    return verify(log.decode("utf-8-sig"), targets)
 
 
 if __name__ == "__main__":
