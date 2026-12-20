@@ -820,12 +820,13 @@ class SteamXREvidence(unittest.TestCase):
             trace["calls"].append(dict(call="xrEndFrame", session=81, key=key, ticks=tick,
                                        result=0, displayTime=display, blend="OPAQUE", layers=layers))
 
-        def verify(record, first=6, last=10, pin=None, cycles_pin=None):
+        def verify(record, first=6, last=10, pin=None, cycles_pin=None, images_pin=None):
             raw = json.dumps(record).encode()
             (self.base / "end-frames.json").write_bytes(raw)
             return collector.verify_d3d11_trace(
                 self.base, pins_sha256=pins, journal_sha256=sha(data), trace_sha256=pin or sha(raw),
-                first_frame=first, last_frame=last, recovery_sha256=recovery_pin, cycles_sha256=cycles_pin)
+                first_frame=first, last_frame=last, recovery_sha256=recovery_pin, cycles_sha256=cycles_pin,
+                images_sha256=images_pin)
 
         return trace, verify
 
@@ -856,12 +857,121 @@ class SteamXREvidence(unittest.TestCase):
         packet = dict(endFramesSha256=sha(json.dumps(trace).encode()), lostEvents=0,
                       cycles=[selected, empty(calls[1], 72, recovering), later, empty(calls[3], 87, False)])
 
-        def verify(data, pin=None):
+        def verify(data, pin=None, images_pin=None):
             encoded = json.dumps(data).encode()
             (self.base / "frame-cycles.json").write_bytes(encoded)
-            return replay(trace, first=7, cycles_pin=pin or sha(encoded))
+            return replay(trace, first=7, cycles_pin=pin or sha(encoded), images_pin=images_pin)
 
         return packet, verify
+
+    @staticmethod
+    def choose_target(image, index):
+        texture = (301, 302, 303)[index]
+        image["events"][0]["index"] = index
+        image["events"][2]["texture"] = texture
+        image["transfer"]["texture"] = texture
+        image["resources"]["write"]["target"]["texture"] = texture
+
+    def image_series(self, recovering=False):
+        packet, replay = self.frame_cycles(recovering)
+        frames = packet["cycles"]
+        color, formats = self.docs["color.json"], self.docs["formats.json"]
+        first = copy.deepcopy(dict(key=color["key"], events=color["events"], projection=color["projection"],
+                                   transfer=formats["transfer"], resources=formats["resources"]))
+        later = copy.deepcopy(first)
+        later["key"] = frames[2]["key"].copy()
+        later["resources"]["producer"]["key"] = later["key"].copy()
+        for event, tick in zip(later["events"], (79, 80, 81, 82)):
+            event["ticks"] = tick
+        later["transfer"]["ticks"] = later["resources"]["write"]["ticks"] = 81
+        later["projection"]["ticks"] = 85
+        if recovering:
+            self.choose_target(later, 1)
+        images = [first, dict(key=frames[1]["key"], events=[]),
+                  later, dict(key=frames[3]["key"], events=[])]
+        series = dict(frameCyclesSha256=sha(json.dumps(packet).encode()), lostEvents=0, images=images)
+
+        def verify(data, pin=None):
+            raw = json.dumps(data).encode()
+            (self.base / "image-series.json").write_bytes(raw)
+            return replay(packet, images_pin=pin or sha(raw))
+
+        return series, verify
+
+    def test_serial_color_reuse_and_recovery(self):
+        for recovering in (False, True):
+            series, verify = self.image_series(recovering)
+            result = verify(series)
+            self.assertEqual(result["imageSeriesSha256"], sha(json.dumps(series).encode()))
+            self.assertEqual(result["stereoWrites"], 2)
+            self.assertEqual(result["distinctTargets"], 2 if recovering else 1)
+            self.assertFalse(result["openXRBindingVerified"])
+            with self.assertRaisesRegex(ValueError, "image-series.json"):
+                verify(series, pin="0"*64)
+
+    def test_image_series_requires_complete_cycles(self):
+        trace, end_only = self.end_trace(False)
+        with self.assertRaisesRegex(ValueError, "requires frame cycles"):
+            end_only(trace, images_pin="f"*64)
+        series, verify = self.image_series(True)
+        images = series["images"]
+        for field, value in (("lostEvents", False), ("frameCyclesSha256", "f"*64),
+                             ("images", images[:-1]), ("images", images + images[:1]),
+                             ("images", list(reversed(images)))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(dict(series, **{field: value}))
+        for i in (1, 3):
+            changed = copy.deepcopy(series)
+            changed["images"][i]["events"] = images[0]["events"][:1]
+            with self.subTest(skip=i), self.assertRaisesRegex(ValueError, "image work on skipped"):
+                verify(changed)
+
+    def test_repinned_serial_image_ownership(self):
+        series, verify = self.image_series()
+        for i, patch in (
+            (0, dict(ticks=78)), (0, dict(index=1)), (0, dict(session=82)),
+            (1, dict(result=1)), (1, dict(call="xrAcquireSwapchainImage")),
+            (2, dict(ticks=80)), (2, dict(texture=302)), (2, dict(slices=[1, 0])),
+            (3, dict(ticks=85)), (3, dict(swapchain=102)), (3, dict(result=False)),
+        ):
+            changed = copy.deepcopy(series)
+            changed["images"][2]["events"][i].update(patch)
+            with self.subTest(event=i, patch=patch), self.assertRaises(ValueError):
+                verify(changed)
+        for i in range(4):
+            changed = copy.deepcopy(series)
+            del changed["images"][2]["events"][i]
+            with self.subTest(missing=i), self.assertRaisesRegex(ValueError, "event count"):
+                verify(changed)
+
+    def test_reused_descriptors_and_witness_agreement(self):
+        series, verify = self.image_series()
+        later = series["images"][2]
+        for name, patch in (("producer", dict(key=series["images"][0]["key"])),
+                            ("write", dict(removedReason=-1))):
+            changed = copy.deepcopy(series)
+            changed["images"][2]["resources"][name].update(patch)
+            with self.subTest(record=name), self.assertRaises(ValueError):
+                verify(changed)
+        for role in ("left", "right"):
+            changed = copy.deepcopy(series)
+            changed["images"][2]["resources"]["write"][role]["bindFlags"] = 32
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "changed texture descriptor"):
+                verify(changed)
+        # Typed and typeless are both individually legal for an RGBA8 copy.
+        # One live texture identity cannot switch between them on reacquisition.
+        later["transfer"]["storage"] = 28
+        later["resources"]["write"]["target"]["storage"] = 28
+        with self.assertRaisesRegex(ValueError, "changed texture descriptor"):
+            verify(series)
+        self.choose_target(later, 0)
+        self.assertEqual(verify(series)["distinctTargets"], 2)
+        series, verify = self.image_series(True)
+        for i in (0, 2):
+            changed = copy.deepcopy(series)
+            self.choose_target(changed["images"][i], 0)
+            with self.subTest(witness=i), self.assertRaisesRegex(ValueError, "different witnessed color"):
+                verify(changed)
 
     def test_frame_cycle_inventory(self):
         for recovering in (False, True):

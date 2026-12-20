@@ -460,6 +460,15 @@ def check_formats(record, submit, color):
     chain = color["chain"]
     exact(record["create"], dict(session=session, swapchain=chain["swapchain"], ticks=chain["created"],
                                  format=selected, result=0), "negotiated color format")
+    check_transfer(record, submit, color, selected)
+
+
+def check_transfer(record, submit, color, selected):
+    """Check one write against the session's negotiated DXGI format."""
+    d11 = submit["api"] == "d3d11"
+    session = submit["session"]
+    chain = color["chain"]
+    rgba, bgra_srgb = 28, 91
     write = color["events"][2]
     transfer = record["transfer"]
     fields(transfer, "session device ticks texture storage sources operation")
