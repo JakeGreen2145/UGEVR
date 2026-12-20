@@ -66,6 +66,16 @@ static class TransformInspectionChecks
         var replacement = new GameObject("Socket", root);
         Check(browser.InspectTransform(roots, handle, out refused) == Stale && refused == null &&
               replacement.transform.PositionReads == 0, "replacement never inherits approval");
+        var newRoot = new GameObject("Rig") { scene = new("MountRoom", 2) };
+        var newSocket = new GameObject("Socket", newRoot);
+        var newRoots = new[] { newRoot };
+        Check(browser.InspectTransform(newRoots, handle, out refused) == Stale && refused == null &&
+              browser.InspectTransform(newRoots, obj, out refused) == Stale && refused == null &&
+              newSocket.transform.PositionReads == 0, "replacing the hierarchy retires both forms of old handle");
+        Check(browser.Resolve(newRoots, selector, out var fresh) == Unique &&
+              browser.InspectTransform(newRoots, fresh, out var renewed) == Complete &&
+              renewed.Selector == fresh.Selector && newSocket.transform.PositionReads == 1,
+              "a fresh selection observes the replacement hierarchy");
         t.Dead = true;
         Check(browser.InspectTransform(roots, handle, out refused) == Destroyed && refused == null &&
               t.PoseWrites == 0 && root.transform.PoseWrites == 0, "destroyed approval refuses and inspector writes nothing");
