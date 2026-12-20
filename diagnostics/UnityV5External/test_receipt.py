@@ -14,7 +14,7 @@ from . import receipt
 class External(unittest.TestCase):
     peer = dict(run="openvr-" + "1" * 32, pid=123, start_ticks=456, luid="0123456789abcdef")
 
-    def package(self):
+    def package(self, executable=b"V5Mono.exe"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -28,7 +28,7 @@ class External(unittest.TestCase):
             path.write_bytes(data)
         for name in ("V5Mono.exe", "UnityPlayer.dll", "V5Mono_Data/Managed/Assembly-CSharp.dll",
                      "V5Mono_Data/boot.config"):
-            put(name, name.encode())
+            put(name, executable if name == "V5Mono.exe" else name.encode())
         clean.write_bytes(json.dumps(receipt.file_inventory(player)).encode())
         overlay = {name: name.encode() for name in (
             "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll",
@@ -419,3 +419,128 @@ class External(unittest.TestCase):
         events[2], events[1] = events[1], events[2]
         with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
             verify(trace)
+
+    def module_capture(self):
+        base, journal, expected, args = self.retained()
+        player, package, overlay, _ = self.package(b"client image")
+        receipt.verify_player_files(player, **package)
+        raw = json.dumps(journal).encode()
+        (base / "observer.json").write_bytes(raw)
+        args.update(journal_sha256=fixtures.sha(raw), expected_present=expected, **package)
+        lineage = json.loads((base / "lineage.json").read_bytes())
+        images = lineage["checkpoints"][1]["images"]
+        history = dict(client=args["client"].copy(), pinsSha256=args["pins_sha256"],
+                       cleanSha256=args["clean_sha256"], overlaySha256=args["overlay_sha256"],
+                       lostEvents=0, conflicts=[], events=[
+            dict(role="injector", ticks=31,
+                 path=r"C:\fixture\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll",
+                 sha256=fixtures.sha(overlay[receipt.INJECTOR])),
+            dict(role="transport", ticks=32,
+                 path=r"C:\fixture\V5Mono_Data\Plugins\x86_64\UgevrV5Transport.dll",
+                 sha256=fixtures.sha(overlay[receipt.PLUGIN])),
+            dict(op="beforeOpen", ticks=33, manifest=images["manifest"], layers=[], preloaded=[],
+                 unityXR=False, pipeline="BuiltIn", api="D3D12", colorSpace="Linear"),
+            dict(op="LoadLibraryExW", ticks=34, handle=73, flags=2304, image=images["loader"]),
+            dict(op="xrGetInstanceProcAddr", ticks=35, handle=73, instance=0,
+                 name="xrEnumerateInstanceExtensionProperties", result=0),
+            dict(op="runtimeMapped", ticks=36, image=images["client"]),
+            dict(op="xrCreateInstance", ticks=39, instance=120, result=0),
+            dict(op="xrCreateSession", ticks=50, instance=120, session=81, result=0),
+            dict(op="xrDestroyInstance", ticks=201, instance=120, result=0),
+            dict(op="FreeLibrary", ticks=202, handle=73, success=True),
+        ])
+        return base, args, history
+
+    def test_module_history(self):
+        base, args, history = self.module_capture()
+
+        def verify(**changes):
+            data = json.dumps(history).encode()
+            (base / "v5-modules.json").write_bytes(data)
+            options = dict(args, history_sha256=fixtures.sha(data))
+            options.update(changes)
+            return receipt.verify_module_history(base, **options)
+
+        result = verify()
+        self.assertEqual((48, 7), (result["retiredPairs"], result["key"]["frame"]))
+        for field in ("moduleProvenanceVerified", "producerProvenanceVerified", "openXRBindingVerified"):
+            self.assertFalse(result[field])
+        # A new digest cannot repair a changed module on the same exact presentation.
+        history["events"][1]["sha256"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "v5-modules.json"):
+            verify(history_sha256=result["moduleHistorySha256"])
+        with self.assertRaisesRegex(ValueError, "loaded V5 image"):
+            verify()
+        _, other, _, _ = self.package(b"different executable")
+        history["cleanSha256"] = other["clean_sha256"]
+        with self.assertRaisesRegex(ValueError, "different executable"):
+            verify(**other)
+
+    def test_module_lifetime(self):
+        base, args, history = self.module_capture()
+        lineage = json.loads((base / "lineage.json").read_bytes())
+        submit = json.loads((base / "submission.json").read_bytes())
+        support = json.loads((base / "support.json").read_bytes())
+        clean = json.loads(args["clean_manifest"].read_bytes())
+        overlay = receipt.overlay_inventory(args["archive"], args["overlay_sha256"])
+
+        def check(record):
+            receipt._check_modules(record, lineage, submit, support, clean, overlay, args["pins_sha256"],
+                                   args["clean_sha256"], args["overlay_sha256"])
+
+        events = history["events"]
+        events[0], events[1] = dict(events[1], ticks=31), dict(events[0], ticks=32)
+        check(history)
+        # No ordering between the IPC open and xrCreateInstance return is assumed.
+        # The runtime image must already be mapped when the peer opens.
+        early_peer = copy.deepcopy(lineage)
+        early_peer["open"] = events[5]["ticks"]
+        with self.assertRaisesRegex(ValueError, "module lifetime"):
+            receipt._check_modules(history, early_peer, submit, support, clean, overlay, args["pins_sha256"],
+                                   args["clean_sha256"], args["overlay_sha256"])
+        for change, reason in (
+            (dict(client=dict(args["client"], startTicks=29)), "module process"),
+            (dict(pinsSha256="0"*64), "module session"),
+            (dict(overlaySha256="1"*64), "different overlay"),
+            (dict(cleanSha256="2"*64), "different clean build"),
+            (dict(lostEvents=False), "observation gap"),
+            (dict(conflicts=["loader replaced"]), "competing runtime"),
+            (dict(events=events[:-1]), "event count"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                check(dict(history, **change))
+        for index, change, reason in (
+            (0, dict(ticks=30), "event order"),
+            (1, dict(role="transport"), "duplicate"),
+            (1, dict(path=r"C:\shadow\UnityVRInjector.dll"), "loaded V5 image"),
+            (2, dict(unityXR=True), "admission"),
+            (2, dict(pipeline="URP"), "admission"),
+            (2, dict(pipeline="HDRP"), "admission"),
+            (2, dict(colorSpace="Gamma"), "admission"),
+            (2, dict(preloaded=["openxr_loader.dll"]), "admission"),
+            (2, dict(layers=["overlay"]), "admission"),
+            (2, dict(manifest=events[3]["image"]), "admission"),
+            (3, dict(flags=0), "loader mapping"),
+            (3, dict(image=events[5]["image"]), "loader mapping"),
+            (4, dict(ticks=34), "event order"),
+            (4, dict(handle=74), "first OpenXR"),
+            (4, dict(instance=False), "first OpenXR"),
+            (4, dict(name="xrCreateInstance"), "first OpenXR"),
+            (5, dict(image=events[3]["image"]), "runtime mapping"),
+            (5, dict(ticks=40), "event order"),
+            (6, dict(ticks=41), "module lifetime"),
+            (6, dict(result=-1), "instance creation"),
+            (7, dict(instance=121), "different instance"),
+            (7, dict(session=82), "different instance"),
+            (7, dict(ticks=49), "different instance"),
+            (8, dict(instance=121), "instance destruction"),
+            (8, dict(ticks=200), "module lifetime"),
+            (8, dict(result=-1), "instance destruction"),
+            (9, dict(success=1), "loader release"),
+            (9, dict(handle=75), "loader release"),
+            (9, dict(ticks=220), "event order"),
+        ):
+            bad = copy.deepcopy(history)
+            bad["events"][index].update(change)
+            with self.subTest(event=index, change=change), self.assertRaisesRegex(ValueError, reason):
+                check(bad)
