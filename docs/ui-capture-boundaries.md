@@ -145,6 +145,10 @@ interface does not poll keys, send gameplay input, or emulate a pointer.
 A host can opt into Cancel with `SampleAction` by supplying both button levels
 on every sample. A chord consumes the armed edge without an action. The host
 must observe both buttons released before Confirm or Cancel can fire again.
+Hosts that buffer input can opt into ordered input at construction and call
+`SampleOrderedAction` with a positive, increasing sequence for the gate's
+lifetime. Duplicate, older, and unsequenced samples cannot change the route,
+disarm the gate, or supply neutral. Start a new gate with a new feed.
 
 A failed replacement keeps the same receipt for the still-visible frame
 while its resources remain valid. If a presentation read observes resource

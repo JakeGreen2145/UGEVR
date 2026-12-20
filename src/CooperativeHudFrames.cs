@@ -126,7 +126,7 @@ namespace Ugevr
             first.width==second.width && first.height==second.height &&
             first.format==second.format && first.sRGB==second.sRGB;
 
-        void RequireThread()
+        internal void RequireThread()
         {
             if (Thread.CurrentThread.ManagedThreadId!=ownerThread)
                 throw new InvalidOperationException("HUD frames require their owning thread.");
