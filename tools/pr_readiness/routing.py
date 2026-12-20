@@ -182,6 +182,22 @@ FEATURES = {
             "v5-mono-offline",
             "v5-transport"
         ]
+    },
+    "705": {
+        "anchors": [
+            "diagnostics/UguiPointer/BuildPointerGame.cs",
+            "diagnostics/UguiPointer/PointerGame.cs"
+        ],
+        "paths": [
+            "diagnostics/UguiPointer/BuildPointerGame.cs",
+            "diagnostics/UguiPointer/PointerGame.cs",
+            "diagnostics/UguiPointer/Prepare.ps1",
+            "diagnostics/UguiPointer/SentinelModule.cs",
+            "diagnostics/UguiPointer/test_verify.py",
+            "diagnostics/UguiPointer/verify.py",
+            "docs/ugui-pointer.md"
+        ],
+        "tests": ["ugui-pointer-visible-d3d11"]
     }
 }
 STORED_REPLAY_DELTA = {
