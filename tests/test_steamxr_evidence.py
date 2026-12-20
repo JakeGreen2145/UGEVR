@@ -90,7 +90,7 @@ class SteamXREvidence(unittest.TestCase):
         self.docs["submission.json"] = dict(
             key=key, api="d3d11", client=client, runtime=images["client"], adapter=key["luid"],
             systemId=27, session=81, space=91, created=50, submitted=70, destroyed=100,
-            projection=dict(layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
+            projection=dict(swapchain=101, layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
             calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession xrBeginSession "
                                       "xrWaitFrame xrBeginFrame xrLocateViews xrEndFrame xrEndSession "
                                       "xrDestroySession xrDestroyInstance").split()])
@@ -117,6 +117,18 @@ class SteamXREvidence(unittest.TestCase):
         self.docs["views.json"] = dict(
             key=key, located=dict(session=81, space=91, displayTime=77777777, ticks=63, views=views),
             projected=dict(session=81, space=91, displayTime=77777777, ticks=70, views=views))
+        self.docs["color.json"] = dict(
+            key=key, chain=dict(session=81, device=35, swapchain=101, created=55, destroyed=96,
+                                extent=[1024, 1024], arraySize=2, textures=[301, 302, 303]),
+            events=[
+                dict(call="xrAcquireSwapchainImage", ticks=64, session=81, swapchain=101, index=2, result=0),
+                dict(call="xrWaitSwapchainImage", ticks=65, session=81, swapchain=101, result=0),
+                dict(call="WriteStereo", ticks=66, session=81, swapchain=101, texture=303,
+                     slices=[0, 1], success=True),
+                dict(call="xrReleaseSwapchainImage", ticks=67, session=81, swapchain=101, result=0)],
+            projection=dict(session=81, ticks=70, subImages=[
+                dict(swapchain=101, imageArrayIndex=i, offset=[0, 0], extent=[1024, 1024])
+                for i in (0, 1)]))
         self.docs["visibility.json"] = dict(key=key, compositor=comp, source="compositor-stereo",
                                             ticks=80, eyes=dict(L=grid("L"), R=grid("R")))
         self.docs = json.loads(json.dumps(self.docs))  # independent snapshots for mutations
@@ -252,7 +264,7 @@ class SteamXREvidence(unittest.TestCase):
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json", "views.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -359,7 +371,7 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
 
@@ -410,6 +422,63 @@ class SteamXREvidence(unittest.TestCase):
                 other["views.json"][stage]["session"] = 82
                 with self.assertRaisesRegex(ValueError, stage + " view session"):
                     evidence.replay(self.base, self.save(other))
+
+    def test_pinned_color_image_and_session(self):
+        for api, pin in (
+            ("d3d11", "83a881d269db97b3c1f4ab01696cffe2bc4ea490ba936e0b57df9e83e91299c5"),
+            ("d3d12", "0d948569d4c4a9833e2d6622bf00b426c96202251b729853018c732c628d3703"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["colorSha256"], result["openXRBindingVerified"]))
+
+            # Another session reuses the same numeric resource IDs and pixels.
+            docs = copy.deepcopy(self.docs)
+            color = docs["color.json"]
+            for row in [color["chain"], *color["events"], color["projection"]]:
+                row["session"] = 82
+            (self.base / "color.json").write_bytes(json.dumps(color).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence color.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "color session"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_rehashed_color_ownership(self):
+        for path, value in (
+            ("key frame", 8), ("chain device", 36), ("chain created", 61),
+            ("chain destroyed", 70), ("chain destroyed", 100), ("chain arraySize", 1),
+            ("chain textures", [301, 303, 303]), ("chain textures", []),
+            ("chain textures 2", 304), ("chain extent 0", 0),
+            ("events 0 index", 3), ("events 0 index", 1), ("events 0 index", True),
+            ("events 0 result", 3), ("events 0 ticks", 63), ("events 1 result", 1),
+            ("events 1 session", 82), ("events 2 ticks", 65), ("events 2 texture", 302),
+            ("events 2 slices", [1, 0]), ("events 2 success", 1), ("events 3 result", False),
+            ("events 3 swapchain", 102), ("events 3 ticks", 70), ("projection ticks", 69),
+            ("projection subImages 0 offset", [1, 0]), ("projection subImages 1 extent", [512, 1024]),
+            ("projection subImages 1 imageArrayIndex", 0), ("projection subImages 0 swapchain", 102),
+        ):
+            with self.subTest(path=path, value=value), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                target = docs["color.json"]
+                *parents, field = [int(k) if k.isdigit() else k for k in path.split()]
+                for k in parents:
+                    target = target[k]
+                target[field] = value
+                evidence.replay(self.base, self.save(docs))
+
+        for count in (3, 5):
+            docs = copy.deepcopy(self.docs)
+            events = docs["color.json"]["events"]
+            docs["color.json"]["events"] = (events + events[:1])[:count]
+            with self.assertRaisesRegex(ValueError, "color event count"):
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["submission.json"]["projection"]["swapchain"] = 102
+        with self.assertRaisesRegex(ValueError, "submitted color swapchain"):
+            evidence.replay(self.base, self.save(docs))
 
     def test_rehashed_projection_views(self):
         for path, value in (
