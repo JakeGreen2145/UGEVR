@@ -156,3 +156,26 @@ The original `panel-navigation-3922e87` attempt failed before the fixture compil
 ## Controlled player procedure
 
 A separately authorized runner uses the staged `Project` as `-projectPath` and Unity 2019.4.31f1 with `-batchmode -quit -force-d3d11 -executeMethod BuildPanelNavigation.Build`. Launch the resulting `PanelNavigation.exe` once with `-force-d3d11 -panelEvidence <fresh absolute evidence directory>`. Keep editor and player logs outside that directory. Require zero exits and replay with `python -B diagnostics/UnityPanelNavigation/verify.py <evidence directory>`. Keep the source hash manifest, trace, both RGB eyes at every step, teardown receipt and logs. These commands require graphical execution and are outside the offline implementation checks.
+
+### Separate cooperative IMGUI case
+
+Use the same finite BuildPanelNavigation.Build and private Gamma Built-in
+Mono D3D11 player, with the additional player argument -cooperativeImgui
+and the existing fresh absolute -panelEvidence directory. Replay using
+`python -B diagnostics/UnityPanelNavigation/verify.py --cooperative-imgui <evidence>`.
+The standard panel run and its evidence inventory are unchanged.
+
+The case waits for the real OnGUI repaint counter, then draws between
+camera renders with CooperativeImguiCapture. The independent ordinary
+blue render-target canary checks ordinary-pass exclusion and the restored
+projection. Private RGBA must contain only the opaque green rectangle
+over transparent clear. An exception after a partial red draw tests scope
+restoration, and the next green frame must contain no red residue. The
+failed private buffer is never saved. Replay requires both clean private
+frames, four unchanged ordinary buffers, the ordered repaint/fault/state
+receipt and deferred Unity object destruction.
+
+The desktop repaint is evidenced by the real OnGUI callback count. The
+blue canary is independently authored within the fixture. Neither is a
+capture of the desktop framebuffer. Stock OnGUI extraction, compositor
+presentation and generic IMGUI input remain outside this case.
