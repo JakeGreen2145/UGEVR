@@ -641,3 +641,85 @@ def _check_resources(history, expected_eyes, chain, formats, trace):
                              before="COPY_DEST", after="RENDER_TARGET"))
         xr.exact(pair["private"], dict(queue=copy["queue"], fence=signal["fence"],
                                        value=signal["value"], commands=commands), "private copy commands")
+
+
+def verify_callback_history(session, *, callback_sha256, expected_dispatch, **resources):
+    """Replay the successful callbacks and final drain of a fresh V5 Mono process."""
+    result = verify_resource_history(session, **resources)
+    history = xr.document(xr.read(session / "callback-history.json", callback_sha256))
+    xr.fields(history, "resourceHistorySha256 lostEvents clock dispatch boot pairs close")
+    xr.exact(history["resourceHistorySha256"], result["resourceHistorySha256"], "different resource history")
+    xr.exact(history["lostEvents"], 0, "incomplete callback history")
+    xr.exact(history["clock"], "observer-ticks", "different callback clock")
+
+    def read(name, digest):
+        return xr.document(xr.read(session / name, digest))
+
+    pins = read("pins.json", result["pinsSha256"])
+    submit = read("submission.json", pins["submission.json"])
+    lineage = read("lineage.json", pins["lineage.json"])
+    series = read("projection-series.json", result["projectionSeriesSha256"])
+    images = read("image-lifetimes.json", result["imageLifetimesSha256"])
+    trace = read("transfers.json", result["transfersSha256"])
+    _check_callbacks(history, expected_dispatch, resources["expected_eyes"], submit, lineage,
+                     series["projections"], images["images"], trace)
+    return dict(result, callbackHistorySha256=callback_sha256, checkedCallbacks=len(history["pairs"]),
+                markerDrained=True, callbackProvenanceVerified=False)
+
+
+def _callback_interval(events, expected, start, stop):
+    require(type(events) is list and len(events) == len(expected), "callback event count")
+    for event, details in zip(events, expected):
+        require(type(event) is dict, "callback record")
+        tick = xr.integer(event.get("ticks"))
+        require(start < tick < stop, "callback outside ownership interval")
+        xr.exact(event, dict(details, ticks=tick), "callback mismatch " + details["op"])
+        start = tick
+
+
+def _check_callbacks(history, dispatch, eyes, submit, lineage, projections, images, trace):
+    xr.fields(dispatch, "issuer renderer reservedId")
+    issuer = xr.integer(dispatch["issuer"], 1, 2**32 - 1)
+    renderer = xr.integer(dispatch["renderer"], 1, 2**32 - 1)
+    reserved = xr.integer(dispatch["reservedId"], 0, 2**31 - 1)
+    require(issuer != renderer, "shared issuer and renderer")
+    xr.exact(history["dispatch"], dispatch, "different callback binding")
+    epoch = submit["key"]["epoch"]
+    _callback_interval(history["boot"], [
+        dict(op="issueBoot", thread=issuer, id=0),
+        dict(op="Boot", thread=renderer, reservedId=reserved, epoch=epoch),
+        dict(op="V5Initialized", thread=issuer, epoch=epoch, result=1),
+    ], lineage["client"]["startTicks"], submit["created"])
+
+    pairs = history["pairs"]
+    require(type(pairs) is list and len(pairs) == len(projections), "callback pair count")
+    for serial, (row, projection, image, pair) in enumerate(
+            zip(pairs, projections, images, trace["pairs"]), 1):
+        xr.fields(row, "key events retired")
+        xr.exact(row["key"], pair["key"], "different scheduled frame")
+        stage, ready, _, _, retire = pair["events"]
+        # V5Schedule arms a GL serial. Copy consumes it and dispatches the
+        # producer's reserved ID with a separate token, never the GL ID.
+        locate = projection["frame"]["events"][2]["ticks"]
+        acquire = image["events"][0]["ticks"]
+        _callback_interval(row["events"], [
+            dict(op="V5Schedule", thread=issuer, eyes=eyes, serial=serial, token=serial),
+            dict(op="Copy", thread=renderer, serial=serial, eventId=reserved, token=serial),
+            dict(op="ExecuteCommandList", thread=renderer, fence=stage["fence"],
+                 before=stage["before"], ticket=stage["ticket"]),
+            dict(op="V5Take", thread=issuer, token=serial, fence=ready["fence"],
+                 completed=ready["completed"], outputs=stage["outputs"], result="Ready"),
+        ], locate, acquire)
+        xr.exact(row["retired"], dict(thread=issuer, fence=retire["fence"],
+                                      completed=retire["completed"], ticks=image["retirement"]["ticks"]),
+                 "different private completion")
+
+    # DrainRoute destroys the session before V5Close offers its serial-zero
+    # marker. Only successful renderer shutdown permits managed eye release.
+    _callback_interval(history["close"], [
+        dict(op="issueMarker", thread=issuer, id=0, session=submit["session"]),
+        dict(op="Marker", thread=renderer, id=0, drained=True, unregistered=True),
+        dict(op="V5Close", thread=issuer, result=1, detached=eyes),
+        dict(op="Release", thread=issuer, texture=eyes[0]),
+        dict(op="Release", thread=issuer, texture=eyes[1]),
+    ], submit["destroyed"], lineage["exited"])
