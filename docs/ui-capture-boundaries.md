@@ -142,6 +142,9 @@ and draw its `Texture`. Pass that same receipt to
 focus state and synthetic confirm level. Only a new edge after a valid
 neutral sample returns true. The host owns the resulting action. The
 interface does not poll keys, send gameplay input, or emulate a pointer.
+A host can opt into Cancel with `SampleAction` by supplying both button levels
+on every sample. A chord consumes the armed edge without an action. The host
+must observe both buttons released before Confirm or Cancel can fire again.
 
 A failed replacement keeps the same receipt for the still-visible frame
 while its resources remain valid. If a presentation read observes resource
