@@ -40,6 +40,19 @@ The probe reads GetRenderer and tests the registry results for null. It
 never calls a D3D12 table, reserves events, requests a device or queue,
 creates eye textures, submits commands or starts a VR runtime.
 
+## Registry lifetime
+
+A new load hides the previous mask immediately. Only the current inspection
+can publish its result. The scripted host interrupts the graphics lookup,
+renderer query and each of the three GUID lookups. An unload leaves the
+probe unavailable, a reload preserves the replacement v7-only mask, and
+an invalid replacement preserves its refusal. The interrupted inspection
+makes no further calls after observing the change.
+
+The host must keep the registry and module alive through outstanding calls.
+These inline callback tests cannot establish concurrent host quiescence
+or grant queue access.
+
 ## Controlled observation boundary
 
 The dedicated editor entry point is BuildRegistry.Build. It targets
