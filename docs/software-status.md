@@ -294,7 +294,8 @@ The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-reso
 The managed [uGUI navigation fixture](ugui-pointer.md) exercises opt-in
 release submission, ordered-input gaps, and foreign selection protection.
 Managed pointer tests also cover cancellation of a press or drag when a
-buffered sample is missing.
+buffered sample is missing. Callback edits to public hover data cannot add
+foreign exit recipients or suppress owned cleanup.
 
 ### Installation and recovery
 
