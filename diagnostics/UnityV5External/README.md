@@ -383,6 +383,40 @@ This checks the 48 submitted pairs only. It cannot account for unrecorded
 predictions, authenticate an observer or establish that the compositor
 displayed any pair. Older histories retain their existing scope.
 
+## Optional D3D12 resource replay
+
+Call `receipt.verify_resource_history` with the [projection series](#optional-projection-series-replay)
+arguments, an independent `resource_sha256` for `resource-history.json` and
+`expected_eyes`, the original ordered pair of Unity texture IDs. Obtain
+those IDs separately from the trace. Use stable allocation identities in
+the transfer record's object namespace. A recycled pointer cannot identify
+a new allocation. The [synthetic example](test_receipt.py) is
+`resource_capture`.
+
+The history binds `projectionSeriesSha256`, zero `lostEvents`, the two
+`eyes`, the complete ordered `swapchain` texture inventory and 48 `pairs`.
+Each pair repeats the original frame key and records staging descriptors
+and two ordered command streams.
+
+* Both Unity eyes must be single-sample render targets on the original
+  device at the negotiated extent. Both use the same RGBA8 storage
+  (UNORM 28 or TYPELESS 27) with independently recorded linear UNORM
+  views. Swapchain targets are typed two-slice render targets.
+* [V5 staging](../UnityV5Copy/Copy.cpp) creates two fresh committed
+  default-heap textures per submission. Match their identities to the
+  Unity ticket. Check both input state declarations, full-resource copies
+  and transitions from COPY_DEST to COPY_SOURCE in eye order.
+* [The private transfer](../../src/D3D12Transfer.cpp) transitions the
+  acquired target from RENDER_TARGET to COPY_DEST, copies full slices
+  from the corresponding staging textures, then restores all subresources
+  before the recorded private fence signal. Require the original queue,
+  fence and value even on the last submission.
+
+This profile checks recorded commands and descriptors. It cannot prove
+that the observer captured every command, rule out overlapping physical
+memory or establish external presentation. Earlier replay profiles do not
+require this additional record.
+
 ## Shutdown and refusal
 
 Only the issuer may call `V5ExitAfter`, using the final retired identity.
