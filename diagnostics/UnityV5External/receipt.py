@@ -268,6 +268,11 @@ def correlate_latest(session, *, pins_sha256, journal_sha256, player_sha256, cli
     result = compare_presentation(session, pins_sha256=pins_sha256, journal_sha256=journal_sha256,
                                   player_sha256=player_sha256, client=client, luid=luid,
                                   expected_present=expected_present)
+    checked, _ = _return_trace(session, result, pins_sha256, journal_sha256, expected_present, trace_sha256)
+    return checked
+
+
+def _return_trace(session, result, pins_sha256, journal_sha256, expected_present, trace_sha256):
     pins = xr.document(xr.read(session / "pins.json", pins_sha256))
     submit = xr.document(xr.read(session / "submission.json", pins["submission.json"]))
     trace = xr.document(xr.read(session / "projection-returns.json", trace_sha256))
@@ -297,7 +302,7 @@ def correlate_latest(session, *, pins_sha256, journal_sha256, player_sha256, cli
     xr.exact(latest["key"], result["key"], "different latest completed projection")
     xr.exact(latest["ticks"], submit["submitted"], "different submission tick")
     return dict(result, projectionReturnsSha256=trace_sha256, lastCompletedTicks=latest["ticks"],
-                presentTicks=present, clockProvenanceVerified=False)
+                presentTicks=present, clockProvenanceVerified=False), rows
 
 
 def verify_transfers(session, *, transfer_sha256, expected_binding, **presentation):
@@ -365,3 +370,69 @@ def verify_transfers(session, *, transfer_sha256, expected_binding, **presentati
     xr.exact(digest, result["projectionsSha256"], "different transfer keys")
     return dict(result, transfersSha256=transfer_sha256, retiredTransfers=len(pairs),
                 lastUnityCompletion=previous, transferProvenanceVerified=False)
+
+
+def verify_image_lifetimes(session, *, lifetime_sha256, transfer_sha256, trace_sha256, **presentation):
+    """Join every color acquisition to the original write, release, return and CPU retirement."""
+    transfers = verify_transfers(session, transfer_sha256=transfer_sha256, **presentation)
+    result, returns = _return_trace(session, transfers, presentation["pins_sha256"],
+                                    presentation["journal_sha256"], presentation["expected_present"],
+                                    trace_sha256)
+    pins = xr.document(xr.read(session / "pins.json", result["pinsSha256"]))
+    color = xr.document(xr.read(session / "color.json", pins["color.json"]))
+    lifecycle = xr.document(xr.read(session / "lifecycle.json", pins["lifecycle.json"]))
+    frame = xr.document(xr.read(session / "frame.json", pins["frame.json"]))
+    pairs = xr.document(xr.read(session / "transfers.json", transfer_sha256))["pairs"]
+    history = xr.document(xr.read(session / "image-lifetimes.json", lifetime_sha256))
+    xr.fields(history, "clock pinsSha256 transfersSha256 projectionReturnsSha256 lostEvents images")
+    xr.exact(history["clock"], "observer-ticks", "unrelated image clock")
+    for field in ("pinsSha256", "transfersSha256", "projectionReturnsSha256"):
+        xr.exact(history[field], result[field], "different image history input")
+    xr.exact(history["lostEvents"], 0, "incomplete image history")
+    rows = history["images"]
+    require(type(rows) is list and len(rows) == len(pairs) == len(returns), "image history count")
+
+    chain = color["chain"]
+    textures = chain["textures"]
+    binding = dict(session=chain["session"], swapchain=chain["swapchain"])
+    # check_lifecycle already validated the uninterrupted visible interval.
+    events = lifecycle["events"]
+    visible = max(e["ticks"] for e in events if e.get("state") in ("VISIBLE", "FOCUSED")
+                  and e["ticks"] < frame["events"][0]["ticks"])
+    exit_request = next(e["ticks"] for e in events if e.get("call") == "xrRequestExitSession")
+    previous = max(visible, chain["created"])
+    limit = min(exit_request, chain["destroyed"])
+    for row, pair, returned in zip(rows, pairs, returns):
+        xr.fields(row, "key events retirement")
+        xr.exact(row["key"], returned["key"], "different image key")
+        operations = row["events"]
+        require(type(operations) is list and len(operations) == 4 and
+                all(type(op) is dict for op in operations), "image event count")
+        index = xr.integer(operations[0].get("index"), 0, len(textures) - 1)
+        texture = textures[index]
+        xr.exact(texture, pair["events"][2]["texture"], "copy outside acquired image")
+        if row["key"] == result["key"]:
+            xr.exact(operations, color["events"], "different selected acquisition")
+            require(previous < frame["events"][0]["ticks"], "previous image still pending at frame wait")
+        # Wait and release take no index. Require exactly one outstanding
+        # acquisition, including for images other than the visible witness.
+        for op, (call, details) in zip(operations, (
+            ("xrAcquireSwapchainImage", dict(index=index, result=0)),
+            ("xrWaitSwapchainImage", dict(result=0)),
+            ("WriteStereo", dict(texture=texture, slices=[0, 1], success=True)),
+            ("xrReleaseSwapchainImage", dict(result=0)),
+        )):
+            tick = xr.integer(op.get("ticks"))
+            require(previous < tick < returned["ticks"], "image operation order")
+            xr.exact(op, dict(call=call, ticks=tick, **binding, **details), "image operation " + call)
+            previous = tick
+
+        # Release is queue-ordered. The issuer observes private completion
+        # after xrEndFrame, before accepting another pair or requesting exit.
+        retirement = row["retirement"]
+        require(type(retirement) is dict, "image retirement")
+        previous = xr.integer(retirement.get("ticks"))
+        require(returned["ticks"] < previous < limit, "image retirement order")
+        xr.exact(retirement, dict(pair["events"][4], ticks=previous), "different image retirement")
+    return dict(result, imageLifetimesSha256=lifetime_sha256, retiredImages=len(rows),
+                lastRetirementTicks=previous, imageProvenanceVerified=False)

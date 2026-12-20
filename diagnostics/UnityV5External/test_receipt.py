@@ -170,7 +170,7 @@ class External(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt.match_witness(projections, dict(witness, **bad))
 
-    def retained(self):
+    def retained(self, *, series=False):
         case = fixtures.SteamXREvidence()
         self.addCleanup(case.doCleanups)
         case.setUp()
@@ -181,11 +181,22 @@ class External(unittest.TestCase):
         trace["exited"] = 220
         trace["checkpoints"][-1]["ticks"] = 230
         case.docs["submission.json"]["destroyed"] = 200
+        if series:
+            # Expand the native interval without changing process identities,
+            # predicted display times or the shared collector fixture.
+            def expand(row):
+                for field in ("ticks", "created", "submitted", "destroyed", "close", "exited"):
+                    if field in row and type(row[field]) is int and row[field] >= 50:
+                        row[field] *= 100
+                return row
+            case.docs = json.loads(json.dumps(case.docs), object_hook=expand)
         pins = case.save(case.docs)
         journal = case.capture()
         for event in journal["events"]:
             if event["kind"] in ("disconnected", "exit", "complete"):
                 event["ticks"] += 100
+            if series and event["kind"] in ("present", "disconnected", "exit", "complete"):
+                event["ticks"] *= 100
         present = journal["events"][4]
         expected = copy.deepcopy({k: v for k, v in present.items() if k not in ("kind", "sequence")})
         luid = expected["luid"]
@@ -326,8 +337,8 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "projection-returns.json"):
             receipt.correlate_latest(base, trace_sha256=result["projectionReturnsSha256"], **args)
 
-    def transfer_capture(self):
-        base, journal, expected, args = self.retained()
+    def transfer_capture(self, *, series=False):
+        base, journal, expected, args = self.retained(series=series)
         raw = json.dumps(journal).encode()
         (base / "observer.json").write_bytes(raw)
         binding = dict(session=81, device=35, queue=41, unityFence=42, privateFence=43)
@@ -355,6 +366,8 @@ class External(unittest.TestCase):
             options = dict(args, transfer_sha256=fixtures.sha(raw))
             options.update(change)
             return receipt.verify_transfers(base, **options)
+        if series:
+            return base, args, trace
         return trace, verify
 
     def test_transfer_chain(self):
@@ -419,6 +432,116 @@ class External(unittest.TestCase):
         events[2], events[1] = events[1], events[2]
         with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
             verify(trace)
+
+    def image_capture(self):
+        base, args, transfer = self.transfer_capture(series=True)
+
+        def store(name, obj):
+            data = json.dumps(obj).encode()
+            (base / name).write_bytes(data)
+            return fixtures.sha(data)
+
+        returns, images = [], []
+        for n, pair in enumerate(transfer["pairs"], 1):
+            tick = 5900 + 20 * (n - 1) if n < 7 else 8100 + 20 * (n - 8)
+            times = [6400, 6500, 6600, 6700, 7000] if n == 7 else list(range(tick, tick + 5))
+            acquire, wait, write, release, end = times
+            index = (n + 1) % 3
+            binding = dict(session=81, swapchain=101)
+            images.append(dict(key=pair["key"].copy(), events=[
+                dict(call="xrAcquireSwapchainImage", ticks=acquire, index=index, result=0, **binding),
+                dict(call="xrWaitSwapchainImage", ticks=wait, result=0, **binding),
+                dict(call="WriteStereo", ticks=write, texture=301 + index, slices=[0, 1], success=True, **binding),
+                dict(call="xrReleaseSwapchainImage", ticks=release, result=0, **binding)],
+                retirement=dict(op="retire", fence=43, completed=n, removedReason=0, ticks=end+1)))
+            returns.append(dict(key=pair["key"].copy(), ticks=end, xrEndFrame=0))
+        trace = dict(clock="observer-ticks", journalSha256=args["journal_sha256"], lostEvents=0,
+                     returns=returns)
+        record = dict(clock="observer-ticks", pinsSha256=args["pins_sha256"], lostEvents=0,
+                      images=images, transfersSha256=store("transfers.json", transfer),
+                      projectionReturnsSha256=store("projection-returns.json", trace))
+
+        def verify(history, **changes):
+            options = dict(args, trace_sha256=record["projectionReturnsSha256"],
+                           transfer_sha256=record["transfersSha256"],
+                           lifetime_sha256=store("image-lifetimes.json", history))
+            options.update(changes)
+            return receipt.verify_image_lifetimes(base, **options)
+        return record, verify
+
+    def test_image_lifetimes(self):
+        record, verify = self.image_capture()
+        result = verify(record)
+        self.assertEqual((48, 8905, 7), (result["retiredImages"], result["lastRetirementTicks"],
+                                        result["key"]["frame"]))
+        for field in ("imageProvenanceVerified", "clockProvenanceVerified",
+                      "transferProvenanceVerified", "producerProvenanceVerified"):
+            self.assertFalse(result[field])
+
+        with self.assertRaisesRegex(ValueError, "image-lifetimes.json"):
+            verify(dict(record, lostEvents=1), lifetime_sha256=result["imageLifetimesSha256"])
+        for change, reason in (
+            (dict(clock="XrTime"), "image clock"),
+            (dict(lostEvents=False), "incomplete image"),
+            (dict(images=record["images"][:-1]), "history count"),
+            (dict(pinsSha256="0"*64), "history input"),
+            (dict(transfersSha256="0"*64), "history input"),
+            (dict(projectionReturnsSha256="0"*64), "history input"),
+        ):
+            with self.subTest(change=list(change)), self.assertRaisesRegex(ValueError, reason):
+                verify(dict(record, **change))
+
+    def test_image_acquisition(self):
+        record, verify = self.image_capture()
+        # Re-pin the image record only. All 48 transfers, returns and selected
+        # pixels stay valid, including when a different valid index is supplied.
+        for n, event, change, reason in (
+            (1, 0, dict(index=0), "outside acquired image"),
+            (2, 0, dict(index=True), "invalid integer"),
+            (3, 0, dict(index=3), "invalid integer"),
+            (4, 0, dict(session=82), "xrAcquire"),
+            (7, 0, dict(ticks=6401), "selected acquisition"),
+            (11, 1, dict(result=1), "xrWait"),
+            (12, 1, dict(index=1), "xrWait"),
+            (21, 2, dict(texture=303), "WriteStereo"),
+            (22, 2, dict(slices=[1, 0]), "WriteStereo"),
+            (23, 2, dict(success=1), "WriteStereo"),
+            (47, 3, dict(swapchain=102), "xrRelease"),
+            (48, 3, dict(result=-1), "xrRelease"),
+        ):
+            bad = copy.deepcopy(record)
+            bad["images"][n-1]["events"][event].update(change)
+            with self.subTest(pair=n, change=change), self.assertRaisesRegex(ValueError, reason):
+                verify(bad)
+        bad = copy.deepcopy(record)
+        bad["images"][15]["events"].pop()
+        with self.assertRaisesRegex(ValueError, "image event count"):
+            verify(bad)
+        bad = copy.deepcopy(record)
+        bad["images"][12]["key"]["epoch"] += 1
+        with self.assertRaisesRegex(ValueError, "different image key"):
+            verify(bad)
+
+    def test_image_retirement(self):
+        record, verify = self.image_capture()
+        for n, change, reason in (
+            (1, dict(ticks=5904), "retirement order"),  # tied with projection return
+            (1, dict(ticks=5920), "operation order"),   # tied with next acquire
+            (6, dict(ticks=6100), "pending at frame wait"),
+            (9, dict(completed=8), "different image retirement"),
+            (10, dict(fence=42), "different image retirement"),
+            (47, dict(removedReason=-1), "different image retirement"),
+            (48, dict(ticks=9100), "retirement order"),  # exit already requested
+        ):
+            bad = copy.deepcopy(record)
+            bad["images"][n-1]["retirement"].update(change)
+            with self.subTest(pair=n, change=change), self.assertRaisesRegex(ValueError, reason):
+                verify(bad)
+        for event, tick in ((0, 5800), (1, 5900), (2, 5903), (3, 5904)):
+            bad = copy.deepcopy(record)
+            bad["images"][0]["events"][event]["ticks"] = tick
+            with self.subTest(event=event), self.assertRaisesRegex(ValueError, "operation order"):
+                verify(bad)
 
     def module_capture(self):
         base, journal, expected, args = self.retained()
