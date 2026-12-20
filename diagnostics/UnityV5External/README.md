@@ -216,6 +216,41 @@ latency, discard policy, writer completion or external delivery.
 `clockProvenanceVerified` remains false. No independent clock collector
 or live trace is supplied here.
 
+## Optional transfer replay
+
+Run `receipt.verify_transfers` with the same arguments as
+`compare_presentation`, an independent `transfer_sha256` for
+`transfers.json` and an independently retained `expected_binding`.
+The binding records the session handle and stable device, DIRECT queue,
+Unity frame fence and private transfer fence identities. Use the same
+object ID namespace as the graphics and color records. The session handle
+has its own namespace. The [synthetic fixture](test_receipt.py) shows the
+exact fields in `transfer_capture`.
+
+The trace binds the observer and player digests, reports zero lost events
+and provides 48 ordered pairs keyed exactly like the player log. Within
+each pair the observer must record these operations in order.
+
+1. Stage two distinct outputs on the original device. Neither may alias
+   any swapchain texture. The Unity frame ticket must exceed the previous
+   completion sampled immediately before submission.
+2. Collect on the original Unity fence at or beyond the ticket. Allow
+   unrelated Unity work to advance the fence, but reject reversal and the
+   device removal sentinel.
+3. Copy those outputs in eye order to slices 0 and 1 on the private queue.
+   Check every destination against the texture inventory and the selected
+   pair against its exact acquired image.
+4. Signal the original private fence on that queue and observe completion
+   before the next pair. This serial transfer starts at zero and signals
+   once per pair. A skipped prediction does not increment the fence.
+
+The private fence protects reuse and teardown. The runtime may release
+the swapchain image in queue order before CPU observation of completion.
+Only the selected pair has an independent acquisition record. The tests
+use synthetic operations and cannot authenticate a collector, establish
+actual device ownership or prove delivery. Existing receipts remain valid
+for their original scope without this additional trace.
+
 ## Shutdown and refusal
 
 Only the issuer may call `V5ExitAfter`, using the final retired identity.

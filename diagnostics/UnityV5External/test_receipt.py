@@ -232,3 +232,97 @@ class External(unittest.TestCase):
             check(rows[:-1])
         with self.assertRaisesRegex(ValueError, "projection-returns.json"):
             receipt.correlate_latest(base, trace_sha256=result["projectionReturnsSha256"], **args)
+
+    def transfer_capture(self):
+        base, journal, expected, args = self.retained()
+        raw = json.dumps(journal).encode()
+        (base / "observer.json").write_bytes(raw)
+        binding = dict(session=81, device=35, queue=41, unityFence=42, privateFence=43)
+        args.update(journal_sha256=fixtures.sha(raw), expected_present=expected,
+                    expected_binding=binding.copy())
+        pairs = []
+        for n in range(1, 49):
+            key = dict(run=base.name, pid=9500, startTicks=30, generation=1, revision=1, epoch=1,
+                       frame=n, predictedDisplayTime=n * 11111111, luid=args["luid"])
+            # Unity can advance beyond a ticket before collection and between offers.
+            eyes = [500+n*2, 501+n*2]
+            pairs.append(dict(key=key, events=[
+                dict(op="stage", device=35, fence=42, before=n*10, ticket=n*10+2, outputs=eyes),
+                dict(op="collect", fence=42, completed=n*10+5),
+                dict(op="copy", queue=41, inputs=eyes.copy(), texture=301+(n+1)%3, slices=[0, 1]),
+                dict(op="signal", queue=41, fence=43, value=n, result=0),
+                dict(op="retire", fence=43, completed=n, removedReason=0),
+            ]))
+        trace = dict(journalSha256=args["journal_sha256"], playerSha256=args["player_sha256"],
+                     lostEvents=0, binding=binding, pairs=pairs)
+
+        def verify(data, **change):
+            raw = json.dumps(data).encode()
+            (base / "transfers.json").write_bytes(raw)
+            options = dict(args, transfer_sha256=fixtures.sha(raw))
+            options.update(change)
+            return receipt.verify_transfers(base, **options)
+        return trace, verify
+
+    def test_transfer_chain(self):
+        trace, verify = self.transfer_capture()
+        result = verify(trace)
+        self.assertEqual((48, 485, 7), (result["retiredTransfers"], result["lastUnityCompletion"],
+                                        result["key"]["frame"]))
+        self.assertFalse(result["transferProvenanceVerified"])
+        self.assertFalse(result["producerProvenanceVerified"])
+        self.assertFalse(result["openXRBindingVerified"])
+        with self.assertRaisesRegex(ValueError, "transfers.json"):
+            verify(dict(trace, lostEvents=1), transfer_sha256=result["transfersSha256"])
+        for changes, reason in (
+            (dict(journalSha256="0"*64), "different observation"),
+            (dict(playerSha256="0"*64), "different player"),
+            (dict(lostEvents=False), "incomplete transfer"),
+            (dict(pairs=trace["pairs"][:-1]), "transfer count"),
+            (dict(binding=dict(trace["binding"], queue=47)), "different transfer binding"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                verify(dict(trace, **changes))
+        for changes, reason in ((dict(session=82), "transfer session"), (dict(device=36), "transfer device"),
+                                (dict(privateFence=42), "aliased object"), (dict(queue=301), "aliased object")):
+            bad = dict(trace["binding"], **changes)
+            with self.subTest(binding=bad), self.assertRaisesRegex(ValueError, reason):
+                verify(dict(trace, binding=bad), expected_binding=bad)
+
+    def test_transfer_refusals(self):
+        trace, verify = self.transfer_capture()
+        # Re-pin every mutation without changing the independent visible pixels.
+        for n, index, change, reason in (
+            (1, 0, dict(ticket=10), "Unity fence"),
+            (48, 0, dict(before=474), "Unity fence"),
+            (48, 1, dict(completed=481), "Unity fence"),
+            (48, 1, dict(completed=2**64-1), "invalid integer"),
+            (48, 1, dict(fence=43), "transfer sequence"),
+            (7, 0, dict(outputs=[301, 515]), "aliased staging"),
+            (7, 0, dict(outputs=[514, 514]), "aliased staging"),
+            (7, 2, dict(texture=302), "different selected"),
+            (48, 2, dict(texture=304), "foreign swapchain"),
+            (7, 2, dict(inputs=[515, 514]), "transfer sequence"),
+            (7, 2, dict(inputs=[512, 513]), "transfer sequence"),
+            (7, 2, dict(slices=[0, 0]), "transfer sequence"),
+            (48, 2, dict(queue=49), "transfer sequence"),
+            (48, 3, dict(queue=49), "transfer sequence"),
+            (48, 3, dict(result=-1), "transfer sequence"),
+            (48, 3, dict(value=47), "transfer sequence"),
+            (48, 4, dict(completed=47), "transfer sequence"),
+            (48, 4, dict(completed=49), "transfer sequence"),
+            (48, 4, dict(removedReason=-1), "transfer sequence"),
+            (1, 4, dict(completed=True), "transfer sequence"),
+        ):
+            bad = copy.deepcopy(trace)
+            bad["pairs"][n-1]["events"][index].update(change)
+            with self.subTest(pair=n, event=index, change=change), self.assertRaisesRegex(ValueError, reason):
+                verify(bad)
+        bad = copy.deepcopy(trace)
+        bad["pairs"][-1]["key"]["epoch"] += 1
+        with self.assertRaisesRegex(ValueError, "different transfer keys"):
+            verify(bad)
+        events = trace["pairs"][0]["events"]
+        events[2], events[1] = events[1], events[2]
+        with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
+            verify(trace)
