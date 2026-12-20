@@ -25,7 +25,7 @@ namespace Ugevr
         object source;
         RenderTexture ordinary;
         Presentation published;
-        bool rendering;
+        bool rendering,drawInvalidated;
 
         public CooperativeHudFrames(RenderTexture first,RenderTexture second,Action<RenderTexture> draw)
         {
@@ -50,11 +50,12 @@ namespace Ugevr
 
             // Never clear or draw into the currently published texture.
             int candidate=published!=null && published.Texture==buffers[0]?1:0;
+            drawInvalidated=false;
             rendering=true;
             try
             {
                 captures[candidate].Render(true,ordinary);
-                if (!ValidRoute())
+                if (drawInvalidated || !ValidRoute())
                     throw new InvalidOperationException("HUD capture route changed during rendering.");
                 published=new Presentation(buffers[candidate],published==null?new object():published.Route);
                 return true;
@@ -74,7 +75,11 @@ namespace Ugevr
         public Presentation CurrentPresentation(object activeSource,RenderTexture ordinaryTarget)
         {
             RequireThread();
-            if (!ValidRoute()) published=null;
+            if (!ValidRoute())
+            {
+                published=null;
+                if (rendering) drawInvalidated=true;
+            }
             return ReferenceEquals(source,activeSource) && ReferenceEquals(ordinary,ordinaryTarget)?published:null;
         }
 

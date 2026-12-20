@@ -84,7 +84,9 @@ verified one synthetic confirm edge for a current frame and neutral rearm
 after focus, source, target, reset or resource loss. A failed draw kept the
 receipt for the still-visible image. Old receipts stayed invalid even when
 the backing texture was reused. Managed input-only source and target changes
-also revoked the old output until a fresh draw and neutral sample. Private
+also revoked the old output until a fresh draw and neutral sample. The managed
+recovery fixture rejects an in-flight draw after observed resource loss, even
+if the target is recreated before the callback returns. Private
 IMGUI pixels from a Unity player remain unverified.
 
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
