@@ -89,17 +89,26 @@ class SteamXREvidence(unittest.TestCase):
                    frame=7, predictedDisplayTime=77777777, luid="0011223344556677")
         self.docs["submission.json"] = dict(
             key=key, api="d3d11", client=client, runtime=images["client"], adapter=key["luid"],
-            systemId=27, created=50, submitted=70, destroyed=100,
+            systemId=27, session=81, space=91, created=50, submitted=70, destroyed=100,
             projection=dict(layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
             calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession xrBeginSession "
-                                      "xrWaitFrame xrBeginFrame xrEndFrame xrEndSession "
+                                      "xrWaitFrame xrBeginFrame xrLocateViews xrEndFrame xrEndSession "
                                       "xrDestroySession xrDestroyInstance").split()])
         self.docs["graphics.json"] = dict(
-            run=base.name, client=client, runtime=images["client"], generation=1,
+            run=base.name, client=client, runtime=images["client"], generation=1, session=81,
             requirements=dict(call="xrGetD3D11GraphicsRequirementsKHR", result=0, ticks=43,
                               systemId=27, luid="0011223344556677", minimum=0xb000),
             binding=dict(api="d3d11", ticks=49, systemId=27, luid="0011223344556677",
                          level=0xb100, device=35, queue=None))
+        self.docs["frame.json"] = dict(key=key, events=[
+            dict(call="xrWaitFrame", result=0, session=81, ticks=61,
+                 predictedDisplayTime=77777777, shouldRender=True),
+            dict(call="xrBeginFrame", result=0, session=81, ticks=62),
+            dict(call="xrLocateViews", result=0, session=81, ticks=63, displayTime=77777777,
+                 space=91, configuration="PRIMARY_STEREO", viewCount=2,
+                 orientationValid=True, positionValid=True),
+            dict(call="xrEndFrame", result=0, session=81, ticks=70, displayTime=77777777,
+                 space=91, projectionSlices=[0, 1])])
         self.docs["visibility.json"] = dict(key=key, compositor=comp, source="compositor-stereo",
                                             ticks=80, eyes=dict(L=grid("L"), R=grid("R")))
         self.docs = json.loads(json.dumps(self.docs))  # independent snapshots for mutations
@@ -235,7 +244,7 @@ class SteamXREvidence(unittest.TestCase):
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json"):
+        for name in ("submission.json", "visibility.json", "frame.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -342,9 +351,62 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
+
+    def test_pinned_frame_and_cross_session_splice(self):
+        # Fixed reviewed fixture bytes, independent of the per-test pins writer.
+        for api, expected in (
+            ("d3d11", "fd4d9c3b4d09b248f29db80349dc26032696fd0117e46fb8104f7bb0c75dc869"),
+            ("d3d12", "b6cc1bed2f1b843406c7495daad00045679d60109a1dbcd75167e79e6c95d954"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            self.assertEqual(sha((self.base / "frame.json").read_bytes()), expected)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, 81, 7, 77777777, expected),
+                             (result["api"], result["session"], result["key"]["frame"],
+                              result["key"]["predictedDisplayTime"], result["frameSha256"]))
+            self.assertFalse(result["openXRBindingVerified"])
+
+            # Identical client, generation, time, key and pixels. Swap every
+            # native frame event, then also forge the submission's session.
+            other = copy.deepcopy(self.docs)
+            for event in other["frame.json"]["events"]:
+                event["session"] = 82
+            (self.base / "frame.json").write_bytes(json.dumps(other["frame.json"]).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence frame.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "frame evidence for xrWaitFrame"):
+                evidence.replay(self.base, self.save(other))
+            other["submission.json"]["session"] = 82
+            with self.assertRaisesRegex(ValueError, "different created session"):
+                evidence.replay(self.base, self.save(other))
+
+    def test_rehashed_frame_events(self):
+        for index, field, value in (
+            (0, "ticks", 60), (0, "shouldRender", 1), (0, "predictedDisplayTime", 77777778),
+            (1, "session", 82), (1, "result", False), (1, "ticks", 61),
+            (2, "call", "xrBeginFrame"), (2, "session", 82), (2, "result", -1),
+            (2, "displayTime", 77777776), (2, "configuration", "PRIMARY_MONO"),
+            (2, "orientationValid", False), (2, "positionValid", False), (2, "viewCount", 1),
+            (2, "space", 92), (3, "space", 92), (3, "ticks", 71), (3, "session", 82),
+            (3, "displayTime", 77777778), (3, "projectionSlices", [1, 0]),
+        ):
+            with self.subTest(index=index, field=field), self.assertRaisesRegex(ValueError, "frame"):
+                docs = copy.deepcopy(self.docs)
+                docs["frame.json"]["events"][index][field] = value
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["frame.json"]["key"]["epoch"] = 1
+        with self.assertRaisesRegex(ValueError, "different native frame"):
+            evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        del docs["frame.json"]["events"][2]
+        with self.assertRaisesRegex(ValueError, "frame event count"):
+            evidence.replay(self.base, self.save(docs))
 
     def test_graphics_pin_and_query_order(self):
         pins = self.save(self.docs)
