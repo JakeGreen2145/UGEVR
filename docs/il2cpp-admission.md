@@ -77,6 +77,27 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+## Check camera pose reads
+
+Use `camera_read` in `--capabilities` or on each side of `--compare-reports`
+to check four signatures used by the [hosted camera sample](../adapters/Il2CppHosted/Plugin.cs).
+The view separates wrapper invocation markers from generated evidence for
+`Camera.main`, Unity object equality, transform position and transform rotation.
+Equality expects a managed body. The other three expect engine dispatch.
+
+For position and rotation, compare `generated` with `injected`. For example,
+a rotation getter with `body_only` and an injected target with
+`engine_dispatch_marker` means the reader found the engine call in
+`get_rotation_Injected(Quaternion&)` but could not link the getter to it.
+A missing or duplicate target instead reports `not_observed` or `ambiguous`.
+The position check independently requires the Vector3 overload.
+
+Older reports can show a linked getter while the separate target observation
+is `not_recorded`. Without eligible source evidence both maps stay empty.
+Conflicting observations for identical source hashes stop comparison.
+These checks do not cover active scene selection, object lifetime, frame
+timing or the values returned. Camera identity and same-frame pose stay unknown.
+
 ## Check command buffer disposal
 
 The hosted stereo scheduler creates a command buffer, records a plugin event,
