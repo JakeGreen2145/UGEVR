@@ -58,6 +58,45 @@ Windows. No captures from a real headset or runtime are included.
    the derived records and requires the full session reader. Treat absent
    evidence or a different log vocabulary as a refusal.
 
+## D3D11 end-frame inventory
+
+For a bounded D3D11 fixture, derive the candidate list from retained
+`xrEndFrame` observations. Use the approved first and last frame numbers
+and the independent raw file digests. Never infer either bound by looking
+at which rows survived.
+
+```python
+from diagnostics.steamxr_collector_evidence import verify_d3d11_trace
+
+result = verify_d3d11_trace(
+    session_directory, pins_sha256=session_pin, journal_sha256=observer_pin,
+    trace_sha256=end_frames_pin, first_frame=6, last_frame=10,
+    recovery_sha256=recovery_pin,
+)
+```
+
+The [synthetic example](../tests/test_steamxr_evidence.py) uses frames
+6 through 10. Retain `end-frames.json` with `pinsSha256`, `journalSha256`,
+`recoverySha256` (null for an ordinary run), integer `lostEvents` of zero,
+the exact `begin` and `end` session call rows from the lifecycle history
+and an ordered `calls` list. Require one successful end per frame, at most
+4096 frames, during the visible interval. Each row contains the full
+frame `key`, `session`, `call`, observer return `ticks`, `result`, OpenXR
+`displayTime`, `blend` and `layers`. Both clocks must advance independently.
+
+For this fixture each end uses OPAQUE blending and one PROJECTION layer
+with the original `space`, `swapchain` and ordered `slices` of [0, 1].
+Only the pinned LOCAL boundary has empty layers. The stale request has
+no end call. Match the selected, skipped and resumed keys and end times
+to the original records. Keep every other projection in the grid search,
+including frames before the first witness and after the second. A repeated
+eye code in any of them can invalidate a match.
+
+Replay returns `endFramesSha256`, `endFrameCount` and `projectionCount`.
+The digest and bounds must come from a trusted source. This consistency
+check cannot establish that a live observer recorded every call or that
+unwitnessed frames were presented.
+
 ## D3D11 recovery witness
 
 To check a second presentation after a [LOCAL origin change](openxr-steamvr-preflight.md#local-recovery-replay),

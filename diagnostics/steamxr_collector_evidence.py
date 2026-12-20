@@ -246,3 +246,87 @@ def verify_collection(base, pins_sha256, journal_sha256, projections, *, recover
                       recoveredPresentationTicks=collector.recovered_ticks)
     result.update(observerSha256=journal_sha256, compositorFrameId=collector.frame_id)
     return result
+
+
+def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
+                       first_frame, last_frame, recovery_sha256=None):
+    """Derive candidates from every end call in an independently bounded D3D11 run."""
+    first = xr.integer(first_frame, 1, 2**64 - 1)
+    last = xr.integer(last_frame, first, 2**64 - 1)
+    xr.require(last - first < 4096, "end trace range")
+    trace = xr.document(xr.read(base / "end-frames.json", trace_sha256, 4 << 20))
+    xr.fields(trace, "pinsSha256 journalSha256 recoverySha256 lostEvents begin end calls")
+    xr.exact(trace["pinsSha256"], pins_sha256, "different session pins")
+    xr.exact(trace["journalSha256"], journal_sha256, "different observer")
+    xr.exact(trace["recoverySha256"], recovery_sha256, "different recovery trace")
+    xr.exact(trace["lostEvents"], 0, "end trace event loss")
+    calls = trace["calls"]
+    xr.require(type(calls) is list and len(calls) == last - first + 1, "end trace count")
+    pins = xr.document(xr.read(base / "pins.json", pins_sha256))
+
+    def retained(name):
+        return xr.document(xr.read(base / name, pins[name]))
+
+    submit = retained("submission.json")
+    xr.exact(submit["api"], "d3d11", "wrong end trace route")
+    history = retained("lifecycle.json")["events"]
+    # The full replay below checks the session state machine. Its first
+    # VISIBLE and final SYNCHRONIZED bracket this fixture's end calls.
+    xr.require(type(history) is list and len(history) >= 8, "short session history")
+    xr.exact(trace["begin"], history[2], "different session begin")
+    xr.exact(trace["end"], history[-1], "different session end")
+    previous = xr.integer(history[4]["ticks"])
+    stop = xr.integer(history[-3]["ticks"])
+    selected = submit["key"]
+    number = selected["frame"]
+    wait = retained("frame.json")["events"][0]["ticks"]
+    changes = retained("space.json")["changes"]
+    recovery = None
+    if recovery_sha256 is not None:
+        recovery = xr.document(xr.read(base / "recovery.json", recovery_sha256))
+        xr.require(type(recovery) is dict, "recovery record")
+    final_witness = number if recovery is None else number + 2
+    xr.require(first <= number and final_witness <= last, "witness outside trace")
+
+    projections = []
+    prediction = 0
+    for index, row in enumerate(calls, first):
+        tick = xr.integer(row["ticks"])
+        xr.require(previous < tick < stop and (index >= number or tick < wait), "end trace order")
+        previous = tick
+        key = row["key"]
+        xr.check_key(key)
+        display = key["predictedDisplayTime"]
+        xr.require(prediction < display, "end trace display order")
+        prediction = display
+        # A stale request does not consume a frame. The boundary consumes
+        # exactly one, with no projection and no candidate grid.
+        skip = recovery is not None and index == number + 1
+        advanced = recovery is not None and index > number + 1
+        generation = selected["generation"] + int(advanced)
+        xr.exact(key, dict(selected, frame=index, generation=generation, predictedDisplayTime=display),
+                 "end trace identity")
+        if index == number:
+            xr.exact(key, selected, "different selected prediction")
+            xr.exact(tick, submit["submitted"], "different selected end")
+        elif skip:
+            boundary = recovery["boundary"]
+            xr.exact(key, boundary["key"], "different skipped prediction")
+            xr.exact(tick, boundary["events"][-1]["ticks"], "different skipped end")
+        elif advanced and index == number + 2:
+            resumed = recovery["resumed"]
+            xr.exact(key, resumed["frame"]["key"], "different resumed prediction")
+            xr.exact(tick, resumed["submitted"], "different resumed end")
+        elif changes and not advanced:
+            xr.require(display < changes[0]["changeTime"], "unhandled LOCAL boundary")
+        layers = [] if skip else [dict(space=submit["space"], swapchain=submit["projection"]["swapchain"],
+                                       slices=[0, 1], type="PROJECTION")]
+        xr.exact(row, dict(call="xrEndFrame", session=submit["session"], key=key, ticks=tick,
+                           result=0, displayTime=display, blend="OPAQUE", layers=layers), "end trace call")
+        if not skip:
+            projections.append(key)
+
+    result = verify_collection(base, pins_sha256, journal_sha256, projections,
+                               recovery_sha256=recovery_sha256)
+    return dict(result, endFramesSha256=trace_sha256, endFrameCount=len(calls),
+                projectionCount=len(projections))
