@@ -294,6 +294,15 @@ class Routing(unittest.TestCase):
         self.assertEqual(r.CATALOG["tests"]["profile-cli"]["argv"][-1], "tests/test_profiles_cli.py")
         self.assertIn("Release", r.CATALOG["tests"]["profile-build"]["argv"])
 
+    def test_jitter_observer_and_offline_reader(self):
+        for name in ("WestConfirmObserver.cs", "ReadWestConfirmHost.ps1"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityOpenXR/" + name))
+                executable = name.endswith(".cs")
+                self.assertEqual(route["route"], "mixed" if executable else "repo")
+                self.assertIn("actions-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["openxr-actions"] if executable else [])
+
     def test_local_action_observer_requires_player_for_executable_inputs(self):
         folder = "diagnostics/UnityOpenXR/"
         route = r.plan(subject(folder + "ReadLocalActions.ps1"))
@@ -518,6 +527,15 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
         markers = [b"PASS independent local component compile against the managed injector and Unity references",
                    b"PASS local component stereo, isolation, cancellation and receipt controls",
                    b"PASS game-bound action suggestions and sticky cancellation"]
+        for profile in (1, 2):
+            markers.extend([
+                f"PASS West/Confirm jitter, cancellation and reconnect profile={profile} receipts=17".encode(),
+                b"JITTER_HOST drained pairs=22 events=17 peer=0",
+                b"OPENXR_ACTION native syncs=23 poses=92 spaces=4",
+            ])
+        for invalid in (markers + markers[-3:], markers[:-3] + markers[3:6], markers[:3] + markers[6:] + markers[3:6]):
+            with patch.object(openxr_offline, "run_check", return_value=b"\n".join(invalid)), self.assertRaises(ValueError):
+                openxr_offline.run("actions-offline")
         for missing in markers:
             partial = b"\n".join(line for line in markers if line != missing)
             with patch.object(openxr_offline, "run_check", return_value=partial), self.assertRaises(ValueError):
@@ -575,6 +593,20 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                 self.assertEqual(route["route"], "mixed" if name in player else "repo")
                 self.assertIn("sleep-eyes-offline", route["tests"])
                 self.assertEqual(route["exclusive"], ["openxr-sleep"] if name in player else [])
+
+    def test_local_input_components_require_a_separate_player(self):
+        for name in ("LocalInputProbe.cs", "LocalRecipient.cs"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityLocalInput/" + name))
+                self.assertEqual(route["route"], "mixed")
+                self.assertIn("local-input-offline", route["tests"])
+                self.assertEqual(route["exclusive"], ["local-input-player"])
+
+    def test_panel_coverage_shader_requires_both_checks(self):
+        route = r.plan(subject("diagnostics/UnityPanelNavigation/ScreenCameraCoverage.shader"))
+        self.assertEqual(route["route"], "mixed")
+        self.assertIn("panel-navigation-offline", route["tests"])
+        self.assertEqual(route["exclusive"], ["panel-navigation-d3d11"])
 
     def test_local_input_replay_is_offline(self):
         for name in ("verify.py", "test_verify.py"):
