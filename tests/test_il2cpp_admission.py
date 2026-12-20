@@ -266,6 +266,68 @@ class Declarations(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_report_only_refusals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "report.json"
+            for data in (b'{"a":1,"a":2}', b'NaN', b'[]', b'[' * 2000, b'x' * (audit.REPORT_LIMIT + 1)):
+                file.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    audit.compare_reports(file, file)
+            with self.assertRaises(ValueError):
+                audit.compare_reports(file.parent, file)
+
+    def compare_snapshots(self, folder, bare, wrapped):
+        first, second = folder / "before.json", folder / "after.json"
+        first.write_bytes(bare)
+        second.write_bytes(wrapped)
+        cmd = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py", "--compare-reports", first, second]
+        result = subprocess.run(cmd, capture_output=True, timeout=10, check=True)
+        summary = json.loads(result.stdout)
+        self.assertNotIn(folder.name, result.stdout.decode())
+        self.assertEqual(summary["before"]["bodies"], {"unknown": 42})
+        self.assertEqual(summary["after"]["finding"], "wrapper_gap")
+        self.assertEqual(summary["after"]["report_sha256"], hashlib.sha256(wrapped).hexdigest())
+        self.assertEqual(summary["unchanged"], 0)
+        self.assertIn(dict(before="unknown", after="throwing_stub", count=2), summary["transitions"])
+        self.assertEqual(summary["wrapper_provenance"], "unverified")
+        self.assertFalse(summary["launch_supported"])
+        for extra in (["--game-exe", folder / "Sample.exe"], ["--declarations"], ["--player", folder]):
+            refused = subprocess.run(cmd + extra, capture_output=True, timeout=10)
+            self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+        with patch.object(audit, "inspect", side_effect=AssertionError("No player access")):
+            self.assertEqual(audit.compare_reports(first, first)["unchanged"], 42)
+            self.assertEqual(audit.compare_reports(first, second), summary)
+        for role in audit.PLAYER:
+            report = json.loads(wrapped)
+            item = next(a for a in report["artifacts"] if a["role"] == role)
+            item["sha256"] = "a" * 64
+            ev = report["engine_adapter"]["il2_cpp"]["offline_evidence"]
+            ev["player_sha256"][role] = item["sha256"]
+            ev["identity_sha256"] = audit.identity_digest({k: ev[k] for k in (
+                "inputs_sha256", "player_sha256", "generated_sha256", "core_wrapper_sha256")})
+            second.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, role):
+                audit.compare_reports(first, second)
+        for fault in ("duplicate", "missing", "length", "hash", "wrapper", "body", "signature"):
+            report = json.loads(wrapped)
+            facts = report["engine_adapter"]["il2_cpp"]
+            item = next(a for a in report["artifacts"] if a["role"] == "il2cpp_metadata_candidate")
+            if fault == "duplicate":
+                report["artifacts"].append(item)
+            elif fault == "missing":
+                report["artifacts"].remove(item)
+            elif fault == "length":
+                item["length"] += 1
+            elif fault == "hash":
+                facts["offline_evidence"]["identity_sha256"] = "0" * 64
+            elif fault == "wrapper":
+                facts["offline_evidence"]["core_wrapper_sha256"] = None
+            else:
+                facts["interop_methods"][0][fault] = "unrecognized"
+            second.write_text(json.dumps(report))
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                audit.compare_reports(first, second)
+
     def test_wrapper_rows_do_not_establish_native_support(self):
         first = dict(signature="A", body="runtime_invoke_marker")
         second = dict(signature="B", body="unknown")
@@ -304,7 +366,7 @@ class Admission(unittest.TestCase):
                                    "Camera_FireOnPreRender_mAB",
                                    "  ptr->get_onPreRender_1();\n  CameraCallback_Invoke_mAA();")).encode())
 
-            def run(*args, ok=True):
+            def run(*args, ok=True, capture=False):
                 result = subprocess.run([sys.executable, "-I", ROOT / "scripts/inspect_il2cpp.py",
                                          "--game-exe", staged / "Sample.exe", *args],
                                         cwd=staged, capture_output=True, timeout=45)
@@ -318,6 +380,8 @@ class Admission(unittest.TestCase):
                 facts = adapter["il2_cpp"]
                 self.assertFalse(facts["launch_supported"])
                 self.assertFalse(facts["offline_evidence"]["loader_pins_matched"])
+                if capture:
+                    return result.stdout
                 return facts
 
             def snapshot():
@@ -354,8 +418,10 @@ class Admission(unittest.TestCase):
                 self.assertEqual(run("--declarations")["declarations"]["state"], "unsupported_layout")
             finally:
                 write(player_module, approved)
+            wrapped = run(capture=True)
             core.unlink()
             try:
+                self.compare_snapshots(root, run(capture=True), wrapped)
                 no_wrapper = run("--declarations")
                 self.assertEqual(no_wrapper["declarations"], dict(inventory, camera_callback=dict(
                     callback, getter_wrapper="unknown", setter_wrapper="unknown")))
