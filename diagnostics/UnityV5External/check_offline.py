@@ -105,7 +105,8 @@ def check(work):
                          "test_image_retirement", "test_projection_series", "test_projection_timing",
                          "test_projection_geometry", "test_prediction_history", "test_prediction_order",
                          "test_prediction_dispositions", "test_resource_history", "test_resource_ownership",
-                         "test_resource_commands", "test_composed_player", "test_overlay_identity",
+                         "test_resource_commands", "test_callback_history", "test_callback_handoff",
+                         "test_callback_close", "test_composed_player", "test_overlay_identity",
                          "test_module_history", "test_module_lifetime")), tests)
     print("PASS V5 external receipt controls")
 

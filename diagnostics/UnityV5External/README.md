@@ -448,6 +448,42 @@ that the observer captured every command, rule out overlapping physical
 memory or establish external presentation. Earlier replay profiles do not
 require this additional record.
 
+## Optional callback and shutdown replay
+
+Call `receipt.verify_callback_history` with the [resource replay](#optional-d3d12-resource-replay)
+arguments, a separate `callback_sha256` for `callback-history.json` and
+independently recorded `expected_dispatch`. This profile covers one fresh
+Mono process with a stable device epoch, one eye binding and separate
+issuer and renderer thread IDs. It excludes resets and thread handoffs.
+
+The record contains `resourceHistorySha256`, zero `lostEvents`, `clock` set to
+`observer-ticks`, the original `dispatch` (issuer, renderer and reserved
+producer event ID), `boot`, 48 ordered `pairs` and `close`. Use the normalized
+milestones in [callback_capture](test_receipt.py). Record successful
+transitions once, omitting pending polls. Preserve duplicate deliveries
+and failed transitions so replay refuses them.
+
+* After client start and before session creation, the issuer posts boot
+  with ID zero. The renderer reserves one event ID and the issuer confirms
+  initialization in the same epoch.
+* Between each stereo locate and color acquisition, bind the scheduled
+  eyes and frame key to the GL serial, renderer delivery, producer token,
+  Unity execution ticket and issuer collection of both staging textures.
+  The GL serial and producer token each start at one in this profile.
+  They advance per staged pair even when prediction numbers skip. The
+  reserved producer event ID stays fixed. The synthetic example uses
+  serial 8 on prediction 10. Its missing predictions require the separate
+  [prediction replay](#optional-prediction-history-replay) to explain.
+* Match each issuer retirement to the original private fence, value and
+  CPU observation time. After session destruction the issuer posts a
+  zero-ID marker. Require renderer drain and callback unregistration
+  before successful close, native detachment and both managed texture
+  releases in left/right order before process exit.
+
+These synthetic records exercise the ordering checks. They cannot
+authenticate the observer, establish quiescence after unregistration,
+or demonstrate that a compositor presented an image.
+
 ## Shutdown and refusal
 
 Only the issuer may call `V5ExitAfter`, using the final retired identity.

@@ -446,7 +446,7 @@ class External(unittest.TestCase):
             tick = 5900 + 20 * (n - 1) if n < 7 else 8100 + 20 * (n - 8)
             if projections and n < 7:
                 # Fit the first six complete frames between attachment and frame 7.
-                tick = 6010 + 12 * (n - 1)
+                tick = 6010 + 13 * (n - 1)
             times = [6400, 6500, 6600, 6700, 7000] if n == 7 else list(range(tick, tick + 5))
             acquire, wait, write, release, end = times
             index = (n + 1) % 3
@@ -552,7 +552,7 @@ class External(unittest.TestCase):
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, "operation order"):
                 verify(bad)
 
-    def projection_capture(self, *, nested=False, frames=range(1, 49)):
+    def projection_capture(self, *, nested=False, frames=range(1, 49), callbacks=False):
         base, args, images, returns, store = self.image_capture(projections=True, frames=frames)
 
         def read(name):
@@ -571,9 +571,11 @@ class External(unittest.TestCase):
             row["views"]["key"] = key.copy()
             acquire = image["events"][0]["ticks"]
             wait, begin, locate, end = row["frame"]["events"]
-            wait.update(ticks=acquire-3, predictedDisplayTime=key["predictedDisplayTime"])
-            begin.update(ticks=acquire-2)
-            locate.update(ticks=acquire-1, displayTime=key["predictedDisplayTime"])
+            # Reserve four callback ticks between locate and acquisition.
+            wait_tick = acquire - (7 if callbacks else 3)
+            wait.update(ticks=wait_tick, predictedDisplayTime=key["predictedDisplayTime"])
+            begin.update(ticks=wait_tick+1)
+            locate.update(ticks=wait_tick+2, displayTime=key["predictedDisplayTime"])
             end.update(ticks=returned["ticks"], displayTime=key["predictedDisplayTime"])
             row["projection"]["ticks"] = end["ticks"]
             for name, event in (("located", locate), ("projected", end)):
@@ -761,8 +763,10 @@ class External(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event count"):
             check(gaps)
 
-    def resource_capture(self):
-        base, args, store, read = self.projection_capture(nested=True)
+    def resource_capture(self, *, callbacks=False):
+        # Prediction numbers can jump without consuming any callback serial.
+        frames = [*range(1, 8), *range(10, 51)] if callbacks else range(1, 49)
+        base, args, store, read = self.projection_capture(nested=True, callbacks=callbacks, frames=frames)
         transfer = read("transfers.json")
         chain = read("color.json")["chain"]
         formats = read("formats.json")
@@ -793,6 +797,10 @@ class External(unittest.TestCase):
                      targetSlice=1, offset=[0, 0, 0], box=None),
                 dict(op="transition", texture=target, subresource="ALL", before="COPY_DEST", after="RENDER_TARGET")])
             history["pairs"].append(dict(key=pair["key"].copy(), staging=staging, unity=unity, private=private))
+
+        if callbacks:
+            args.update(resource_sha256=store("resource-history.json", history), expected_eyes=[401, 402])
+            return base, args, store, read
 
         def verify(data, pin=None):
             digest = store("resource-history.json", data)
@@ -884,6 +892,104 @@ class External(unittest.TestCase):
         history["pairs"][2]["key"]["revision"] += 1
         with self.assertRaisesRegex(ValueError, "resource frame identity"):
             check(history)
+
+    def callback_capture(self):
+        base, args, store, read = self.resource_capture(callbacks=True)
+        projections = read("projection-series.json")["projections"]
+        images = read("image-lifetimes.json")["images"]
+        trace = read("transfers.json")
+        dispatch = dict(issuer=100, renderer=200, reservedId=3010)
+        rows = []
+        for n, image in enumerate(images, 1):
+            tick = image["events"][0]["ticks"]
+            rows.append(dict(key=image["key"].copy(), events=[
+                dict(op="V5Schedule", thread=100, ticks=tick-4, eyes=[401, 402], serial=n, token=n),
+                dict(op="Copy", thread=200, ticks=tick-3, serial=n, eventId=3010, token=n),
+                dict(op="ExecuteCommandList", thread=200, ticks=tick-2, fence=42, before=n*10, ticket=n*10+2),
+                dict(op="V5Take", thread=100, ticks=tick-1, token=n, fence=42, completed=n*10+5,
+                     outputs=[500+n*2, 501+n*2], result="Ready")],
+                retired=dict(thread=100, fence=43, completed=n, ticks=image["retirement"]["ticks"])))
+        history = dict(resourceHistorySha256=args["resource_sha256"], clock="observer-ticks",
+                       lostEvents=0, dispatch=dispatch.copy(), pairs=rows, boot=[
+            dict(op="issueBoot", thread=100, ticks=31, id=0),
+            dict(op="Boot", thread=200, ticks=32, reservedId=3010, epoch=1),
+            dict(op="V5Initialized", thread=100, ticks=33, epoch=1, result=1)], close=[
+            dict(op="issueMarker", thread=100, ticks=20001, id=0, session=81),
+            dict(op="Marker", thread=200, ticks=20002, id=0, drained=True, unregistered=True),
+            dict(op="V5Close", thread=100, ticks=20003, result=1, detached=[401, 402]),
+            dict(op="Release", thread=100, ticks=20004, texture=401),
+            dict(op="Release", thread=100, ticks=20005, texture=402)])
+
+        def verify(data):
+            return receipt.verify_callback_history(base, callback_sha256=store("callback-history.json", data),
+                                                   expected_dispatch=dispatch, **args)
+
+        def check(data, binding=dispatch):
+            receipt._check_callbacks(data, binding, args["expected_eyes"], read("submission.json"),
+                                     read("lineage.json"), projections, images, trace)
+        return history, verify, check
+
+    def test_callback_history(self):
+        history, verify, check = self.callback_capture()
+        result = verify(history)
+        self.assertEqual((48, True, False), (result["checkedCallbacks"], result["markerDrained"],
+                                            result["callbackProvenanceVerified"]))
+        for patch in (dict(resourceHistorySha256="0"*64), dict(clock="other"), dict(lostEvents=False),
+                      dict(dispatch=dict(history["dispatch"], renderer=201))):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                verify(dict(history, **patch))
+        for patch in (dict(issuer=200), dict(renderer=True), dict(reservedId=-1)):
+            binding = dict(history["dispatch"], **patch)
+            with self.subTest(binding=binding), self.assertRaises(ValueError):
+                check(dict(history, dispatch=binding), binding)
+        with self.assertRaisesRegex(ValueError, "pair count"):
+            check(dict(history, pairs=history["pairs"][:-1]))
+
+    def test_callback_handoff(self):
+        history, _, check = self.callback_capture()
+        for event, patch in (
+            (0, dict(thread=200)), (0, dict(eyes=[402, 401])), (0, dict(ticks=6300)),
+            (1, dict(serial=6)), (1, dict(token=6)), (1, dict(thread=100)), (1, dict(eventId=7)),
+            (2, dict(ticket=82)), (2, dict(before=69)), (2, dict(thread=100)),
+            (3, dict(ticks=6400)), (3, dict(fence=43)), (3, dict(completed=71)),
+            (3, dict(outputs=[516, 517])), (3, dict(result="Pending")),
+        ):
+            data = copy.deepcopy(history)
+            data["pairs"][6]["events"][event].update(patch)
+            with self.subTest(event=event, patch=patch), self.assertRaises(ValueError):
+                check(data)
+        later = copy.deepcopy(history)
+        later["pairs"][7]["events"][1]["serial"] = later["pairs"][7]["key"]["frame"]
+        with self.assertRaisesRegex(ValueError, "callback mismatch Copy"):
+            check(later)
+        for mutate in (lambda row: row["events"].insert(2, row["events"][1]),
+                       lambda row: row["events"].pop(1),
+                       lambda row: row["key"].update(epoch=2),
+                       lambda row: row["retired"].update(ticks=7000),
+                       lambda row: row["retired"].update(fence=42),
+                       lambda row: row["retired"].update(completed=6)):
+            data = copy.deepcopy(history)
+            mutate(data["pairs"][6])
+            with self.assertRaises(ValueError):
+                check(data)
+
+    def test_callback_close(self):
+        history, verify, check = self.callback_capture()
+        for phase, index, patch in (
+            ("boot", 0, dict(ticks=30)), ("boot", 1, dict(epoch=2)), ("boot", 2, dict(result=0)),
+            ("close", 0, dict(ticks=20000)), ("close", 0, dict(session=82)),
+            ("close", 1, dict(thread=100)), ("close", 1, dict(id=48)),
+            ("close", 1, dict(unregistered=False)), ("close", 2, dict(result=0)),
+            ("close", 2, dict(detached=[401])), ("close", 3, dict(ticks=20003)),
+            ("close", 4, dict(texture=401)), ("close", 4, dict(ticks=22000)),
+        ):
+            data = copy.deepcopy(history)
+            data[phase][index].update(patch)
+            with self.subTest(phase=phase, patch=patch), self.assertRaises(ValueError):
+                check(data)
+        history["close"][1]["drained"] = False
+        with self.assertRaisesRegex(ValueError, "callback mismatch Marker"):
+            verify(history)
 
     def module_capture(self):
         base, journal, expected, args = self.retained()
