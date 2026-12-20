@@ -166,7 +166,14 @@ The managed backup Assembly-CSharp.dll had SHA-256
 and the generated Assembly-CSharp.cpp had SHA-256
 `f31c4f4ecec78c552559faee8054dcafd19d381a6cfab09d744a897a712716df`.
 The fixture deliberately preserved the adapter types while stripping was
-enabled. The retained log reports one successful cleanup.
+enabled. The retained log reports one successful cleanup. The generated
+OnDisable method has one drain call site. Replay follows its returned
+status through boxing and concatenation to the adapter's Report call.
+After two Disable calls, a successful managed read takes the failure
+branch. The other branch checks the native read on the same buffer
+against Drained and passes the result to CameraScenario.Require.
+These are checks of this compiler's emitted statements. The log captures
+the final scenario verification without individual post-disable read counts.
 
 This was a graphics-free cooperative player. No third-party title, stereo
 submission, late attachment or headset profile was exercised.
