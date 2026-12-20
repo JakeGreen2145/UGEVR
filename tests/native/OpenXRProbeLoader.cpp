@@ -250,7 +250,7 @@ XrResult XRAPI_CALL xrBeginSession(XrSession s, const XrSessionBeginInfo* info) 
 XrResult XRAPI_CALL xrEndSession(XrSession s) {
 #ifdef UGEVR_ACTION_PROBE
     if (s != session || currentState != XR_SESSION_STATE_STOPPING || !running ||
-        phase != Phase::Idle || ends || submitted != 4) return Fail(Order);
+        phase != Phase::Idle || ends || submitted != script::FirstRunPairs()) return Fail(Order);
 #else
     if (!restartProbe || s != session || currentState != XR_SESSION_STATE_STOPPING ||
         !running || phase != Phase::Idle || ends || emptyFrames != 1) return Fail(Order);

@@ -5,9 +5,9 @@ $log = [IO.Path]::GetTempFileName()
 $cleanup = 'OPENXR_PROBE_CLEANUP phase=Drained tick=10 failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=Skipped finished=10 color=0 space=0 session=0 instance=0 '
 $ok = 'OPENXR_PROBE_OK pairs=8 time=88888888 passes=35 '
 
-function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle) {
+function Read-Fixture([string[]]$lines, [int]$code=0, [switch]$FocusCycle, [switch]$RestartCycle, [switch]$ResizeCycle, [switch]$Jitter, [switch]$Injected, [switch]$MatchedDepth, [switch]$ScaledDepth, [switch]$SleepCycle) {
     [IO.File]::WriteAllLines($log, $lines)
-    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth -SleepCycle:$SleepCycle
+    & $reader -Log $log -ExitCode $code -FocusCycle:$FocusCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:$Injected -Jitter:$Jitter -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth -SleepCycle:$SleepCycle
 }
 
 try {
@@ -15,6 +15,23 @@ try {
     $start = '[Info   :Unity VR injector proof of concept] OpenXR Built-in D3D11 selected.'
     $stop = $cleanup.Replace('OPENXR_PROBE_CLEANUP','[Info   :Unity VR injector proof of concept] OpenXR cleanup')
     if (!(Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected).passed) { throw 'Injected evidence rejected' }
+    # Never pass RunPlayer. A second recipient must be rejected before staging.
+    foreach ($flag in 'LocalActionClient','BindingClient','ActionClient') {
+        $extra = @{ $flag = $true }
+        try {
+            & "$PSScriptRoot\Test-UnityOpenXRProbe.ps1" -JitterProfile Touch @extra
+            throw "Jitter accepted $flag"
+        } catch {
+            if ($_.Exception.Message -cne 'Choose only one action recipient.') { throw }
+        }
+    }
+    $long = @($start,$stop.Replace('=10','=24'),$route.Replace('pairs=8','pairs=22'),
+        $cleanup.Replace('=10','=24'),'OPENXR_PROBE_OK pairs=22 time=244444442 passes=45 ')
+    if (!(Read-Fixture $long -Injected -Jitter).passed -or (Read-Fixture $long -Injected).passed -or
+        (Read-Fixture @($start,$stop,$route,$cleanup,$ok) -Injected -Jitter).passed) { throw 'Wrong jitter projection isolation' }
+    foreach ($key in 'tick=24','pairs=22','time=244444442') {
+        if ((Read-Fixture ($long.Replace($key,'bad')) -Injected -Jitter).passed) { throw "Jitter accepted altered $key" }
+    }
     $frames = 2,3,4,5,6,12,13,14
     $times = 11111111,22222222,33333333,44444444,55555555,5122222221L,5133333332L,5144444443L
     $sleepTrace = @($start) + @(0..7 | ForEach-Object {

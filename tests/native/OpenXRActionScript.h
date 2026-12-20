@@ -5,6 +5,15 @@ unsigned actions, suggestions, spaces, attached, syncs, poses, removed, closed;
 uint64_t lastSync;
 bool refuseDestroy, refuseSync;
 bool expectCustom;
+unsigned jitterProfile;
+unsigned FirstRunPairs() { return jitterProfile ? 15u : 4u; }
+// Pair 16 is the restart boundary. The recipient explicitly binds again
+// after that pair, before the held sample at scenario step 16.
+float Pressure() {
+    constexpr float levels[] = {0, .9f, 0, 0, 0, .790f, .810f, .799f, .601f, .599f,
+        .810f, .021f, .800f, .019f, .800f, .750f, .9f, .9f, 0, 0, 0, .810f, .599f};
+    return syncs < _countof(levels) ? levels[syncs] : 0;
+}
 char pathNames[40][XR_MAX_PATH_LENGTH]{};
 XrPath observed[24]{};
 const XrPath left = 11, right = 12, touch = 13, index = 14;
@@ -94,26 +103,29 @@ XrResult XRAPI_CALL xrSyncActions(XrSession s, const XrActionsSyncInfo* info) {
 }
 XrResult XRAPI_CALL xrGetCurrentInteractionProfile(XrSession s, XrPath user, XrInteractionProfileState* out) {
     if (s != session || (user != left && user != right)) return Fail(Order);
-    out->interactionProfile = begins == 1 ? touch : index;
+    out->interactionProfile = (jitterProfile ? jitterProfile : begins) == 1 ? touch : index;
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL xrGetActionStateVector2f(XrSession s, const XrActionStateGetInfo* q, XrActionStateVector2f* out) {
     if (!valid(s,q,101)) return Fail(Order);
     out->isActive = XR_TRUE;
-    if (Held()) out->currentState = Right(q->subactionPath) ? XrVector2f{0,-.4f} : XrVector2f{.6f,0};
+    if (!jitterProfile && Held()) out->currentState = Right(q->subactionPath) ? XrVector2f{0,-.4f} : XrVector2f{.6f,0};
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL xrGetActionStateFloat(XrSession s, const XrActionStateGetInfo* q, XrActionStateFloat* out) {
     const bool trigger = valid(s,q,102);
     if (!trigger && !valid(s,q,103)) return Fail(Order);
     out->isActive = XR_TRUE;
-    if (Held()) out->currentState = trigger ? (Right(q->subactionPath) ? .75f : .9f) : .25f;
+    if (jitterProfile) out->currentState = trigger && Right(q->subactionPath) ? Pressure() : 0;
+    else if (Held()) out->currentState = trigger ? (Right(q->subactionPath) ? .75f : .9f) : .25f;
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL xrGetActionStateBoolean(XrSession s, const XrActionStateGetInfo* q, XrActionStateBoolean* out) {
     if (!valid(s,q,104)) return Fail(Order);
     out->isActive = XR_TRUE;
-    out->currentState = Held() && Right(q->subactionPath);
+    bool pushed = jitterProfile ? syncs == 1 || (syncs >= 5 && syncs <= 9) ||
+        (syncs >= 14 && syncs <= 17) || syncs == 21 : Held();
+    out->currentState = pushed && Right(q->subactionPath);
     return XR_SUCCESS;
 }
 XrResult XRAPI_CALL xrGetActionStatePose(XrSession s, const XrActionStateGetInfo* q, XrActionStatePose* out) {
@@ -140,8 +152,8 @@ XrResult Poll(XrEventDataBuffer* out) {
         XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_FOCUSED};
     if (!attached) return Fail(Order);
     if (eventDelivered) { eventDelivered = false; return XR_EVENT_UNAVAILABLE; }
-    if (eventIndex == _countof(steps) || (eventIndex == 5 && submitted < 4)) return XR_EVENT_UNAVAILABLE;
-    if (eventIndex == 5 && (validPairs != 4 || syncs != 4)) return Fail(Order);
+    if (eventIndex == _countof(steps) || (eventIndex == 5 && submitted < FirstRunPairs())) return XR_EVENT_UNAVAILABLE;
+    if (eventIndex == 5 && (validPairs != FirstRunPairs() || syncs != FirstRunPairs())) return Fail(Order);
     currentState = steps[eventIndex++];
     XrEventDataSessionStateChanged event{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr, session, currentState,
         predicted + eventIndex};
@@ -151,6 +163,12 @@ XrResult Poll(XrEventDataBuffer* out) {
 }
 }
 EXPORT void __cdecl ProbeFailActionSync() { script::refuseSync = true; }
+EXPORT int __cdecl ProbeEnableJitter(unsigned profile) {
+    if (script::jitterProfile || script::attached || script::expectCustom || begins || (profile != 1 && profile != 2))
+        return 0;
+    script::jitterProfile = profile;
+    return 1;
+}
 EXPORT void __cdecl ProbeExpectCustomBindings() { script::expectCustom = true; }
 EXPORT const char* __cdecl ProbeSuggestedPath(unsigned row) {
     if (!destroyed || failure || script::suggestions != 2 || row >= 24) return nullptr;

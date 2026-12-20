@@ -15,11 +15,16 @@ param(
     [switch]$ResizeCycle,
     [switch]$EdgeOcclusion,
     [switch]$ActionClient,
+    [ValidateSet('Touch','Index',IgnoreCase=$false)][string]$JitterProfile,
     [switch]$LocalActionClient,
     [switch]$BindingClient,
     [switch]$PoseClient
 )
 $ErrorActionPreference = 'Stop'
+if ($JitterProfile) {
+    if ($LocalActionClient -or $BindingClient -or $ActionClient) { throw 'Choose only one action recipient.' }
+    $LocalActionClient = $true
+}
 if ($SleepCycle -and (!$RunPlayer -or !$InjectorArchive -or !$ArchiveSha256 -or $FocusCycle -or
     $RestartCycle -or $ResizeCycle -or $SessionLoss -or $LocalSpace -or $ColorSpace -or $EdgeOcclusion -or
     $MatchedDepth -or $ScaledDepth -or $ActionClient -or $BindingClient -or $LocalActionClient -or $PoseClient)) {
@@ -206,7 +211,7 @@ try {
         if ($LocalActionClient) {
             # Older recording-only packages have the same marker. Check the actual API before starting Unity.
             & "$source\BuildLocalActionObserver.ps1" -Injector "$payload\BepInEx\plugins\UnityVRInjector\UnityVRInjector.dll" `
-                -Core "$payload\BepInEx\core\BepInEx.dll" -Output "$project\LocalActionObserver.dll" -UnityManaged "$managed\UnityEngine"
+                -Core "$payload\BepInEx\core\BepInEx.dll" -Output "$project\LocalActionObserver.dll" -Jitter:([bool]$JitterProfile) -UnityManaged "$managed\UnityEngine"
         }
         Copy-Item -LiteralPath "$project\package\distribution.yaml" -Destination $logs
     } else {
@@ -243,7 +248,11 @@ try {
             $config = "$player\BepInEx\config\dev.codex.unityvrinjector.cfg"
             if (Test-Path -LiteralPath $config) { throw 'Expected an unconfigured local probe.' }
             '[Input]','EnableOpenXRLocalPlayer = true' | Set-Content -Encoding ASCII -LiteralPath $config
-            foreach ($path in $config,"$source\LocalActionObserver.cs","$source\BuildLocalActionObserver.ps1","$source\ReadLocalActions.ps1") {
+            $inputs = @($config,"$source\BuildLocalActionObserver.ps1")
+            if ($JitterProfile) {
+                $inputs += "$source\WestConfirmObserver.cs","$source\ReadWestConfirmHost.ps1","$repo\tests\OpenXRBindings\ReadWestConfirmJitter.ps1"
+            } else { $inputs += "$source\LocalActionObserver.cs","$source\ReadLocalActions.ps1" }
+            foreach ($path in $inputs) {
                 $hashes[(Split-Path $path -Leaf)] = (Get-FileHash -LiteralPath $path).Hash
             }
         }
@@ -281,6 +290,7 @@ try {
             $options += '-ugevrPairedActions'
             if ($BindingClient) { $options += @('-ugevrProbeBindings',$selection) }
             if ($LocalActionClient) { $options += '-ugevrLocalActionClient' }
+            if ($JitterProfile) { $options += @('-ugevrProbeJitter',$JitterProfile) }
             $hashes['actionSource'] = (Get-FileHash -LiteralPath "$repo\tests\native\OpenXRActionScript.h").Hash
         }
         if ($SessionLoss) { $options += '-ugevrSessionLoss' }
@@ -378,11 +388,14 @@ try {
             }
         }
     } else {
-        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -SleepCycle:$SleepCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
+        $report = & "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode $playerExit -FocusCycle:$FocusCycle -SleepCycle:$SleepCycle -RestartCycle:$RestartCycle -ResizeCycle:$ResizeCycle -Injected:([bool]$InjectorArchive) -Jitter:([bool]$JitterProfile) -MatchedDepth:$MatchedDepth -ScaledDepth:$ScaledDepth
     }
     if ($ActionClient -or $EdgeOcclusion) {
         try {
-            if ($LocalActionClient) {
+            if ($JitterProfile) {
+                $profileNumber = if ($JitterProfile -ceq 'Touch') { 1 } else { 2 }
+                $report.jitter = & "$source\ReadWestConfirmHost.ps1" -Log $log -Profile $profileNumber
+            } elseif ($LocalActionClient) {
                 $report.localActions = & "$source\ReadLocalActions.ps1" -Log $log
             } elseif ($ActionClient) {
                 $report.actions = & "$PSScriptRoot\Read-UnityOpenXRActions.ps1" -Log $log -BindingClient:$BindingClient
