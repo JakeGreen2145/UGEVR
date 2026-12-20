@@ -16,7 +16,8 @@ namespace Ugevr
         readonly Camera camera;
         readonly Rect viewport;
         readonly PointerEventData data;
-        readonly bool allowDrop;
+        readonly bool allowDrop, orderedInput;
+        long lastSequence;
         readonly List<RaycastResult> hits = new List<RaycastResult>();
         readonly List<GameObject> path = new List<GameObject>();
         GameObject capturedLeaf, capturedPress, capturedDrag;
@@ -28,11 +29,15 @@ namespace Ugevr
             : this(events, selected, false) { }
 
         public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected, bool allowDrop)
+            : this(events, selected, allowDrop, false) { }
+
+        public SyntheticUguiPointer(EventSystem events, GraphicRaycaster selected, bool allowDrop, bool orderedInput)
         {
             if (!events || !selected) throw new ArgumentNullException();
             system = events;
             caster = selected;
             this.allowDrop = allowDrop;
+            this.orderedInput = orderedInput;
             canvas = selected.GetComponent<Canvas>();
             camera = selected.eventCamera;
             if (!camera || !Supported()) throw new ArgumentException("Expected the original active screen camera and root canvas.");
@@ -201,6 +206,18 @@ namespace Ugevr
         public void Sample(GraphicRaycaster selected, object owner, PanelHitMap map, Vector2 eyePixel,
             bool tracked, bool focused, bool pressed, Vector2 scroll)
         {
+            if (AcceptSample(null)) MapFlat(selected, owner, map, eyePixel, tracked, focused, pressed, scroll);
+        }
+
+        public void SampleOrdered(long sequence, GraphicRaycaster selected, object owner, PanelHitMap map,
+            Vector2 eyePixel, bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
+            if (AcceptSample(sequence)) MapFlat(selected, owner, map, eyePixel, tracked, focused, pressed, scroll);
+        }
+
+        void MapFlat(GraphicRaycaster selected, object owner, PanelHitMap map, Vector2 eyePixel,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
             float x = 0, y = 0;
             bool hit = map != null && map.TryMap(eyePixel.x, eyePixel.y, viewport.x, viewport.y,
                 viewport.width, viewport.height, out x, out y);
@@ -210,16 +227,38 @@ namespace Ugevr
         public void SampleCurved(GraphicRaycaster selected, object owner, CylindricalPanelHitMap map, RigidPose ray,
             bool tracked, bool focused, bool pressed, Vector2 scroll)
         {
+            if (AcceptSample(null)) MapCurved(selected, owner, map, ray, tracked, focused, pressed, scroll);
+        }
+
+        public void SampleCurvedOrdered(long sequence, GraphicRaycaster selected, object owner,
+            CylindricalPanelHitMap map, RigidPose ray, bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
+            if (AcceptSample(sequence)) MapCurved(selected, owner, map, ray, tracked, focused, pressed, scroll);
+        }
+
+        void MapCurved(GraphicRaycaster selected, object owner, CylindricalPanelHitMap map, RigidPose ray,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
             float x = 0, y = 0;
             bool hit = map != null && map.TryMap(ray, viewport.x, viewport.y, viewport.width, viewport.height, out x, out y);
             SampleMapped(selected, owner, true, hit, new Vector2(x, y), tracked, focused, pressed, scroll);
         }
 
-        void SampleMapped(GraphicRaycaster selected, object owner, bool curved, bool hit, Vector2 point,
-            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        bool AcceptSample(long? sequence)
         {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiPointer");
             if (dispatching) throw new InvalidOperationException("Recursive pointer sample.");
+            if (!orderedInput) return !sequence.HasValue;
+            if (!sequence.HasValue || sequence.Value <= lastSequence) return false;
+            bool gap = sequence.Value - lastSequence > 1;
+            lastSequence = sequence.Value;
+            if (gap) Cancel();
+            return !gap;
+        }
+
+        void SampleMapped(GraphicRaycaster selected, object owner, bool curved, bool hit, Vector2 point,
+            bool tracked, bool focused, bool pressed, Vector2 scroll)
+        {
             dispatching = true;
             cancelled = false;
             try
