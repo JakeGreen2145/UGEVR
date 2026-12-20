@@ -39,6 +39,16 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_srp_d3d12_bridge_routes_its_offline_controls_only(self):
+        for path in ("scripts/Prepare-UnitySrpD3D12.ps1", "tests/native/UnitySrpD3D12Contract.cpp"):
+            with self.subTest(path=path):
+                plan = r.plan(subject(path))
+                self.assertEqual(plan["route"], "repo")
+                self.assertIn("srp-d3d12-bridge-offline", plan["tests"])
+                self.assertEqual(plan["exclusive"], [])
+        authored = r.plan(subject("diagnostics/UnityIl2CppSrp/BuildUrpAot.cs"))
+        self.assertNotIn("srp-d3d12-bridge-offline", authored["tests"])
+
     def test_visible_ugui_checkpoint_is_exact_and_preserves_headless_routes(self):
         fixture = "diagnostics/UguiPointer/"
         files = [fixture + name for name in ("PointerGame.cs", "SentinelModule.cs",
