@@ -127,3 +127,70 @@ def correlate_latest(session, *, pins_sha256, journal_sha256, player_sha256, cli
     xr.exact(latest["ticks"], submit["submitted"], "different submission tick")
     return dict(result, projectionReturnsSha256=trace_sha256, lastCompletedTicks=latest["ticks"],
                 presentTicks=present, clockProvenanceVerified=False)
+
+
+def verify_transfers(session, *, transfer_sha256, expected_binding, **presentation):
+    """Replay the serial V5 staged copy path against independently observed object IDs."""
+    result = compare_presentation(session, **presentation)
+    pins = xr.document(xr.read(session / "pins.json", presentation["pins_sha256"]))
+    graphics = xr.document(xr.read(session / "graphics.json", pins["graphics.json"]))
+    color = xr.document(xr.read(session / "color.json", pins["color.json"]))
+    trace = xr.document(xr.read(session / "transfers.json", transfer_sha256))
+    xr.fields(trace, "journalSha256 playerSha256 binding lostEvents pairs")
+    xr.exact(trace["journalSha256"], presentation["journal_sha256"], "different observation")
+    xr.exact(trace["playerSha256"], result["playerSha256"], "different player trace")
+    xr.exact(trace["lostEvents"], 0, "incomplete transfer trace")
+
+    xr.fields(expected_binding, "session device queue unityFence privateFence")
+    xr.exact(trace["binding"], expected_binding, "different transfer binding")
+    xr.exact(expected_binding["session"], graphics["session"], "transfer session")
+    xr.exact(expected_binding["device"], graphics["binding"]["device"], "transfer device")
+    limit = 2**64 - 1
+    textures = color["chain"]["textures"]
+    objects = [xr.integer(expected_binding[k], 1, limit)
+               for k in ("device", "queue", "unityFence", "privateFence")]
+    reserved = set(objects + textures)
+    require(len(reserved) == len(objects) + len(textures), "aliased object identities")
+    device, queue, unity, private = objects
+
+    pairs = trace["pairs"]
+    require(type(pairs) is list and len(pairs) == result["retiredPairs"], "transfer count")
+    keys = []
+    previous = 0
+    for serial, pair in enumerate(pairs, 1):
+        xr.fields(pair, "key events")
+        keys.append(pair["key"])
+        events = pair["events"]
+        require(type(events) is list and len(events) == 5, "transfer event count")
+        stage, ready, copy, signal, retire = events
+        xr.fields(stage, "op device fence before ticket outputs")
+        xr.fields(ready, "op fence completed")
+        xr.fields(copy, "op queue inputs texture slices")
+        xr.fields(signal, "op queue fence value result")
+        xr.fields(retire, "op fence completed removedReason")
+        eyes = stage["outputs"]
+        require(type(eyes) is list and len(eyes) == 2 and
+                len({xr.integer(eye, 1, limit) for eye in eyes} - reserved) == 2,
+                "aliased staging textures")
+        before = xr.integer(stage["before"], 0, limit - 1)
+        ticket = xr.integer(stage["ticket"], 1, limit - 1)
+        done = xr.integer(ready["completed"], 1, limit - 1)
+        require(previous <= before < ticket <= done, "Unity fence order")
+        previous = done
+        texture = xr.integer(copy["texture"], 1, limit)
+        require(texture in textures, "foreign swapchain image")
+        if pair["key"] == result["key"]:
+            xr.exact(texture, color["events"][2]["texture"], "different selected image")
+        # The Unity fence may advance for unrelated work. This private fence
+        # starts at zero and only the serial transfer signals it, once per pair.
+        xr.exact(events, [
+            dict(op="stage", device=device, fence=unity, before=before, ticket=ticket, outputs=eyes),
+            dict(op="collect", fence=unity, completed=done),
+            dict(op="copy", queue=queue, inputs=eyes, texture=texture, slices=[0, 1]),
+            dict(op="signal", queue=queue, fence=private, value=serial, result=0),
+            dict(op="retire", fence=private, completed=serial, removedReason=0),
+        ], "transfer sequence")
+    digest = xr.digest(json.dumps(keys, sort_keys=True, separators=(",", ":")).encode())
+    xr.exact(digest, result["projectionsSha256"], "different transfer keys")
+    return dict(result, transfersSha256=transfer_sha256, retiredTransfers=len(pairs),
+                lastUnityCompletion=previous, transferProvenanceVerified=False)

@@ -101,7 +101,8 @@ def check(work):
                 "-v", "diagnostics.UnityV5External.test_receipt")
     require(tests.strip().endswith("OK") and all(re.search(rf"^{name} .*\.\.\. ok$", tests, re.M)
             for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary",
-                         "test_latest_return", "test_grid_interiors")), tests)
+                         "test_latest_return", "test_grid_interiors", "test_transfer_chain",
+                         "test_transfer_refusals")), tests)
     print("PASS V5 external receipt controls")
 
 
