@@ -9,7 +9,8 @@ namespace Ugevr
     public sealed class CooperativeHudConfirm
     {
         readonly CooperativeHudFrames frames;
-        readonly bool orderedInput;
+        readonly bool orderedInput, activateOnRelease;
+        CooperativeHudAction pending;
         long lastSequence;
         object route;
         bool armed;
@@ -17,10 +18,15 @@ namespace Ugevr
         public CooperativeHudConfirm(CooperativeHudFrames frames) : this(frames,false) {}
 
         /// <summary>Ordered input requires a positive, increasing sequence for the lifetime of this gate.</summary>
-        public CooperativeHudConfirm(CooperativeHudFrames frames,bool orderedInput)
+        public CooperativeHudConfirm(CooperativeHudFrames frames,bool orderedInput) :
+            this(frames,orderedInput,false) {}
+
+        /// <summary>Release activation requires one uninterrupted press on the current route.</summary>
+        public CooperativeHudConfirm(CooperativeHudFrames frames,bool orderedInput,bool activateOnRelease)
         {
             this.frames=frames ?? throw new ArgumentNullException(nameof(frames));
             this.orderedInput=orderedInput;
+            this.activateOnRelease=activateOnRelease;
         }
 
         /// <summary>Sample on the HUD thread, passing the receipt the host actually displayed.</summary>
@@ -57,22 +63,30 @@ namespace Ugevr
             {
                 route=null;
                 armed=false;
+                pending=CooperativeHudAction.None;
                 return CooperativeHudAction.None;
             }
             if (!ReferenceEquals(route,current.Route))
             {
                 route=current.Route;
                 armed=false;
+                pending=CooperativeHudAction.None;
             }
             if (!confirmDown && !cancelDown)
             {
                 armed=true;
-                return CooperativeHudAction.None;
+                var released=pending;
+                pending=CooperativeHudAction.None;
+                return released;
             }
-            bool accept=armed && confirmDown!=cancelDown;
+            var action=confirmDown==cancelDown?CooperativeHudAction.None:
+                confirmDown?CooperativeHudAction.Confirm:CooperativeHudAction.Cancel;
+            bool wasArmed=armed;
             armed=false;
-            if (!accept) return CooperativeHudAction.None;
-            return confirmDown?CooperativeHudAction.Confirm:CooperativeHudAction.Cancel;
+            if (!activateOnRelease) return wasArmed?action:CooperativeHudAction.None;
+            if (wasArmed) pending=action;
+            else if (pending!=action) pending=CooperativeHudAction.None;
+            return CooperativeHudAction.None;
         }
     }
 }
