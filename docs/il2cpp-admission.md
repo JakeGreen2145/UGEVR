@@ -55,6 +55,29 @@ producer records linking it to the same GameAssembly and metadata before
 attributing the wrapper to a shipped build. This comparison does not
 qualify a metadata layout or authorize launch.
 
+## Check wrapper identity before interpreting a change
+
+Read `core_wrapper_identity` in `--capabilities` or on each side of
+`--compare-reports`. A `name_match` means the candidate declares the exact
+managed assembly name `UnityEngine.CoreModule`. A file at the expected path
+with another declared name gets `name_mismatch`. Missing or unreadable
+identity evidence gets `unavailable`. In the latter two cases all 42
+wrapper observations must be unknown. The comparison refuses a report
+that attributes a callback marker or even a missing method to such a file.
+
+Check `wrapper_relation` before interpreting a transition:
+
+* `both_absent`, `added` and `removed` describe file presence.
+* `different_hash` means the reports describe different wrapper bytes.
+  A matching assembly name alone cannot tie either file to this player.
+* `same_hash` requires consistent wrapper lengths, name-check outcomes and
+  per-signature bodies. A contradiction stops comparison. Check the original
+  reports and inspector versions before treating a difference as a regression.
+
+The compiled control places two assemblies built from identical callback
+source at the same candidate path in turn. Only the expected assembly name
+yields callback markers. Neither result demonstrates delivery or teardown.
+
 ## Compare shipped declarations
 
 Add `--manifests` to compare the two files used in [renderer candidate selection](il2cpp-renderer-candidates.md).
