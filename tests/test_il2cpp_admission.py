@@ -285,6 +285,11 @@ class Admission(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertNotIn(folder.name, result.stdout.decode())
         self.assertEqual(summary["before"]["bodies"], {"unknown": 42})
+        self.assertEqual(summary["wrapper_relation"], "added")
+        self.assertEqual(summary["before"]["core_wrapper_identity"], "unavailable")
+        self.assertEqual(summary["after"]["core_wrapper_identity"], "name_match")
+        self.assertEqual(audit.compare_reports(second, first)["wrapper_relation"], "removed")
+        self.assertEqual(audit.compare_reports(first, first)["wrapper_relation"], "both_absent")
         self.assertEqual(summary["after"]["finding"], "wrapper_gap")
         self.assertEqual(summary["after"]["report_sha256"], hashlib.sha256(wrapped).hexdigest())
         self.assertEqual(summary["unchanged"], 0)
@@ -334,7 +339,8 @@ class Admission(unittest.TestCase):
         facts = dict(interop_methods=[first], missing_loader_files=[], unverified_loader_files=["example"],
                      hosted_capabilities={"group": dict(required_methods=[first.copy(), second])})
         report = dict(engine_adapter=dict(il2_cpp=facts),
-                      artifacts=[dict(role="interop_wrapper_candidate", state="observed")])
+                      artifacts=[dict(role="interop_wrapper_candidate", state="observed",
+                                      pe=dict(managed=dict(assembly_name="UnityEngine.CoreModule")))])
         partial = audit.capability_evidence(report)
         self.assertEqual(partial["finding"], "incomplete_wrapper_evidence")
         self.assertEqual((partial["unknown_signatures"], partial["unique_signatures"]), (1, 2))
@@ -394,20 +400,25 @@ namespace UnityEngine.SceneManagement {
         }
     }
 }"""
-            reports = []
-            for gap, intact in (("CHANGE", "UNLOAD"), ("UNLOAD", "CHANGE")):
-                wrapper = build_managed(root / gap, "UnityEngine.CoreModule", "1.0.0.0", "1.0",
+            def inspect_wrapper(gap, assembly="UnityEngine.CoreModule"):
+                wrapper = build_managed(root / (assembly + gap), assembly, "1.0.0.0", "1.0",
                                         source.replace(gap, "throw new System.NotSupportedException();")
-                                        .replace(intact, "il2cpp_runtime_invoke();"))
+                                        .replace("UNLOAD", "il2cpp_runtime_invoke();")
+                                        .replace("CHANGE", "il2cpp_runtime_invoke();"))
                 write(player / "BepInEx/interop/UnityEngine.CoreModule.dll", wrapper.read_bytes())
                 result = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py",
                                          "--game-exe", player / "Sample.exe", "--capabilities", "--declarations"],
                                         cwd=player, capture_output=True, check=True, timeout=45)
-                report = json.loads(result.stdout)
+                return json.loads(result.stdout)
+
+            reports = []
+            for gap in ("CHANGE", "UNLOAD"):
+                report = inspect_wrapper(gap)
                 facts = report["engine_adapter"]["il2_cpp"]
                 self.assertFalse(facts["launch_supported"])
                 self.assertEqual(facts["declarations"]["state"], "unsupported_layout")
                 evidence = facts["capability_evidence"]
+                self.assertEqual(evidence["core_wrapper_identity"], "name_match")
                 self.assertEqual(evidence["callback_delivery"], "unknown")
                 self.assertEqual(evidence["callback_pairs"]["onPreRender"], dict(
                     state="paired_markers", get="static_field_marker", set="static_field_marker"))
@@ -416,6 +427,7 @@ namespace UnityEngine.SceneManagement {
                 reports.append(root / (gap + ".json"))
                 reports[-1].write_text(json.dumps(report))
             comparison = audit.compare_reports(*reports)
+            self.assertEqual(comparison["wrapper_relation"], "different_hash")
             self.assertEqual(comparison["before"]["bodies"], comparison["after"]["bodies"])
             for side, gap, intact in (("before", "activeSceneChanged", "sceneUnloaded"),
                                       ("after", "sceneUnloaded", "activeSceneChanged")):
@@ -423,12 +435,41 @@ namespace UnityEngine.SceneManagement {
                 self.assertEqual(pairs[gap], dict(state="wrapper_gap", add="runtime_invoke_marker",
                                                   remove="throwing_stub"))
                 self.assertEqual(pairs[intact]["state"], "paired_markers")
+            retained = root / "retained.json"
+            retained.write_bytes(reports[-1].read_bytes())
+            self.assertEqual(audit.compare_reports(retained, reports[-1])["wrapper_relation"], "same_hash")
+            artifact = next(a for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate")
+            artifact["length"] += 1
+            reports[-1].write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "same wrapper"):
+                audit.compare_reports(retained, reports[-1])
+            artifact["length"] -= 1
             for row in facts["interop_methods"]:
                 if row["signature"] == audit.PRE_RENDER_SET:
                     row["body"] = "unknown_il"
             reports[-1].write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "same wrapper"):
+                audit.compare_reports(retained, reports[-1])
             camera = audit.compare_reports(*reports)["after"]["callback_pairs"]["onPreRender"]
             self.assertEqual(camera["state"], "inconclusive")
+            # Same source and destination filename, different managed assembly name.
+            other = inspect_wrapper("UNLOAD", "Other.CoreModule")
+            other_facts = other["engine_adapter"]["il2_cpp"]
+            evidence = other_facts["capability_evidence"]
+            self.assertEqual(evidence["core_wrapper_identity"], "name_mismatch")
+            self.assertEqual(evidence["finding"], "dependency_unavailable")
+            self.assertIn("different assembly", evidence["next_step"])
+            self.assertEqual(evidence["unknown_signatures"], 42)
+            self.assertFalse(other_facts["launch_supported"])
+            reports[-1].write_text(json.dumps(other))
+            compared = audit.compare_reports(retained, reports[-1])
+            self.assertEqual(compared["after"]["core_wrapper_identity"], "name_mismatch")
+            self.assertTrue(all(p["state"] == "unavailable" for p in compared["after"]["callback_pairs"].values()))
+            getter = next(row for row in other_facts["interop_methods"] if row["signature"] == audit.PRE_RENDER_GET)
+            getter["body"] = "static_field_marker"
+            reports[-1].write_text(json.dumps(other))
+            with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
+                audit.compare_reports(retained, reports[-1])
 
     def test_partial_camera_wrappers(self):
         for setter, state in (("not_observed", "wrapper_gap"), ("ambiguous", "wrapper_gap"),

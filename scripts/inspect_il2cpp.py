@@ -267,16 +267,29 @@ def callback_pairs(methods):
 
 def capability_evidence(report):
     facts = report["engine_adapter"]["il2_cpp"]
-    state = next((a["state"] for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"),
-                 "unknown")
+    wrapper = next((a for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"), {})
+    state = wrapper.get("state", "unknown")
+    managed = (wrapper.get("pe") or {}).get("managed") or {}
+    name = managed.get("assembly_name")
+    if state != "observed" or not isinstance(name, str) or not name:
+        identity = "unavailable"
+    elif name == "UnityEngine.CoreModule":
+        identity = "name_match"
+    else:
+        identity = "name_mismatch"
     methods = wrapper_methods(facts)
+    if identity != "name_match" and any(body != "unknown" for body in methods.values()):
+        raise ValueError("Wrapper observations require the CoreModule assembly identity.")
 
     gaps = {}
     for signature, body in methods.items():
         if body in WRAPPER_GAPS:
             gaps.setdefault(body, []).append(signature)
     unknown = sum(body in ("unknown", "unknown_il") for body in methods.values())
-    if state != "observed" or all(body == "unknown" for body in methods.values()):
+    if identity == "name_mismatch":
+        finding = "dependency_unavailable"
+        action = "The candidate declares a different assembly. Supply the build-matched UnityEngine.CoreModule wrapper."
+    elif all(body == "unknown" for body in methods.values()):
         finding = "dependency_unavailable"
         action = "Supply readable CoreModule interop attributable to this exact build."
     elif gaps:
@@ -288,7 +301,7 @@ def capability_evidence(report):
     else:
         finding = "wrapper_rows_observed"
         action = "Review individual invocation markers and compare matching producer evidence."
-    return dict(core_wrapper_state=state, finding=finding, next_step=action,
+    return dict(core_wrapper_state=state, core_wrapper_identity=identity, finding=finding, next_step=action,
                 unique_signatures=len(methods), unknown_signatures=unknown, wrapper_gaps=gaps,
                 callback_pairs=callback_pairs(methods), callback_delivery="unknown",
                 missing_loader_files=len(facts["missing_loader_files"]),
@@ -385,6 +398,8 @@ def report_snapshot(path):
         identity = {k: saved[k] for k in ("inputs_sha256", "player_sha256", "generated_sha256", "core_wrapper_sha256")}
         hashes = [*files.values(), adapter["inputs_sha256"], *identity["generated_sha256"].values()]
         if wrapper["state"] == "observed":
+            if type(wrapper["length"]) is not int or wrapper["length"] <= 0:
+                raise ValueError()
             hashes.append(wrapper["sha256"])
         if (not all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
                 or identity_digest(identity) != saved["identity_sha256"]):
@@ -400,11 +415,12 @@ def report_snapshot(path):
         methods = wrapper_methods(facts)
         if (len(methods) != 42
                 or any(not isinstance(s, str) or not s or len(s) > 512 for s in methods)
-                or not set(methods.values()) <= BODY_STATES
-                or (wrapper["state"] == "absent" and set(methods.values()) != {"unknown"})):
+                or not set(methods.values()) <= BODY_STATES):
             raise ValueError()
         capabilities = capability_evidence(report)
         summary = dict(report_sha256=hashlib.sha256(raw).hexdigest(), wrapper_sha256=wrapper["sha256"],
+                       wrapper_length=wrapper["length"] if wrapper["state"] == "observed" else None,
+                       core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
                        callback_pairs=capabilities["callback_pairs"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary
@@ -419,8 +435,20 @@ def compare_reports(original, prepared):
         raise ValueError("Player identity mismatch: " + ", ".join(k for k in PLAYER if before[k] != after[k]))
     if old.keys() != new.keys():
         raise ValueError("Reports cover different signature sets.")
+    left, right = first["wrapper_sha256"], second["wrapper_sha256"]
+    if left is None:
+        relation = "both_absent" if right is None else "added"
+    elif right is None:
+        relation = "removed"
+    elif left != right:
+        relation = "different_hash"
+    else:
+        relation = "same_hash"
+        if (first["wrapper_length"] != second["wrapper_length"]
+                or first["core_wrapper_identity"] != second["core_wrapper_identity"] or old != new):
+            raise ValueError("Conflicting observations for the same wrapper SHA-256. Check the original reports and reader versions.")
     changes = Counter((body, new[key]) for key, body in old.items() if body != new[key])
-    return dict(player_pairing="four_reported_files_matched", before=first, after=second,
+    return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
                 wrapper_provenance="unverified", native_callability="unknown", stripping="unknown",
