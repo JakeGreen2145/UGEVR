@@ -990,6 +990,24 @@ class Worker(unittest.TestCase):
         result.testsRun = 2
         inspection_offline.require_full_result(result, 2)
 
+    def test_inspection_loader_cases_must_be_collected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture = root / inspection_offline.SUITE
+            fixture.parent.mkdir()
+            methods = "".join(f"    def {name}(self): pass\n"
+                              for name in sorted(inspection_offline.REQUIRED_CASES))
+            complete = "import unittest\nclass Inspect(unittest.TestCase):\n" + methods
+            fixture.write_text(complete, encoding="utf-8")
+            suite = inspection_offline.load_suite(root)
+            self.assertEqual(suite.countTestCases(), len(inspection_offline.REQUIRED_CASES))
+
+            fixture.write_text(complete + "\ndef load_tests(loader, tests, pattern):\n"
+                               "    return unittest.TestSuite(list(list(tests)[0])[:-1])\n",
+                               encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Custom inspection load_tests"):
+                inspection_offline.load_suite(root)
+
     def test_inspection_archive_pin_refuses_unknown_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

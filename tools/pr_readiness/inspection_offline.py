@@ -71,10 +71,12 @@ def load_suite(root):
     spec = importlib.util.spec_from_file_location("ugevr_inspection_fixture", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    require(not hasattr(module, "load_tests"), "Custom inspection load_tests is not allowed")
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromModule(module)
-    require(not loader.errors and suite.countTestCases() > 0 and
-            REQUIRED_CASES <= set(loader.getTestCaseNames(module.Inspect)),
+    collected_ids = {case.id() for group in suite for case in group}
+    required_ids = {f"{module.__name__}.Inspect.{name}" for name in REQUIRED_CASES}
+    require(not loader.errors and required_ids <= collected_ids,
             "Inspection suite or required loader regression is missing")
     return suite
 
