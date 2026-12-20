@@ -122,6 +122,8 @@ The [command buffer check](il2cpp-admission.md#check-command-buffer-disposal) di
 
 The [buffer ownership reader](il2cpp-admission.md#check-command-buffer-ownership) matched pointer storage, finalizer routing, release followed by clearing and the release receiver in retained #370 source. These observations leave actual native release and render-thread drain unknown.
 
+The [camera return checks](il2cpp-admission.md#trace-the-camera-return-values) matched five calls and two type pairs in retained #370 source. Synthetic cases caught discarded results and mismatched output types. The four saved title reports lack this source evidence.
+
 The [callback reader](il2cpp-admission.md#check-callback-arguments-and-subscription-fields) matched three argument paths and four subscription field updates in retained #370 source. Delivery and removal in shipped players remain unknown.
 
 The [render event reader](il2cpp-admission.md#check-render-event-arguments) matched five call patterns in retained #370 source. Synthetic controls caught swapped callback and data pointers despite unchanged body markers. Shipped callback delivery remains unverified.

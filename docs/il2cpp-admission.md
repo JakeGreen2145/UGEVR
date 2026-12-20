@@ -214,6 +214,32 @@ Conflicting observations for identical source hashes stop comparison.
 These checks do not cover active scene selection, object lifetime, frame
 timing or the values returned. Camera identity and same-frame pose stay unknown.
 
+### Trace the camera return values
+
+If both dispatch markers match, check `camera_paths.checks` under
+`--capabilities`. A getter can still call the right method and discard its
+result. `--compare-reports` lists these changes in `camera_path_comparison`
+separately from method and target bodies.
+
+| Check | Pattern in the retained Unity 2019 source |
+| --- | --- |
+| `main.return` | The zero-argument engine call stores a camera pointer and the method returns that local. |
+| `position.return`, `rotation.return` | The getter passes its receiver and the address of its zeroed local to the exact injected symbol, then returns the copied result. |
+| `position.output`, `rotation.output` | The injected method declares a transform pointer and a Vector3 or Quaternion output pointer and forwards the receiver and output parameter to the resolved engine call. |
+| `position.pair`, `rotation.pair` | Both patterns match. Compare the getter local's generated type with the engine call's output type within this build. |
+
+For example, `different_type` flags mismatched suffixes even if both sides
+name a Quaternion. Suffixes may change between builds. The reader compares
+the resulting classifications across reports, never the suffixes themselves.
+An unavailable or ambiguous definition leaves dependent checks `unresolved`.
+An unfamiliar body yields `not_observed` and its pair remains `unresolved`.
+Older eligible reports without this group show `not_recorded`.
+
+Both retained #370 CoreModule fragments together matched five call patterns
+and two type pairs. The four saved title reports have no matching source
+inputs to compare. These observations cannot establish what camera or pose
+a player returned, or whether both samples came from one frame.
+
 ## Check command buffer disposal
 
 The hosted stereo scheduler creates a command buffer, records a plugin event,
