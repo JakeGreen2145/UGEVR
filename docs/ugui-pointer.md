@@ -98,7 +98,10 @@ reaches its cancel handler and clears owned selection. Mixed actions and
 held levels do not repeat. Focus, capture or selection loss cancels ownership
 and requires neutral input before reacquisition. Call `Cancel()` if samples
 stop and dispose on teardown. Automatic navigation and wrapping remain
-outside the navigation adapter.
+outside the navigation adapter. Hosts can opt into release submission
+with `submitOnRelease`. Press captures the owned selection and a clean
+release dispatches once. Mixed input, focus or selection loss, and
+teardown discard the pending submit. The default dispatches on press.
 
 ## Optional committed text
 

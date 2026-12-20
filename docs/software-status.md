@@ -283,6 +283,9 @@ The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-reso
 
 ## Workflow evidence
 
+The managed [uGUI navigation fixture](ugui-pointer.md) exercises opt-in
+release submission, interruption, and foreign selection protection.
+
 ### Installation and recovery
 
 [Version 1 settings ZIPs](profile-packages.md#version-1) can use a flat layout or one enclosing folder. The two files must retain their canonical contents. Import requires the reviewed plan for those exact archive bytes and destination state. Offline tests verified rollback and rejected ambiguous roots and extra bytes after a compressed entry. Version 2 component packages still use the canonical format.

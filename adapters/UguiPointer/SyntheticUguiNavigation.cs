@@ -15,15 +15,20 @@ namespace Ugevr
         readonly Selectable initial;
         Selectable owned;
         GameObject ownedSelection;
-        bool armed, dispatching, cancelled, disposed;
+        readonly bool submitOnRelease;
+        bool armed, submitPending, dispatching, cancelled, disposed;
 
-        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial)
+        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial) :
+            this(system, selected, initial, false) {}
+
+        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial, bool submitOnRelease)
         {
             if (!system || !selected || !initial) throw new ArgumentNullException();
             this.system = system;
             canvas = selected;
             camera = canvas.worldCamera;
             this.initial = initial;
+            this.submitOnRelease = submitOnRelease;
             if (!SurfaceCurrent() || !Eligible(initial))
                 throw new ArgumentException("Expected an active screen-camera canvas and an owned selectable.");
         }
@@ -100,22 +105,33 @@ namespace Ugevr
 
                 if (direction == MoveDirection.None && !submit && !cancel)
                 {
+                    if (submitPending)
+                    {
+                        submitPending = false;
+                        DispatchSubmit();
+                    }
                     if (!owned) Select(initial);
                     armed = CanDispatch() && OwnsSelection();
+                    return;
+                }
+                if (submitPending)
+                {
+                    if (!submit || cancel || direction != MoveDirection.None) submitPending = false;
                     return;
                 }
                 if (!armed) return;
                 armed = false;
                 if ((submit && cancel) || ((submit || cancel) && direction != MoveDirection.None)) return;
-                if (submit || cancel)
+                if (submit)
                 {
-                    var data = new BaseEventData(system);
-                    if (submit) ExecuteEvents.Execute(owned.gameObject, data, ExecuteEvents.submitHandler);
-                    else
-                    {
-                        ExecuteEvents.Execute(owned.gameObject, data, ExecuteEvents.cancelHandler);
-                        cancelled = true;
-                    }
+                    if (submitOnRelease) submitPending = true;
+                    else DispatchSubmit();
+                    return;
+                }
+                if (cancel)
+                {
+                    ExecuteEvents.Execute(owned.gameObject, new BaseEventData(system), ExecuteEvents.cancelHandler);
+                    cancelled = true;
                     return;
                 }
                 var from = owned;
@@ -132,6 +148,7 @@ namespace Ugevr
                     if (!CanDispatch() || !OwnsSelection())
                     {
                         armed = false;
+                        submitPending = false;
                         ClearSelection();
                     }
                 }
@@ -139,10 +156,16 @@ namespace Ugevr
             }
         }
 
+        void DispatchSubmit()
+        {
+            ExecuteEvents.Execute(owned.gameObject, new BaseEventData(system), ExecuteEvents.submitHandler);
+        }
+
         public void Cancel()
         {
             cancelled = true;
             armed = false;
+            submitPending = false;
             if (dispatching) return;
             dispatching = true;
             try { ClearSelection(); }

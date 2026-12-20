@@ -96,6 +96,28 @@ static class NavigationChecks
         events.SetSelectedGameObject(null);
         Sample(); nav.Dispose();
         Check(null,"X:deselect A:select A:deselect");
-        Console.WriteLine("PASS explicit uGUI navigation, submit/cancel, focus and ownership loss, neutral rearm and foreign selection protection");
+        using var release=new SyntheticUguiNavigation(events,canvas,a,submitOnRelease:true);
+        void Hold(bool submit=false, bool cancel=false, MoveDirection direction=MoveDirection.None, bool focused=true) =>
+            release.Sample(canvas,true,focused,direction,submit,cancel);
+
+        Hold(submit:true); Hold(); Hold(submit:true); Hold(submit:true);
+        Check(a.gameObject,"A:select");
+        Hold(); Hold();
+        Check(a.gameObject,"A:submit");
+        Hold(submit:true); Hold(submit:true,direction:MoveDirection.Right); Hold(submit:true); Hold();
+        Hold(submit:true); Hold(cancel:true); Hold();
+        Check(a.gameObject,"");
+        Hold(submit:true); Hold(submit:true,focused:false); Hold(submit:true); Hold();
+        Check(a.gameObject,"A:deselect A:select");
+
+        Hold(submit:true);
+        callback=(target,kind) => { if (kind=="submit") events.SetSelectedGameObject(foreign.gameObject); };
+        Hold(); Hold(); release.Cancel();
+        Check(foreign.gameObject,"A:submit A:deselect X:select");
+        callback=null;
+        events.SetSelectedGameObject(null);
+        Hold(); Hold(submit:true); release.Dispose();
+        Check(null,"X:deselect A:select A:deselect");
+        Console.WriteLine("PASS explicit uGUI navigation, release submit, focus and ownership loss, neutral rearm and foreign selection protection");
     }
 }
