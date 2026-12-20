@@ -241,6 +241,12 @@ PRE_RENDER_GET = f"{CALLBACK} UnityEngine.Camera::get_onPreRender()"
 PRE_RENDER_SET = f"System.Void UnityEngine.Camera::set_onPreRender({CALLBACK})"
 SCENE = "UnityEngine.SceneManagement.Scene"
 WRAPPER_GAPS = {"not_observed", "ambiguous", "no_il_body", "throwing_stub"}
+SCENE_ACCESSORS = {
+    event: {op: f"System.Void {SCENE}Manager::{op}_{event}(UnityEngine.Events.{arg})"
+            for op in ("add", "remove")}
+    for event, arg in (("sceneUnloaded", f"UnityAction`1<{SCENE}>"),
+                       ("activeSceneChanged", f"UnityAction`2<{SCENE},{SCENE}>"))
+}
 
 
 def callback_pairs(methods):
@@ -260,11 +266,34 @@ def callback_pairs(methods):
         return dict(state=state, **bodies)
 
     result = {"onPreRender": pair("static_field_marker", get=PRE_RENDER_GET, set=PRE_RENDER_SET)}
-    for event, arg in (("sceneUnloaded", f"UnityAction`1<{SCENE}>"),
-                       ("activeSceneChanged", f"UnityAction`2<{SCENE},{SCENE}>")):
-        owner = f"System.Void {SCENE}Manager::"
-        suffix = f"_{event}(UnityEngine.Events.{arg})"
-        result[event] = pair("runtime_invoke_marker", add=owner + "add" + suffix, remove=owner + "remove" + suffix)
+    for event, signatures in SCENE_ACCESSORS.items():
+        result[event] = pair("runtime_invoke_marker", **signatures)
+    return result
+
+
+def scene_lifecycle(methods, generated, dispatch):
+    """List missing observations, never infer delivery or successful unsubscription."""
+    result = {}
+    for event, signatures in SCENE_ACCESSORS.items():
+        missing = []
+        bodies = {}
+        for op, signature in signatures.items():
+            if methods.get(signature) != "runtime_invoke_marker":
+                missing.append("wrapper_" + op)
+            if dispatch["state"] == "inspected":
+                body = generated[signature]
+                if body not in {"body_only", "empty_body", "exception_marker", "ambiguous", "not_observed",
+                                "engine_dispatch_marker"}:
+                    raise ValueError("Invalid generated scene accessor observation.")
+                bodies[op] = body
+                if body not in ("body_only", "engine_dispatch_marker"):
+                    missing.append("generated_" + op)
+        if dispatch["state"] != "inspected":
+            missing.append("source_evidence")
+        elif dispatch["markers"][event] != "callback_dispatch_marker":
+            missing.append("generated_dispatch")
+        result[event] = dict(generated_accessors=bodies, missing_observations=missing,
+                             delivery="unknown", removal="unknown")
     return result
 
 
@@ -304,12 +333,18 @@ def capability_evidence(report):
     else:
         finding = "wrapper_rows_observed"
         action = "Review individual invocation markers and compare matching producer evidence."
-    return dict(core_wrapper_state=state, core_wrapper_identity=identity, finding=finding, next_step=action,
-                unique_signatures=len(methods), unknown_signatures=unknown, wrapper_gaps=gaps,
-                callback_pairs=callback_pairs(methods), callback_delivery="unknown",
-                missing_loader_files=len(facts["missing_loader_files"]),
-                unverified_loader_files=len(facts["unverified_loader_files"]),
-                stripping="unknown", native_callability="unknown")
+    result = dict(core_wrapper_state=state, core_wrapper_identity=identity, finding=finding, next_step=action,
+                  unique_signatures=len(methods), unknown_signatures=unknown, wrapper_gaps=gaps,
+                  callback_pairs=callback_pairs(methods), callback_delivery="unknown",
+                  missing_loader_files=len(facts["missing_loader_files"]),
+                  unverified_loader_files=len(facts["unverified_loader_files"]),
+                  stripping="unknown", native_callability="unknown")
+    if "offline_evidence" in facts:
+        dispatch = retained_dispatch(report)
+        generated = {row["signature"]: row["generated_cpp"] for row in facts["interop_methods"]}
+        result["generated_dispatch"] = dispatch
+        result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
+    return result
 
 
 def declarations(report, exe):
@@ -461,7 +496,8 @@ def report_snapshot(path):
                        wrapper_length=wrapper["length"] if wrapper["state"] == "observed" else None,
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
-                       callback_pairs=capabilities["callback_pairs"], generated_dispatch=retained_dispatch(report))
+                       callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
+                       scene_lifecycle=capabilities["scene_lifecycle"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
@@ -494,6 +530,9 @@ def compare_reports(original, prepared):
         same = old_sources == new_sources
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
+        if same and any(first["scene_lifecycle"][event]["generated_accessors"] !=
+                        second["scene_lifecycle"][event]["generated_accessors"] for event in SCENE_ACCESSORS):
+            raise ValueError("Conflicting scene accessors for the same generated sources.")
         dispatch = dict(source_relation="same_hashes" if same else "different_hashes",
                         changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,

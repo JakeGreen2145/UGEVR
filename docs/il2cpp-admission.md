@@ -77,6 +77,33 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+## Check scene subscription and teardown
+
+Read `scene_lifecycle` in `--capabilities` or on each side of
+`--compare-reports`. Check `sceneUnloaded` and `activeSceneChanged`
+separately. A dispatcher can still exist when its subscription methods
+throw. The inspector joins five observations by exact signature.
+
+| Missing observation | What to inspect |
+| --- | --- |
+| `wrapper_add` or `wrapper_remove` | The corresponding wrapper lacks a runtime invoke marker. Check `callback_pairs` for a stub, unavailable input or unrecognized IL. |
+| `source_evidence` | No eligible generated-source observations are available. The reader leaves `generated_accessors` empty. |
+| `generated_add` or `generated_remove` | The source reader found no unique nonempty body without a recognized exception marker. Check the individual accessor result. |
+| `generated_dispatch` | The expected field access and delegate invocation were not both identified in that event's dispatcher. |
+
+An empty `missing_observations` list means only that the selected static
+markers were present. A `body_only` observation cannot prove what a method
+does. Actual delivery and removal remain unknown. In particular, compare
+the two lifecycle entries even if the wrapper and dispatcher counts agree.
+Conflicting accessor observations for identical source hashes stop comparison.
+
+The retained cooperative camera and graphics snapshots both have dispatcher
+markers for both events. The camera snapshot has four throwing accessor
+wrappers and no observed generated accessor bodies. The graphics snapshot
+has four runtime invoke markers and four generated bodies. These older
+snapshots exercise the signature join in tests only. They do not qualify
+an installed title or replace the source eligibility checks.
+
 ## Check wrapper identity before interpreting a change
 
 Read `core_wrapper_identity` in `--capabilities` or on each side of
