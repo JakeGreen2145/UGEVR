@@ -440,6 +440,47 @@ def callback_source():
     return "".join(parts)
 
 
+def binding_source():
+    parts = {}
+    for key, symbol, result, parameters, call in (
+            ("get", "RenderTexture_GetActive_mAA", "RenderTexture_tAB *", "", ""),
+            ("set", "RenderTexture_SetActive_mBB", "void", "RenderTexture_tAB *", "___rt0"),
+            ("read_target", "Camera_get_targetTexture_mCC", "RenderTexture_tAB *", "Camera_tCD *", "__this"),
+            ("bind_target", "Camera_set_targetTexture_mDD", "void", "Camera_tCD *, RenderTexture_tAB *",
+             "__this, ___value0")):
+        signature = {**audit.ACTIVE_TARGETS, **audit.EYE_STATE}[key]
+        api = signature.split(" ", 1)[1]
+        invoke = f"_il2cpp_icall_func({call});"
+        if result != "void":
+            invoke = f"RenderTexture_tAB * retVal = {invoke}\n  return retVal;"
+        parts[key] = f"""// {signature}
+IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {result} {symbol} (void)
+{{
+  typedef {result} (*{symbol}_ftn) ({parameters});
+  static {symbol}_ftn _il2cpp_icall_func;
+  if (!_il2cpp_icall_func)
+  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");
+  {invoke}
+}}
+"""
+    parts["save_active"] = """// UnityEngine.RenderTexture UnityEngine.RenderTexture::get_active()
+IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR RenderTexture_tAB * RenderTexture_get_active_mEE (void)
+{
+  RenderTexture_tAB * V_0 = NULL;
+  { RenderTexture_tAB * L_0 = RenderTexture_GetActive_mAA(NULL);
+    V_0 = L_0; goto IL_0009; }
+IL_0009:
+  { RenderTexture_tAB * L_1 = V_0; return L_1; }
+}
+"""
+    parts["restore_active"] = definition("UnityEngine.RenderTexture::set_active(UnityEngine.RenderTexture)",
+                                         "RenderTexture_set_active_mFF", """
+  { RenderTexture_tAB * L_0 = ___value0;
+    RenderTexture_SetActive_mBB(L_0, NULL);
+    return; }""")
+    return parts
+
+
 def object_source():
     def method(name, code, body):
         signature = audit.CAMERA_READ["equality"] if name == "equality" else audit.OBJECT_TARGETS[name]
@@ -527,6 +568,86 @@ IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind}_tAC Transform_get_{name}_mEF (void)
 
 
 class Admission(unittest.TestCase):
+    def test_texture_binding_calls(self):
+        parts = binding_source()
+        source = "".join(parts.values())
+
+        def read(text):
+            keys = {*audit.EYE_STATE.values(), *audit.ACTIVE_TARGETS.values()}
+            return audit.binding_observations(audit.definitions([text], keys))
+
+        expected = dict.fromkeys(audit.BINDING_STEPS, "call_marker")
+        expected.update(camera="same_type", texture="same_type")
+        self.assertEqual(read(source)["calls"], expected)
+        self.assertEqual(read(source.replace("_tAB", "_tFE").replace("_tCD", "_tDA"))["calls"], expected)
+        for step, old, new in (
+                ("read_target", "return retVal", "return NULL"),
+                ("bind_target", "__this, ___value0", "___value0, __this"),
+                ("get", "retVal = _il2cpp_icall_func()", "retVal = _il2cpp_icall_func(other)"),
+                ("get", "RenderTexture_tAB * retVal", "RenderTexture_tDA * retVal"),
+                ("get", "RenderTexture_tAB * retVal", "RT * retVal"),
+                ("set", "(___rt0);", "(NULL);"),
+                ("set", "(___rt0);", "(___rt0); _il2cpp_icall_func(other);"),
+                ("save_active", "mAA(NULL)", "mAF(NULL)"),
+                ("save_active", "return L_1", "return NULL"),
+                ("restore_active", "L_0 = ___value0", "L_0 = NULL"),
+                ("restore_active", "mBB(L_0, NULL)", "mBB(NULL, NULL)")):
+            with self.subTest(step=step, change=new):
+                changed = parts[step].replace(old, new)
+                want = dict(expected, texture="unresolved")
+                if step in ("bind_target", "read_target"):
+                    want["camera"] = "unresolved"
+                want[step] = "not_observed"
+                self.assertEqual(read(source.replace(parts[step], changed))["calls"], want)
+        for target, caller in (("get", "save_active"), ("set", "restore_active")):
+            for replacement, state in (("", "not_observed"), (parts[target] * 2, "ambiguous")):
+                view = read(source.replace(parts[target], replacement))
+                self.assertEqual(view["bodies"][target], state)
+                self.assertEqual(view["calls"], dict(expected, texture="unresolved",
+                                                      **{target: "unresolved", caller: "unresolved"}))
+
+    def test_texture_binding_reports(self):
+        parts = binding_source()
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", "".join(parts.values()))
+            parts["set"] = parts["set"].replace("_tAB", "_tAC")
+            parts["bind_target"] = parts["bind_target"].replace("_tCD", "_tCE")
+            other = capture("other", "".join(parts.values()))
+            cpp.unlink()
+            result = audit.compare_reports(good, other)
+            self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+            self.assertEqual(result["binding_comparison"]["bodies"]["changes"], [])
+            self.assertEqual(result["binding_comparison"]["calls"]["changes"], [
+                dict(check=k, before="same_type", after="different_type") for k in ("camera", "texture")])
+            self.assertEqual(result["before"]["texture_bindings"]["restored"], "unknown")
+            self.assertFalse(result["launch_supported"])
+            for fault in ("legacy", "incomplete", "absent", "unpaired", "conflict"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                group = facts["generated_bindings"]
+                if fault == "legacy":
+                    del facts["generated_bindings"]
+                elif fault == "incomplete":
+                    del group["calls"]["get"]
+                elif fault == "absent":
+                    group["bodies"]["set"] = "ambiguous"
+                elif fault == "unpaired":
+                    group["calls"]["save_active"] = "not_observed"
+                else:
+                    group["calls"]["camera"] = "different_type"
+                other.write_text(json.dumps(report))
+                if fault == "legacy":
+                    row = audit.compare_reports(good, other)
+                    self.assertEqual(row["after"]["texture_bindings"]["state"], "not_recorded")
+                    self.assertEqual(row["binding_comparison"]["calls"]["compared"], 0)
+                elif fault == "conflict":
+                    with self.assertRaisesRegex(ValueError, "Conflicting texture bindings"):
+                        audit.compare_reports(good, other)
+                else:
+                    with self.assertRaises(ValueError):
+                        audit.compare_reports(other, other)
+
     def test_object_checks_operands(self):
         def read(text):
             keys = {audit.CAMERA_READ["equality"], *audit.OBJECT_TARGETS.values()}
@@ -1124,6 +1245,7 @@ namespace UnityEngine {
             for row in rows[1:]:
                 del row["generated_cpp"]
             del facts["generated_resources"]
+            del facts["generated_bindings"]
             other.write_text(json.dumps(report))
             comparison = audit.compare_reports(good, other)
             self.assertEqual(comparison["method_changes"]["generated"]["compared"], 19)

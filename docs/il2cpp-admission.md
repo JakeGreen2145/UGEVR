@@ -193,6 +193,33 @@ eligible sources the generated map is empty. Matching markers cannot prove
 that both eyes rendered, the pointer stayed stable, the active texture was
 restored or resources were released.
 
+### Trace active texture save and restore
+
+In the retained Unity 2019 build the public `RenderTexture.active` getter
+and setter call `GetActive` and `SetActive`. Both properties therefore show
+`body_only` in `eye_target.generated` and appear in its list of missing
+direct dispatch markers. Check `texture_bindings` before treating that
+as a gap in the generated call path.
+
+| `texture_bindings.calls` | What the reader checks |
+| --- | --- |
+| `save_active`, `restore_active` | The property getter returns the result of the exact helper and the setter forwards the supplied texture to its helper. |
+| `get`, `set` | The static helper bodies resolve the corresponding engine calls, return the texture pointer or pass the texture argument. |
+| `read_target`, `bind_target` | The camera target getter returns the result for this receiver. The setter forwards the receiver and new target in order. |
+| `camera`, `texture` | The generated camera type agrees across both camera calls and the texture type agrees across all six calls in this build. |
+
+Compare `binding_comparison.bodies` and `binding_comparison.calls` separately.
+A changed operand can leave both helper bodies classified as engine dispatch.
+Missing or ambiguous definitions leave dependent checks `unresolved`.
+An unfamiliar statement pattern gives `not_observed`. Type comparisons
+require all participating patterns and report `same_type` or `different_type`
+without comparing build-specific suffixes across builds. Older eligible
+reports without the group show `not_recorded`.
+
+All six calls and both type checks matched in retained #370 source. These
+patterns cannot prove that a player bound a target, rendered an eye or
+restored the previous active texture.
+
 ## Check camera pose reads
 
 Use `camera_read` in `--capabilities` or on each side of `--compare-reports`
