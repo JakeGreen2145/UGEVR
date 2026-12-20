@@ -198,6 +198,20 @@ POSE_TARGETS = {CAMERA_READ[k]: target_key(LINKS[CAMERA_READ[k].split(" ", 1)[1]
                 for k in ("position", "rotation")}
 GENERATED_BODIES = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body",
                     "ambiguous", "not_observed"}
+EYE_DRAW = {
+    "copy": "System.Void UnityEngine.Camera::CopyFrom(UnityEngine.Camera)",
+    "render": "System.Void UnityEngine.Camera::Render()",
+    "pointer": "System.IntPtr UnityEngine.Texture::GetNativeTexturePtr()",
+}
+EYE_STATE = {
+    "read_target": "UnityEngine.RenderTexture UnityEngine.Camera::get_targetTexture()",
+    "bind_target": "System.Void UnityEngine.Camera::set_targetTexture(UnityEngine.RenderTexture)",
+    "save_active": "UnityEngine.RenderTexture UnityEngine.RenderTexture::get_active()",
+    "restore_active": "System.Void UnityEngine.RenderTexture::set_active(UnityEngine.RenderTexture)",
+    "created": "System.Boolean UnityEngine.RenderTexture::IsCreated()",
+    "release": "System.Void UnityEngine.RenderTexture::Release()",
+    "destroy": "System.Void UnityEngine.Object::Destroy(UnityEngine.Object)",
+}
 SCHEDULER = dict(create=BUFFER + ".ctor()", record="System.Void " + ISSUE, execute="System.Void " + EXECUTE,
                  dispose=BUFFER + "Dispose()", dispose_bool=BUFFER + "Dispose(System.Boolean)")
 
@@ -233,7 +247,8 @@ def enrich(report, exe, player):
             eligibility = reader_eligibility(pristine)
         if eligibility == "eligible":
             folder = player / (exe.stem + "_BackUpThisFolder_ButDontShipItWithYourGame") / "il2cppOutput"
-            index = definitions(sources(folder, hashes), [m["signature"] for m in facts["interop_methods"]])
+            wanted = {m["signature"] for m in facts["interop_methods"]}
+            index = definitions(sources(folder, hashes), wanted.union(EYE_STATE.values()))
             result = "inspected"
         else:
             result = "not_inspected"
@@ -245,6 +260,9 @@ def enrich(report, exe, player):
             method["generated_dispose_call"] = disposal_call(index)
         if index is not None and signature in POSE_TARGETS:
             method["generated_injected_body"] = evidence(index, POSE_TARGETS[signature])
+    if index is not None:
+        for row in eye_state_rows(facts):
+            row["generated_cpp"] = evidence(index, row["signature"])
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
                                               if a["role"] == "interop_wrapper_candidate"), None))
@@ -326,6 +344,49 @@ def scene_lifecycle(methods, generated, dispatch):
             missing.append("generated_dispatch")
         result[event] = dict(generated_accessors=bodies, missing_observations=missing,
                              delivery="unknown", removal="unknown")
+    return result
+
+
+def eye_state_rows(facts):
+    groups = facts["hosted_capabilities"]
+    for name, signature in EYE_STATE.items():
+        group = "object_lifetime" if name == "destroy" else "render_targets"
+        matches = [r for r in groups[group]["required_methods"] if r["signature"] == signature]
+        if len(matches) != 1:
+            raise ValueError("Missing or duplicate eye target requirement.")
+        yield matches[0]
+
+
+def eye_target_evidence(facts, state):
+    """Static evidence for drawing, restoring render state and retiring a private target."""
+    rows = {r["signature"]: r for r in facts["interop_methods"]}
+    extra = list(eye_state_rows(facts))
+    rows.update((r["signature"], r) for r in extra)
+    keys = {**EYE_DRAW, **EYE_STATE}
+    wrappers = {k: rows[sig]["body"] for k, sig in keys.items()}
+    result = dict(source_state=state, wrappers=wrappers, generated={},
+                  missing_wrapper_markers=[k for k, v in wrappers.items() if v != "runtime_invoke_marker"],
+                  rendered="unknown", restored="unknown", released="unknown")
+    count = sum("generated_cpp" in r for r in extra)
+    if state != "inspected":
+        if state != "unverified_reader" and count:
+            raise ValueError("Eye target observations require inspected source.")
+        return result
+    # Earlier readers collected only copy, render and pointer. Never interpret
+    # a partial set of new observations as a legacy report.
+    if count not in (0, len(extra)):
+        raise ValueError("Incomplete generated eye target evidence.")
+    generated = {k: rows[sig]["generated_cpp"] for k, sig in EYE_DRAW.items()}
+    if count:
+        generated.update((k, rows[sig]["generated_cpp"]) for k, sig in EYE_STATE.items())
+    if not set(generated.values()) <= GENERATED_BODIES:
+        raise ValueError("Invalid generated eye target evidence.")
+    if not count:
+        generated.update(dict.fromkeys(EYE_STATE, "not_recorded"))
+    # The single-argument Destroy overload can forward to another managed body.
+    missing = [k for k, body in generated.items() if body != "engine_dispatch_marker"
+               and not (k == "destroy" and body == "body_only")]
+    result.update(generated=generated, missing_generated_markers=missing)
     return result
 
 
@@ -438,6 +499,7 @@ def capability_evidence(report):
         result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
         result["command_buffer"] = command_buffer_evidence(facts, dispatch["state"])
         result["camera_read"] = camera_read_evidence(facts, dispatch["state"])
+        result["eye_target"] = eye_target_evidence(facts, dispatch["state"])
     return result
 
 
@@ -592,7 +654,7 @@ def report_snapshot(path):
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
                        callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
-                       camera_read=capabilities["camera_read"])
+                       camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
@@ -626,6 +688,10 @@ def compare_reports(original, prepared):
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
         if same:
+            left_eye = first["eye_target"]["generated"]
+            right_eye = second["eye_target"]["generated"]
+            if any(len({body, right_eye[k]} - {"not_recorded"}) > 1 for k, body in left_eye.items()):
+                raise ValueError("Conflicting eye target observations for the same generated sources.")
             a, b = first["camera_read"], second["camera_read"]
             if a["generated"] != b["generated"] or any(
                     len({v, b["injected"][k]} - {"not_recorded"}) > 1 for k, v in a["injected"].items()):

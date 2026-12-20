@@ -284,6 +284,21 @@ class Declarations(unittest.TestCase):
             self.assertEqual(audit.declarations(report, exe)["state"], "metadata_unavailable")
 
 
+def compile_interop_runtime(root):
+    runtime = build_managed(root / "runtime", "Il2CppInterop.Runtime", "1.0.0.0", "1.0", """
+namespace Il2CppInterop.Runtime {
+    public static class IL2CPP {
+        public static void il2cpp_field_static_get_value() {}
+        public static void il2cpp_field_static_set_value() {}
+        public static void il2cpp_runtime_invoke() {}
+    }
+}""")
+    (root / "Directory.Build.targets").write_text(
+        '<Project><ItemGroup><Reference Include="Il2CppInterop.Runtime">'
+        f'<HintPath>$(MSBuildThisFileDirectory){runtime.relative_to(root)}</HintPath>'
+        '</Reference></ItemGroup></Project>')
+
+
 def generated_capture(temp):
     """Return a synthetic CoreModule path and an isolated report writer."""
     player = Path(temp) / "Player"
@@ -305,6 +320,102 @@ def generated_capture(temp):
 
 
 class Admission(unittest.TestCase):
+    def test_eye_target_wrappers_and_generated_cleanup(self):
+        source = """
+using static Il2CppInterop.Runtime.IL2CPP;
+namespace UnityEngine {
+    public class Camera {
+        public void CopyFrom(Camera source) { il2cpp_runtime_invoke(); }
+        public void Render() { il2cpp_runtime_invoke(); }
+        public RenderTexture targetTexture {
+            get { il2cpp_runtime_invoke(); return null; }
+            set { il2cpp_runtime_invoke(); }
+        }
+    }
+    public class Texture {
+        public System.IntPtr GetNativeTexturePtr() { il2cpp_runtime_invoke(); return default; }
+    }
+    public class RenderTexture : Texture {
+        public static RenderTexture active {
+            get { il2cpp_runtime_invoke(); return null; }
+            set { RESTORE }
+        }
+        public bool IsCreated() { il2cpp_runtime_invoke(); return true; }
+        public void Release() { il2cpp_runtime_invoke(); }
+    }
+    public class Object {
+        public static void Destroy(Object obj) { il2cpp_runtime_invoke(); }
+    }
+}"""
+        def dispatch(signature):
+            result, api = signature.split(" ")
+            symbol = api.split("(")[0].split(".")[-1].replace("::", "_") + "_mAB"
+            body = (f'  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}");\n'
+                    '  _il2cpp_icall_func();')
+            if api == "UnityEngine.Object::Destroy(UnityEngine.Object)":
+                body = "  forward();"
+            kind = {"System.Void": "void", "System.IntPtr": "intptr_t", "System.Boolean": "bool",
+                    "UnityEngine.RenderTexture": "RenderTexture_t *"}[result]
+            return (f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind} {symbol} (void)\n"
+                    "{\n" + body + "\n}\n")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cpp, capture = generated_capture(root)
+            compile_interop_runtime(root)
+            core = root / "Player/BepInEx/interop/UnityEngine.CoreModule.dll"
+            parts = {k: dispatch(v) for k, v in {**audit.EYE_DRAW, **audit.EYE_STATE}.items()}
+            full = "".join(parts.values())
+            for name, statement in (("stub", "throw new System.NotSupportedException();"),
+                                    ("good", "il2cpp_runtime_invoke();")):
+                dll = build_managed(root / name, "UnityEngine.CoreModule", "1.0.0.0", "1.0",
+                                    source.replace("RESTORE", statement))
+                write(core, dll.read_bytes())
+                capture(name, full)
+            good = root / "good.json"
+            result = audit.compare_reports(root / "stub.json", good)
+            first, second = (result[side]["eye_target"] for side in ("before", "after"))
+            self.assertEqual(first["missing_wrapper_markers"], ["restore_active"])
+            self.assertEqual(first["wrappers"]["restore_active"], "throwing_stub")
+            self.assertEqual(first["generated"], second["generated"])
+            self.assertEqual(second["missing_wrapper_markers"], [])
+            self.assertEqual(second["missing_generated_markers"], [])
+            self.assertTrue(all(second[k] == "unknown" for k in ("rendered", "restored", "released")))
+            self.assertFalse(result["launch_supported"])
+            for key, replacement, marker in (
+                    ("restore_active", "", "not_observed"),
+                    ("release", parts["release"] * 2, "ambiguous"),
+                    ("bind_target", parts["bind_target"].replace("_il2cpp_icall_func();", ""), "body_only"),
+                    ("destroy", parts["destroy"].replace("(UnityEngine.Object)", "(UnityEngine.Object,System.Single)"),
+                     "not_observed")):
+                with self.subTest(key=key):
+                    other = capture(key, full.replace(parts[key], replacement))
+                    cpp.unlink()
+                    compared = audit.compare_reports(good, other)
+                    self.assertEqual(compared["unchanged"], 42)
+                    view = compared["after"]["eye_target"]
+                    self.assertEqual(view["missing_generated_markers"], [key])
+                    self.assertEqual(view["generated"][key], marker)
+
+            report = json.loads(good.read_bytes())
+            facts = report["engine_adapter"]["il2_cpp"]
+            self.assertEqual(facts["capability_evidence"].pop("eye_target"), second)
+            rows = list(audit.eye_state_rows(facts))
+            rows[0]["generated_cpp"] = "empty_body"
+            other.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Conflicting eye target"):
+                audit.compare_reports(good, other)
+            del rows[0]["generated_cpp"]
+            other.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
+                audit.compare_reports(good, other)
+            for row in rows[1:]:
+                del row["generated_cpp"]
+            other.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, other)["after"]["eye_target"]
+            self.assertEqual(legacy["missing_generated_markers"], list(audit.EYE_STATE))
+            self.assertEqual(legacy["generated"]["restore_active"], "not_recorded")
+
     def test_retained_camera_reads_and_wrapper_gaps(self):
         for name in ("camera", "graphics"):
             facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
@@ -505,6 +616,7 @@ class Admission(unittest.TestCase):
                 if fault == "legacy":
                     legacy = audit.compare_reports(before, after)
                     self.assertEqual(legacy["after"]["generated_dispatch"]["state"], "unverified_reader")
+                    self.assertEqual(legacy["after"]["eye_target"]["generated"], {})
                     self.assertEqual(legacy["after"]["command_buffer"]["generated"], {})
                     self.assertEqual(legacy["after"]["command_buffer"]["dispose_call"], "not_recorded")
                     self.assertEqual(legacy["dispatch_comparison"], dict(source_relation="not_comparable", changes={}))
@@ -608,18 +720,7 @@ class Admission(unittest.TestCase):
             write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2020, 3, 12, 45766), dll=True))
             write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
             write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", struct.pack("<II", 0xfab11baf, 27))
-            runtime = build_managed(root / "runtime", "Il2CppInterop.Runtime", "1.0.0.0", "1.0", """
-namespace Il2CppInterop.Runtime {
-    public static class IL2CPP {
-        public static void il2cpp_field_static_get_value() {}
-        public static void il2cpp_field_static_set_value() {}
-        public static void il2cpp_runtime_invoke() {}
-    }
-}""")
-            (root / "Directory.Build.targets").write_text(
-                '<Project><ItemGroup><Reference Include="Il2CppInterop.Runtime">'
-                f'<HintPath>$(MSBuildThisFileDirectory){runtime.relative_to(root)}</HintPath>'
-                '</Reference></ItemGroup></Project>')
+            compile_interop_runtime(root)
             source = """
 using static Il2CppInterop.Runtime.IL2CPP;
 using UnityEngine.Events;
