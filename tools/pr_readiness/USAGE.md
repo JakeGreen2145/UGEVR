@@ -7,6 +7,14 @@ Only a test that needs the GPU, a singleton or a shared resource uses the
 [durable queue](../validation_queue/USAGE.md). Keep unready or held work
 outside the runnable queue. See [current controls](../../docs/agents/pr-validation.md).
 
+Before protected publication, verify the original authenticated author and
+independent reviewer identities against the installed actor format. The
+protected route accepts a lowercase UUID or a `mcp:launch:` identity
+followed by 64 lowercase hexadecimal digits. A project-thread alias
+cannot supply the protected review identity. Obtain the review through an
+eligible independently authenticated identity, and preserve the original
+association between the reviewer, exact head, and plan.
+
 ## Trusted runner
 
 Use Python 3.12, Git, Windows PowerShell, .NET 10 and the required Python
