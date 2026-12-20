@@ -12,9 +12,18 @@ try {
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD /O2 "/I$Api" "$PSScriptRoot/Shared.cpp" `
         "$repo/src/D3D12Transfer.cpp" dxgi.lib d3d12.lib /FeShared.exe
     if ($LASTEXITCODE) { throw 'Shared fixture compilation failed' }
-    foreach ($mode in 'stale','late','unconfirmed','success') {
-        & ./Shared.exe $mode
+    $required = @{
+        'rewind' = 'Writer advance and rewind refused after drain (rewind)'
+        'poll-rewind' = 'Writer advance and rewind refused after drain (poll-rewind)'
+        'reuse' = 'Shared surface reused after retirement 1200/1201 writer 17/18 retained 8388608 bytes'
+    }
+    foreach ($mode in 'stale','late','rewind','poll-rewind','reuse','unconfirmed','success') {
+        $lines = @(& ./Shared.exe $mode)
         if ($LASTEXITCODE) { throw "Shared fixture refused $mode" }
+        if ($required.ContainsKey($mode) -and ($lines.Count -ne 1 -or $lines[0] -cne $required[$mode])) {
+            throw "Missing shared fixture evidence for $mode"
+        }
+        $lines
         foreach ($file in 'warp.bgra','warp.json','retirement.json') {
             if ((Test-Path -LiteralPath $file) -ne ($mode -eq 'success')) { throw "Unexpected $mode output for $file" }
         }
