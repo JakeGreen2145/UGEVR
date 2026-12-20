@@ -232,6 +232,55 @@ TARGET_SETUP = {
 SCHEDULER = dict(create=BUFFER + ".ctor()", record="System.Void " + ISSUE, execute="System.Void " + EXECUTE,
                  dispose=BUFFER + "Dispose()", dispose_bool=BUFFER + "Dispose(System.Boolean)")
 BUFFER_TARGETS = {SCHEDULER[k]: target_key(LINKS[SCHEDULER[k].split(" ", 1)[1]]) for k in ("create", "record")}
+GRAPHICS_FORMAT = "UnityEngine.Experimental.Rendering.GraphicsFormat"
+RESOURCE_TARGETS = {
+    "format": f"{GRAPHICS_FORMAT} UnityEngine.RenderTexture::GetCompatibleFormat("
+              "UnityEngine.RenderTextureFormat,UnityEngine.RenderTextureReadWrite)",
+    "constructor": f"System.Void UnityEngine.RenderTexture::.ctor(System.Int32,System.Int32,System.Int32,{GRAPHICS_FORMAT})",
+    "create": "System.Void UnityEngine.RenderTexture::Internal_Create(UnityEngine.RenderTexture)",
+    "destroy": "System.Void UnityEngine.Object::Destroy(UnityEngine.Object,System.Single)",
+}
+RESOURCE_EDGES = {
+    "convert_and_construct": (TARGET_SETUP["constructor"], RESOURCE_TARGETS["format"], RESOURCE_TARGETS["constructor"]),
+    "create_this": (RESOURCE_TARGETS["constructor"], RESOURCE_TARGETS["create"]),
+    "destroy_zero": (EYE_STATE["destroy"], RESOURCE_TARGETS["destroy"]),
+}
+
+
+def resource_call(index, edge):
+    """Match contiguous statements from the cooperative 2019 emitter only."""
+    keys = RESOURCE_EDGES[edge]
+    if not all(index.get(key) for key in keys):
+        return "unresolved"
+    symbols = [index[key][0] for key in keys]
+    if len(set(symbols)) != len(keys):
+        return "unresolved"
+    # definitions() strips comments. Preserve statement boundaries and
+    # require the same locals, receiver and argument order as the fixture.
+    lines = [line.strip() for line in index[keys[0]][1].splitlines() if line.strip()]
+    if edge == "convert_and_construct":
+        expected = [f"int32_t L_{i} = ___{arg}{i};"
+                    for i, arg in enumerate(("width", "height", "depth", "format", "readWrite"))]
+        expected += [f"int32_t L_5 = {symbols[1]}(L_3, L_4, NULL);",
+                     f"{symbols[2]}(__this, L_0, L_1, L_2, L_5, NULL);"]
+    elif edge == "create_this":
+        expected = [f"{symbols[1]}(__this, NULL);"]
+    else:
+        for i, line in enumerate(lines):
+            if line != "V_0 = (0.0f);" or i + 5 > len(lines):
+                continue
+            obj = re.fullmatch(r"(Object_t[0-9A-F]+) \* L_0 = ___obj0;", lines[i + 1])
+            if obj and lines[i + 2:i + 5] == [
+                    "float L_1 = V_0;", f"IL2CPP_RUNTIME_CLASS_INIT({obj[1]}_il2cpp_TypeInfo_var);",
+                    f"{symbols[1]}(L_0, L_1, NULL);"]:
+                return "call_marker"
+        return "not_observed"
+    for i, line in enumerate(lines):
+        if line != expected[0]:
+            continue
+        if lines[i:i + len(expected)] == expected:
+            return "call_marker"
+    return "not_observed"
 
 
 def disposal_call(index):
@@ -266,7 +315,8 @@ def enrich(report, exe, player):
         if eligibility == "eligible":
             folder = player / (exe.stem + "_BackUpThisFolder_ButDontShipItWithYourGame") / "il2cppOutput"
             wanted = {m["signature"] for m in facts["interop_methods"]}
-            index = definitions(sources(folder, hashes), wanted.union(EYE_STATE.values(), TARGET_SETUP.values()))
+            index = definitions(sources(folder, hashes), wanted.union(
+                EYE_STATE.values(), TARGET_SETUP.values(), RESOURCE_TARGETS.values()))
             result = "inspected"
         else:
             result = "not_inspected"
@@ -283,6 +333,9 @@ def enrich(report, exe, player):
     if index is not None:
         for row in target_rows(facts).values():
             row["generated_cpp"] = evidence(index, row["signature"])
+        facts["generated_resources"] = dict(
+            bodies={name: evidence(index, sig) for name, sig in RESOURCE_TARGETS.items()},
+            calls={name: resource_call(index, name) for name in RESOURCE_EDGES})
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
                                               if a["role"] == "interop_wrapper_candidate"), None))
@@ -397,6 +450,30 @@ def target_view(rows, state, **outcomes):
     return result
 
 
+def resource_evidence(facts, state, extra):
+    result = dict(state=state, bodies={}, calls={}, allocated="unknown", destroyed="unknown")
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_resources" in facts:
+            raise ValueError("Resource observations require inspected source.")
+        return result
+    if "generated_resources" not in facts:
+        return dict(result, state="not_recorded")
+    raw = facts["generated_resources"]
+    bodies, calls = raw["bodies"], raw["calls"]
+    if (set(raw) != {"bodies", "calls"} or bodies.keys() != RESOURCE_TARGETS.keys()
+            or calls.keys() != RESOURCE_EDGES.keys() or not set(bodies.values()) <= GENERATED_BODIES
+            or not set(calls.values()) <= {"call_marker", "unresolved", "not_observed"}):
+        raise ValueError("Invalid resource observations.")
+    by_signature = {sig: bodies[key] for key, sig in RESOURCE_TARGETS.items()}
+    by_signature.update({row["signature"]: row["generated_cpp"] for row in extra.values()})
+    for name, keys in RESOURCE_EDGES.items():
+        if calls[name] != "unresolved" and any(by_signature[key] in ("ambiguous", "not_observed") for key in keys):
+            raise ValueError("Missing resource definition.")
+        if calls[name] == "call_marker" and by_signature[keys[0]] == "empty_body":
+            raise ValueError("Empty resource caller.")
+    return dict(result, bodies=bodies, calls=calls)
+
+
 def target_evidence(facts, state):
     methods = {r["signature"]: r for r in facts["interop_methods"]}
     draw = {k: methods[sig] for k, sig in EYE_DRAW.items()}
@@ -412,7 +489,8 @@ def target_evidence(facts, state):
     draw.update((k, extra[k]) for k in EYE_STATE)
     setup = {k: extra[k] for k in TARGET_SETUP}
     setup.update(created=draw["created"], pointer=draw["pointer"])
-    return dict(eye_target=target_view(draw, state, rendered="unknown", restored="unknown", released="unknown"),
+    return dict(resource_lifecycle=resource_evidence(facts, state, extra),
+                eye_target=target_view(draw, state, rendered="unknown", restored="unknown", released="unknown"),
                 target_allocation=target_view(setup, state, allocated="unknown", linear_argb32="unknown"))
 
 
@@ -712,6 +790,7 @@ def report_snapshot(path):
                        callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
+                       resource_lifecycle=capabilities["resource_lifecycle"],
                        target_allocation=capabilities["target_allocation"])
         player = {k: (files[k], roles[k]["length"]) for k in PLAYER}
         return player, methods, summary, saved["generated_sha256"], generated
@@ -719,10 +798,10 @@ def report_snapshot(path):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
 
 
-def method_changes(left, right, expected):
+def method_changes(left, right, expected, label="signature"):
     shared = left.keys() & right.keys()
     return dict(compared=len(shared), not_compared=sorted(expected - shared),
-                changes=[dict(signature=s, before=left[s], after=right[s])
+                changes=[{label: s, "before": left[s], "after": right[s]}
                          for s in sorted(shared) if left[s] != right[s]])
 
 
@@ -759,12 +838,18 @@ def compare_reports(original, prepared):
                              {*POSE_TARGETS.values(), *BUFFER_TARGETS.values()})
     calls = [side["command_buffer"]["dispose_call"] for side in (first, second)]
     disposal = dict(compared="not_recorded" not in calls, before=calls[0], after=calls[1])
+    resources = {}
+    for kind, keys in (("bodies", RESOURCE_TARGETS), ("calls", RESOURCE_EDGES)):
+        resources[kind] = method_changes(first["resource_lifecycle"][kind], second["resource_lifecycle"][kind],
+                                         keys.keys(), label="check")
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
     dispatch = dict(source_relation="not_comparable", changes={})
     if previous and current:
         same = old_sources == new_sources
+        if same and any(view["changes"] for view in resources.values()):
+            raise ValueError("Conflicting resource observations for the same generated sources.")
         if same and targets["changes"]:
             raise ValueError("Conflicting command buffer or camera targets for the same generated sources.")
         if same and previous != current:
@@ -788,6 +873,7 @@ def compare_reports(original, prepared):
                         changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 dispatch_comparison=dispatch,
+                resource_comparison=resources,
                 method_changes=dict(wrappers=wrappers, generated=generated, targets=targets, dispose_call=disposal),
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
