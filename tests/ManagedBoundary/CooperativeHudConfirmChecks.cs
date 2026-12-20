@@ -167,6 +167,34 @@ internal static class CooperativeHudConfirmChecks
             ActionSample(CooperativeHudAction.None,false,false);
             ActionSample(CooperativeHudAction.Confirm,true,false);
 
+            var ordered=new CooperativeHudConfirm(frames,true);
+            void Ordered(long seq,CooperativeHudAction expected,bool press,bool cancel,bool focused=true,
+                         object activeSource=null) =>
+                check(ordered.SampleOrderedAction(seq,active,activeSource ?? otherSource,otherTarget,focused,
+                    press,cancel)==expected,"ordered HUD action "+seq+" -> "+expected);
+
+            Ordered(0,CooperativeHudAction.None,false,false);
+            Ordered(1,CooperativeHudAction.None,true,false);
+            Ordered(2,CooperativeHudAction.None,false,false);
+            Ordered(2,CooperativeHudAction.None,false,true,false,source);
+            check(ReferenceEquals(active,frames.CurrentPresentation(otherSource,otherTarget)),
+                "duplicate route and focus notification cannot revoke the active presentation");
+            Ordered(3,CooperativeHudAction.Confirm,true,false);
+            Ordered(2,CooperativeHudAction.None,false,false);
+            Ordered(4,CooperativeHudAction.None,false,true);
+            check(!ordered.Sample(active,otherSource,otherTarget,true,false),
+                "unsequenced input cannot rearm an ordered feed");
+            Ordered(5,CooperativeHudAction.None,false,true);
+            Ordered(6,CooperativeHudAction.None,false,false,false,source);
+            check(frames.CurrentPresentation(otherSource,otherTarget)==null,
+                "new route notification still revokes the active presentation");
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            Ordered(5,CooperativeHudAction.None,false,false);
+            Ordered(7,CooperativeHudAction.None,false,true);
+            Ordered(8,CooperativeHudAction.None,false,false);
+            Ordered(9,CooperativeHudAction.Cancel,false,true);
+
             void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
             {
                 frames.Render(true,otherSource,otherTarget);

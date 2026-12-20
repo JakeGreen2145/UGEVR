@@ -9,12 +9,18 @@ namespace Ugevr
     public sealed class CooperativeHudConfirm
     {
         readonly CooperativeHudFrames frames;
+        readonly bool orderedInput;
+        long lastSequence;
         object route;
         bool armed;
 
-        public CooperativeHudConfirm(CooperativeHudFrames frames)
+        public CooperativeHudConfirm(CooperativeHudFrames frames) : this(frames,false) {}
+
+        /// <summary>Ordered input requires a positive, increasing sequence for the lifetime of this gate.</summary>
+        public CooperativeHudConfirm(CooperativeHudFrames frames,bool orderedInput)
         {
             this.frames=frames ?? throw new ArgumentNullException(nameof(frames));
+            this.orderedInput=orderedInput;
         }
 
         /// <summary>Sample on the HUD thread, passing the receipt the host actually displayed.</summary>
@@ -26,6 +32,25 @@ namespace Ugevr
         public CooperativeHudAction SampleAction(CooperativeHudFrames.Presentation presented,object source,
                                                   RenderTexture ordinaryTarget,bool focused,
                                                   bool confirmDown,bool cancelDown)
+        {
+            frames.RequireThread();
+            return orderedInput?CooperativeHudAction.None:
+                Consume(presented,source,ordinaryTarget,focused,confirmDown,cancelDown);
+        }
+
+        /// <summary>Ignore duplicate and older samples before observing focus or the composition route.</summary>
+        public CooperativeHudAction SampleOrderedAction(long sequence,CooperativeHudFrames.Presentation presented,
+                                                         object source,RenderTexture ordinaryTarget,bool focused,
+                                                         bool confirmDown,bool cancelDown)
+        {
+            frames.RequireThread();
+            if (!orderedInput || sequence<=lastSequence) return CooperativeHudAction.None;
+            lastSequence=sequence;
+            return Consume(presented,source,ordinaryTarget,focused,confirmDown,cancelDown);
+        }
+
+        CooperativeHudAction Consume(CooperativeHudFrames.Presentation presented,object source,
+                                     RenderTexture ordinaryTarget,bool focused,bool confirmDown,bool cancelDown)
         {
             var current=frames.ObserveInputPresentation(source,ordinaryTarget);
             if (!focused || current==null || !ReferenceEquals(current,presented))
