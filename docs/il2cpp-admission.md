@@ -77,6 +77,22 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+## Check command buffer disposal
+
+The hosted stereo scheduler creates a command buffer, records a plugin event,
+executes the buffer and disposes it. `--capabilities` and both sides of
+`--compare-reports` expose `command_buffer`. Check the five wrapper invocation
+markers separately from the generated dispatch markers for creation, recording
+and execution and the bodies of both disposal overloads.
+
+`dispose_call=direct_true_marker` means the generated `Dispose()` body contains
+a standalone call on `__this` to the unique `Dispose(bool)` symbol with a true
+argument. A false argument or a different receiver yields `not_observed`.
+Missing or ambiguous definitions yield `unresolved`. Older reports leave this
+field `not_recorded`. Without a verified reader the comparison withholds the
+generated observations. Even a matching line can be unreachable. Execution,
+native resource release and render-thread drain need separate runtime evidence.
+
 ## Check scene subscription and teardown
 
 Read `scene_lifecycle` in `--capabilities` or on each side of
