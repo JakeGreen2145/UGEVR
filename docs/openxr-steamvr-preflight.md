@@ -163,7 +163,7 @@ Retain every LOCAL change notification in `changes`, including the
 owning `session`, `type`, observer poll `ticks` and OpenXR `changeTime`.
 An empty array explicitly records no changes. This fixture accepts only
 one uninterrupted interval. It excludes overlapping changes, events
-during or after the selected frame, and recovery in another generation.
+during or after the selected frame, and any automatic recovery claim.
 
 * [D3D11](../src/OpenXRD3D11Frame.cpp) permits one pending change observed
   before the wait if the predicted display time is strictly earlier than
@@ -174,7 +174,40 @@ during or after the selected frame, and recovery in another generation.
 Replay returns `spaceSha256`. Older bundles without this observation
 cannot qualify. The [synthetic controls](../tests/test_steamxr_evidence.py)
 check the boundary in OpenXR time independently of observer ticks. They
-do not establish tracking accuracy or recovery after an origin change.
+do not establish tracking accuracy.
+
+### LOCAL recovery replay
+
+For the D3D11 same-session case, supply a separate trusted digest of
+the raw `recovery.json` bytes alongside the trusted base digest.
+Ordinary replay ignores this file.
+
+```text
+python -B diagnostics/steamxr_evidence.py <session-directory> <pins-sha256> --recovery-sha256 <recovery-sha256>
+```
+
+Bind `pinsSha256` to the original bundle and require `lostEvents` to be
+zero. Record the following observations after the selected compositor
+witness and before the submitted checkpoint, in one visible interval.
+
+1. At `boundary`, the very next frame still uses the old generation.
+   Its successful wait reports a renderable prediction at or beyond
+   `changeTime`. The [host](../src/OpenXRD3D11Frame.cpp) suppresses
+   rendering. Record only wait, begin and a successful zero-layer end
+   with the same display time and outcome `Skipped`.
+2. At `stale`, request the following frame under the old generation.
+   Require `Stale` and an empty runtime event list.
+3. At `resumed`, use that same unconsumed frame number with the
+   [generation advanced once](../src/OpenXRD3D11Session.cpp) and a later
+   prediction. Retain `submitted`, `projection`, `frame`, `views`,
+   `color` and `formats` using the selected frame schemas. Check the
+   fresh eye poses and acquired texture through release and projection
+   on the original session, space, device, swapchain and format.
+
+The result adds `recoverySha256` and `recoveredSubmission`. Only the
+original `key` has a compositor witness. The synthetic controls exercise
+evidence consistency only. A second presentation, tracking accuracy and
+session restart still need independent observations.
 
 ### Session history
 

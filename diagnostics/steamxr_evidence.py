@@ -521,7 +521,80 @@ def check_color(record, frame, submit, graphics):
           "color projection")
 
 
-def replay(base, pins_sha256):
+def check_recovery(record, files, pins_sha256, checkpoint):
+    """Optional D3D11 LOCAL handoff after the witnessed projection, on the same session."""
+    fields(record, "pinsSha256 lostEvents boundary stale resumed")
+    exact(record["pinsSha256"], pins_sha256, "different recovery bundle")
+    exact(record["lostEvents"], 0, "recovery event loss")
+    submit = files["submission.json"]
+    changes = files["space.json"]["changes"]
+    require(submit["api"] == "d3d11" and len(changes) == 1, "no pending D3D11 LOCAL change")
+    old, session = submit["key"], submit["session"]
+    boundary = record["boundary"]
+    fields(boundary, "key events outcome")
+    key = boundary["key"]
+    check_key(key)
+    time = key["predictedDisplayTime"]
+    exact(key, dict(old, frame=old["frame"] + 1, predictedDisplayTime=time), "boundary identity")
+    require(time >= changes[0]["changeTime"], "early LOCAL boundary")
+    exact(boundary["outcome"], "Skipped", "boundary outcome")
+
+    # Require a renderable runtime prediction so that an ordinary runtime
+    # skip cannot substitute for the host's suppression at the origin change.
+    previous = files["visibility.json"]["ticks"]
+    events = boundary["events"]
+    require(type(events) is list and len(events) == 3, "boundary event count")
+    for event, (call, detail) in zip(events, (
+        ("xrWaitFrame", dict(shouldRender=True, predictedDisplayTime=time)),
+        ("xrBeginFrame", {}),
+        ("xrEndFrame", dict(displayTime=time, layers=0)),
+    )):
+        require(type(event) is dict, "boundary event")
+        tick = integer(event.get("ticks"))
+        require(previous < tick, "boundary chronology")
+        exact(event, dict(session=session, ticks=tick, call=call, result=0, **detail),
+              "boundary " + call)
+        previous = tick
+
+    stale = record["stale"]
+    fields(stale, "session ticks generation frame outcome events")
+    refused = integer(stale["ticks"])
+    require(previous < refused, "stale prediction order")
+    number = key["frame"] + 1
+    exact(stale, dict(session=session, ticks=refused, generation=old["generation"],
+                      frame=number, outcome="Stale", events=[]), "stale prediction reached runtime")
+
+    resumed = record["resumed"]
+    fields(resumed, "frame submitted projection views color formats")
+    exact(resumed["projection"], submit["projection"], "changed recovery projection")
+    frame = resumed["frame"]
+    fields(frame, "key events")
+    fresh = frame["key"]
+    check_key(fresh)
+    predicted = fresh["predictedDisplayTime"]
+    exact(fresh, dict(old, generation=old["generation"] + 1, frame=number,
+                      predictedDisplayTime=predicted), "recovery identity")
+    require(predicted > time, "stale recovery time")
+    end = integer(resumed["submitted"])
+    require(end < checkpoint and not any(submit["submitted"] < row["ticks"] <= end
+                                         for row in files["lifecycle.json"]["events"]),
+            "recovery outside visible interval")
+
+    # Only frame-local data can change. Bind the new locate, write and
+    # release to the original device, space, chain and negotiated format.
+    current = dict(submit, key=fresh, submitted=end)
+    check_frame(frame, current, files["graphics.json"], refused)
+    check_views(resumed["views"], frame)
+    color, formats = resumed["color"], resumed["formats"]
+    exact(color["chain"], files["color.json"]["chain"], "replaced recovery swapchain")
+    for name in ("query", "data", "create", "linearScene"):
+        exact(formats[name], files["formats.json"][name], "replaced recovery format")
+    check_color(color, frame, current, files["graphics.json"])
+    check_formats(formats, current, color)
+    return fresh
+
+
+def replay(base, pins_sha256, *, recovery_sha256=None):
     pins = document(read(base / "pins.json", pins_sha256))
     require(set(pins) == FILES, "evidence set")
     raw = read(base / LOG, pins[LOG], 64 << 20)
@@ -644,6 +717,11 @@ def replay(base, pins_sha256):
             < integer(submit["submitted"]) < integer(visible["ticks"]) < ticks[2]
             < integer(submit["destroyed"]) < integer(trace["close"]) < integer(trace["exited"])
             < ticks[3], "session outside observed connection")
+    extra = {}
+    if recovery_sha256 is not None:
+        record = document(read(base / "recovery.json", recovery_sha256))
+        extra["recoveredSubmission"] = check_recovery(record, files, pins_sha256, ticks[2])
+        extra["recoverySha256"] = recovery_sha256
     inventory(base, server, runtime, paths["driver"], pins[LOG])
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
@@ -651,15 +729,16 @@ def replay(base, pins_sha256):
             "formatsSha256": pins["formats.json"],
             "supportSha256": pins["support.json"],
             "lifecycleSha256": pins["lifecycle.json"], "spaceSha256": pins["space.json"],
-            "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}
+            "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"], **extra}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("pins_sha256")
+    parser.add_argument("--recovery-sha256")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.session, args.pins_sha256)))
+        print(json.dumps(replay(args.session, args.pins_sha256, recovery_sha256=args.recovery_sha256)))
     except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError) as error:
         sys.exit(f"SteamXR evidence refused: {error}")

@@ -632,6 +632,116 @@ class SteamXREvidence(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported stereo extent"):
                     evidence.replay(self.base, self.save(self.docs))
 
+    def recovery(self):
+        self.docs["space.json"]["changes"] = [
+            dict(session=81, type="LOCAL", ticks=59, changeTime=88888888)]
+        self.docs["visibility.json"]["ticks"] = 71
+        pins = self.save(self.docs)
+        submit = self.docs["submission.json"]
+        old = submit["key"]
+        boundary = dict(key=dict(old, frame=8, predictedDisplayTime=88888888), outcome="Skipped", events=[
+            dict(session=81, ticks=72, call="xrWaitFrame", result=0,
+                 shouldRender=True, predictedDisplayTime=88888888),
+            dict(session=81, ticks=73, call="xrBeginFrame", result=0),
+            dict(session=81, ticks=74, call="xrEndFrame", result=0, displayTime=88888888, layers=0)])
+        stale = dict(session=81, ticks=75, generation=1, frame=9, outcome="Stale", events=[])
+        fresh = dict(old, frame=9, generation=2, predictedDisplayTime=99999999)
+        resumed = dict(submitted=85, projection=submit["projection"])
+        for name in ("frame", "views", "color", "formats"):
+            resumed[name] = copy.deepcopy(self.docs[name + ".json"])
+            resumed[name]["key"] = fresh.copy()
+        wait, begin, locate, end = resumed["frame"]["events"]
+        wait.update(ticks=76, predictedDisplayTime=99999999)
+        begin["ticks"] = 77
+        locate.update(ticks=78, displayTime=99999999)
+        end.update(ticks=85, displayTime=99999999)
+        for name, ticks in (("located", 78), ("projected", 85)):
+            view = resumed["views"][name]
+            view.update(ticks=ticks, displayTime=99999999)
+            for eye in view["views"]:
+                eye["position"][1] = 1.4
+        color = resumed["color"]
+        for ticks, event in enumerate(color["events"], 79):
+            event["ticks"] = ticks
+        color["events"][0]["index"] = 1
+        color["events"][2]["texture"] = 302
+        color["projection"]["ticks"] = 85
+        formats = resumed["formats"]
+        formats["transfer"].update(ticks=81, texture=302)
+        formats["resources"]["producer"]["key"] = fresh.copy()
+        write = formats["resources"]["write"]
+        write["ticks"] = 81
+        write["target"]["texture"] = 302
+        return pins, dict(pinsSha256=pins, lostEvents=0, boundary=boundary, stale=stale, resumed=resumed)
+
+    def pin_recovery(self, record):
+        data = json.dumps(record).encode()
+        (self.base / "recovery.json").write_bytes(data)
+        return sha(data)
+
+    def test_local_recovery(self):
+        pins, record = self.recovery()
+        pin = self.pin_recovery(record)
+        self.assertNotIn("recoveredSubmission", evidence.replay(self.base, pins))
+        result = evidence.replay(self.base, pins, recovery_sha256=pin)
+        self.assertEqual(result["key"], self.docs["visibility.json"]["key"])
+        self.assertEqual(result["recoveredSubmission"],
+                         dict(result["key"], generation=2, frame=9, predictedDisplayTime=99999999))
+        self.assertEqual(result["recoverySha256"], pin)
+        self.assertFalse(result["openXRBindingVerified"])
+        (self.base / "recovery.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "recovery.json"):
+            evidence.replay(self.base, pins, recovery_sha256=pin)
+
+    def test_local_recovery_requires_effective_change(self):
+        _, record = self.recovery()
+        changes = self.docs["space.json"]["changes"]
+        changes[0]["changeTime"] += 1
+        for events, reason in ((changes, "early LOCAL"), ([], "no pending")):
+            self.docs["space.json"]["changes"] = events
+            pins = record["pinsSha256"] = self.save(self.docs)
+            with self.assertRaisesRegex(ValueError, reason):
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(record))
+
+    def test_recovery_requires_continuous_visibility(self):
+        _, record = self.recovery()
+        self.docs["lifecycle.json"]["events"][5]["ticks"] = 84
+        pins = record["pinsSha256"] = self.save(self.docs)
+        with self.assertRaisesRegex(ValueError, "outside visible interval"):
+            evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(record))
+
+    def test_repinned_recovery(self):
+        pins, record = self.recovery()
+        cases = {
+            "pinsSha256": "0" * 64, "lostEvents": False,
+            "boundary.key.generation": 2, "boundary.key.frame": 9,
+            "boundary.events.0.shouldRender": False, "boundary.events.0.ticks": 71,
+            "boundary.events.1.session": 82, "boundary.events.2.layers": 1,
+            "boundary.events.2.result": -1, "boundary.outcome": "Submitted",
+            "boundary.events": record["boundary"]["events"] + [record["resumed"]["color"]["events"][0]],
+            "stale.generation": 2, "stale.frame": 8, "stale.ticks": 74, "stale.outcome": "Skipped",
+            "stale.events": [record["resumed"]["frame"]["events"][0]],
+            "resumed.submitted": 90, "resumed.projection.blend": "ADDITIVE",
+            "resumed.frame.key.generation": 3, "resumed.frame.key.predictedDisplayTime": 88888888,
+            "resumed.frame.key.epoch": 1, "resumed.frame.events.0.ticks": 75,
+            "resumed.frame.events.2.space": 92, "resumed.frame.events.3.session": 82,
+            "resumed.views.projected.views.0.position.1": 1.6, "resumed.views.key.generation": 1,
+            "resumed.color.chain.textures.0": 304, "resumed.color.events.3.ticks": 85,
+            "resumed.color.events.0.index": 2, "resumed.color.projection.subImages.1.imageArrayIndex": 0,
+            "resumed.formats.data.values.0": 87, "resumed.formats.transfer.device": 36,
+            "resumed.formats.resources.producer.key": self.docs["submission.json"]["key"],
+            "resumed.formats.resources.write.target.texture": 303,
+        }
+        for path, value in cases.items():
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                changed = copy.deepcopy(record)
+                node = changed
+                *parents, leaf = path.split(".")
+                for part in parents:
+                    node = node[int(part) if isinstance(node, list) else part]
+                node[int(leaf) if isinstance(node, list) else leaf] = value
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(changed))
+
     def test_pinned_local_space(self):
         for api, pin in (
             ("d3d11", "2b1486aa7c998c393c8a9ae888255c98d22444fe3ff19d7af92e18f52cdfa040"),
