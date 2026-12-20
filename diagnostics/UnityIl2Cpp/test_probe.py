@@ -88,10 +88,24 @@ class CallbackEvidence(unittest.TestCase):
         source = {
             "Update": (" Snapshot_tAA L_9 = CameraScenario_Read_mAA(__this, NULL);\n" * 8 +
                        " StartupCamera_Disable_mAA(NULL);\n StartupCamera_Disable_mAA(NULL);\n"
-                       " bool read = StartupCamera_Read_mAA(sample, NULL);\n"
-                       " int32_t L_67 = StartupCamera_UgevrCameraV1_mAA(2, size, sample);\n"
-                       " valid = ((((int32_t)L_67) == ((int32_t)2))? 1 : 0);"),
+                       """ bool L_65 = StartupCamera_Read_mAA((Snapshot_tAA *)(&V_4), NULL);
+ if (L_65) { goto IL_0300; }
+ }
+IL_02ee:
+ {
+ IL2CPP_RUNTIME_CLASS_INIT(StartupCamera);
+ int32_t L_66 = fields->get_Size_4();
+ int32_t L_67 = StartupCamera_UgevrCameraV1_mAA(2, L_66, (Snapshot_tAA *)(&V_4), NULL);
+ G_B26_0 = ((((int32_t)L_67) == ((int32_t)2))? 1 : 0);
+ goto IL_0301;
+ }
+IL_0300:
+ { G_B26_0 = 0; }
+IL_0301:
+ {
+ CameraScenario_Require_mAA((bool)G_B26_0, drain);"""),
             "Boot": " StartupCamera_StartOwner_mAA(NULL);",
+            "Report": " Debug_Log_mAA(message);",
             "Require": " if (!condition) fail();",
             "ScenarioRead": """ bool L_0 = StartupCamera_Read_mAA((Snapshot_tAA *)(&V_0), NULL);
  CameraScenario_Require_mAA(L_0, missing);
@@ -110,7 +124,12 @@ class CallbackEvidence(unittest.TestCase):
             "Read": " int32_t L_9 = StartupCamera_UgevrCameraV1_mAA(2, size, sample);",
             "Disable": " Behaviour_set_enabled_mAA(L_0, (bool)0, NULL);\n Object_Destroy_mAA(root);",
             "OnDisable": (" __this->set_running_2((bool)0);\n owner->set_instance_3(NULL);\n"
-                          " __this->set_retained_4(NULL);\n int32_t L_2 = StartupCamera_UgevrCameraV1_mAA(3, size, sample);"),
+                          """ __this->set_retained_4(NULL);
+ int32_t L_2 = StartupCamera_UgevrCameraV1_mAA(3, size, sample);
+ int32_t L_3 = L_2;
+ RuntimeObject * L_4 = Box(Status_tAA_il2cpp_TypeInfo_var, &L_3);
+ String_t* L_5 = String_Concat_mAA(prefix, L_4, NULL);
+ StartupCamera_Report_mAA(L_5, NULL);"""),
             "UgevrCameraV1": (' il2cppPInvokeFunc = il2cpp_codegen_resolve_pinvoke<PInvokeFunc>('
                               'IL2CPP_NATIVE_STRING("UgevrCamera"), "UgevrCameraV1", IL2CPP_CALL_C, flags);\n'
                               ' int32_t returnValue = il2cppPInvokeFunc(___op0, ___size1, ___value2);'),
@@ -172,6 +191,21 @@ class CallbackEvidence(unittest.TestCase):
                 replay.adapter_markers(self.cpp.replace(before, after))
         with self.assertRaisesRegex(SystemExit, "ambiguous"):
             replay.adapter_markers(self.cpp * 2)
+
+    def test_disconnected_teardown(self):
+        for before, after in (("L_3 = L_2;", "L_3 = 0;"),
+                              ("Report_mAA(L_5,", "Report_mAA(L_4,"),
+                              ("if (L_65)", "if (!L_65)"),
+                              ("goto IL_0300;", "goto IL_0301;"),
+                              ("L_66, (Snapshot_tAA *)(&V_4)", "L_66, (Snapshot_tAA *)(&V_5)"),
+                              ("? 1 : 0);\n goto", "? 0 : 1);\n goto"),
+                              ("G_B26_0 = 0;", "G_B26_0 = 1;"),
+                              ("(bool)G_B26_0, drain", "(bool)1, drain"),
+                              (" StartupCamera_Disable_mAA(NULL);", " StartupCamera_Disable_mAA(NULL);\n" * 2),
+                              (" int32_t L_2 = StartupCamera_UgevrCameraV1_mAA(3, size, sample);",
+                               " int32_t L_2 = StartupCamera_UgevrCameraV1_mAA(3, size, sample);\n" * 2)):
+            with self.subTest(before=before), self.assertRaises(SystemExit):
+                replay.adapter_markers(self.cpp.replace(before, after, 1))
 
     def test_late_or_early_sample(self):
         replay.adapter_trace("\n".join(self.trace))

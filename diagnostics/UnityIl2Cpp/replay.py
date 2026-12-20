@@ -18,6 +18,7 @@ SNAP = "Ugevr.Il2Cpp.Snapshot"
 METHODS = {name: f"System.Void {OWNER}::{name}()" for name in
            ("Boot", "StartOwner", "LateUpdate", "Disable", "OnDisable")}
 METHODS.update(Update="System.Void CameraScenario::Update()",
+               Report=f"System.Void {OWNER}::Report(System.String)",
                ScenarioRead=f"{SNAP} CameraScenario::Read()",
                Require="System.Void CameraScenario::Require(System.Boolean,System.String)",
                Capture=f"{SNAP} {OWNER}::Capture()", Read=f"System.Boolean {OWNER}::Read({SNAP}&)",
@@ -70,17 +71,35 @@ def adapter_markers(source):
             r"^[ \t]+Debug_Log_m[0-9A-F]+\(")
     ordered("Disable", r"^\s*Behaviour_set_enabled_m[0-9A-F]+\(L_\d+, \(bool\)0,",
             r"^\s*Object_Destroy_m[0-9A-F]+\(")
+    # Bind cleanup logging to the status returned by the sole drain call.
+    require(len(re.findall(bridge + "3,", bodies["OnDisable"], re.M)) == 1, "Expected one drain site")
     ordered("OnDisable", r"__this->set_running_\d+\(\(bool\)0\);",
             r"->set_instance_\d+\([^\n]*NULL\);", r"__this->set_retained_\d+\([^\n]*NULL\);",
-            bridge + "3,")
+            r"^[ \t]+int32_t (?P<status>L_\d+) = " + symbols["UgevrCameraV1"] + r"\(3,[^\n]+\n"
+            r"[ \t]+int32_t (?P<copy>L_\d+) = (?P=status);\s+"
+            r"RuntimeObject \* (?P<boxed>L_\d+) = Box\(Status_t[0-9A-F]+_il2cpp_TypeInfo_var, &(?P=copy)\);\s+"
+            r"String_t\* (?P<message>L_\d+) = String_Concat_m[0-9A-F]+\(\w+, (?P=boxed),[^\n]+\n"
+            r"[ \t]+" + symbols["Report"] + r"\((?P=message),")
+    ordered("Report", r"^[ \t]+Debug_Log_m[0-9A-F]+\(")
     # Scenario stage 8 disables twice. Subsequent Updates check managed refusal
     # and compare the native read result with Status.Drained (2).
     disable = r"^[ \t]+" + symbols["Disable"] + r"\("
     require(not re.search(disable, bodies["Update"][:calls[-1].end()], re.M),
             "Generated scenario read after disable")
-    ordered("Update", disable, disable, r"= " + symbols["Read"] + r"\(",
-            r"^[ \t]+int32_t (L_\d+) = " + symbols["UgevrCameraV1"] +
-            r"\(2,[^\n]*\n[ \t]+[^\n]*\(int32_t\)\1\) == \(\(int32_t\)2\)")
+    # A successful managed read jumps to the false arm. Only a refused
+    # managed read reaches the native check on the same output variable.
+    require(len(re.findall(disable, bodies["Update"], re.M)) == 2, "Expected two disables")
+    ordered("Update", disable, disable,
+            r"^[ \t]+bool (?P<read>L_\d+) = " + symbols["Read"] +
+            r"\(\(Snapshot_t[0-9A-F]+ \*\)\(&(?P<out>V_\d+)\),[^\n]+\n"
+            r"[ \t]+if \((?P=read)\)\s+\{\s+goto (?P<fail>IL_[0-9a-f]+);\s+\}\s+\}\s+"
+            r"IL_[0-9a-f]+:\s+\{\s+IL2CPP_RUNTIME_CLASS_INIT\(\w+\);\s+"
+            r"int32_t (?P<size>L_\d+) = [^\n]+->get_Size_\d+\(\);\s+"
+            r"int32_t (?P<status>L_\d+) = " + symbols["UgevrCameraV1"] +
+            r"\(2, (?P=size), \(Snapshot_t[0-9A-F]+ \*\)\(&(?P=out)\),[^\n]+\n"
+            r"[ \t]+(?P<valid>G_B\d+_\d+) = \(\(\(\(int32_t\)(?P=status)\) == \(\(int32_t\)2\)\)\? 1 : 0\);\s+"
+            r"goto (?P<check>IL_[0-9a-f]+);\s+\}\s+(?P=fail):\s+\{\s+(?P=valid) = 0;\s+\}\s+"
+            r"(?P=check):\s+\{\s+" + symbols["Require"] + r"\(\(bool\)(?P=valid),")
 
 
 def adapter_trace(log):
