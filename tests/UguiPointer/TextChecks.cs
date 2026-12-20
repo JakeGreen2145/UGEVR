@@ -109,6 +109,35 @@ static class TextChecks
         Check("abx");
         Feed(21,capture:nextOwner); Feed(22,backspace:true,capture:nextOwner);
         Check("ab","ab");
-        Console.WriteLine("PASS owned uGUI text, ordered text gaps, scalar backspace, invalid edits, neutral rearm, focus loss and teardown");
+        ordered.Dispose();
+        using var replace=new SyntheticUguiText(events,canvas,field,orderedInput:true);
+        void Neutral(long seq,object capture=null) => replace.SampleOrdered(seq,field,capture ?? owner,true,true,null,false);
+        void Replace(long? seq,string expected,string value,bool focused=true,object capture=null) =>
+            replace.SampleReplacement(field,capture ?? owner,true,focused,expected,value,seq);
+
+        Neutral(1); Replace(2,"old","ignored"); Replace(3,"ab","ignored");
+        Check("ab");
+        Neutral(4); Replace(null,"ab","ignored"); Replace(5,"ab",scalar);
+        Check(scalar,scalar);
+        Neutral(6); Replace(5,scalar,"ignored"); Replace(7,scalar,scalar);
+        Check(scalar);
+        Neutral(8); field.characterLimit=1; Replace(9,scalar,scalar+"x");
+        Check(scalar);
+        Neutral(10); Replace(11,scalar,"");
+        Check("","");
+        Neutral(12); Replace(13,"","\n"); Replace(14,"","ignored");
+        Check("");
+        Neutral(15); Replace(17,"","x"); Replace(18,"","x");
+        Check("");
+        Neutral(19); Replace(20,"","x",capture:nextOwner);
+        Replace(21,"","x",capture:nextOwner); Neutral(22,nextOwner);
+        Replace(23,"","x",capture:nextOwner);
+        Check("x","x");
+        Neutral(24,nextOwner); Replace(25,"x","",focused:false,capture:nextOwner);
+        Replace(26,"x","",capture:nextOwner);
+        Check("x");
+        Neutral(27,nextOwner); Replace(28,"x","",capture:nextOwner);
+        Check("","");
+        Console.WriteLine("PASS owned uGUI text, exact replacement, ordered text gaps, scalar backspace, neutral rearm, focus loss and teardown");
     }
 }

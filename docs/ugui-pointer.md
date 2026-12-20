@@ -133,6 +133,10 @@ with positive, consecutive sequence numbers for the life of the adapter.
 Duplicate or older edits and context reports are ignored. A gap drops prior
 neutral, so neither append nor backspace can act until a valid neutral
 sample. A current focus or owner change still interrupts the channel.
+After neutral, `SampleReplacement` can replace all committed text when the
+host's expected value matches the field exactly. An empty replacement clears
+it. A stale expected value, invalid text, or no-op consumes the edit without
+a change notification. Ordered hosts must include the next sequence number.
 
 ## Optional ordered pointer input
 
