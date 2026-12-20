@@ -5,6 +5,34 @@ scene. The [controlled panel baseline](../diagnostics/UnityPanelNavigation/Valid
 checks unchanged ordinary world UI and desktop IMGUI repaint exclusion. That
 result does not qualify either route for extraction.
 
+## Retained ordinary world-space rendering
+
+The read-only [world Canvas replay](../diagnostics/replay_world_canvas_evidence.py)
+checked all 16 retained HUD-presentation eye images from the #580 Unity
+2019.4.31f1 D3D11 player at `a92f73b`. Its independent projection uses the
+authored 2.1 m marker distance, 0.4 m square, asymmetric frusta, 64 mm eye
+separation and 30 cm lateral head translation. Coordinates are half-open
+pixel bounds in bottom-left image space.
+
+| Eye | Opening bounds | Translated bounds |
+| --- | --- | --- |
+| Left | (201, 255) to (276, 311) | (143, 255) to (219, 311) |
+| Right | (28, 255) to (104, 311) | (0, 255) to (47, 311) |
+
+The translated right-eye marker clips at the left viewport boundary.
+Each opaque cyan rectangle is solid and identical to its same-pose ordinary
+mask across the fixed, follow, half-alpha and zero-alpha cases. The zero-alpha
+frames match their ordinary images byte for byte.
+
+Run `python -B diagnostics/replay_world_canvas_evidence.py <hud-presentation-directory>`
+against the retained `display-transitions/hud-presentation` directory.
+The report lists each frame's bounds, cyan pixel count and SHA-256. Synthetic
+controls reject swapped eyes, a head-locked marker, a same-bounds hole,
+mask drift, zero-opacity scene changes, and missing evidence. The retained
+replay left all 17 input files unchanged. This proof covers ordinary world
+Canvas rendering in the controlled scene. Private-target world-space
+extraction still requires separate pixel evidence.
+
 ## Owned world-space Canvas control
 
 `dotnet run --project tests/ManagedBoundary -c Release -- --world-canvas-isolation`

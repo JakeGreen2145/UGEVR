@@ -64,6 +64,14 @@ The optional [metric depth check](openxr-d3d11-depth.md#require-a-metric-match) 
 
 **HUD placement and opacity.** The [private D3D11 overlay run](https://github.com/JakeGreen2145/UGEVR/pull/580) at `a92f73b` added eight stereo pairs to the prior 73 captures. With a 30 cm lateral head movement, the fixed panel shifted by about 80 pixels in each eye. The head-follow panel held its per-eye position. Replay checked the half-opacity green patch over black and matched both zero-opacity frames byte for byte to ordinary rendering. Camera and world-space UI remained visible in their original masks. The desktop IMGUI marker stayed out of the eye renders. Only the screen-overlay Canvas was captured.
 
+**Ordinary world-space Canvas rendering.** Independent [retained replay](ui-capture-boundaries.md#retained-ordinary-world-space-rendering)
+verified the cyan world marker's projected position and solid pixel mask
+across all 16 #580 HUD-presentation images. A 30 cm head translation moved
+the patch in both eyes and clipped its right-eye image at the left viewport
+edge. Corresponding world masks stayed identical across HUD placement and
+opacity changes. The owned world-Canvas isolation control remains managed
+evidence. Private-target pixels and IMGUI extraction are still unverified.
+
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
 
 **Flat display and HUD isolation.** The [#532](https://github.com/JakeGreen2145/UGEVR/pull/532) private Mono D3D11 player at `379f978` failed its unrelated desktop HUD check. Staging and the editor exited successfully. The player exited 1 before hiding the HUD or entering flat mode. Of the 62 retained RGB24 files, only the initial stereo pair belongs to the display transition test. Replay did not start. Two cleanup checks found no remaining owned processes. The original log did not identify the field.
