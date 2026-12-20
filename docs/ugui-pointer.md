@@ -250,3 +250,31 @@ Evidence retained at `X:\ugui-pointer-6ce43ed`.
 | replay.txt | `711cadd1ae20cc036ef5e59c495b185c6368ddc53637cc97106c3c92ee4e0e87` |
 | cleanup.json | `e1ab6251445d5c02530ce034ba23855d5b8e9a2721f58480d4e505bfdae4d63a` |
 | queue-receipt.json | `597625e0316d954281076a4bac1db7ba365bb2485858778b6d20fba782161525` |
+
+### Proposed graphical closeout
+
+Use the existing disposable `Prepare.ps1` and Unity 2019.4.31f1
+`BuildPointerGame.Build` entry. The editor argv is
+`-batchmode -nographics -quit -buildTarget Win64 -projectPath <project> -executeMethod BuildPointerGame.Build -logFile <editor-log>`.
+The separate player argv is
+`-batchmode -force-d3d11 -screen-fullscreen 0 -screen-width 800 -screen-height 600 -ugevr-visible-pointer -logFile <player-log>`.
+Use fresh private output and exact tool pins. Proposed root deadlines are 60 s
+for staging, 600 s for the editor, 90 s for the player and 30 s for replay.
+Use the existing reviewed containment boundary and require a natural zero
+exit and clean scope for every phase. Exact drain allowances require review.
+
+Run `python -B diagnostics/UguiPointer/verify.py <private-Player>/events.txt --visible`
+for the graphical evidence. It replays the original handler trace, then
+checks RGB24 neighborhoods at the actual down and scroll coordinates against
+the separately authored selected-canvas colors. It also requires the text
+and peer observer receipt. The fixture checks committed text on one legacy
+field after pointer teardown, refusal during focus loss and held recovery,
+then a fresh neutral and scalar deletion. The peer positive control proves
+the fixture's cooperative reservation boundary only. The ordinary headless
+argv and trace-only replay remain available without the visible flag.
+
+The graphical branch still requires qualification. The existing catalog
+covers the pointer trace and replay controls as repository work and has no
+graphical uGUI slot. IMGUI private draw and fault restoration are separate
+evidence. This fixture does not establish stock game OnGUI extraction, native
+keyboard input or game-wide input suppression.

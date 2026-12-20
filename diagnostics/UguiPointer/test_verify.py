@@ -1,8 +1,8 @@
 import unittest
 if __package__:
-    from .verify import expected, verify
+    from .verify import expected, verify, verify_visible
 else:
-    from verify import expected, verify
+    from verify import expected, verify, verify_visible
 
 
 class TraceTests(unittest.TestCase):
@@ -11,6 +11,22 @@ class TraceTests(unittest.TestCase):
 
     def test_complete(self):
         self.assertEqual(verify(self.lines), len(self.lines) - 1)
+
+    def test_visible_event_join(self):
+        rgb = bytearray(800 * 600 * 3)
+        for x, y, color in [(240, 180, b"\xff\x00\x00"), (560, 180, b"\x00\xff\x00")]:
+            for row in range(y - 3, y + 4):
+                start = (row * 800 + x - 3) * 3
+                rgb[start:start + 21] = color * 7
+        state = "text append loss rearm delete 2 peer 0 1 selection-empty"
+        self.assertEqual(verify_visible(self.lines, rgb, state), len(self.lines) - 1)
+        with self.assertRaises(ValueError):
+            verify_visible(self.lines, rgb, state.replace("peer 0 1", "peer 1 1"))
+        with self.assertRaises(ValueError):
+            verify_visible(self.lines, rgb, state.replace("peer 0 1", "peer 0 0"))
+        rgb[(180 * 800 + 240) * 3] = 0
+        with self.assertRaises(ValueError):
+            verify_visible(self.lines, rgb, state)
 
     def test_corrupt_event(self):
         for prefix, index, value in [
