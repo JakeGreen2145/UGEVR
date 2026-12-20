@@ -228,6 +228,20 @@ internal static class CooperativeHudConfirmChecks
             Release(20,CooperativeHudAction.None,false,true);
             Release(21,CooperativeHudAction.Cancel,false,false);
 
+            Release(23,CooperativeHudAction.None,true,false);
+            Release(24,CooperativeHudAction.None,false,false);
+            Release(25,CooperativeHudAction.None,true,false);
+            Release(27,CooperativeHudAction.None,false,false);
+            Release(26,CooperativeHudAction.None,true,true);
+            Release(28,CooperativeHudAction.None,false,true);
+            Release(30,CooperativeHudAction.None,false,true);
+            Release(31,CooperativeHudAction.None,false,false);
+            Release(32,CooperativeHudAction.None,false,true);
+            Release(33,CooperativeHudAction.Cancel,false,false);
+
+            Ordered(15,CooperativeHudAction.None,false,false);
+            Ordered(18,CooperativeHudAction.Confirm,true,false);
+
             void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
             {
                 frames.Render(true,otherSource,otherTarget);

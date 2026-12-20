@@ -51,8 +51,15 @@ namespace Ugevr
         {
             frames.RequireThread();
             if (!orderedInput || sequence<=lastSequence) return CooperativeHudAction.None;
+            if (activateOnRelease && sequence-lastSequence>1) Disarm();
             lastSequence=sequence;
             return Consume(presented,source,ordinaryTarget,focused,confirmDown,cancelDown);
+        }
+
+        void Disarm()
+        {
+            armed=false;
+            pending=CooperativeHudAction.None;
         }
 
         CooperativeHudAction Consume(CooperativeHudFrames.Presentation presented,object source,
@@ -62,15 +69,13 @@ namespace Ugevr
             if (!focused || current==null || !ReferenceEquals(current,presented))
             {
                 route=null;
-                armed=false;
-                pending=CooperativeHudAction.None;
+                Disarm();
                 return CooperativeHudAction.None;
             }
             if (!ReferenceEquals(route,current.Route))
             {
                 route=current.Route;
-                armed=false;
-                pending=CooperativeHudAction.None;
+                Disarm();
             }
             if (!confirmDown && !cancelDown)
             {

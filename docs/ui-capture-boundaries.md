@@ -154,7 +154,10 @@ Hosts can also opt into release activation. A press after neutral captures
 one action, and a valid release on the same route delivers it. A fresh
 receipt from the same route can continue the gesture. A chord, button swap,
 focus loss, stale receipt, or route retirement cancels it. Press activation
-remains the default.
+remains the default. When ordered input and release activation are both
+enabled, number successive samples consecutively. A gap discards any
+pending press and prior neutral. A valid neutral sample at or after the
+gap can rearm, but cannot deliver the discarded action.
 
 A failed replacement keeps the same receipt for the still-visible frame
 while its resources remain valid. If a presentation read observes resource
