@@ -7,6 +7,7 @@ internal static class OverlayPresentationChecks
     public static void Run(Action<bool,string> check)
     {
         CheckMultiRootOpacity(check);
+        CheckRestorationContinuesAfterAlphaFailure(check);
         var head=new RigidPose(new Position(0,0,0),Orientation.Identity);
         var moved=new RigidPose(new Position(.35,.1,0),Orientation.Yaw(.18));
         var fixedPanel=new OverlayPanelPlacement(OverlayPanelFollow.Fixed);
@@ -160,6 +161,55 @@ internal static class OverlayPresentationChecks
         check(conflicts.Count==1 && conflicts[0].Contains("current opacity preserved") &&
             first.alpha==.25f && second.alpha==.6f,
             "partial apply preserves a callback's newer opacity and reports the conflict");
+    }
+    static void CheckRestorationContinuesAfterAlphaFailure(Action<bool,string> check)
+    {
+        Canvas Root(CanvasGroup group) => new Canvas {
+            renderMode=RenderMode.ScreenSpaceOverlay,
+            Rects=new[]{new RectTransform {
+                sizeDelta=new Vector2(800,500), pivot=new Vector2(.5f,.5f),
+                localScale=new Vector3(1,1,1), localRotation=new Quaternion(0,0,0,1)
+            }},
+            AttachedComponents=new Component[]{group}, CanvasGroups=new[]{group}
+        };
+
+        var firstGroup=new CanvasGroup {alpha=.8f};
+        var secondGroup=new CanvasGroup {alpha=.6f};
+        var first=Root(firstGroup);
+        var second=Root(secondGroup);
+        Canvas.Instances.Add(first);
+        Canvas.Instances.Add(second);
+        try
+        {
+            var camera=new Camera {cullingMask=7};
+            using(var scope=new OverlayCanvasScope(camera,1,2,false))
+            {
+                scope.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                scope.UseOpacity(.5f);
+                scope.ApplyEye(0);
+                scope.ApplyEye(1);
+                check(firstGroup.alpha==.4f && secondGroup.alpha==.3f,
+                    "both roots are borrowed before cleanup");
+                int attempts=0;
+                firstGroup.AlphaSetter=value =>
+                {
+                    attempts++;
+                    throw new InvalidOperationException("fixture alpha restore failed");
+                };
+                scope.Dispose();
+                scope.RebuildRestoredGeometry();
+                check(attempts==1 && firstGroup.alpha==.4f && secondGroup.alpha==.6f,
+                    "failed first restore is reported once and does not strand the second root");
+                check(scope.RestorationConflicts>0 && scope.RestorationError.Contains("fixture alpha restore failed") &&
+                    first.renderMode==RenderMode.ScreenSpaceOverlay && second.renderMode==RenderMode.ScreenSpaceOverlay &&
+                    camera.cullingMask==7,"cleanup reports alpha failure and restores Canvas and camera routing");
+            }
+        }
+        finally
+        {
+            Canvas.Instances.Remove(first);
+            Canvas.Instances.Remove(second);
+        }
     }
 
 }
