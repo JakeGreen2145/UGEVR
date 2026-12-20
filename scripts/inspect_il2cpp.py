@@ -196,6 +196,9 @@ CAMERA_READ = {
 }
 POSE_TARGETS = {CAMERA_READ[k]: target_key(LINKS[CAMERA_READ[k].split(" ", 1)[1]])
                 for k in ("position", "rotation")}
+POSE_TYPES = {"position": "Vector3", "rotation": "Quaternion"}
+POSE_CHECKS = {"main.return"} | {name + "." + step for name in POSE_TYPES
+                                for step in ("return", "output", "pair")}
 GENERATED_BODIES = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body",
                     "ambiguous", "not_observed"}
 EYE_DRAW = {
@@ -320,6 +323,52 @@ def call_sequence(body, expected, *callees):
     return "call_marker" if any(lines[i:i + len(expected)] == expected for i in range(len(lines))) else "not_observed"
 
 
+def camera_icall(index, signature, kind):
+    """Capture the emitted result type only for the complete Unity 2019 internal call."""
+    symbol, body = index[signature]
+    api = signature.split(" ", 1)[1]
+    if kind == "Camera":
+        prototype = rf"typedef (Camera_t[0-9A-F]+) \* \(\*{symbol}_ftn\) \(\);"
+        result = r"\1 \* retVal = _il2cpp_icall_func\(\); return retVal;"
+    else:
+        prototype = rf"typedef void \(\*{symbol}_ftn\) \(Transform_t[0-9A-F]+ \*, ({kind}_t[0-9A-F]+) \*\);"
+        result = r"_il2cpp_icall_func\(__this, ___ret0\);"
+    resolve = (f" static {symbol}_ftn _il2cpp_icall_func; if (!_il2cpp_icall_func) "
+               f'_il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{api}"); ')
+    return re.fullmatch(prototype + re.escape(resolve) + result, " ".join(body.split()))
+
+
+def camera_paths(index):
+    checks = dict.fromkeys(sorted(POSE_CHECKS), "unresolved")
+    main = CAMERA_READ["main"]
+    if index.get(main):
+        matched = evidence(index, main) == "engine_dispatch_marker" and camera_icall(index, main, "Camera")
+        checks["main.return"] = "call_marker" if matched else "not_observed"
+    for name, kind in POSE_TYPES.items():
+        getter = CAMERA_READ[name]
+        target = POSE_TARGETS[getter]
+        if not index.get(target):
+            continue
+        dispatched = evidence(index, target) == "engine_dispatch_marker"
+        output = dispatched and camera_icall(index, target, kind)
+        checks[name + ".output"] = "call_marker" if output else "not_observed"
+        if not index.get(getter):
+            continue
+        # The generated suffix is local to one source set. Compare it within
+        # this pair, never as an identity across different builds.
+        symbol = index[target][0]
+        returned = re.fullmatch(
+            rf"({kind}_t[0-9A-F]+) V_0; memset\(\(&V_0\), 0, sizeof\(V_0\)\); "
+            rf"\{{ {symbol}\(__this, \(\1 \*\)\(&V_0\), NULL\); \1 L_0 = V_0; return L_0; \}}",
+            " ".join(index[getter][1].split()))
+        if dispatched and evidence(index, getter) != "engine_dispatch_marker":
+            returned = None
+        checks[name + ".return"] = "call_marker" if returned else "not_observed"
+        if output and returned:
+            checks[name + ".pair"] = "same_type" if output[1] == returned[1] else "different_type"
+    return checks
+
+
 def event_step(index, step):
     keys = EVENT_STEPS[step]
     if any(not index.get(key) for key in keys):
@@ -418,6 +467,7 @@ def enrich(report, exe, player):
             bodies={name: evidence(index, sig) for name, sig in BUFFER_LIFETIME.items()},
             calls={name: buffer_step(index, name) for name in BUFFER_STEPS})
         facts["generated_callback_paths"] = callback_paths(index)
+        facts["generated_camera_paths"] = camera_paths(index)
         facts["generated_render_events"] = dict(
             bodies={name: evidence(index, sig) for name, sig in EVENT_TARGETS.items()},
             calls={name: event_step(index, name) for name in EVENT_STEPS})
@@ -706,6 +756,43 @@ def target_evidence(facts, state):
                 target_allocation=target_view(setup, state, allocated="unknown", linear_argb32="unknown"))
 
 
+def retained_camera_paths(facts, camera):
+    state = camera["source_state"]
+    view = dict(state=state, checks={})
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_camera_paths" in facts:
+            raise ValueError("Camera paths require inspected source.")
+        return view
+    if "generated_camera_paths" not in facts:
+        return dict(view, state="not_recorded")
+    checks = facts["generated_camera_paths"]
+    if not isinstance(checks, dict) or checks.keys() != POSE_CHECKS:
+        raise ValueError("Invalid camera path inventory.")
+
+    def check_call(key, body, dependency=None):
+        absent = ("not_observed", "ambiguous", "not_recorded")
+        if body in absent or dependency in absent:
+            allowed = {"unresolved"}
+        elif body == "engine_dispatch_marker" or (
+                body == "body_only" and dependency is not None and dependency != "engine_dispatch_marker"):
+            allowed = {"call_marker", "not_observed"}
+        else:
+            allowed = {"not_observed"}
+        if checks[key] not in allowed:
+            raise ValueError("Invalid camera path observation.")
+
+    generated = camera["generated"]
+    check_call("main.return", generated["main"])
+    for name in POSE_TYPES:
+        target = camera["injected"][name]
+        check_call(name + ".output", target)
+        check_call(name + ".return", generated[name], target)
+        paired = checks[name + ".output"] == checks[name + ".return"] == "call_marker"
+        if checks[name + ".pair"] not in (("same_type", "different_type") if paired else ("unresolved",)):
+            raise ValueError("Invalid camera output pairing.")
+    return dict(view, checks=checks)
+
+
 def camera_read_evidence(facts, state):
     """Keep the public getter's linked dispatch separate from its injected target."""
     rows = {r["signature"]: r for r in facts["interop_methods"]}
@@ -865,6 +952,7 @@ def capability_evidence(report):
             facts, dispatch["state"], result["command_buffer"], "generated_render_events",
             EVENT_TARGETS, EVENT_STEPS, delivered="unknown", cleared="unknown")
         result["camera_read"] = camera_read_evidence(facts, dispatch["state"])
+        result["camera_paths"] = retained_camera_paths(facts, result["camera_read"])
         result.update(target_evidence(facts, dispatch["state"]))
     return result
 
@@ -1044,6 +1132,7 @@ def report_snapshot(path):
                        callback_paths=capabilities["callback_paths"],
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
+                       camera_paths=capabilities["camera_paths"],
                        resource_lifecycle=capabilities["resource_lifecycle"],
                        buffer_lifetime=capabilities["buffer_lifetime"],
                        render_events=capabilities["render_events"],
@@ -1102,6 +1191,8 @@ def compare_reports(original, prepared):
     resources = lifecycle_changes("resource_lifecycle", RESOURCE_TARGETS, RESOURCE_EDGES)
     buffers = lifecycle_changes("buffer_lifetime", BUFFER_LIFETIME, BUFFER_STEPS)
     events = lifecycle_changes("render_events", EVENT_TARGETS, EVENT_STEPS)
+    camera = method_changes(first["camera_paths"]["checks"], second["camera_paths"]["checks"],
+                            POSE_CHECKS, label="check")
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
@@ -1131,6 +1222,8 @@ def compare_reports(original, prepared):
             a, b = first["camera_read"], second["camera_read"]
             if a["generated"] != b["generated"]:
                 raise ValueError("Conflicting camera observations for the same generated sources.")
+            if camera["changes"]:
+                raise ValueError("Conflicting camera paths for the same generated sources.")
         a, b = first["command_buffer"], second["command_buffer"]
         if same and (a["generated"] != b["generated"] or (disposal["compared"] and calls[0] != calls[1])):
             raise ValueError("Conflicting command buffer observations for the same generated sources.")
@@ -1142,6 +1235,7 @@ def compare_reports(original, prepared):
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 dispatch_comparison=dispatch,
                 callback_path_comparison=paths,
+                camera_path_comparison=camera,
                 resource_comparison=resources,
                 buffer_comparison=buffers,
                 event_comparison=events,

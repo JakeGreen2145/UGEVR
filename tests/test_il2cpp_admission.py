@@ -440,7 +440,117 @@ def callback_source():
     return "".join(parts)
 
 
+def camera_source():
+    main = """// UnityEngine.Camera UnityEngine.Camera::get_main()
+IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR Camera_tAB * Camera_get_main_mAD (void)
+{
+  typedef Camera_tAB * (*Camera_get_main_mAD_ftn) ();
+  static Camera_get_main_mAD_ftn _il2cpp_icall_func;
+  if (!_il2cpp_icall_func)
+  _il2cpp_icall_func = (Camera_get_main_mAD_ftn)il2cpp_codegen_resolve_icall ("UnityEngine.Camera::get_main()");
+  Camera_tAB * retVal = _il2cpp_icall_func();
+  return retVal;
+}
+"""
+    for name, kind in (("position", "Vector3"), ("rotation", "Quaternion")):
+        symbol = f"Transform_get_{name}_Injected_mCD"
+        target = f"UnityEngine.Transform::get_{name}_Injected(UnityEngine.{kind}&)"
+        main += f"""// UnityEngine.{kind} UnityEngine.Transform::get_{name}()
+IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind}_tAC Transform_get_{name}_mEF (void)
+{{
+  {kind}_tAC  V_0;
+  memset((&V_0), 0, sizeof(V_0));
+  {{
+    {symbol}(__this, ({kind}_tAC *)(&V_0), NULL);
+    {kind}_tAC  L_0 = V_0;
+    return L_0;
+  }}
+}}
+"""
+        main += definition(target, symbol, f"""
+  typedef void (*{symbol}_ftn) (Transform_tAB *, {kind}_tAC *);
+  static {symbol}_ftn _il2cpp_icall_func;
+  if (!_il2cpp_icall_func)
+  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{target}");
+  _il2cpp_icall_func(__this, ___ret0);""")
+    return main
+
+
 class Admission(unittest.TestCase):
+    def test_camera_paths_operands(self):
+        def read(source):
+            return audit.camera_paths(audit.definitions([source], set(audit.CAMERA_READ.values())))
+
+        source = camera_source()
+        expected = {k: "same_type" if k.endswith(".pair") else "call_marker" for k in audit.POSE_CHECKS}
+        self.assertEqual(read(source), expected)
+        self.assertEqual(read(source.replace("_tAC", "_tFA")), expected)
+        for key, old, new in (
+                ("main.return", "return retVal;", "return NULL;"),
+                ("main.return", "retVal = _il2cpp_icall_func();", "retVal = _il2cpp_icall_func(other);"),
+                ("position.return", "_mCD(__this,", "_mCD(other,"),
+                ("position.return", "(&V_0), NULL", "(&V_1), NULL"),
+                ("position.return", "L_0 = V_0;", "L_0 = V_1;"),
+                ("position.return", "return L_0;", "return other;"),
+                ("position.output", "(__this, ___ret0);", "(__this, other);"),
+                ("position.output", "(__this, ___ret0);", "(other, ___ret0);"),
+                ("rotation.output", "Transform_tAB *, Quaternion_tAC", "Transform_tAB *, Vector3_tAC"),
+                ("rotation.output", "Quaternion_tAC *);", "Quaternion_tAC);"),
+                ("position.output", "(__this, ___ret0);", "(__this, ___ret0); _il2cpp_icall_func(other);")):
+            with self.subTest(change=new):
+                want = dict(expected, **{key: "not_observed"})
+                if key != "main.return":
+                    want[key.split(".")[0] + ".pair"] = "unresolved"
+                self.assertEqual(read(source.replace(old, new, 1)), want)
+        self.assertEqual(set(read(source + source).values()), {"unresolved"})
+        missing = read(source.replace("::get_rotation_Injected(", "::other("))
+        self.assertEqual({v for k, v in missing.items() if k.startswith("rotation.")}, {"unresolved"})
+
+    def test_camera_paths_retained(self):
+        source = camera_source()
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", source)
+            bad = capture("bad", source.replace("Quaternion_tAC *);", "Quaternion_tDD *);")
+                          .replace("return retVal;", "return NULL;").replace("L_0 = V_0;", "L_0 = other;", 1))
+            cpp.unlink()
+            result = audit.compare_reports(good, bad)
+            self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+            self.assertEqual(result["method_changes"]["targets"]["changes"], [])
+            self.assertEqual(result["camera_path_comparison"]["compared"], 7)
+            self.assertEqual(result["camera_path_comparison"]["changes"], [
+                dict(check="main.return", before="call_marker", after="not_observed"),
+                dict(check="position.pair", before="same_type", after="unresolved"),
+                dict(check="position.return", before="call_marker", after="not_observed"),
+                dict(check="rotation.pair", before="same_type", after="different_type")])
+            self.assertEqual(result["before"]["camera_read"]["same_frame_pose"], "unknown")
+            self.assertFalse(result["launch_supported"])
+            for fault in ("missing", "mixed", "invented", "conflict", "legacy"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                paths = facts["generated_camera_paths"]
+                if fault == "legacy":
+                    del facts["generated_camera_paths"]
+                elif fault == "missing":
+                    del paths["rotation.return"]
+                elif fault == "mixed":
+                    paths["rotation.output"] = "not_observed"
+                elif fault == "invented":
+                    paths["rotation.pair"] = "executed"
+                else:
+                    paths["rotation.pair"] = "different_type"
+                bad.write_text(json.dumps(report))
+                if fault == "legacy":
+                    row = audit.compare_reports(good, bad)
+                    self.assertEqual(row["after"]["camera_paths"]["state"], "not_recorded")
+                    self.assertEqual(row["camera_path_comparison"]["compared"], 0)
+                elif fault == "conflict":
+                    with self.assertRaisesRegex(ValueError, "Conflicting camera paths"):
+                        audit.compare_reports(good, bad)
+                else:
+                    with self.assertRaises(ValueError):
+                        audit.compare_reports(bad, bad)
+
     def test_callback_path_operands(self):
         source = callback_source()
         def paths(code):
@@ -959,6 +1069,8 @@ namespace UnityEngine {
             with self.assertRaises(ValueError):
                 audit.compare_reports(good, other)
             del row["generated_injected_body"]
+            # Reports predating injected body observations also predate path checks.
+            del facts["generated_camera_paths"]
             other.write_text(json.dumps(report))
             legacy = audit.compare_reports(good, other)["after"]["camera_read"]
             self.assertEqual(legacy["injected"]["rotation"], "not_recorded")
