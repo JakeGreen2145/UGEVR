@@ -97,6 +97,28 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+### Check callback arguments and subscription fields
+
+When dispatch markers agree, inspect `callback_paths.checks` under
+`--capabilities` or `callback_path_comparison` under `--compare-reports`.
+For example, swapping the previous and new scene arguments can leave
+the field read and delegate name intact.
+
+* The three `.invoke` checks look for two reads of the same typed static
+  field and an invocation on the second receiver. A `call_marker` requires
+  the camera, unloaded scene or previous and new scenes in declaration order.
+* For each scene event, `.add` and `.remove` look for the incoming handler
+  passed to Combine or Remove respectively, followed by a compare-exchange
+  into the dispatcher's field. A `field_marker` uses the type and slot
+  within that source set. Slot numbers can differ across builds.
+
+`unresolved` means a required definition is missing or ambiguous, or the
+reader cannot identify the field for a subscription check. `not_observed`
+means the expected statement pattern did not match. Older eligible reports
+without this group show `not_recorded` and contribute no comparable checks.
+These are text patterns from the supported Unity 2019 emitter. They do not
+establish control flow, subscription success, delivery or removal at runtime.
+
 ## Check eye texture allocation
 
 Use `target_allocation` in `--capabilities` or on either side of

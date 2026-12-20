@@ -417,6 +417,7 @@ def enrich(report, exe, player):
         facts["generated_buffer_lifetime"] = dict(
             bodies={name: evidence(index, sig) for name, sig in BUFFER_LIFETIME.items()},
             calls={name: buffer_step(index, name) for name in BUFFER_STEPS})
+        facts["generated_callback_paths"] = callback_paths(index)
         facts["generated_render_events"] = dict(
             bodies={name: evidence(index, sig) for name, sig in EVENT_TARGETS.items()},
             calls={name: event_step(index, name) for name in EVENT_STEPS})
@@ -454,6 +455,133 @@ SCENE_ACCESSORS = {
     for event, arg in (("sceneUnloaded", f"UnityAction`1<{SCENE}>"),
                        ("activeSceneChanged", f"UnityAction`2<{SCENE},{SCENE}>"))
 }
+
+
+DISPATCHERS = {event: "System.Void " + api for api, (event, _) in CALLBACKS.items()}
+CALLBACK_ARGUMENTS = {"onPreRender": ("cam0",), "sceneUnloaded": ("scene0",),
+                      "activeSceneChanged": ("previousActiveScene0", "newActiveScene1")}
+CALLBACK_CHECKS = {event + ".invoke": (signature,) for event, signature in DISPATCHERS.items()}
+CALLBACK_CHECKS.update({event + "." + op: (DISPATCHERS[event], signature)
+                        for event, pair in SCENE_ACCESSORS.items() for op, signature in pair.items()})
+
+
+def dispatch_field(lines, event, delegate):
+    """Bind the two emitted reads to the same typed static field, scoped to this build."""
+    owner = "Camera" if event == "onPreRender" else "SceneManager"
+    pattern = (rf"({delegate}_t[0-9A-F]+) \* L_([02]) = \(\(({owner}_t[0-9A-F]+)_StaticFields\*\)"
+               rf"il2cpp_codegen_static_fields_for\(\3_il2cpp_TypeInfo_var\)\)->get_{event}_([0-9]+)\(\);")
+    reads = [(i, re.fullmatch(pattern, line)) for i, line in enumerate(lines) if f"->get_{event}_" in line]
+    if len(reads) != 2:
+        return None
+    (_, first), (offset, last) = reads
+    if not first or not last or first[2] != "0" or last[2] != "2":
+        return None
+    if first[1] != last[1] or first.groups()[2:] != last.groups()[2:]:
+        return None
+    return offset, last[1], last[3], last[4]
+
+
+def forwards_payload(lines, field, event, delegate):
+    offset, _, owner, _ = field
+    arguments = CALLBACK_ARGUMENTS[event]
+    payload = lines[offset + 1:offset + 3 + len(arguments)]
+    if len(payload) != len(arguments) + 2 or payload[-2] != "NullCheck(L_2);":
+        return False
+    if event == "onPreRender":
+        kind = owner + " *"
+        hidden = "NULL"
+    else:
+        scene = re.match(r"(Scene_t[0-9A-F]+)  ", payload[0])
+        if not scene:
+            return False
+        kind = scene[1] + " "
+        hidden = r"\1_RuntimeMethod_var"
+    for i, arg in enumerate(arguments):
+        if payload[i] != f"{kind} L_{i + 3} = ___{arg};":
+            return False
+    args = "L_2, L_3" + (", L_4" if len(arguments) == 2 else "")
+    invoke = rf"({delegate}_Invoke_m[0-9A-F]+)\({args}, {hidden}\);"
+    return (sum(bool(re.search(r"\b" + delegate + r"_Invoke_m[0-9A-F]+\s*\(", line)) for line in lines) == 1
+            and re.fullmatch(invoke, payload[-1]) is not None)
+
+
+def updates_field(body, field, event, operation):
+    _, kind, owner, slot = field
+    static = f"(({owner}_StaticFields*)il2cpp_codegen_static_fields_for({owner}_il2cpp_TypeInfo_var))"
+    read = f"{kind} * L_0 = {static}->get_{event}_{slot}();"
+    update = (f"{kind} * L_7 = InterlockedCompareExchangeImpl<{kind} *>(({kind} **)"
+              f"({static}->get_address_of_{event}_{slot}()), L_5, L_6);")
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    operations = [i for i, line in enumerate(lines) if re.search(r"\bDelegate_(?:Combine|Remove)_m", line)]
+    if len(operations) != 1 or lines.count(read) != 1 or body.count("InterlockedCompareExchangeImpl") != 1:
+        return False
+    i = operations[0]
+    method = "Combine" if operation == "add" else "Remove"
+    start = lines.index(read)
+    return (start + 1 < i - 4 and lines[start+1] == "V_0 = L_0;"
+            and lines[i-4:i] == [f"{kind} * L_1 = V_0;", "V_1 = L_1;",
+                                 f"{kind} * L_2 = V_1;", f"{kind} * L_3 = ___value0;"]
+            and re.fullmatch(rf"Delegate_t \* L_4 = Delegate_{method}_m[0-9A-F]+\(L_2, L_3, NULL\);", lines[i])
+            and lines[i+1:i+6] == [
+                f"V_2 = (({kind} *)CastclassSealed((RuntimeObject*)L_4, {kind}_il2cpp_TypeInfo_var));",
+                f"IL2CPP_RUNTIME_CLASS_INIT({owner}_il2cpp_TypeInfo_var);",
+                f"{kind} * L_5 = V_2;", f"{kind} * L_6 = V_1;", update])
+
+
+def callback_paths(index):
+    result = dict.fromkeys(CALLBACK_CHECKS, "unresolved")
+    for event, delegate in CALLBACKS.values():
+        dispatch = index.get(DISPATCHERS[event])
+        if not dispatch:
+            continue
+        lines = [line.strip() for line in dispatch[1].splitlines() if line.strip()]
+        field = dispatch_field(lines, event, delegate)
+        matched = (field and evidence(index, DISPATCHERS[event]) == "callback_dispatch_marker"
+                   and forwards_payload(lines, field, event, delegate))
+        result[event + ".invoke"] = "call_marker" if matched else "not_observed"
+        for operation, sig in SCENE_ACCESSORS.get(event, {}).items():
+            if field and index.get(sig):
+                matched = evidence(index, sig) == "body_only" and updates_field(index[sig][1], field, event, operation)
+                result[event + "." + operation] = "field_marker" if matched else "not_observed"
+    return result
+
+
+def retained_callback_paths(facts, state, generated):
+    view = dict(state=state, checks={}, delivery="unknown", removal="unknown")
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_callback_paths" in facts:
+            raise ValueError()
+        return view
+    if "generated_callback_paths" not in facts:
+        return dict(view, state="not_recorded")
+    checks = facts["generated_callback_paths"]
+    if not isinstance(checks, dict) or checks.keys() != CALLBACK_CHECKS.keys():
+        raise ValueError()
+    for key, signatures in CALLBACK_CHECKS.items():
+        value = checks[key]
+        invoke = len(signatures) == 1
+        marker = "call_marker" if invoke else "field_marker"
+        missing = any(generated[s] in ("ambiguous", "not_observed") for s in signatures)
+        if missing or (not invoke and generated[signatures[0]] == "empty_body"):
+            allowed = {"unresolved"}
+        elif invoke:
+            allowed = {"call_marker", "not_observed"}
+        else:
+            allowed = {"field_marker", "not_observed", "unresolved"}
+        if value not in allowed:
+            raise ValueError()
+        if value == marker and generated[signatures[-1]] != ("callback_dispatch_marker" if invoke else "body_only"):
+            raise ValueError()
+    # Both accessors depend on the same two dispatcher reads. A matched
+    # invocation also establishes that these reads were identifiable.
+    for event, pair in SCENE_ACCESSORS.items():
+        resolved = {checks[event + "." + op] != "unresolved" for op, sig in pair.items()
+                    if generated[sig] not in ("ambiguous", "not_observed")}
+        if checks[event + ".invoke"] == "call_marker":
+            resolved.add(True)
+        if len(resolved) > 1:
+            raise ValueError()
+    return dict(view, checks=checks)
 
 
 def callback_pairs(methods):
@@ -727,6 +855,7 @@ def capability_evidence(report):
         dispatch = retained_dispatch(report)
         generated = {row["signature"]: row["generated_cpp"] for row in facts["interop_methods"]}
         result["generated_dispatch"] = dispatch
+        result["callback_paths"] = retained_callback_paths(facts, dispatch["state"], generated)
         result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
         result["command_buffer"] = command_buffer_evidence(facts, dispatch["state"])
         result["buffer_lifetime"] = buffer_observations(
@@ -912,6 +1041,7 @@ def report_snapshot(path):
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
                        callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
+                       callback_paths=capabilities["callback_paths"],
                        scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
                        resource_lifecycle=capabilities["resource_lifecycle"],
@@ -975,6 +1105,8 @@ def compare_reports(original, prepared):
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
     previous = first["generated_dispatch"]["markers"]
     current = second["generated_dispatch"]["markers"]
+    paths = method_changes(first["callback_paths"]["checks"], second["callback_paths"]["checks"],
+                           CALLBACK_CHECKS.keys(), label="check")
     dispatch = dict(source_relation="not_comparable", changes={})
     if previous and current:
         same = old_sources == new_sources
@@ -988,6 +1120,8 @@ def compare_reports(original, prepared):
             raise ValueError("Conflicting command buffer or camera targets for the same generated sources.")
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
+        if same and paths["changes"]:
+            raise ValueError("Conflicting callback paths for the same generated sources.")
         if same:
             for view in ("eye_target", "target_allocation"):
                 left_eye = first[view]["generated"]
@@ -1007,6 +1141,7 @@ def compare_reports(original, prepared):
                         changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
                 dispatch_comparison=dispatch,
+                callback_path_comparison=paths,
                 resource_comparison=resources,
                 buffer_comparison=buffers,
                 event_comparison=events,
