@@ -47,6 +47,24 @@ full slices and retire normally. This checks one serialized, fixture-owned
 offer. It cannot establish who exported a foreign handle or whether an
 external compositor has finished writing.
 
+## Surface reuse across offers
+
+The owner keeps one slot for its allocation and shared fence. Creating a
+new offer cannot bypass a pending lease. The fixture requests another
+offer before the upload, after acquisition, during transfer and readback,
+and after the pixel check but before acknowledgement. In `reuse`, the
+reader drops its strong reference while readback is blocked. The slot
+retains the same lease until the reader can resume. A failed lease stays
+ineligible even after its references are released for cleanup.
+
+After successful retirement, the slot accepts only increasing frame IDs
+and writer tickets on the same generation and adapter. The writer fence
+must still report the retired value. In `slot-rewind` and `slot-advance`,
+the writer signals 16 or 18 after retiring 17. The next offer fails, and
+restoring 17 cannot undo the observed discontinuity. Neither case exports
+a raster. This serialized check cannot detect changes between observations
+or enforce the behavior of an external writer.
+
 ## Fence continuity and reuse
 
 The fixture tests two distinct outcomes on a private WARP device.
