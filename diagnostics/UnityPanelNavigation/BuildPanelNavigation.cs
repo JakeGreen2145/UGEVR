@@ -15,7 +15,8 @@ public static class BuildPanelNavigation
         var fixture = new GameObject("Panel navigation fixture").AddComponent<PanelNavigationScenario>();
         fixture.PanelShader = Shader.Find("Unlit/Texture");
         fixture.HudBlendShader = Shader.Find("UI/Default");
-        if (!fixture.PanelShader || !fixture.HudBlendShader || !EditorSceneManager.SaveScene(scene, scenePath))
+        fixture.CaptureCoverageShader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/ScreenCameraCoverage.shader");
+        if (!fixture.PanelShader || !fixture.HudBlendShader || !fixture.CaptureCoverageShader || !EditorSceneManager.SaveScene(scene, scenePath))
             throw new InvalidOperationException("Could not save the standalone fixture scene.");
         PlayerSettings.productName = "UGEVR Panel Navigation Fixture";
         PlayerSettings.colorSpace = ColorSpace.Gamma;

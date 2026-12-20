@@ -14,23 +14,28 @@ $assets = Join-Path $Destination 'Project/Assets'
 $editor = Join-Path $assets 'Editor'
 New-Item -ItemType Directory -Path $editor | Out-Null
 
+function Copy-VerifiedAsset($sourcePath, $folder) {
+    $source = Get-Item -LiteralPath $sourcePath
+    $target = Join-Path $folder $source.Name
+    if (Test-Path -LiteralPath $target) { throw "Duplicate source name: $target" }
+    $hash = (Get-FileHash -LiteralPath $source.FullName).Hash
+    Copy-Item -LiteralPath $source.FullName -Destination $target
+    if ($hash -ne (Get-FileHash -LiteralPath $target).Hash) { throw "Source changed: $target" }
+    [pscustomobject]@{ Source = $source.FullName; Staged = $target; SHA256 = $hash }
+}
+
 function Copy-CompileSources($relativeProject, $folder) {
     $project = Join-Path $root $relativeProject
     [xml] $compile = Get-Content -Raw -LiteralPath $project
     foreach ($relativeSource in ($compile.Project.ItemGroup.Compile.Include -split ';')) {
-        $source = Get-Item -LiteralPath (Join-Path (Split-Path $project) $relativeSource)
-        $target = Join-Path $folder $source.Name
-        if (Test-Path -LiteralPath $target) { throw "Duplicate source name: $target" }
-        $hash = (Get-FileHash -LiteralPath $source.FullName).Hash
-        Copy-Item -LiteralPath $source.FullName -Destination $target
-        if ($hash -ne (Get-FileHash -LiteralPath $target).Hash) { throw "Source changed: $target" }
-        [pscustomobject]@{ Source = $source.FullName; Staged = $target; SHA256 = $hash }
+        Copy-VerifiedAsset (Join-Path (Split-Path $project) $relativeSource) $folder
     }
 }
 
 $manifest = @(
     Copy-CompileSources 'tests/PanelNavigation/PanelNavigation.csproj' $assets
     Copy-CompileSources 'tests/PanelNavigation/Editor/PanelNavigation.Editor.csproj' $editor
+    Copy-VerifiedAsset (Join-Path $PSScriptRoot 'ScreenCameraCoverage.shader') $assets
 )
 $packages = Join-Path $Destination 'Project/Packages'
 $settings = Join-Path $Destination 'Project/ProjectSettings'

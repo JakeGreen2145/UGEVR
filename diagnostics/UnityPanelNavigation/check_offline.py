@@ -86,15 +86,22 @@ def check_stage(stage):
                     raise RuntimeError(f"Duplicate compile target: {target}")
                 expected[target] = (source, file_hash(source))
     check_fixture_sources(HERE, (source for source, _ in expected.values()))
-    manifest = json.loads((stage / "source-hashes.json").read_text(encoding="utf-8-sig"))
+    shader = HERE / "ScreenCameraCoverage.shader"
+    expected[assets / shader.name] = (shader, file_hash(shader))
+    check_staged_assets(assets, expected, stage / "source-hashes.json")
+
+
+def check_staged_assets(assets, expected, manifest_path):
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if not expected or not isinstance(manifest, list) or len(manifest) != len(expected):
         raise RuntimeError("Incomplete staging provenance.")
     actual = {Path(row["Staged"]).resolve(): (Path(row["Source"]).resolve(), row["SHA256"].lower())
               for row in manifest}
-    if actual != expected or set(assets.rglob("*.cs")) != expected.keys():
-        raise RuntimeError("Staged source inventory differs from compile inventory.")
+    staged_files = {path for path in assets.rglob("*") if path.is_file() or path.is_symlink()}
+    if actual != expected or staged_files != expected.keys():
+        raise RuntimeError("Staged source and shader inventory differs from the declared inputs.")
     for target, (_, digest) in expected.items():
-        if file_hash(target) != digest:
+        if target.is_symlink() or file_hash(target) != digest:
             raise RuntimeError(f"Staged source hash mismatch: {target}")
 
 

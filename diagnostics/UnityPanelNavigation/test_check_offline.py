@@ -47,6 +47,31 @@ class OfflineChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Reference compile"):
                 check_offline.check_unity_modules(stage, missing_reference)
 
+    def test_staged_shader_requires_exact_inventory_and_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            assets = root / "Assets"
+            assets.mkdir()
+            source = root / "ScreenCameraCoverage.shader"
+            source.write_bytes(b"authored shader")
+            staged = assets / source.name
+            manifest = root / "source-hashes.json"
+            digest = check_offline.file_hash(source)
+            manifest.write_text(json.dumps([{
+                "Source": str(source), "Staged": str(staged), "SHA256": digest,
+            }]), encoding="utf-8")
+            expected = {staged: (source, digest)}
+            with self.assertRaisesRegex(RuntimeError, "inventory differs"):
+                check_offline.check_staged_assets(assets, expected, manifest)
+            staged.write_bytes(b"modified shader")
+            with self.assertRaisesRegex(RuntimeError, "hash mismatch"):
+                check_offline.check_staged_assets(assets, expected, manifest)
+            staged.write_bytes(source.read_bytes())
+            check_offline.check_staged_assets(assets, expected, manifest)
+            (assets / "Unexpected.shader").touch()
+            with self.assertRaisesRegex(RuntimeError, "inventory differs"):
+                check_offline.check_staged_assets(assets, expected, manifest)
+
     def test_empty_replay_suite_is_rejected(self):
         with patch.object(check_offline.unittest.defaultTestLoader, "discover",
                           return_value=unittest.TestSuite()) as discover:

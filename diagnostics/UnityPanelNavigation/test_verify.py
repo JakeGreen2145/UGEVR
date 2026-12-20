@@ -2,7 +2,7 @@ import unittest
 
 from verify import (
     ACCENT, BACKGROUNDS, CYAN, GREEN, HEIGHT, OWNED_TRACE, WHITE, WIDTH, YELLOW,
-    check_display_frames, check_hud_presentation, check_owned_trace, inspect_eye,
+    check_display_frames, check_hud_presentation, check_owned_trace, check_screen_camera_capture, inspect_eye,
 )
 
 
@@ -90,6 +90,40 @@ class OracleChecks(unittest.TestCase):
         ):
             with self.subTest(name=name, failure=failure), self.assertRaisesRegex(ValueError, failure):
                 check_hud_presentation(dict(images, **{name: image}).__getitem__)
+
+    def test_screen_camera_capture_requires_isolated_rgb_and_alpha(self):
+        def rectangle(pixel):
+            pixels = bytearray(256 * 192 * 4)
+            for y in range(64, 128):
+                start = (y * 256 + 96) * 4
+                pixels[start:start + 64 * 4] = pixel * 64
+            return bytes(pixels)
+
+        def replace(image, offset, pixel):
+            return image[:offset] + pixel + image[offset + len(pixel):]
+
+        images = {
+            "opaque.rgba": rectangle(bytes((255, 0, 0, 255))),
+            "half.rgba": rectangle(bytes((128, 0, 0, 128))),
+        }
+        for eye in range(2):
+            scene = replace(bytes(WIDTH * HEIGHT * 3), 6 + 3 * eye, CYAN)
+            scene = replace(scene, 30 + 3 * eye, bytes((255, 0, 255)))
+            images[f"ordinary-before-{eye}.rgb"] = images[f"ordinary-after-{eye}.rgb"] = scene
+        check_screen_camera_capture(images.__getitem__)
+        interior = (100 * 256 + 120) * 4
+        for name, offset, wrong, error in (
+            ("half.rgba", interior, bytes((128, 0, 0, 64)), "half-alpha"),
+            ("half.rgba", interior, bytes((128, 0, 0, 255)), "half-alpha"),
+            ("half.rgba", interior, bytes((255, 0, 0, 128)), "half-alpha"),
+            ("opaque.rgba", interior, bytes(4), "opaque HUD interior"),
+            ("opaque.rgba", 0, bytes((0, 255, 255, 255)), "scene leaked"),
+            ("ordinary-before-1.rgb", 0, bytes((255, 0, 0)), "leaked into ordinary"),
+            ("ordinary-after-0.rgb", 6, bytes(3), "differed after"),
+        ):
+            with self.subTest(name=name, error=error), self.assertRaisesRegex(ValueError, error):
+                altered = dict(images, **{name: replace(images[name], offset, wrong)})
+                check_screen_camera_capture(altered.__getitem__)
 
     def test_owned_trace_requires_session_commit_and_gameplay_isolation(self):
         status = "panel_placement: 'head-follow'\n"

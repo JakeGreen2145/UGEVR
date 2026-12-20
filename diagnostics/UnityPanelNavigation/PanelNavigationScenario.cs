@@ -10,6 +10,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
     const int Width = 800, Height = 600;
     public Shader PanelShader;
     public Shader HudBlendShader;
+    public Shader CaptureCoverageShader;
     readonly RecenterPanel panel = new RecenterPanel();
     readonly RigidPose head = new RigidPose(new Position(0, 0, 0), Orientation.Identity);
     ControlledPanelPlacement applied, preview;
@@ -119,7 +120,7 @@ public sealed class PanelNavigationScenario : MonoBehaviour
             Snapshot(trace, optics, "committed-focus", PanelAction.None);
         }
         Injector.RunOwnedPlacement(eyes, head, output, CapturePair);
-        checkDisplayCleanup=FlatDisplayScenario.Run(eyes,PanelShader,HudBlendShader,output,() => imguiPaints);
+        checkDisplayCleanup=FlatDisplayScenario.Run(eyes,PanelShader,HudBlendShader,CaptureCoverageShader,output,() => imguiPaints);
         CheckModules();
     }
 

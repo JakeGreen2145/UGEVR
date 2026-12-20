@@ -159,11 +159,3 @@ public sealed partial class Injector : IDisposable
         }
     }
 }
-
-namespace Ugevr
-{
-    internal static class ViewmodelPass
-    {
-        internal static bool BuiltIn => true;
-    }
-}
