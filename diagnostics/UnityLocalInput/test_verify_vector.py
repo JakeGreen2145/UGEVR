@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from verify_vector import verify_vector
+from diagnostics.UnityLocalInput.verify_vector import verify_vector
 
 
 def fixture():

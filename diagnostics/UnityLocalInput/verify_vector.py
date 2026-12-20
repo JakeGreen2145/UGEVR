@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import re
 
-from verify import CALLBACK, CLEAN, PAIR, RECEIPT, require
+if __package__:
+    from .verify import CALLBACK, CLEAN, PAIR, RECEIPT, require
+else:
+    from verify import CALLBACK, CLEAN, PAIR, RECEIPT, require
 
 
 ROUTE = re.compile(r"LOCAL_VECTOR route frame=(\d+) phase=(Admitted|Sample|Cancelled) "
