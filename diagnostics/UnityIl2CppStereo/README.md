@@ -55,6 +55,35 @@ Run and replay refuse a scenario override.
 | `steady` | Keep the first camera | 2 through 9 | 10 |
 | `local` | Keep the first camera | 2, then 4 through 10 | 11 |
 | `scene` | Replace the scene after four pairs | 2 through 9 | 10 |
+| `prerender` | Probe two private cameras, then keep the first desktop | 2 through 9 | 10 |
+
+## Pre-render delivery and unsubscribe
+
+The [camera replay](../UnityIl2Cpp/README.md) observes LateUpdate readbacks.
+A generated FireOnPreRender call site cannot establish callback delivery.
+This separate scenario needs a rendering-enabled Built-in D3D11 player.
+Select `--scenario prerender` at preparation or build time only. The
+recorded `pre-render-v1` mode requires one `-ugevrPreRender` argument.
+
+Before the first stereo pump the fixture explicitly subscribes to
+`Camera.onPreRender`. Two disabled, untagged cameras render synchronously
+to a private 16 by 16 texture. In one Unity frame the subscriber must see
+the distractor once without accepting it, then accept the selected camera
+exactly once. The callback checks object reference, instance ID and
+`Time.frameCount` within the pending render. Removal runs in a finally block.
+
+On each of the next two Unity frames the same selected camera renders
+again. A separate witness must still fire once for each render while the
+removed subscriber receives zero calls. Replay checks both camera IDs,
+the consecutive frames and all four witness counts. The probe releases its
+own texture and cameras before normal stereo. Eight valid pairs, desktop
+restoration, tick 10 drain and successful camera cleanup remain mandatory.
+
+The offline suite models wrong references with recycled IDs, frame drift,
+duplicate or missing calls and late delivery. It tests altered receipts
+independently. This scenario has no player result yet. The private cameras
+exercise the event contract only. Their callbacks carry no evidence about
+delivery to a shipped game or its rendering pipeline.
 
 ## Scene unload and delayed callbacks
 

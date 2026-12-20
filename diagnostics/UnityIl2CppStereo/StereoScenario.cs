@@ -23,6 +23,7 @@ public sealed class StereoScenario : MonoBehaviour
     static extern int ProbeReadLocal(out uint events, out uint empty);
 
     bool local, steady, changeScene;
+    PreRenderProbe preRender;
     SceneHandoff handoff;
     int unloads;
     public GameObject marker;
@@ -91,6 +92,14 @@ public sealed class StereoScenario : MonoBehaviour
             steady = Array.IndexOf(args, "-ugevrSteady") >= 0;
             changeScene = Array.IndexOf(args, "-ugevrSceneChange") >= 0;
             Check(!(local && steady) && !(changeScene && (local || steady)), "Conflicting scenario");
+            int probe = Array.IndexOf(args, "-ugevrPreRender");
+            if (probe >= 0)
+            {
+                Check(!local && !steady && !changeScene && probe == Array.LastIndexOf(args, "-ugevrPreRender"),
+                    "Conflicting pre-render consent");
+                preRender = new PreRenderProbe();
+                steady = true;
+            }
             if (local)
             {
                 Check(ProbeEnableLocal(1) == 1, "LOCAL fixture refused");
@@ -142,7 +151,84 @@ public sealed class StereoScenario : MonoBehaviour
         if (removed.handle == handoff.OldScene) ++unloads;
     }
 
-    void OnDestroy() { SceneManager.sceneUnloaded -= Unloaded; }
+    void OnDestroy()
+    {
+        SceneManager.sceneUnloaded -= Unloaded;
+        if (preRender != null) preRender.Close();
+    }
+
+    sealed class PreRenderProbe
+    {
+        Camera target, other;
+        RenderTexture texture;
+        RenderWindow window;
+        int frame, targetId;
+
+        Camera Create(string label)
+        {
+            var camera = new GameObject(label).AddComponent<Camera>();
+            camera.enabled = false;
+            camera.cullingMask = 0;
+            camera.targetTexture = texture;
+            return camera;
+        }
+
+        void Selected(Camera camera) { window.Observe(camera, camera.GetInstanceID(), Time.frameCount, false); }
+        void Witness(Camera camera) { window.Observe(camera, camera.GetInstanceID(), Time.frameCount, true); }
+
+        void Render(Camera camera, string step, bool subscribed)
+        {
+            var active = RenderTexture.active;
+            int id = camera.GetInstanceID();
+            Check(ReferenceEquals(camera, target) ? id == targetId : id != targetId, "Pre-render camera drift");
+            window.Begin(camera, id, frame, subscribed);
+            Camera.onPreRender += Witness;
+            try { camera.Render(); }
+            finally
+            {
+                Camera.onPreRender -= Witness;
+                RenderTexture.active = active;
+            }
+            Check(Time.frameCount == frame && camera && !camera.enabled && camera.targetTexture == texture,
+                "Pre-render scope changed");
+            Report("prerender=" + step + " camera=" + id + " frame=" + frame + " " + window.End());
+        }
+
+        internal void Step(int pass)
+        {
+            int current = Time.frameCount;
+            Check(current >= 0 && (pass == 1 || current == frame + 1), "Pre-render frame drift");
+            frame = current;
+            if (pass == 1)
+            {
+                texture = new RenderTexture(16, 16, 24, RenderTextureFormat.ARGB32);
+                Check(texture.Create(), "Pre-render texture");
+                target = Create("Selected");
+                other = Create("Distractor");
+                targetId = target.GetInstanceID();
+                Check(targetId != 0 && targetId != other.GetInstanceID(), "Camera alias");
+                window = new RenderWindow(target);
+                Camera.onPreRender += Selected;
+                try
+                {
+                    Render(other, "filtered", true);
+                    Render(target, "accepted", true);
+                }
+                finally { Camera.onPreRender -= Selected; }
+                Report("prerender=unsubscribed");
+            }
+            else Render(target, "silent", false);
+        }
+
+        internal void Close()
+        {
+            Camera.onPreRender -= Selected;
+            Camera.onPreRender -= Witness;
+            if (other) { other.targetTexture = null; Destroy(other.gameObject); other = null; }
+            if (target) { target.targetTexture = null; Destroy(target.gameObject); target = null; }
+            if (texture) { texture.Release(); Destroy(texture); texture = null; }
+        }
+    }
 
     bool AwaitScene()
     {
@@ -168,6 +254,15 @@ public sealed class StereoScenario : MonoBehaviour
     void Advance()
     {
         Check(++passes <= 360, "Projection timeout");
+        if (preRender != null && passes <= 3)
+        {
+            if (passes == 1) activeDesktop = new DesktopState(desktop, Vector3.zero);
+            CheckCamera();
+            preRender.Step(passes);
+            if (passes == 3) preRender.Close();
+            CheckCamera();
+            return;
+        }
         if (route == null)
         {
             activeDesktop = new DesktopState(desktop, Vector3.zero);
@@ -232,6 +327,7 @@ public sealed class StereoScenario : MonoBehaviour
 
     void Fail(Exception e)
     {
+        if (preRender != null) preRender.Close();
         if (failure == null)
         {
             failure = e.ToString();
@@ -297,6 +393,50 @@ public sealed class StereoScenario : MonoBehaviour
     }
 }
 #endif
+
+// Synchronous delivery only. Latch unexpected callbacks because Unity can
+// catch exceptions from delegates instead of propagating them to Render().
+internal sealed class RenderWindow
+{
+    readonly Camera target;
+    Camera expected;
+    int id, frame, observed, accepted, witnessed;
+    bool subscribed, invalid;
+
+    internal RenderWindow(Camera target) { this.target = target; }
+
+    internal void Begin(Camera camera, int identity, int current, bool listening)
+    {
+        if (invalid || !ReferenceEquals(expected, null) || ReferenceEquals(camera, null) || identity == 0)
+            throw new InvalidOperationException("Invalid render window");
+        expected = camera;
+        id = identity;
+        frame = current;
+        subscribed = listening;
+        observed = accepted = witnessed = 0;
+    }
+
+    internal void Observe(Camera camera, int identity, int current, bool witness)
+    {
+        if (ReferenceEquals(expected, null) || !ReferenceEquals(camera, expected) || identity != id || current != frame)
+            invalid = true;
+        else if (witness) ++witnessed;
+        else
+        {
+            ++observed;
+            if (ReferenceEquals(camera, target)) ++accepted;
+        }
+    }
+
+    internal string End()
+    {
+        if (invalid || witnessed != 1 || observed != (subscribed ? 1 : 0) ||
+            accepted != (subscribed && ReferenceEquals(expected, target) ? 1 : 0))
+            throw new InvalidOperationException("Pre-render callback mismatch");
+        expected = null;
+        return "witness=" + witnessed + " observed=" + observed + " accepted=" + accepted;
+    }
+}
 
 // Keep the callback identity captured in scene zero even after reacquisition.
 // Also compiled into the desktop controls with the real native snapshot bridge.

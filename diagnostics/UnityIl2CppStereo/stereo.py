@@ -29,7 +29,27 @@ SCENARIO = "camera-replacement-v1"
 LOCAL = "local-change-v1"
 STEADY = "steady-v1"
 SCENE = "scene-unload-v1"
-MODES = {"replacement": SCENARIO, "local": LOCAL, "steady": STEADY, "scene": SCENE}
+PRE_RENDER = "pre-render-v1"
+MODES = {"replacement": SCENARIO, "local": LOCAL, "steady": STEADY, "scene": SCENE, "prerender": PRE_RENDER}
+
+
+def pre_render_events(events):
+    require(len(events) == 5, "Incomplete pre-render proof")
+    ids, frames = [], []
+    for index, step, observed, accepted in ((0, "filtered", 1, 0), (1, "accepted", 1, 1),
+                                            (3, "silent", 0, 0), (4, "silent", 0, 0)):
+        match = re.fullmatch(PREFIX + f"prerender={step} " +
+                             r"camera=(-?[1-9][0-9]{0,9}) frame=(0|[1-9][0-9]{0,9}) " +
+                             f"witness=1 observed={observed} accepted={accepted}", events[index])
+        require(match, "Invalid pre-render event")
+        camera_id, frame = map(int, match.groups())
+        require(-2**31 <= camera_id < 2**31 and frame < 2**31, "Invalid Unity identity")
+        ids.append(camera_id)
+        frames.append(frame)
+    require(events[2] == PREFIX + "prerender=unsubscribed" and ids[0] != ids[1] == ids[2] == ids[3]
+            and frames == [frames[0], frames[0], frames[0] + 1, frames[0] + 2],
+            "Pre-render identity or unsubscribe mismatch")
+    return dict(target=ids[1], distractor=ids[0], frame=frames[0], silent_frames=frames[2:])
 
 
 def verify(text, scenario=SCENARIO):
@@ -44,8 +64,13 @@ def verify(text, scenario=SCENARIO):
     trace = [s for s in lines if s.startswith((PREFIX, camera.PREFIX))]
     expected = [camera.PREFIX + camera.EXPECTED[0], PREFIX + "marker=Unlit/Color supported=yes",
                 PREFIX + "bound=d3d11 pipeline=builtin",
-                camera.PREFIX + camera.EXPECTED[1],
-                PREFIX + "scheduler=IssuePluginEventAndData,ExecuteCommandBuffer"]
+                camera.PREFIX + camera.EXPECTED[1]]
+    proof = {}
+    if scenario == PRE_RENDER:
+        events = trace[len(expected):len(expected) + 5]
+        proof["pre_render"] = pre_render_events(events)
+        expected.extend(events)
+    expected.append(PREFIX + "scheduler=IssuePluginEventAndData,ExecuteCommandBuffer")
     for i in range(1, 9):
         if scene and i == 5:
             expected.extend([PREFIX + "scene=unloaded camera=absent old=invalid",
@@ -71,9 +96,10 @@ def verify(text, scenario=SCENARIO):
         require(trace[i:i+1] == [event], f"Expected {event}, observed {trace[i:i+1]}")
     require(len(trace) == len(expected) + 1, "Missing or duplicate final receipt")
     match = re.fullmatch(r"AOT_STEREO restored=yes stopped=yes passes=(\d+)", trace[-1])
-    require(match and (12 if local or scene else 11) <= int(match[1]) <= 360, "Invalid restoration or pass count")
+    minimum = 14 if scenario == PRE_RENDER else 12 if local or scene else 11
+    require(match and minimum <= int(match[1]) <= 360, "Invalid restoration or pass count")
     return dict(pairs=8, passes=int(match[1]), tick=tick, restored=True, drained=True,
-                replacement=replacement, local_change=local, scene_change=scene)
+                replacement=replacement, local_change=local, scene_change=scene, **proof)
 
 
 def prepare(root, editor, scenario=SCENARIO):
@@ -104,7 +130,7 @@ def prepare(root, editor, scenario=SCENARIO):
                     camera.HERE / "CameraScenario.cs", camera.HERE / "Offline.cs", HERE / "StereoOffline.cs"],
                    cwd=root, check=True)
     for fault in ("initial", "before", "scene", "during", "destroyed", "pose", "republish", "disable", "stop",
-                  "replace", "destroy-replace", "gap", "nested", "local", "unload"):
+                  "replace", "destroy-replace", "gap", "nested", "local", "unload", "prerender"):
         subprocess.run([offline, fault], cwd=root, check=True, timeout=10, stdout=subprocess.DEVNULL)
     print("Stereo thread, sample, camera replacement, scene unload, LOCAL origin, cancellation and drain controls passed.")
     for mode in ("Player", "Editor"):
@@ -213,7 +239,7 @@ def inspect(root):
 
 def command(root, evidence, scenario=SCENARIO):
     flags = {LOCAL: ["-ugevrLocalChange"], STEADY: ["-ugevrSteady"],
-             SCENE: ["-ugevrSceneChange"]}.get(scenario, [])
+             SCENE: ["-ugevrSceneChange"], PRE_RENDER: ["-ugevrPreRender"]}.get(scenario, [])
     return [str(root / "Player" / camera.EXE), "-force-d3d11", "-screen-fullscreen", "0",
             "-screen-width", "640", "-screen-height", "480", "-logFile", str(evidence / "player.log"), *flags]
 
