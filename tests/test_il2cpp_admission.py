@@ -1558,6 +1558,57 @@ namespace UnityEngine {
                     with self.subTest(fault=fault), self.assertRaises(ValueError):
                         audit.compare_reports(before, after)
 
+    def test_disco_record_refuses_unattributed_capabilities(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            selected = root / "Synthetic.exe"
+            write(selected, native())
+            write(root / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2020, 3, 12, 45766), dll=True))
+            write(root / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
+            write(root / "Synthetic_Data/il2cpp_data/Metadata/global-metadata.dat", struct.pack("<II", 0xfab11baf, 27))
+            report = audit.enrich(audit.inspect(selected), selected, None)
+            identity = report["engine_adapter"]["il2_cpp"]["offline_evidence"]["identity_sha256"]
+            for path in (selected, root / "UnityPlayer.dll", root / "GameAssembly.dll",
+                         root / "Synthetic_Data/il2cpp_data/Metadata/global-metadata.dat"):
+                path.unlink()
+            file = root / "retained.json"
+
+            def record_bytes(value):
+                raw = json.dumps(value).encode()
+                file.write_bytes(raw)
+                return hashlib.sha256(raw).hexdigest()
+
+            pin = record_bytes(report)
+            with self.assertRaisesRegex(ValueError, "exact retained Disco"):
+                audit.report_snapshot(file, disco=True)
+            with (patch.object(audit, "DISCO_BUILD_SHA256", identity),
+                  patch.object(audit, "DISCO_REPORT_SHA256", pin)):
+                record = audit.report_snapshot(file, disco=True)
+                self.assertFalse(record["launch_supported"])
+                self.assertNotIn(str(root), json.dumps(record))
+                rows = [api for group in record["groups"].values() for api in group["required"]]
+                self.assertEqual(len({row["signature"] for row in rows}), 42)
+                self.assertTrue(all(row["wrapper_body"] == "unknown" and row["native_implementation"] == "unobserved"
+                                    for row in rows))
+                self.assertEqual(record["camera_fallback"], "no_validated_alternative")
+                self.assertEqual(record["optional_cooperative_legacy_input"]["fallback"], "disabled")
+                self.assertEqual(len(record["optional_cooperative_legacy_input"]["alternatives"]), 2)
+                with self.assertRaisesRegex(ValueError, "exact retained Disco"):
+                    file.write_bytes(file.read_bytes() + b" ")
+                    audit.report_snapshot(file, disco=True)
+
+            report["unity"]["version_evidence"][0]["value"] = "2020.3.12.45767"
+            wrong_revision_pin = record_bytes(report)
+            with (patch.object(audit, "DISCO_BUILD_SHA256", identity),
+                  patch.object(audit, "DISCO_REPORT_SHA256", wrong_revision_pin),
+                  self.assertRaises(ValueError)):
+                audit.report_snapshot(file, disco=True)
+            cmd = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py",
+                   "--disco-capabilities-report", file, "--player", root]
+            result = subprocess.run(cmd, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"Report-only commands cannot inspect player inputs", result.stderr)
+
     def test_report_only_refusals(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "report.json"
