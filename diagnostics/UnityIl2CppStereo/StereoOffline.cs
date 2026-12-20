@@ -181,6 +181,36 @@ static class StereoOffline
         Refused(delegate { proof.VerifyDrain(drained, 1, 1); });
     }
 
+    static void PreRender()
+    {
+        var target = new Camera();
+        var other = new Camera(); // Same simulated instance ID, distinct reference.
+        var proof = new RenderWindow(target);
+        foreach (var camera in new[] { other, target })
+        {
+            proof.Begin(camera, 42, 8, true);
+            proof.Observe(camera, 42, 8, false);
+            proof.Observe(camera, 42, 8, true);
+            if (proof.End() != "witness=1 observed=1 accepted=" + (ReferenceEquals(camera, target) ? 1 : 0))
+                throw new Exception("Wrong pre-render filter");
+        }
+        proof.Begin(target, 42, 9, false);
+        proof.Observe(target, 42, 9, true);
+        if (proof.End() != "witness=1 observed=0 accepted=0") throw new Exception("Unexpected delivery");
+        proof.Observe(target, 42, 9, false);
+        Refused(delegate { proof.Begin(target, 42, 10, false); });
+        foreach (string fault in new[] { "alias", "id", "frame", "duplicate", "missing", "witness", "late" })
+        {
+            var bad = new RenderWindow(target);
+            bad.Begin(target, 42, 8, fault != "late");
+            if (fault != "witness") bad.Observe(target, 42, 8, true);
+            if (fault != "missing") bad.Observe(fault == "alias" ? other : target,
+                fault == "id" ? 43 : 42, fault == "frame" ? 7 : 8, false);
+            if (fault == "duplicate") bad.Observe(target, 42, 8, false);
+            Refused(delegate { bad.End(); });
+        }
+    }
+
     static int Main(string[] args)
     {
         try { Run(args); return 0; }
@@ -189,6 +219,7 @@ static class StereoOffline
 
     static void Run(string[] args)
     {
+        if (args[0] == "prerender") { PreRender(); return; }
         if (args[0] == "local") { LocalChange(); return; }
         StartupCamera.Boot();
         Camera source = Make();

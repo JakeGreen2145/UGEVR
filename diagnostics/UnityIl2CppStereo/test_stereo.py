@@ -38,6 +38,13 @@ RESUME = "AOT_STEREO scene=loaded camera=2 late=refused"
 CLOSED = "AOT_STEREO scene=drained late=refused"
 SCENE = TRACE.replace(SWITCH, UNLOAD + "\n" + RESUME).replace("AOT_STEREO submitted=", CLOSED + "\nAOT_STEREO submitted=")
 STEADY = LEGACY.replace(" restored=yes", " camera=1 restored=yes", 8)
+OBSERVATIONS = """AOT_STEREO prerender=filtered camera=48 frame=7 witness=1 observed=1 accepted=0
+AOT_STEREO prerender=accepted camera=-15 frame=7 witness=1 observed=1 accepted=1
+AOT_STEREO prerender=unsubscribed
+AOT_STEREO prerender=silent camera=-15 frame=8 witness=1 observed=0 accepted=0
+AOT_STEREO prerender=silent camera=-15 frame=9 witness=1 observed=0 accepted=0
+"""
+PRE_RENDER = STEADY.replace("AOT_STEREO scheduler=", OBSERVATIONS + "AOT_STEREO scheduler=")
 LOCAL = STEADY[:STEADY.index("AOT_STEREO pair=2")] + """AOT_STEREO local=changed generation=2 frame=4 stale=refused
 AOT_STEREO pair=2 generation=2 frame=4 time=33333333 camera=1 restored=yes
 AOT_STEREO pair=3 generation=2 frame=5 time=44444444 camera=1 restored=yes
@@ -55,6 +62,23 @@ AOT_STEREO restored=yes stopped=yes passes=12
 
 
 class StereoChecks(unittest.TestCase):
+    def test_pre_render_proof(self):
+        result = stereo.verify(PRE_RENDER, stereo.PRE_RENDER)
+        self.assertEqual(result["pre_render"], dict(target=-15, distractor=48, frame=7, silent_frames=[8, 9]))
+        rows = OBSERVATIONS.splitlines(keepends=True)
+        for old, new in (("camera=48", "camera=-15"), ("camera=48", "camera=0"),
+                         ("camera=48", "camera=2147483648"), ("frame=7", "frame=6"),
+                         ("frame=9", "frame=8"), ("frame=9", "frame=10"),
+                         ("camera=-15 frame=9", "camera=48 frame=9"),
+                         ("accepted=0", "accepted=1"), ("observed=1", "observed=0"),
+                         ("accepted=1", "accepted=0"), ("observed=0", "observed=1"),
+                         ("frame=8 witness=1", "frame=8 witness=0"),
+                         (rows[2], ""), (rows[1], rows[1] * 2), (rows[3], ""),
+                         (rows[2] + rows[3], rows[3] + rows[2]),
+                         ("passes=23", "passes=13"), ("instance=0", "instance=1"), ("valid=8", "valid=0")):
+            with self.subTest(old=old, new=new), self.assertRaises(SystemExit):
+                stereo.verify(PRE_RENDER.replace(old, new, 1), stereo.PRE_RENDER)
+
     def test_scene_unload(self):
         self.assertTrue(stereo.verify(SCENE, stereo.SCENE)["scene_change"])
         for before, after in [(UNLOAD, ""), (RESUME, ""), (CLOSED, ""), ("old=invalid", "old=valid"),
@@ -78,6 +102,7 @@ class StereoChecks(unittest.TestCase):
 
     def test_distinct_scenarios(self):
         traces = {stereo.SCENE: SCENE, stereo.LOCAL: LOCAL, stereo.STEADY: STEADY, stereo.SCENARIO: TRACE, None: LEGACY}
+        traces[stereo.PRE_RENDER] = PRE_RENDER
         for mode, trace in traces.items():
             self.assertEqual(stereo.verify(trace, mode)["local_change"], mode == stereo.LOCAL)
             for other in traces:
@@ -123,6 +148,7 @@ class StereoChecks(unittest.TestCase):
     def test_inspect_without_launch(self):
         for mode, trace, flag in [(stereo.SCENARIO, TRACE, None), (stereo.LOCAL, LOCAL, "-ugevrLocalChange"),
                                   (stereo.SCENE, SCENE, "-ugevrSceneChange"),
+                                  (stereo.PRE_RENDER, PRE_RENDER, "-ugevrPreRender"),
                                   (stereo.STEADY, STEADY, "-ugevrSteady")]:
             with self.subTest(mode=mode):
                 self.check_manifest(mode, trace, flag)
@@ -188,7 +214,7 @@ class StereoChecks(unittest.TestCase):
                     stereo.replay(evidence)
             log.write_text(LEGACY)
             receipt.write_text(json.dumps(dict(json.loads(saved), log=stereo.digest(log))))
-            with self.assertRaisesRegex(SystemExit, "camera=1"):
+            with self.assertRaisesRegex(SystemExit, "pre-render" if mode == stereo.PRE_RENDER else "camera=1"):
                 stereo.replay(evidence)
             log.write_text(trace)
             receipt.write_bytes(saved)
