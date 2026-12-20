@@ -119,7 +119,9 @@ struct Lease {
 private:
     const Key key;
     Resource image;
-    Fence written;
+    Fence written, splitDone;
+    Resource packedBuffer;
+    bool packedChecked = false;
 public:
     ID3D12Resource* Image() const { return image.Get(); }
     ID3D12Fence* Writer() const { return written.Get(); }
@@ -128,7 +130,33 @@ public:
     int readback = 0;
     Readback original{};
     UINT64 completed = 0;
-    UINT matched[2]{};
+    UINT matched[2]{}, packedMatches[2]{};
+
+    D3D12_TEXTURE_COPY_LOCATION StartPacked(ID3D12Device* device, const Fence& completion) {
+        CHECK(consumed && !retired && !packedBuffer && completion->GetCompletedValue() == 0);
+        packedBuffer = Make(device, padded * height, 1, copyDest, D3D12_HEAP_TYPE_READBACK);
+        splitDone = completion;
+        return Footprint(packedBuffer.Get(), padded);
+    }
+
+    std::vector<BYTE> CheckPacked() {
+        CHECK(!retired && !packedChecked && splitDone && splitDone->GetCompletedValue() == 1);
+        std::vector<BYTE> raster(expected.size());
+        void* mapped = nullptr;
+        OK(packedBuffer->Map(0, nullptr, &mapped));
+        for (UINT y = 0; y < height; ++y)
+            std::memcpy(&raster[y * packed], static_cast<const BYTE*>(mapped) + y * padded, packed);
+        const D3D12_RANGE noWrites{};
+        packedBuffer->Unmap(0, &noWrites);
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < 2 * width; ++x) {
+                const UINT offset = y * packed + x * 4;
+                if (!std::memcmp(&raster[offset], &expected[offset], 4)) ++packedMatches[x / width];
+            }
+        packedChecked = true;
+        if (raster != expected) invalid = true;
+        return raster;
+    }
 
 private:
     friend struct Offer;
@@ -182,7 +210,8 @@ public:
         // A pixel mismatch (-3) follows a completed Map and comparison.
         // It permits cleanup only. Unknown completion never releases.
         if (!WriterCurrent() || (readback != 1 && readback != -3) || completed != 1) return false;
-        if (original.fence->GetCompletedValue() != completed) {
+        if (!packedChecked) return false;
+        if (splitDone->GetCompletedValue() != 1 || original.fence->GetCompletedValue() != completed) {
             invalid = true;
             return false;
         }
@@ -309,7 +338,9 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     auto* surface = slot.Surface();
     auto* ready = slot.Ready();
     auto& lease = *imported;
-    if (mode == "reuse" && key.completion > value) {
+    const bool staleLeft = mode == "stale-left" && key.completion > value;
+    const bool staleRight = mode == "stale-right" && key.completion > value;
+    if (key.completion > value) {
         // The old completion is still visible before the second upload.
         CHECK(lease.Writer()->GetCompletedValue() == value && !lease.Acquire(d, key) && !lease.invalid);
     }
@@ -323,7 +354,10 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     D3D12_TEXTURE_COPY_LOCATION output{};
     output.pResource = surface;
     Barrier(write, surface, common, copyDest);
-    write.list->CopyTextureRegion(&output, 0, 0, 0, &input, nullptr);
+    // Signal the new ticket even when only one viewport was refreshed.
+    const UINT start = staleLeft ? width : 0;
+    const D3D12_BOX update{start, 0, 0, staleRight ? width : 2 * width, height, 1};
+    write.list->CopyTextureRegion(&output, start, 0, 0, &input, &update);
     Barrier(write, surface, copyDest, common);
     OK(write.list->Close());
     ID3D12CommandList* work[] = {write.list.Get()};
@@ -347,14 +381,21 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     CHECK(!slot.Begin(key) && !slot.Begin(Next(key)));
     // Read the original packed surface and split the two viewports on the
     // same queue. Finish before handing exclusive COPY_SOURCE eyes to V5.
-    auto buffer = Make(d, padded * height, 1, copyDest, D3D12_HEAP_TYPE_READBACK);
-    auto destination = Footprint(buffer.Get(), padded);
     Resource eyes[2]{Make(d, width, 1, copyDest), Make(d, width, 1, copyDest)};
     Commands split(d);
+    auto destination = lease.StartPacked(d, split.fence);
     D3D12_TEXTURE_COPY_LOCATION source{};
     source.pResource = lease.Image();
     Barrier(split, source.pResource, common, copySource);
-    split.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    if (mode == "packed-row") {
+        // Duplicate the penultimate row only in the packed readback.
+        const D3D12_BOX prefix{0, 0, 0, 2 * width, height - 1, 1};
+        const D3D12_BOX repeat{0, height - 2, 0, 2 * width, height - 1, 1};
+        split.list->CopyTextureRegion(&destination, 0, 0, 0, &source, &prefix);
+        split.list->CopyTextureRegion(&destination, 0, height - 1, 0, &source, &repeat);
+    } else {
+        split.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    }
     for (UINT i = 0; i < 2; ++i) {
         D3D12_TEXTURE_COPY_LOCATION eye{};
         eye.pResource = eyes[i].Get();
@@ -422,10 +463,11 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     OK(gate->Signal(3));
     Commands(d).Run(reader);
     const bool wrongRight = mode == "wrong-right";
-    CHECK(lease.Observe() == (wrongRight ? -3 : 1) && lease.completed == 1);
-    CHECK(lease.matched[0] == width * height);
+    const bool mixed = staleLeft || staleRight;
+    CHECK(lease.Observe() == (wrongRight || mixed ? -3 : 1) && lease.completed == 1);
+    CHECK(lease.matched[0] == (staleLeft ? 0u : width * height));
     // The two viewports differ everywhere except the eight equal marker bits.
-    CHECK(lease.matched[1] == (wrongRight ? 8u : width * height));
+    CHECK(lease.matched[1] == (wrongRight ? 8u : staleRight ? 0u : width * height));
     if (mode == "foreign-read") {
         // Advancing the other fence must not invalidate the original
         // completion or change the retained pixel counts.
@@ -435,23 +477,23 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         pixels[0] = pixels[1] = 0;
         CHECK(flight.Check() == 1 && privateDone == 2 && lease.completed == 1);
     }
-    OK(buffer->Map(0, nullptr, &mapped));
-    std::vector<BYTE> raster(expected.size());
+    CHECK(!lease.Retire(key, true) && !lease.retired && lease.Image() && lease.Writer());
+    auto raster = lease.CheckPacked();
     const UINT pitch = destination.PlacedFootprint.Footprint.RowPitch;
-    for (UINT y = 0; y < height; ++y)
-        std::memcpy(&raster[y * packed], static_cast<const BYTE*>(mapped) + y * pitch, packed);
-    const D3D12_RANGE noWrites{};
-    buffer->Unmap(0, &noWrites);
-    CHECK(raster == expected);
-    if (mode == "reader-rewind") {
+    const UINT fresh = width * (mode == "packed-row" ? height - 1 : height);
+    CHECK(lease.packedMatches[0] == (staleLeft ? 0u : fresh));
+    CHECK(lease.packedMatches[1] == (staleRight ? 0u : fresh));
+    CHECK((raster == expected) == (!mixed && mode != "packed-row"));
+    if (mode == "split-rewind" || mode == "reader-rewind") {
         // The captured completion alone must not mask a later discontinuity.
-        OK(reader->Signal(lease.original.fence.Get(), 2));
+        auto* changed = mode == "split-rewind" ? split.fence.Get() : lease.original.fence.Get();
+        OK(reader->Signal(changed, 2));
         Commands(d).Run(reader);
-        CHECK(lease.original.fence->GetCompletedValue() == 2 && !lease.Retire(key, true));
+        CHECK(changed->GetCompletedValue() == 2 && !lease.Retire(key, true));
         CHECK(lease.invalid && !lease.retired && lease.Image() && lease.Writer());
-        OK(reader->Signal(lease.original.fence.Get(), 1));
+        OK(reader->Signal(changed, 1));
         Commands(d).Run(reader);
-        CHECK(lease.original.fence->GetCompletedValue() == 1);
+        CHECK(changed->GetCompletedValue() == 1);
     }
     if (mode == "late") {
         // A completed readback is not permission to retire another owner's
@@ -482,6 +524,13 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     if (mode == "foreign-read") {
         CHECK(publish && !lease.invalid);
         std::puts("Foreign completed readback ignored until original retirement");
+        return;
+    }
+    if (mixed || mode == "packed-row" || mode == "split-rewind") {
+        CHECK(!publish && lease.invalid && retained.empty());
+        std::printf("Stereo refusal (%s) packed %u/%u slices %u/%u drained\n",
+                    mode.c_str(), lease.packedMatches[0], lease.packedMatches[1],
+                    lease.matched[0], lease.matched[1]);
         return;
     }
     if (wrongRight || mode == "reader-rewind") {
@@ -533,7 +582,8 @@ void Run(const std::string& mode) {
     CHECK(mode == "success" || mode == "stale" || mode == "unconfirmed" || mode == "late" || mode == "rewind" ||
           mode == "poll-rewind" || mode == "reuse" || mode == "foreign-read" || mode == "wrong-right" ||
           mode == "reader-rewind" || mode == "writer-binding" ||
-          mode == "slot-rewind" || mode == "slot-advance");
+          mode == "slot-rewind" || mode == "slot-advance" || mode == "packed-row" ||
+          mode == "split-rewind" || mode == "stale-left" || mode == "stale-right");
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> warp;
     ComPtr<ID3D12Device> device;
@@ -546,7 +596,8 @@ void Run(const std::string& mode) {
     Slot slot(d);
     auto* ready = slot.Ready();
     std::vector<BYTE> first;
-    Capture(d, writer.Get(), reader.Get(), slot, key, mode, first);
+    const bool partial = mode == "stale-left" || mode == "stale-right";
+    Capture(d, writer.Get(), reader.Get(), slot, key, partial ? "reuse" : mode, first);
     const auto next = Next(key);
     if (mode == "slot-rewind" || mode == "slot-advance") {
         CHECK(first == expected && ready->GetCompletedValue() == value);
@@ -560,7 +611,7 @@ void Run(const std::string& mode) {
         std::printf("Retired slot blocked after writer discontinuity (%s)\n", mode.c_str());
         return;
     }
-    if (mode != "reuse") { CHECK(first.empty()); return; }
+    if (mode != "reuse" && !partial) { CHECK(first.empty()); return; }
 
     // The original owner may overwrite only after successful retirement.
     // Keep the old packed result while the same shared allocation changes.
@@ -578,7 +629,9 @@ void Run(const std::string& mode) {
         CHECK(!slot.Begin(rejected));
     std::vector<BYTE> second;
     Capture(d, writer.Get(), reader.Get(), slot, next, mode, second);
-    CHECK(ready->GetCompletedValue() == next.completion && first == Pattern() && second.size() == first.size());
+    CHECK(ready->GetCompletedValue() == next.completion && first == Pattern());
+    if (partial) { CHECK(second.empty()); return; }
+    CHECK(second.size() == first.size());
     for (size_t i = 0; i < first.size(); ++i)
         CHECK(second[i] == (i % 4 == 3 ? first[i] : 255 - first[i]));
     std::printf("Shared surface reused after retirement %llu/%llu writer %llu/%llu retained %zu bytes\n",

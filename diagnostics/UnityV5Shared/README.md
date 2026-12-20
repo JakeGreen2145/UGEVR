@@ -113,6 +113,27 @@ None of these controls writes a raster or metadata. Only the ordinary
 success case exports files. The experiment exercises local software
 queues with fixture-owned synchronization and no external handles.
 
+## Stereo agreement across readbacks
+
+The lease keeps the padded side-by-side buffer and the fence for the
+original split. Even after the V5 slice comparison completes, an early
+acknowledgement cannot release the import until the packed comparison
+also finishes. Retirement rechecks both original completion fences.
+
+* `stale-left` and `stale-right` retire presentation 1200 normally. For
+  1201 the writer uploads inverted RGB to only one viewport and signals
+  18. Both readbacks match all 1,048,576 pixels on the updated side and
+  zero on the stale side. The retained first image stays intact.
+* `packed-row` copies the penultimate row twice in the packed buffer only.
+  Both slices match fully, but each packed half loses 1,024 matches.
+* `split-rewind` advances the split fence to 2 after both comparisons
+  succeed. Restoring 1 after the rejected acknowledgement allows cleanup
+  only.
+
+All four cases drain without exporting files or reopening the slot.
+These checks use known synthetic images. A fence value alone cannot
+establish that an external writer refreshed both eyes.
+
 ## Retained single-frame control
 
 The positive case retains `retirement.json` separately from `warp.json`

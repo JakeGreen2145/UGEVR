@@ -13,6 +13,10 @@ try {
         "$repo/src/D3D12Transfer.cpp" dxgi.lib d3d12.lib OneCore.lib /FeShared.exe
     if ($LASTEXITCODE) { throw 'Shared fixture compilation failed' }
     $required = @{
+        'stale-left' = 'Stereo refusal (stale-left) packed 0/1048576 slices 0/1048576 drained'
+        'stale-right' = 'Stereo refusal (stale-right) packed 1048576/0 slices 1048576/0 drained'
+        'packed-row' = 'Stereo refusal (packed-row) packed 1047552/1047552 slices 1048576/1048576 drained'
+        'split-rewind' = 'Stereo refusal (split-rewind) packed 1048576/1048576 slices 1048576/1048576 drained'
         'slot-rewind' = 'Retired slot blocked after writer discontinuity (slot-rewind)'
         'slot-advance' = 'Retired slot blocked after writer discontinuity (slot-advance)'
         'writer-binding' = 'Writer pair substitutions and duplicate import refused, original retired'
@@ -23,7 +27,7 @@ try {
         'poll-rewind' = 'Writer advance and rewind refused after drain (poll-rewind)'
         'reuse' = 'Shared surface reused after retirement 1200/1201 writer 17/18 retained 8388608 bytes'
     }
-    foreach ($mode in 'slot-rewind','slot-advance','writer-binding','foreign-read','wrong-right','reader-rewind','stale','late','rewind','poll-rewind','reuse','unconfirmed','success') {
+    foreach ($mode in 'stale-left','stale-right','packed-row','split-rewind','slot-rewind','slot-advance','writer-binding','foreign-read','wrong-right','reader-rewind','stale','late','rewind','poll-rewind','reuse','unconfirmed','success') {
         $lines = @(& ./Shared.exe $mode)
         if ($LASTEXITCODE) { throw "Shared fixture refused $mode" }
         if ($required.ContainsKey($mode) -and ($lines.Count -ne 1 -or $lines[0] -cne $required[$mode])) {
