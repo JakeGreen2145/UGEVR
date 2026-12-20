@@ -2,7 +2,7 @@
 from hashlib import sha256
 from io import BytesIO
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import zipfile
@@ -91,13 +91,18 @@ def overlay_inventory(archive, overlay_sha256):
     return files
 
 
-def verify_player_files(player_dir, *, clean_manifest, clean_sha256, archive, overlay_sha256):
-    """Compare prelaunch files to the disjoint union of two separately pinned inputs."""
+def _package_files(clean_manifest, clean_sha256, archive, overlay_sha256):
     clean = xr.document(xr.read(clean_manifest, clean_sha256))
     _validate_files(clean, overlay=False)
     overlay = overlay_inventory(archive, overlay_sha256)
     names = {name.casefold() for name in (*clean, *overlay)}
     require(len(names) == len(clean) + len(overlay), "overlapping player and overlay files")
+    return clean, overlay
+
+
+def verify_player_files(player_dir, *, clean_manifest, clean_sha256, archive, overlay_sha256):
+    """Compare prelaunch files to the disjoint union of two separately pinned inputs."""
+    clean, overlay = _package_files(clean_manifest, clean_sha256, archive, overlay_sha256)
     expected = {**clean, **overlay}
     require(file_inventory(player_dir) == expected, "composed player inventory mismatch")
     return dict(cleanSha256=clean_sha256, overlaySha256=overlay_sha256,
@@ -148,6 +153,80 @@ def compare_presentation(session, *, pins_sha256, journal_sha256, player_sha256,
                                  player_sha256=player_sha256, client=client, luid=luid)
     xr.exact(result["compositorFrameId"], actual["frameId"], "different presentation")
     return dict(result, surfaceSha256=actual["sha256"], producerProvenanceVerified=False)
+
+
+def verify_module_history(session, *, history_sha256, clean_manifest, clean_sha256,
+                          archive, overlay_sha256, **presentation):
+    """Join a separately observed V5 startup and shutdown to one retained presentation."""
+    result = compare_presentation(session, **presentation)
+    pins = xr.document(xr.read(session / "pins.json", result["pinsSha256"]))
+    lineage = xr.document(xr.read(session / "lineage.json", pins["lineage.json"]))
+    submit = xr.document(xr.read(session / "submission.json", pins["submission.json"]))
+    support = xr.document(xr.read(session / "support.json", pins["support.json"]))
+    clean, overlay = _package_files(clean_manifest, clean_sha256, archive, overlay_sha256)
+    history = xr.document(xr.read(session / "v5-modules.json", history_sha256))
+    _check_modules(history, lineage, submit, support, clean, overlay, result["pinsSha256"],
+                   clean_sha256, overlay_sha256)
+    return dict(result, moduleHistorySha256=history_sha256, cleanSha256=clean_sha256,
+                overlaySha256=overlay_sha256, moduleProvenanceVerified=False)
+
+
+def _check_modules(history, lineage, submit, support, clean, overlay, pins_sha256, clean_sha256, overlay_sha256):
+    xr.fields(history, "client pinsSha256 cleanSha256 overlaySha256 lostEvents conflicts events")
+    client = lineage["client"]
+    xr.exact(history["client"], client, "module process")
+    xr.exact(client["sha256"], clean["V5Mono.exe"], "different executable")
+    xr.exact(history["pinsSha256"], pins_sha256, "module session")
+    xr.exact(history["cleanSha256"], clean_sha256, "different clean build")
+    xr.exact(history["overlaySha256"], overlay_sha256, "different overlay")
+    xr.exact(history["lostEvents"], 0, "module observation gap")
+    xr.exact(history["conflicts"], [], "competing runtime or module change")
+
+    # The native transport and managed assembly can be mapped in either order.
+    # All other milestones are ordered by the original observer clock.
+    events = history["events"]
+    require(type(events) is list and len(events) == 10, "module event count")
+    ticks = []
+    for event in events:
+        require(type(event) is dict, "module event")
+        ticks.append(xr.integer(event.get("ticks")))
+    require(client["startTicks"] < ticks[0] and ticks[-1] < lineage["exited"] and
+            all(a < b for a, b in zip(ticks, ticks[1:])), "module event order")
+    require(ticks[5] < lineage["open"] and ticks[6] < support["events"][0]["ticks"] and
+            submit["destroyed"] < ticks[8],
+            "module lifetime outside session order")
+
+    player = PureWindowsPath(client["path"]).parent
+    expected = {"transport": PLUGIN, "injector": INJECTOR}
+    for event in events[:2]:
+        role = event.get("role")
+        require(type(role) is str and role in expected, "missing or duplicate V5 image")
+        name = expected.pop(role)
+        xr.exact(event, dict(role=role, ticks=event["ticks"], path=str(player / name),
+                             sha256=overlay[name]), "loaded V5 image")
+
+    images = lineage["checkpoints"][1]["images"]
+    guard, load, first, runtime, create, attach, destroy, release = events[2:]
+    xr.exact(guard, dict(op="beforeOpen", ticks=ticks[2], manifest=images["manifest"],
+                         layers=[], preloaded=[], unityXR=False, pipeline="BuiltIn",
+                         api="D3D12", colorSpace="Linear"), "V5 admission")
+    handle = xr.integer(load.get("handle"), 1, 2**64 - 1)
+    xr.exact(load, dict(op="LoadLibraryExW", ticks=ticks[3], handle=handle,
+                        flags=0x100 | 0x800, image=images["loader"]), "loader mapping")
+    xr.exact(first, dict(op="xrGetInstanceProcAddr", ticks=ticks[4], handle=handle,
+                         instance=0, name="xrEnumerateInstanceExtensionProperties", result=0),
+             "first OpenXR call")
+    xr.exact(runtime, dict(op="runtimeMapped", ticks=ticks[5], image=submit["runtime"]),
+             "runtime mapping")
+    instance = xr.integer(create.get("instance"), 1, 2**64 - 1)
+    xr.exact(create, dict(op="xrCreateInstance", ticks=ticks[6], instance=instance, result=0),
+             "instance creation")
+    xr.exact(attach, dict(op="xrCreateSession", ticks=submit["created"], instance=instance,
+                          session=submit["session"], result=0), "different instance or session")
+    xr.exact(destroy, dict(op="xrDestroyInstance", ticks=ticks[8], instance=instance, result=0),
+             "instance destruction")
+    xr.exact(release, dict(op="FreeLibrary", ticks=ticks[9], handle=handle, success=True),
+             "loader release")
 
 
 def compare_grid_interiors(session, *, pins_sha256, journal_sha256, player_sha256, client, luid,

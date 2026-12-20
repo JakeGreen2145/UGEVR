@@ -247,6 +247,47 @@ latency, discard policy, writer completion or external delivery.
 `clockProvenanceVerified` remains false. No independent clock collector
 or live trace is supplied here.
 
+## Optional module history replay
+
+`receipt.verify_module_history` joins a separately pinned
+`v5-modules.json` to the existing 48-pair presentation check. Supply
+the arguments for `compare_presentation`, the four approved inputs
+`clean_manifest`, `clean_sha256`, `archive` and `overlay_sha256` from
+the [file check](#player-file-inventory), and the independent
+`history_sha256`. Replay reads retained data only. It does not require
+the original installation or rewrite the player directory.
+
+The history binds the original client image, PID and creation ticks,
+the session pins digest and both package digests. Require zero lost
+events and no conflicts. An observer must report competing mappings,
+premature unloads and replacements as conflicts even when the final
+paths and hashes match. Preserve the raw observations separately.
+The ten normalized events use the lineage clock and must lie strictly
+between process start and exit. See `module_capture` in
+[the tests](test_receipt.py) for exact fields.
+
+* Observe the injected assembly and native transport in either order.
+  Compare paths relative to the approved player and hashes from the ZIP.
+  The assembly observation requires managed visibility.
+* Before opening the loader, record the selected manifest, no active
+  layers or preloaded XR modules, inactive Unity XR and Built-in linear
+  D3D12. Reject URP and HDRP on this route.
+* Match the loader image and DLL-directory plus System32 search flags.
+  Record the first lookup of `xrEnumerateInstanceExtensionProperties`
+  through that loader with a null instance. The runtime image must
+  match the session record and precede the observed IPC connection.
+* Require instance creation before the first system query. Match the
+  same instance to session creation at the original tick and to successful
+  destruction after session teardown. Require successful release of the
+  original loader handle before process exit.
+
+A successful replay reports `moduleProvenanceVerified=false`. Synthetic
+records can test consistency but cannot establish an independent source
+for managed loads, native calls or the pre-open state. A successful
+`FreeLibrary` records release of a reference. Other references may keep
+the module mapped.
+Neither replay nor the file check authorizes external execution.
+
 ## Optional transfer replay
 
 Run `receipt.verify_transfers` with the same arguments as
