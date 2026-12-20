@@ -77,6 +77,31 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+## Check eye target restoration
+
+Read `eye_target` in `--capabilities` or on each side of `--compare-reports`.
+It groups ten observations from the [stereo eye renderer](../src/OpenXRBuiltInEyes.cs).
+
+| Operation | Report keys |
+| --- | --- |
+| Copy the source camera, draw an eye and read the texture pointer | `copy`, `render`, `pointer` |
+| Read and assign the camera target | `read_target`, `bind_target` |
+| Save and restore the active texture | `save_active`, `restore_active` |
+| Check creation, release the texture and destroy the private object | `created`, `release`, `destroy` |
+
+Check `missing_wrapper_markers` separately from `missing_generated_markers`.
+For example, a throwing `restore_active` wrapper prevents that route even
+when the original setter has an engine dispatch marker. The single-argument
+`Destroy` overload can forward to another method, so a body alone satisfies
+its narrow presence check. It does not establish where that call goes.
+
+The seven additional generated observations use the existing hosted signature
+rows and the same bounded Unity 2019 source reader. Older eligible reports
+show `not_recorded` for those seven. A partial set is rejected. Without
+eligible sources the generated map is empty. Matching markers cannot prove
+that both eyes rendered, the pointer stayed stable, the active texture was
+restored or resources were released.
+
 ## Check camera pose reads
 
 Use `camera_read` in `--capabilities` or on each side of `--compare-reports`
