@@ -1,9 +1,10 @@
-"""Read-only V5 projection evidence. No process, device or runtime access."""
+"""Read-only V5 projection evidence. No device or runtime access."""
 from hashlib import sha256
 from pathlib import Path
 import re
 
-from diagnostics.v5_projection_evidence import match_witness, submitted
+from diagnostics import steamxr_evidence as xr
+from diagnostics.v5_projection_evidence import match_witness, submitted, verify_presentation
 
 
 def require(condition, message):
@@ -28,3 +29,29 @@ def commands(session, player, loader, approved_digest):
     return [str(player), "-force-d3d12", "-screen-fullscreen", "0", "-screen-width", "640",
             "-screen-height", "480", "-v5ExternalRun", session.name, "-ugevrOpenXRV5",
             str(loader), "-logFile", str(session / "player.log")]
+
+
+def compare_presentation(session, *, pins_sha256, journal_sha256, player_sha256, client, luid,
+                         expected_present):
+    """Compare independently retained producer metadata with the exact observer snapshot.
+
+    The caller supplies the original presentation separately, never from the
+    client log or the journal being checked. Byte agreement cannot authenticate
+    its acquisition, synchronization or compositor provenance.
+    """
+    xr.fields(expected_present, "compositor frameId ticks luid format width height pitch sha256")
+    xr.process(expected_present["compositor"], "vrcompositor.exe")
+    xr.exact(expected_present["luid"], luid, "producer adapter")
+    journal = xr.document(xr.read(session / "observer.json", journal_sha256))
+    events = journal.get("events") if isinstance(journal, dict) else None
+    require(type(events) is list, "observer events")
+    presents = [e for e in events if type(e) is dict and e.get("kind") == "present"]
+    require(len(presents) == 1, "one presentation required")
+    actual = {k: v for k, v in presents[0].items() if k not in ("kind", "sequence")}
+    xr.exact(actual, expected_present, "producer and observer disagree")
+    # Re-read through the same digest. The shared verifier checks the full
+    # surface, process/IPC timeline, API calls and all 48 ordered client rows.
+    result = verify_presentation(session, pins_sha256=pins_sha256, journal_sha256=journal_sha256,
+                                 player_sha256=player_sha256, client=client, luid=luid)
+    xr.exact(result["compositorFrameId"], actual["frameId"], "different presentation")
+    return dict(result, surfaceSha256=actual["sha256"], producerProvenanceVerified=False)

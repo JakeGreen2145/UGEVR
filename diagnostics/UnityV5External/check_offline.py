@@ -34,6 +34,7 @@ def sources(work):
     paths = run(ROOT, "git", "ls-files", "-z", "--", "src", "vendor",
                 "scripts/Resolve-BuildTools.ps1", "scripts/Package-V5Mono.ps1",
                 "diagnostics/UnityV5*", "diagnostics/steamxr*evidence.py",
+                "tests/test_steamxr_evidence.py", "scripts/Assert-SteamVRDriverInventory.ps1",
                 "diagnostics/v5_projection_evidence.py", "docs/v5-mono.md",
                 "THIRD_PARTY_NOTICES.md")
     for name in paths.rstrip("\0").split("\0"):
@@ -99,7 +100,7 @@ def check(work):
                 "import unittest,sys; sys.path.append('.'); unittest.main(module=None)",
                 "-v", "diagnostics.UnityV5External.test_receipt")
     require(tests.strip().endswith("OK") and all(re.search(rf"^{name} .*\.\.\. ok$", tests, re.M)
-            for name in ("test_arguments", "test_binding", "test_stereo_join")), tests)
+            for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary")), tests)
     print("PASS V5 external receipt controls")
 
 
