@@ -136,6 +136,46 @@ internal static class ScreenCameraHudChecks
             Refuse("controlled render failure");
             check(RenderTexture.active==previous && GL.sRGBWrite && !GL.invertCulling,
                 "render failure restores caller graphics state");
+            void RefuseChangedRoute(Action mutate,Action recover,string error)
+            {
+                int before=renders;
+                camera.RenderAction=() =>
+                {
+                    render();
+                    mutate();
+                };
+                try
+                {
+                    Refuse(error);
+                    check(renders==before+1 && RenderTexture.active==previous && GL.sRGBWrite && !GL.invertCulling,
+                        "post-render route conflict rejects the sample and restores caller graphics state");
+                }
+                finally { recover(); }
+            }
+
+            RefuseChangedRoute(() => Resources.Extras.Add(foreignObject),
+                () => Resources.Extras.Remove(foreignObject),"Another loaded object");
+            RefuseChangedRoute(() => overlay.worldCamera=camera,
+                () => overlay.worldCamera=null,"Another Canvas");
+            RefuseChangedRoute(() => Resources.Extras.Add(foreignCamera),
+                () => Resources.Extras.Remove(foreignCamera),"Another camera");
+            var replacement=new RectTransform();
+            replacement.gameObject.layer=layer;
+            var originalHierarchy=canvas.gameObject.HierarchyTransforms;
+            var originalRects=canvas.Rects;
+            RefuseChangedRoute(() =>
+            {
+                child.gameObject.layer=0;
+                canvas.Rects=new[]{replacement};
+                canvas.gameObject.HierarchyTransforms=new[]{canvas.gameObject.transform,replacement};
+            },() =>
+            {
+                child.gameObject.layer=layer;
+                canvas.Rects=originalRects;
+                canvas.gameObject.HierarchyTransforms=originalHierarchy;
+            },"hierarchy changed");
+
+            int beforeThread=renders;
             Exception foreignThread=null;
             var thread=new Thread(() =>
             {
@@ -144,11 +184,11 @@ internal static class ScreenCameraHudChecks
             });
             thread.Start();
             thread.Join();
-            check(foreignThread is InvalidOperationException && renders==4,
+            check(foreignThread is InvalidOperationException && renders==beforeThread,
                 "foreign thread refusal precedes any render");
             camera.RenderAction=render;
             capture.Capture();
-            check(renders==5,"capture leaves the owning thread available after failure");
+            check(renders==beforeThread+1,"capture leaves the owning thread available after failure");
         }
         finally
         {
