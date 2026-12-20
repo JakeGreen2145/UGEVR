@@ -66,6 +66,7 @@
     "syntax": {"resource": "repo", "argv": ["@syntax"], "paths": ["*.ps1", "*.csproj", "*.props", "*.json", "*.xml", "tools/*.py", "diagnostics/*.py", "scripts/*.py", "tests/*.py"], "held": false},
     "turning": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/Turning", "-p:NuGetAudit=false"], "paths": ["src/TrackingMath.cs", "src/CameraOffset.cs", "sdk/turning/*", "sdk/roomscale/*", "tests/Turning/*"], "held": false},
     "turning-verifier": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.Turning.test_verify"], "paths": ["diagnostics/Turning/*", "tests/Turning/*"], "held": false},
+    "ugui-pointer-visible-d3d11": {"resource": "gpu", "argv": [], "paths": [], "held": false},
     "v5-camera": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Camera.test_receipt"], "paths": ["diagnostics/UnityV5Camera/*", "src/V5StereoCamera.cs"], "held": false},
     "virtual-display-warp": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "virtual-display-warp"], "paths": ["diagnostics/SteamXRVirtualDisplay/CheckSynthetic.py", "diagnostics/SteamXRVirtualDisplay/CheckWarp.py", "diagnostics/SteamXRVirtualDisplay/CompileOnly.cpp", "diagnostics/SteamXRVirtualDisplay/SelectedPresent.h", "diagnostics/SteamXRVirtualDisplay/Staging.h", "diagnostics/SteamXRVirtualDisplay/StandIn.cpp", "diagnostics/SteamXRVirtualDisplay/Test.ps1", "diagnostics/SteamXRVirtualDisplay/Warp.cpp"], "held": false},
     "v5-copy-warp": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "v5-copy-warp"], "paths": ["diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h", "diagnostics/UnityV5Copy/Copy.cpp", "diagnostics/UnityV5Copy/Copy.h", "diagnostics/UnityV5OpenXR/Checks.cpp", "diagnostics/UnityV5OpenXR/Test.ps1"], "held": false},
@@ -88,6 +89,7 @@
     "openxr-depth-71b7ee1": {"pr": 258, "head": "71b7ee12b8fae5f855aded67a58ab3d132fa9ddd", "test": "openxr-depth"},
     "openxr-depth-b86dd8f": {"pr": 258, "head": "b86dd8f8722d526458644f20ae3fd687dc4fc0d0", "test": "openxr-depth"},
     "stored-attachment-d3d11-7802262": {"pr": 239, "head": "7802262f162cf9bfadbbb0456e40ced506d1aa2e", "test": "stored-attachment-d3d11"},
+    "ugui-pointer-visible-33e2490d": {"pr": 705, "head": "33e2490d42b8b8552ea92f6fe80265b3af775bb7", "test": "ugui-pointer-visible-d3d11"},
     "v5-mono-49ab8a9": {"pr": 292, "head": "49ab8a91b942faa059a7a4e475969575dedd1c0b", "test": "v5-mono"}
   },
   "hosted": []

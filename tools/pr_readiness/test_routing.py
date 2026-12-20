@@ -39,6 +39,31 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_visible_ugui_checkpoint_is_exact_and_preserves_headless_routes(self):
+        fixture = "diagnostics/UguiPointer/"
+        files = [fixture + name for name in ("PointerGame.cs", "SentinelModule.cs",
+                                             "test_verify.py", "verify.py")] + ["docs/ugui-pointer.md"]
+        head = "33e2490d42b8b8552ea92f6fe80265b3af775bb7"
+        scope = "ugui-pointer-visible-d3d11"
+        candidate = dict(subject(*files), pr=705, head=head, dependencies={})
+        plan = r.plan(candidate)
+        self.assertEqual(plan["route"], "mixed")
+        self.assertEqual(plan["tests"], ["integrity", "links", "pointer", "syntax"])
+        self.assertEqual(plan["exclusive"], [scope])
+        self.assertFalse(r.evaluate(candidate, **dict(decisions(candidate), exclusive={}))["ready"])
+
+        stale = r.plan(dict(candidate, head="e" * 40))
+        self.assertEqual(stale["route"], "triage")
+        self.assertEqual(stale["exclusive"], [])
+        for other in (dict(candidate, pr=706), subject(fixture + "Prepare.ps1"),
+                      subject("adapters/UguiPointer/SyntheticUguiPointer.cs"),
+                      subject("tests/UguiPointer/Program.cs")):
+            with self.subTest(paths=other["paths"], pr=other["pr"]):
+                ordinary = r.plan(other)
+                self.assertEqual(ordinary["route"], "repo")
+                self.assertIn("pointer", ordinary["tests"])
+                self.assertEqual(ordinary["exclusive"], [])
+
     def test_game_binding_inputs_and_readers(self):
         fixture = "diagnostics/UnityOpenXR/"
         for path in (fixture + "Bindings/Program.cs", fixture + "Bindings/Selection.csproj",
@@ -734,7 +759,7 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
 
     def test_exact_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
-        self.assertEqual(len({row["pr"] for row in jobs.values()}), 9)
+        self.assertEqual({row["pr"] for row in jobs.values()}, {234, 239, 245, 246, 258, 286, 291, 292, 303, 705})
         held = set()
         for request, old in jobs.items():
             feature = r.FEATURES.get(str(old["pr"]))
