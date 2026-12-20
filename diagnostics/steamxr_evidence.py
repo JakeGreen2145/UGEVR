@@ -21,7 +21,7 @@ ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
          "visibility.json", "graphics.json", "frame.json", "views.json", "color.json",
-         "lifecycle.json", "space.json", "support.json", LOG}
+         "lifecycle.json", "space.json", "support.json", "formats.json", LOG}
 
 
 def require(ok, reason):
@@ -382,6 +382,55 @@ def check_views(record, frame):
     exact(record["projected"]["views"], record["located"]["views"], "changed projection views")
 
 
+def check_formats(record, submit, color):
+    """Reproduce color selection for the two RGBA8 scene clients."""
+    fields(record, "key linearScene query data create transfer")
+    exact(record["key"], submit["key"], "different format frame")
+    session = submit["session"]
+    query, data = record["query"], record["data"]
+    fields(query, "session result capacity count")
+    fields(data, "session result capacity count values")
+    capacity = integer(query["count"], 1, 65536)
+    exact(query, dict(session=session, result=0, capacity=0, count=capacity), "format count query")
+    count = integer(data["count"], 1, capacity)
+    values = data["values"]
+    require(type(values) is list and len(values) == count, "format list length")
+    for value in values:
+        integer(value, -(2**63), 2**63 - 1)
+    exact(data, dict(session=session, result=0, capacity=capacity, count=count, values=values),
+          "format enumeration")
+
+    # DXGI_FORMAT values. The linear D3D11 path remembers the first
+    # convertible entry but still searches the entire list for UNORM.
+    rgba, rgba_srgb, bgra_srgb = 28, 29, 91
+    d11 = submit["api"] == "d3d11"
+    linear = record["linearScene"]
+    require((type(linear) is bool if d11 else linear is None), "color route")
+    selected = rgba
+    if rgba not in values:
+        require(linear is True, "exact RGBA8 required")
+        selected = next((v for v in values if v in (rgba_srgb, bgra_srgb)), None)
+        require(selected is not None, "no convertible format")
+
+    chain = color["chain"]
+    exact(record["create"], dict(session=session, swapchain=chain["swapchain"], ticks=chain["created"],
+                                 format=selected, result=0), "negotiated color format")
+    write = color["events"][2]
+    transfer = record["transfer"]
+    fields(transfer, "session device ticks texture storage sources operation")
+    storage = integer(transfer["storage"])
+    typeless = 90 if selected == bgra_srgb else 27
+    require(storage == selected or (d11 and storage == typeless), "destination storage")
+    sources = transfer["sources"]
+    require(type(sources) is list and len(sources) == 2, "stereo source count")
+    source = integer(sources[0])
+    require(source == rgba or (d11 and source == 27), "source storage")
+    exact(transfer, dict(session=session, device=chain["device"], ticks=write["ticks"],
+                         texture=write["texture"], storage=storage, sources=[source, source],
+                         operation="copy" if selected == rgba else "linear-to-srgb"),
+          "color transfer")
+
+
 def check_color(record, frame, submit, graphics):
     """One array swapchain, one outstanding color acquisition in this fixture."""
     fields(record, "key chain events projection")
@@ -531,7 +580,8 @@ def replay(base, pins_sha256):
                   files["graphics.json"]["requirements"]["ticks"], files["color.json"]["chain"])
     exit_calls = ("xrRequestExitSession",) if route == "d3d12" else ()
     exact(submit["calls"], [[op, 0] for op in (
-        "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
+        "xrCreateInstance", "xrGetSystem", query, "xrCreateSession",
+        "xrEnumerateSwapchainFormats", "xrEnumerateSwapchainFormats", "xrBeginSession",
         "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", *exit_calls, "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
     exact(submit["projection"], {"swapchain": submit["projection"]["swapchain"],
@@ -542,6 +592,7 @@ def replay(base, pins_sha256):
     check_lifecycle(files["lifecycle.json"], submit, files["frame.json"])
     check_views(files["views.json"], files["frame.json"])
     check_color(files["color.json"], files["frame.json"], submit, files["graphics.json"])
+    check_formats(files["formats.json"], submit, files["color.json"])
     check_space(files["space.json"], submit, files["frame.json"],
                 files["color.json"]["chain"], files["lifecycle.json"])
     exact(visible["key"], key, "stale compositor frame")
@@ -557,6 +608,7 @@ def replay(base, pins_sha256):
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
             "session": submit["session"], "frameSha256": pins["frame.json"],
+            "formatsSha256": pins["formats.json"],
             "supportSha256": pins["support.json"],
             "lifecycleSha256": pins["lifecycle.json"], "spaceSha256": pins["space.json"],
             "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}

@@ -89,6 +89,7 @@ transport and compositor records alongside it. On Windows, replay with
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
 | space.json | LOCAL creation pose, space and session IDs, pending origin changes and destruction. |
 | lifecycle.json | Ordered session state changes and begin, exit request (V5) and end results around the selected frame. |
+| formats.json | Returned DXGI formats, selected swapchain format and storage used for the stereo transfer. |
 | color.json | Color swapchain lifetime, enumerated textures, selected image operations and both submitted subimages. |
 | views.json | Located and submitted per-eye poses and fields of view for that frame. |
 | frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
@@ -201,6 +202,37 @@ visible interval only. The reader returns `lifecycleSha256` and rejects
 older packets without this trace. Extra transitions, lost events, restarts
 and session loss need separate evidence. Matching observations cannot
 establish trace completeness or compositor visibility by themselves.
+
+### Color format selection
+
+For the two RGBA8 fixtures, include both successful
+`xrEnumerateSwapchainFormats` calls between session creation and begin
+in the submission. Retain the selected frame `key` in `formats.json`.
+Record the same session ID in each observation.
+
+* `query` records zero capacity, integer result and returned count
+  (1 to 65,536). In `data`, use that count as capacity and retain only
+  the actual returned count of signed 64-bit DXGI values, in order.
+* `create` records the negotiated format, swapchain ID, creation tick
+  and result. `transfer` records the bound device, write tick, selected
+  texture, destination storage format, ordered left and right source
+  storage formats and observed operation.
+* Record the [D3D11 scheduler's](../src/OpenXRD3D11Scheduler.cs) linear
+  scene selection as `linearScene` and use null for V5. Both paths
+  prefer an exact RGBA8 UNORM (28) copy anywhere in the returned list.
+  Only [linear D3D11](../src/OpenXRD3D11Session.cpp) can fall back to
+  the first RGBA8 or BGRA8 sRGB entry (29 or 91) using `linear-to-srgb`.
+  An ordinary copy uses `copy`.
+* Both source textures must agree. For the linear RGBA8 eye textures,
+  [D3D11](../src/OpenXRD3D11Transfer.cpp) also accepts typeless RGBA8
+  storage (27). A typeless destination must match the selected family
+  (27 for RGBA8 or 90 for BGRA8). [V5](../src/V5MonoHost.inl) requires
+  typed RGBA8 UNORM throughout the copy.
+
+Replay returns `formatsSha256` and rejects older packets missing these
+observations. The [synthetic examples](../tests/test_steamxr_evidence.py)
+check selection and storage consistency. Pixel conversion accuracy, GPU
+completion and compositor output require separate evidence.
 
 ### Color image ownership
 

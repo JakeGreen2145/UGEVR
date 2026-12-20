@@ -91,7 +91,8 @@ class SteamXREvidence(unittest.TestCase):
             key=key, api="d3d11", client=client, runtime=images["client"], adapter=key["luid"],
             systemId=27, session=81, space=91, created=50, submitted=70, destroyed=100,
             projection=dict(swapchain=101, blend="OPAQUE", layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
-            calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession xrBeginSession "
+            calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession "
+                                      "xrEnumerateSwapchainFormats xrEnumerateSwapchainFormats xrBeginSession "
                                       "xrWaitFrame xrBeginFrame xrLocateViews xrEndFrame xrEndSession "
                                       "xrDestroySession xrDestroyInstance").split()])
         self.docs["support.json"] = dict(key=key, events=[
@@ -143,6 +144,12 @@ class SteamXREvidence(unittest.TestCase):
         self.docs["views.json"] = dict(
             key=key, located=dict(session=81, space=91, displayTime=77777777, ticks=63, views=views),
             projected=dict(session=81, space=91, displayTime=77777777, ticks=70, views=views))
+        self.docs["formats.json"] = dict(
+            key=key, linearScene=True, query=dict(session=81, result=0, capacity=0, count=4),
+            data=dict(session=81, result=0, capacity=4, count=3, values=[91, 29, 28]),
+            create=dict(session=81, swapchain=101, ticks=52, format=28, result=0),
+            transfer=dict(session=81, device=35, ticks=66, texture=303, storage=27,
+                          sources=[27, 27], operation="copy"))
         self.docs["color.json"] = dict(
             key=key, chain=dict(session=81, device=35, swapchain=101, created=52, destroyed=96,
                                 extent=[1024, 1024], arraySize=2, textures=[301, 302, 303]),
@@ -286,17 +293,19 @@ class SteamXREvidence(unittest.TestCase):
         exe = r"C:\fixture\V5Mono.exe"
         self.docs["submission.json"]["api"] = "d3d12"
         self.docs["submission.json"]["calls"][2][0] = "xrGetD3D12GraphicsRequirementsKHR"
-        self.docs["submission.json"]["calls"].insert(9, ["xrRequestExitSession", 0])
+        self.docs["submission.json"]["calls"].insert(11, ["xrRequestExitSession", 0])
         self.docs["submission.json"]["projection"]["state"] = "FOCUSED"
         self.docs["lifecycle.json"]["events"][5:5] = [
             dict(session=81, ticks=58, state="FOCUSED"),
             dict(session=81, ticks=91, call="xrRequestExitSession", result=0),
             dict(session=81, ticks=92, state="VISIBLE")]
+        self.docs["formats.json"]["linearScene"] = None
+        self.docs["formats.json"]["transfer"].update(storage=28, sources=[28, 28])
         graphics = self.docs["graphics.json"]
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json", "formats.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -387,7 +396,7 @@ class SteamXREvidence(unittest.TestCase):
             ("lineage checkpoints 2 images manifest sha256", "b"*64),
             ("lineage selection XR_RUNTIME_JSON", "other.json"), ("lineage exitCode", False),
             ("inputs sha256 manifest", "b"*64), ("lineage checkpoints 0 pathsSha256", "a"*64),
-            ("submission calls 6 1", -1), ("submission calls", []), ("submission adapter", "0"*16),
+            ("submission calls 8 1", -1), ("submission calls", []), ("submission adapter", "0"*16),
             ("submission projection layers", 0), ("submission projection state", "SYNCHRONIZED"),
             ("submission submitted", 120), ("visibility source", "player"),
             ("visibility compositor pid", 9500), ("visibility ticks", 65),
@@ -403,9 +412,80 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json", "formats.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
+
+    def test_pinned_formats(self):
+        for api, pin in (
+            ("d3d11", "f78d63801a709bd9c62557dd8969ce58e6fa1cf1f84749bc93004443188928ca"),
+            ("d3d12", "ea3bb7786a0fe6137c4262c1162daf3546fdcc188a6cb127096924ffcebfe62f"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["formatsSha256"], result["openXRBindingVerified"]))
+            docs = copy.deepcopy(self.docs)
+            record = docs["formats.json"]
+            for name in ("query", "data", "create", "transfer"):
+                record[name]["session"] = 82
+            (self.base / "formats.json").write_bytes(json.dumps(record).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence formats.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "format count query"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_linear_color_fallback(self):
+        for selected, other, storage in ((91, 29, 90), (29, 91, 29)):
+            docs = copy.deepcopy(self.docs)
+            record = docs["formats.json"]
+            record["data"]["values"] = [87, selected, other]
+            record["create"]["format"] = selected
+            record["transfer"].update(storage=storage, operation="linear-to-srgb")
+            self.assertTrue(evidence.replay(self.base, self.save(docs))["retainedEvidenceConsistent"])
+            # A matching transfer does not excuse choosing the later fallback,
+            # or converting when an exact format appears after the sRGB entries.
+            for values in ([87, other, selected], [selected, other, 28]):
+                record["data"]["values"] = values
+                with self.assertRaisesRegex(ValueError, "negotiated color format"):
+                    evidence.replay(self.base, self.save(docs))
+            record["data"]["values"] = [87, selected, other]
+            record["transfer"]["storage"] = 27 if selected == 91 else 90
+            with self.assertRaisesRegex(ValueError, "destination storage"):
+                evidence.replay(self.base, self.save(docs))
+            record["linearScene"] = False
+            with self.assertRaisesRegex(ValueError, "exact RGBA8"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_rehashed_format_and_transfer(self):
+        for part, change in (
+            ("key", dict(frame=8)), ("query", dict(count=65537)), ("query", dict(result=False)),
+            ("data", dict(count=2)), ("data", dict(capacity=3)), ("data", dict(count=5)),
+            ("data", dict(values=[29, True, 28])), ("data", dict(values=[28.0, 29, 91])),
+            ("data", dict(values=[87, 90, 27])), ("data", dict(result=-1)),
+            ("create", dict(swapchain=102)), ("create", dict(ticks=53)), ("create", dict(result=1)),
+            ("transfer", dict(device=36)), ("transfer", dict(texture=302)), ("transfer", dict(ticks=67)),
+            ("transfer", dict(sources=[28, 27])), ("transfer", dict(storage=29)),
+            ("transfer", dict(sources=[87, 87])), ("transfer", dict(operation="linear-to-srgb")),
+        ):
+            with self.subTest(part=part, change=change), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                docs["formats.json"][part].update(change)
+                evidence.replay(self.base, self.save(docs))
+        self.configure_v5()
+        for change in (dict(storage=27), dict(sources=[27, 27])):
+            docs = copy.deepcopy(self.docs)
+            docs["formats.json"]["transfer"].update(change)
+            with self.assertRaisesRegex(ValueError, "storage"):
+                evidence.replay(self.base, self.save(docs))
+        self.docs["formats.json"]["data"]["values"] = [87, 91, 29]
+        with self.assertRaisesRegex(ValueError, "exact RGBA8"):
+            evidence.replay(self.base, self.save(self.docs))
+        self.docs["formats.json"]["linearScene"] = True
+        with self.assertRaisesRegex(ValueError, "color route"):
+            evidence.replay(self.base, self.save(self.docs))
 
     def test_pinned_stereo_support(self):
         for api, pin in (
@@ -514,6 +594,9 @@ class SteamXREvidence(unittest.TestCase):
         for field, tick in (("created", 53), ("destroyed", 95)):
             docs = copy.deepcopy(self.docs)
             docs["color.json"]["chain"][field] = tick
+            if field == "created":
+                # Keep the format observation consistent to isolate lifetime order.
+                docs["formats.json"]["create"]["ticks"] = tick
             with self.assertRaisesRegex(ValueError, "reference space lifetime"):
                 evidence.replay(self.base, self.save(docs))
 
@@ -609,7 +692,7 @@ class SteamXREvidence(unittest.TestCase):
                 docs = copy.deepcopy(self.docs)
                 docs["lifecycle.json"]["events"][6].update(change)
                 evidence.replay(self.base, self.save(docs))
-        del self.docs["submission.json"]["calls"][9]
+        del self.docs["submission.json"]["calls"][11]
         with self.assertRaisesRegex(ValueError, "session lifecycle"):
             evidence.replay(self.base, self.save(self.docs))
 
