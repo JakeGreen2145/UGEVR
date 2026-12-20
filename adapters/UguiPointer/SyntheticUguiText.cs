@@ -66,36 +66,56 @@ namespace Ugevr
         // owner consumes its boundary sample; commit requires a fresh neutral.
         public void Sample(InputField selected, object captureOwner, bool tracked, bool focused, string text, bool backspace)
         {
-            RequireSample();
-            if (!orderedInput) Consume(selected, captureOwner, tracked, focused, text, backspace);
+            if (AcceptSample(null)) Consume(selected, captureOwner, tracked, focused, text, backspace);
         }
 
         /// <summary>Observe positive, consecutive sequence numbers for the lifetime of the reserved text feed.</summary>
         public void SampleOrdered(long sequence, InputField selected, object captureOwner, bool tracked,
                                   bool focused, string text, bool backspace)
         {
-            RequireSample();
-            if (!orderedInput || sequence <= lastSequence) return;
-            if (sequence - lastSequence > 1) armed = false;
-            lastSequence = sequence;
-            Consume(selected, captureOwner, tracked, focused, text, backspace);
+            if (AcceptSample(sequence)) Consume(selected, captureOwner, tracked, focused, text, backspace);
         }
 
-        void RequireSample()
+        /// <summary>Replace committed text only if the host's expected value still matches. Empty text clears the field.</summary>
+        public void SampleReplacement(InputField selected, object captureOwner, bool tracked, bool focused,
+                                      string expected, string replacement, long? sequence = null)
+        {
+            if (!AcceptSample(sequence) || !ObserveContext(selected, captureOwner, tracked, focused) || !armed) return;
+            armed = false;
+            var current = field.text;
+            if (!string.Equals(current, expected, StringComparison.Ordinal) || replacement == null ||
+                !PlainText(current) || !PlainText(replacement) ||
+                (field.characterLimit > 0 && replacement.Length > field.characterLimit) ||
+                string.Equals(current, replacement, StringComparison.Ordinal)) return;
+            Apply(replacement);
+        }
+
+        bool AcceptSample(long? sequence)
         {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiText");
             if (dispatching) throw new InvalidOperationException("Recursive text sample.");
+            if (!orderedInput) return !sequence.HasValue;
+            if (!sequence.HasValue || sequence.Value <= lastSequence) return false;
+            if (sequence.Value - lastSequence > 1) armed = false;
+            lastSequence = sequence.Value;
+            return true;
         }
 
-        void Consume(InputField selected, object captureOwner, bool tracked, bool focused, string text, bool backspace)
+        bool ObserveContext(InputField selected, object captureOwner, bool tracked, bool focused)
         {
             if (!tracked || !focused || selected != field || captureOwner == null || !Available() ||
                 (owner != null && !ReferenceEquals(captureOwner, owner)))
             {
                 Cancel();
-                return;
+                return false;
             }
             owner = captureOwner;
+            return true;
+        }
+
+        void Consume(InputField selected, object captureOwner, bool tracked, bool focused, string text, bool backspace)
+        {
+            if (!ObserveContext(selected, captureOwner, tracked, focused)) return;
             bool hasText = !string.IsNullOrEmpty(text);
             if (!hasText && !backspace) { armed = true; return; }
             if (!armed) return;
@@ -114,6 +134,11 @@ namespace Ugevr
                 if (limit > 0 && text.Length > limit - current.Length) return;
                 replacement = current + text;
             }
+            Apply(replacement);
+        }
+
+        void Apply(string replacement)
+        {
             dispatching = true;
             try { field.text = replacement; }
             finally

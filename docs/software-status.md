@@ -380,7 +380,8 @@ A controlled host can [reserve keyboard or stick-click input](recenter-panel.md#
 
 For a [cylindrical capture](ugui-pointer.md#cylindrical-captures), the pointer ray must start inside the cylinder. Switching between flat and curved mapping cancels capture until input returns to neutral. The offline fixture uses the original event camera's pixel rectangle.
 
-A host can send committed text and backspace to one [owned single-line input field](ugui-pointer.md#optional-committed-text). Offline checks covered neutral input, field selection, loss of capture, and ordered-feed gaps that suppress stale text and backspace. The host supplies text without activating a native keyboard.
+A host can send committed text and backspace to one [owned single-line input field](ugui-pointer.md#optional-committed-text). Offline checks covered neutral input, field selection, loss of capture, and ordered-feed gaps that suppress stale text and backspace. The host supplies text without activating a native keyboard. An explicit
+replacement requires an exact match against the current value and fresh neutral.
 
 The corrected [synthetic uGUI scene](ugui-pointer.md#corrected-headless-trace-pass) passed 151 handler checks, including both replacement events.
 
