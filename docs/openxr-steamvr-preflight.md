@@ -86,6 +86,7 @@ transport and compositor records alongside it. On Windows, replay with
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
 | visibility.json | Independent compositor capture for that exact frame and both eyes. |
 
 ### Graphics evidence before session creation
@@ -109,6 +110,34 @@ Older bundles without these observations fail replay. Never reconstruct
 them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
 check consistency even when altered files have new hashes. Original
 observation and authentication remain prerequisites for external evidence.
+
+### Selected frame and session
+
+Assign a nonzero 64-bit observation ID to each successful session creation.
+Record it as `session` in `graphics.json` and `submission.json`. Never reuse
+it, even if the runtime recycles a handle. Attribute each call to the
+observed lifetime of its own session handle. Record the projection reference
+space as a nonzero `space` ID in the submission. Keep the full original
+trace and authenticate the pins outside the candidate directory.
+
+The selected `frame.json` carries the exact frame key and four successful
+events in order. Their return ticks must advance after the attached
+checkpoint and end at the recorded submission tick. Keep observer ticks
+separate from OpenXR display time in nanoseconds.
+
+1. `xrWaitFrame` requests rendering and returns the selected predicted time.
+2. `xrBeginFrame` succeeds for the same session.
+3. `xrLocateViews` at that time in the projection space returns two primary
+   stereo views with valid orientation and position.
+4. `xrEndFrame` submits the same time and space with left and right array
+   slices 0 and 1. Independent compositor samples remain required.
+
+The [synthetic frame tests](../tests/test_steamxr_evidence.py) pin frame 7
+at 77777777 ns separately for D3D11 and D3D12. Substituting session 82
+for session 81 fails even with fresh hashes and identical pixels.
+A successful replay reports the session ID and raw frame SHA256. Bundles
+without the observations fail closed. This check cannot establish observer
+authenticity, swapchain synchronization or external presentation on its own.
 
 ### Smallest proposed proof for exclusive review
 

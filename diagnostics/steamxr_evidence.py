@@ -19,7 +19,7 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", "graphics.json", LOG}
+         "visibility.json", "graphics.json", "frame.json", LOG}
 
 
 def require(ok, reason):
@@ -171,7 +171,7 @@ def inventory(base, server, runtime, driver, sha):
 
 def check_graphics(record, submit, opened):
     """Join observed requirements to the actual session binding, before frame replay."""
-    fields(record, "run client runtime generation requirements binding")
+    fields(record, "run client runtime generation session requirements binding")
     key = submit["key"]
     for name, expected in (("run", key["run"]), ("generation", key["generation"]),
                            ("client", submit["client"]), ("runtime", submit["runtime"])):
@@ -201,6 +201,35 @@ def check_graphics(record, submit, opened):
           {"type": "DIRECT", "owner": device, "nodes": 1, "removedReason": 0},
           "graphics queue or device")
     return call
+
+
+def check_frame(frame, submit, graphics, attached):
+    """Join one normalized frame to the original session creation observation."""
+    fields(frame, "key events")
+    key = submit["key"]
+    exact(frame["key"], key, "different native frame")
+    session = integer(graphics["session"], 1, 2**64 - 1)
+    exact(submit["session"], session, "different created session")
+    space = integer(submit["space"], 1, 2**64 - 1)
+    time = key["predictedDisplayTime"]
+    events = frame["events"]
+    expected = (
+        ("xrWaitFrame", dict(predictedDisplayTime=time, shouldRender=True)),
+        ("xrBeginFrame", {}),
+        ("xrLocateViews", dict(displayTime=time, space=space, configuration="PRIMARY_STEREO",
+                               viewCount=2, orientationValid=True, positionValid=True)),
+        ("xrEndFrame", dict(displayTime=time, space=space, projectionSlices=[0, 1])),
+    )
+    require(type(events) is list and len(events) == len(expected), "frame event count")
+    previous = attached
+    for event, (call, details) in zip(events, expected):
+        require(type(event) is dict, "frame event")
+        tick = integer(event.get("ticks"))
+        require(previous < tick, "frame event order")
+        exact(event, dict(call=call, result=0, session=session, ticks=tick, **details),
+              "frame evidence for " + call)
+        previous = tick
+    exact(previous, submit["submitted"], "end frame timestamp")
 
 
 def replay(base, pins_sha256):
@@ -238,7 +267,7 @@ def replay(base, pins_sha256):
     trace, submit, visible = (files[n] for n in ("lineage.json", "submission.json", "visibility.json"))
     fields(trace, "client server compositor servers connections checkpoints selection argv layers "
                   "lostEvents selectionChanges open close exited exitCode")
-    fields(submit, "key api client runtime adapter systemId created submitted destroyed calls projection")
+    fields(submit, "key api client runtime adapter systemId session space created submitted destroyed calls projection")
     fields(visible, "key compositor source ticks eyes")
     key = submit["key"]
     check_key(key)
@@ -300,11 +329,12 @@ def replay(base, pins_sha256):
     query = check_graphics(files["graphics.json"], submit, trace["open"])
     exact(submit["calls"], [[op, 0] for op in (
         "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
-        "xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrEndSession",
+        "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
     exact(submit["projection"], {"layers": 1, "views": ["L", "R"], "shouldRender": True,
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
+    check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
     exact(visible["key"], key, "stale compositor frame")
     exact(visible["compositor"], compositor, "wrong visibility owner")
     require(visible["source"] == "compositor-stereo", "non-compositor pixels")
@@ -316,7 +346,8 @@ def replay(base, pins_sha256):
             < ticks[3], "session outside observed connection")
     inventory(base, server, runtime, paths["driver"], pins[LOG])
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
-            "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256}
+            "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
+            "session": submit["session"], "frameSha256": pins["frame.json"]}
 
 
 if __name__ == "__main__":
