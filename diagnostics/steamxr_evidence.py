@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -19,7 +20,7 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", "graphics.json", "frame.json", LOG}
+         "visibility.json", "graphics.json", "frame.json", "views.json", LOG}
 
 
 def require(ok, reason):
@@ -232,6 +233,32 @@ def check_frame(frame, submit, graphics, attached):
     exact(previous, submit["submitted"], "end frame timestamp")
 
 
+def check_views(record, frame):
+    """The flat fixture submits both located views unchanged, in array order."""
+    fields(record, "key located projected")
+    exact(record["key"], frame["key"], "different view frame")
+    for stage, event in zip(("located", "projected"), frame["events"][2:]):
+        sample = record[stage]
+        fields(sample, "session space displayTime ticks views")
+        for field in ("session", "space", "displayTime", "ticks"):
+            exact(sample[field], event[field], stage + " view " + field)
+        views = sample["views"]
+        require(type(views) is list and len(views) == 2, "stereo views")
+        for index, view in enumerate(views):
+            fields(view, "eye position orientation fov")
+            exact(view["eye"], ("L", "R")[index], "view order")
+            for name, size in (("position", 3), ("orientation", 4), ("fov", 4)):
+                values = view[name]
+                require(type(values) is list and len(values) == size and
+                        all(type(v) in (int, float) and abs(v) <= 3.4028234663852886e38
+                            for v in values), "invalid view " + name)
+            require(abs(sum(v*v for v in view["orientation"]) - 1) <= 1e-4, "view quaternion")
+            left, right, up, down = view["fov"]
+            require(-math.pi/2 < left < right < math.pi/2 and
+                    -math.pi/2 < down < up < math.pi/2, "flat view frustum")
+    exact(record["projected"]["views"], record["located"]["views"], "changed projection views")
+
+
 def replay(base, pins_sha256):
     pins = document(read(base / "pins.json", pins_sha256))
     require(set(pins) == FILES, "evidence set")
@@ -335,6 +362,7 @@ def replay(base, pins_sha256):
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
     check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
+    check_views(files["views.json"], files["frame.json"])
     exact(visible["key"], key, "stale compositor frame")
     exact(visible["compositor"], compositor, "wrong visibility owner")
     require(visible["source"] == "compositor-stereo", "non-compositor pixels")
@@ -347,7 +375,8 @@ def replay(base, pins_sha256):
     inventory(base, server, runtime, paths["driver"], pins[LOG])
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
-            "session": submit["session"], "frameSha256": pins["frame.json"]}
+            "session": submit["session"], "frameSha256": pins["frame.json"],
+            "viewsSha256": pins["views.json"]}
 
 
 if __name__ == "__main__":
