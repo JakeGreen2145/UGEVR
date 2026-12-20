@@ -194,6 +194,35 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         SystemInfo.graphicsMultiThreaded = true;
     }
 
+    void ReserveThenArm()
+    {
+        Setup();
+        using var session = Open();
+        var commits = 0;
+        Action commit = () =>
+        {
+            Check(Idle);
+            Reject<InvalidOperationException>(() => Arm(session));
+            Reject<InvalidOperationException>(session.Dispose);
+            Check(Idle);
+            commits++;
+        };
+        Reject<InvalidOperationException>(() =>
+            session.Arm(42, this, a, b, (IntPtr)1, (IntPtr)1, commit));
+        Check(commits == 0 && aborts == 0 && releases == 0 && Idle);
+        Reject<ApplicationException>(() =>
+            session.Arm(42, this, a, b, (IntPtr)1, (IntPtr)2, () => throw new ApplicationException()));
+        Check(commits == 0 && aborts == 0 && releases == 0 && Idle);
+
+        right.RejectAttachment = true;
+        Reject<InvalidOperationException>(() =>
+            session.Arm(42, this, a, b, (IntPtr)1, (IntPtr)2, commit));
+        Check(commits == 1 && aborts == 1 && releases == 0 && Idle && !aborted.Valid);
+        Reject<InvalidOperationException>(() => Open());
+        aborted.Retire();
+        Check(releases == 1);
+    }
+
     void AbortAfterFirstEye()
     {
         Setup();
@@ -276,6 +305,7 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         new Program().Deliver(true, false);
         new Program().Deliver(true, true);
         for (int i = 0; i < 11; i++) new Program().Refuse(i);
+        new Program().ReserveThenArm();
         new Program().AbortAfterFirstEye();
         new Program().RetirementCallback(false);
         // The terminal failure deliberately keeps the global owner in custody.
