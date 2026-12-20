@@ -1,4 +1,4 @@
-"""Consume independent scene events and one final side-by-side surface.
+"""Consume independent scene events and final side-by-side surfaces.
 
 No player, compositor or device API. Producer provenance is an external
 prerequisite. This module never manufactures an IPC peer from a log line.
@@ -30,6 +30,12 @@ def sample_surface(surface, pitch):
 
 def identify(projections, eyes):
     """Derive the frame from both grids without accepting a proposed frame index."""
+    return _identify(projections, eyes, None)
+
+
+def _identify(projections, eyes, transition):
+    # Keep both generations in the ambiguity check. Only the pinned adjacent
+    # submissions can straddle the skipped LOCAL boundary.
     xr.require(type(projections) is list and 1 <= len(projections) <= 4096, "projection count")
     words = {}
     for eye in ("L", "R"):
@@ -44,8 +50,10 @@ def identify(projections, eyes):
     for key in projections:
         xr.check_key(key)
         if last:
-            for field in ("run", "pid", "startTicks", "luid", "generation", "revision", "epoch"):
+            for field in ("run", "pid", "startTicks", "luid", "revision", "epoch"):
                 xr.require(last[field] == key[field], "projection ownership changed")
+            if last["generation"] != key["generation"]:
+                xr.exact((last, key), transition, "projection ownership changed")
             xr.require(last["frame"] < key["frame"] and
                        last["predictedDisplayTime"] < key["predictedDisplayTime"], "stale projection")
         last = key
@@ -64,7 +72,17 @@ class SceneCollector:
     ORDER = ("before", "spawn", "connected", "attached", "present", "submitted",
              "disconnected", "exit", "after", "complete")
 
-    def __init__(self, run, server, compositor):
+    RECOVERY_ORDER = ORDER[:ORDER.index("submitted")] + ("recovered",) + ORDER[ORDER.index("submitted"):]
+
+    def __init__(self, run, server, compositor, *, transition=None):
+        if transition is not None:
+            old, new = transition
+            xr.check_key(old)
+            xr.check_key(new)
+            xr.exact(new, dict(old, generation=old["generation"] + 1, frame=old["frame"] + 2,
+                               predictedDisplayTime=new["predictedDisplayTime"]), "wrong LOCAL transition")
+        self.transition = deepcopy(transition)
+        self.order = self.ORDER if transition is None else self.RECOVERY_ORDER
         xr.require(xr.process(server, "vrserver.exe") != xr.process(compositor, "vrcompositor.exe"),
                    "non-exclusive process identity")
         self.run = run
@@ -77,9 +95,9 @@ class SceneCollector:
 
     def observe(self, event, data=None):
         """Supply the actual byte snapshot only for a log checkpoint or present."""
-        xr.require(not self.failed and self.index < len(self.ORDER), "closed scene collector")
+        xr.require(not self.failed and self.index < len(self.order), "closed scene collector")
         self.failed = True
-        phase = self.ORDER[self.index]
+        phase = self.order[self.index]
         xr.exact(event["sequence"], self.index + 1, "observer sequence gap")
         xr.require(event["kind"] == phase, "unexpected scene event")
         ticks = xr.integer(event["ticks"])
@@ -101,16 +119,25 @@ class SceneCollector:
                              trace["client"], subprocess.list2cmdline(trace["argv"][1:]))
             else:
                 self._checkpoint(event, data)
-        elif phase == "present":
+        elif phase in ("present", "recovered"):
             xr.fields(event, "kind sequence ticks compositor frameId luid format width height pitch sha256")
             xr.exact(event["compositor"], trace["compositor"], "foreign compositor")
             xr.exact([event["width"], event["height"], event["format"]],
                      [2048, 1024, "BGRA8"], "wrong display layout")
-            self.frame_id = xr.integer(event["frameId"], 1, 2**64 - 1)
-            self.luid = event["luid"]
-            self.eyes = sample_surface(data, event["pitch"])
+            frame_id = xr.integer(event["frameId"], 1, 2**64 - 1)
+            eyes = sample_surface(data, event["pitch"])
             xr.require(xr.digest(data) == event["sha256"], "changed presentation")
-            self.presented = ticks
+            if phase == "present":
+                self.frame_id = frame_id
+                self.luid = event["luid"]
+                self.eyes = eyes
+                self.presented = ticks
+            else:
+                xr.require(frame_id > self.frame_id, "stale compositor frame")
+                xr.exact(event["luid"], self.luid, "changed presentation adapter")
+                self.recovered_id = frame_id
+                self.recovered_eyes = eyes
+                self.recovered_ticks = ticks
         else:
             xr.require(data is None, "unexpected payload")
             if phase == "spawn":
@@ -158,9 +185,12 @@ class SceneCollector:
         points.append(point)
 
     def finish(self, projections):
-        xr.require(not self.failed and self.index == len(self.ORDER), "incomplete observation")
+        xr.require(not self.failed and self.index == len(self.order), "incomplete observation")
         self.failed = True
-        key = identify(projections, self.eyes)
+        key = _identify(projections, self.eyes, self.transition)
+        if self.transition is not None:
+            recovered = _identify(projections, self.recovered_eyes, self.transition)
+            xr.exact((key, recovered), self.transition, "wrong recovery presentations")
         xr.exact(self.luid, key["luid"], "different presentation adapter")
         xr.require(key["run"] == self.run and all(
             key[field] == self.trace["client"][field] for field in ("pid", "startTicks")),
@@ -170,33 +200,49 @@ class SceneCollector:
         return deepcopy(self.trace), deepcopy(visible)
 
 
-def verify_collection(base, pins_sha256, journal_sha256, projections):
+def verify_collection(base, pins_sha256, journal_sha256, projections, *, recovery_sha256=None):
     """Reconstruct both receipts from a separately authenticated observer journal.
 
     projections must come from the route's full independently checked submission
     trace. Neither a player-supplied candidate index nor a screenshot is accepted.
+    A recovery digest requires a second presentation in this same journal.
     """
     journal = xr.document(xr.read(base / "observer.json", journal_sha256))
     xr.fields(journal, "run server compositor events")
-    xr.require(journal["run"] == base.name and type(journal["events"]) is list and
-               len(journal["events"]) == len(SceneCollector.ORDER), "wrong observer journal")
-    collector = SceneCollector(base.name, journal["server"], journal["compositor"])
     pins = xr.document(xr.read(base / "pins.json", pins_sha256))
+    transition = None
+    if recovery_sha256 is not None:
+        original = xr.document(xr.read(base / "submission.json", pins["submission.json"]))
+        recovery = xr.document(xr.read(base / "recovery.json", recovery_sha256))
+        resumed = recovery["resumed"]
+        transition = (original["key"], resumed["frame"]["key"])
+    collector = SceneCollector(base.name, journal["server"], journal["compositor"], transition=transition)
+    xr.require(journal["run"] == base.name and type(journal["events"]) is list and
+               len(journal["events"]) == len(collector.order), "wrong observer journal")
     raw = xr.read(base / xr.LOG, pins[xr.LOG], 64 << 20)
-    for event in journal["events"]:
-        phase = event["kind"]
+    for phase, event in zip(collector.order, journal["events"]):
+        xr.require(event["kind"] == phase, "unexpected scene event")
         payload = None
         if phase in ("before", "attached", "submitted", "after", "complete"):
             length = xr.integer(event.pop("bytes"), 1, len(raw))
             payload = raw[:length]
             xr.require(xr.digest(payload) == event.pop("sha256") and
                        (phase != "complete" or length == len(raw)), "observer prefix mismatch")
-        elif phase == "present":
-            payload = xr.read(base / "present.bgra", event["sha256"], 12 << 20)
+        elif phase in ("present", "recovered"):
+            payload = xr.read(base / (phase + ".bgra"), event["sha256"], 12 << 20)
         collector.observe(event, payload)
     lineage, visible = collector.finish(projections)
     for name, derived in (("lineage.json", lineage), ("visibility.json", visible)):
         xr.exact(xr.document(xr.read(base / name, pins[name])), derived, "observer disagreement")
-    result = xr.replay(base, pins_sha256)
+    if transition is not None:
+        history = xr.document(xr.read(base / "lifecycle.json", pins["lifecycle.json"]))
+        ticks = collector.recovered_ticks
+        xr.require(xr.integer(resumed["submitted"]) < ticks and
+                   not any(original["submitted"] < row["ticks"] <= ticks for row in history["events"]),
+                   "recovered presentation outside visible interval")
+    result = xr.replay(base, pins_sha256, recovery_sha256=recovery_sha256)
+    if transition is not None:
+        result.update(recoveredCompositorFrameId=collector.recovered_id,
+                      recoveredPresentationTicks=collector.recovered_ticks)
     result.update(observerSha256=journal_sha256, compositorFrameId=collector.frame_id)
     return result

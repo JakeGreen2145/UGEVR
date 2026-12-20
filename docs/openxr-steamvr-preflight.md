@@ -204,8 +204,9 @@ witness and before the submitted checkpoint, in one visible interval.
    fresh eye poses and acquired texture through release and projection
    on the original session, space, device, swapchain and format.
 
-The result adds `recoverySha256` and `recoveredSubmission`. Only the
-original `key` has a compositor witness. The synthetic controls exercise
+The result adds `recoverySha256` and `recoveredSubmission`. In this reader only the
+original `key` has a compositor witness. The [two-surface collector](openxr-steamvr-collector.md#d3d11-recovery-witness)
+can check a separate capture for the resumed submission. The synthetic controls exercise
 evidence consistency only. A second presentation, tracking accuracy and
 session restart still need independent observations.
 

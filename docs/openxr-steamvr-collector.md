@@ -3,7 +3,7 @@
 **Offline only.** No external runtime is admitted. The [session reader](openxr-steamvr-preflight.md)
 checks retained records. The [collector](../diagnostics/steamxr_collector_evidence.py)
 derives the scene timeline and both sets of samples from separate observer
-events, log bytes and a single presentation. It never opens a device or
+events, log bytes and one presentation per witnessed frame. It never opens a device or
 connects to SteamVR. Consistency still leaves `openXRBindingVerified=false`.
 
 ## What an independent observer must supply
@@ -57,6 +57,38 @@ Windows. No captures from a real headset or runtime are included.
    exact prefixes from the final log, re-samples the pinned surface, compares
    the derived records and requires the full session reader. Treat absent
    evidence or a different log vocabulary as a refusal.
+
+## D3D11 recovery witness
+
+To check a second presentation after a [LOCAL origin change](openxr-steamvr-preflight.md#local-recovery-replay),
+supply the independent recovery digest to the collector.
+
+```python
+verify_collection(base, pins_sha256, journal_sha256, projections,
+                  recovery_sha256=recovery_sha256)
+```
+
+Keep one authenticated journal and IPC connection. Insert a `recovered`
+event between `present` and `submitted`, with consecutive sequence numbers.
+Use the same event fields as `present` and pin the complete `recovered.bgra`
+separately in that event. The compositor and adapter must match. The
+compositor frame ID must increase, though intervening presentations are
+allowed. Capture after the resumed submission, before the submitted
+checkpoint and before any subsequent session state transition.
+
+Supply the complete independently checked projection list across both
+generations. Only the original and resumed keys may straddle the change
+as adjacent submissions. The skipped frame has no projection. Both eyes
+of each surface must identify the expected key uniquely across the entire
+list. Splitting the list by generation would hide cross-generation grid
+collisions. The [synthetic controls](../tests/test_steamxr_evidence.py)
+include a collision between an earlier left eye and the resumed right eye.
+
+Successful replay adds `recoveredCompositorFrameId` and
+`recoveredPresentationTicks` alongside `recoveredSubmission`. This
+checks consistency of retained samples. Producer authentication, safe
+capture and independent trace completeness remain external requirements.
+Default collection and V5 still require a single presentation.
 
 ## Retained V5 presentation
 
