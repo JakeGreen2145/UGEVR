@@ -105,6 +105,31 @@ internal static class CooperativeHudConfirmChecks
             CheckInputOnlyTransition(source,otherTarget);
             CheckInputOnlyTransition(otherSource,ordinary);
 
+            var active=frames.CurrentPresentation(otherSource,otherTarget);
+            void ActionSample(CooperativeHudAction expected,bool press,bool cancel,bool focused=true) =>
+                check(confirm.SampleAction(active,otherSource,otherTarget,focused,press,cancel)==expected,
+                    "cooperative action "+expected+" for levels "+press+"/"+cancel+" focus "+focused);
+
+            ActionSample(CooperativeHudAction.None,false,true);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.Cancel,false,true);
+            ActionSample(CooperativeHudAction.None,true,true);
+            ActionSample(CooperativeHudAction.None,true,false);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.None,true,true);
+            ActionSample(CooperativeHudAction.None,false,true);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.Confirm,true,false);
+            ActionSample(CooperativeHudAction.None,false,false,false);
+            ActionSample(CooperativeHudAction.None,false,true);
+            ActionSample(CooperativeHudAction.None,false,false);
+            frames.Render(true,otherSource,otherTarget);
+            ActionSample(CooperativeHudAction.None,false,true);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            ActionSample(CooperativeHudAction.None,false,true);
+            ActionSample(CooperativeHudAction.None,false,false);
+            ActionSample(CooperativeHudAction.Cancel,false,true);
+
             void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
             {
                 frames.Render(true,otherSource,otherTarget);

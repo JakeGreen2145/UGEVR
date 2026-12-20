@@ -3,7 +3,9 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    /// <summary>Routes one synthetic confirm edge to the currently presented cooperative HUD.</summary>
+    public enum CooperativeHudAction { None, Confirm, Cancel }
+
+    /// <summary>Routes an explicit synthetic action to the currently presented cooperative HUD.</summary>
     public sealed class CooperativeHudConfirm
     {
         readonly CooperativeHudFrames frames;
@@ -17,28 +19,35 @@ namespace Ugevr
 
         /// <summary>Sample on the HUD thread, passing the receipt the host actually displayed.</summary>
         public bool Sample(CooperativeHudFrames.Presentation presented,object source,
-                           RenderTexture ordinaryTarget,bool focused,bool down)
+                           RenderTexture ordinaryTarget,bool focused,bool down) =>
+            SampleAction(presented,source,ordinaryTarget,focused,down,false)==CooperativeHudAction.Confirm;
+
+        /// <summary>Supply both levels on every sample for a host that opts into cancel.</summary>
+        public CooperativeHudAction SampleAction(CooperativeHudFrames.Presentation presented,object source,
+                                                  RenderTexture ordinaryTarget,bool focused,
+                                                  bool confirmDown,bool cancelDown)
         {
             var current=frames.ObserveInputPresentation(source,ordinaryTarget);
             if (!focused || current==null || !ReferenceEquals(current,presented))
             {
                 route=null;
                 armed=false;
-                return false;
+                return CooperativeHudAction.None;
             }
             if (!ReferenceEquals(route,current.Route))
             {
                 route=current.Route;
                 armed=false;
             }
-            if (!down)
+            if (!confirmDown && !cancelDown)
             {
                 armed=true;
-                return false;
+                return CooperativeHudAction.None;
             }
-            if (!armed) return false;
+            bool accept=armed && confirmDown!=cancelDown;
             armed=false;
-            return true;
+            if (!accept) return CooperativeHudAction.None;
+            return confirmDown?CooperativeHudAction.Confirm:CooperativeHudAction.Cancel;
         }
     }
 }
