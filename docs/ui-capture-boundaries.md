@@ -150,6 +150,12 @@ Hosts that buffer input can opt into ordered input at construction and call
 lifetime. Duplicate, older, and unsequenced samples cannot change the route,
 disarm the gate, or supply neutral. Start a new gate with a new feed.
 
+Hosts can also opt into release activation. A press after neutral captures
+one action, and a valid release on the same route delivers it. A fresh
+receipt from the same route can continue the gesture. A chord, button swap,
+focus loss, stale receipt, or route retirement cancels it. Press activation
+remains the default.
+
 A failed replacement keeps the same receipt for the still-visible frame
 while its resources remain valid. If a presentation read observes resource
 loss during a draw, both the old receipt and that draw are invalidated.

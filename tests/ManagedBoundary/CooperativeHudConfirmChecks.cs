@@ -195,6 +195,39 @@ internal static class CooperativeHudConfirmChecks
             Ordered(8,CooperativeHudAction.None,false,false);
             Ordered(9,CooperativeHudAction.Cancel,false,true);
 
+            var release=new CooperativeHudConfirm(frames,orderedInput:true,activateOnRelease:true);
+            void Release(long seq,CooperativeHudAction expected,bool press,bool cancel,bool focused=true) =>
+                check(release.SampleOrderedAction(seq,active,otherSource,otherTarget,focused,press,cancel)==expected,
+                    "release HUD action "+seq+" -> "+expected);
+
+            Release(1,CooperativeHudAction.None,true,false);
+            Release(2,CooperativeHudAction.None,false,false);
+            Release(3,CooperativeHudAction.None,true,false);
+            Release(2,CooperativeHudAction.None,false,false);
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            Release(4,CooperativeHudAction.None,true,false);
+            Release(5,CooperativeHudAction.Confirm,false,false);
+            Release(6,CooperativeHudAction.None,false,false);
+            Release(7,CooperativeHudAction.None,false,true);
+            Release(8,CooperativeHudAction.None,true,true);
+            Release(9,CooperativeHudAction.None,false,true);
+            Release(10,CooperativeHudAction.None,false,false);
+            Release(11,CooperativeHudAction.None,true,false);
+            Release(12,CooperativeHudAction.None,false,true);
+            Release(13,CooperativeHudAction.None,false,false);
+            Release(14,CooperativeHudAction.None,false,true);
+            Release(15,CooperativeHudAction.None,false,false,false);
+            Release(16,CooperativeHudAction.None,false,true);
+            Release(17,CooperativeHudAction.None,false,false);
+            Release(18,CooperativeHudAction.None,false,true);
+            check(frames.RetirePresentation(active),"withdraw capture during held cancel");
+            frames.Render(true,otherSource,otherTarget);
+            active=frames.CurrentPresentation(otherSource,otherTarget);
+            Release(19,CooperativeHudAction.None,false,false);
+            Release(20,CooperativeHudAction.None,false,true);
+            Release(21,CooperativeHudAction.Cancel,false,false);
+
             void CheckInputOnlyTransition(object switchedSource,RenderTexture switchedTarget)
             {
                 frames.Render(true,otherSource,otherTarget);
