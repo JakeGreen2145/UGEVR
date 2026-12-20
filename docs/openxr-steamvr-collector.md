@@ -153,6 +153,33 @@ The result adds `imageSeriesSha256`, `stereoWrites` and `distinctTargets`.
 These checks cover the serial call records. They cannot establish GPU
 completion, pixel contents or compositor visibility for uncaptured frames.
 
+### Stereo render callbacks
+
+For the flat D3D11 fixture, pass `renders_sha256` together with the cycle
+and image digests to `verify_d3d11_trace`. Pin the raw `render-series.json`
+separately. Its `imageSeriesSha256` must bind the image file, `lostEvents`
+must be integer zero and `renders` must contain one row per cycle.
+
+The [D3D11 frame owner](../src/OpenXRD3D11Frame.cpp) calls
+[`StereoSource::Render`](../src/OpenXRD3D11Frame.h) with a frame and two
+views. Record the arguments at entry and the ordered texture identities
+at return. Use the same texture lifetime identities as the write trace.
+
+* A skipped row contains just its `key` and empty `calls`.
+* For a submission retain the full `key`, [located and projected views](openxr-steamvr-preflight.md#stereo-projection-views)
+  and a single entry in `calls`. Set `call` to `StereoSource::Render` and
+  record the return `ticks` strictly after the image wait and before the
+  stereo write. Retain `frame` with `generation`, `number` and `displayTime`,
+  the ordered input `views` and returned texture pair `eyes`.
+
+The reader compares each eye's pose and frustum across locate, render and
+projection. It checks the returned pair against the producer and actual
+write arguments, and compares witnessed frames with the original view
+records. Replay adds `renderSeriesSha256` and `stereoRenders`. The
+[offline tests](../tests/test_steamxr_evidence.py) cover both ordinary and
+recovery intervals. Matching arguments cannot establish which pixels the
+renderer drew or whether the GPU finished.
+
 ## D3D11 recovery witness
 
 To check a second presentation after a [LOCAL origin change](openxr-steamvr-preflight.md#local-recovery-replay),
