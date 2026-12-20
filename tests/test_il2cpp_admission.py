@@ -266,6 +266,24 @@ class Declarations(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_retained_scene_lifecycle(self):
+        # Original cooperative snapshots predate the report pairing gate.
+        # Exercise only the row join, without qualifying them as new reports.
+        for name in ("camera", "graphics"):
+            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            rows = facts["interop_methods"]
+            methods = {row["signature"]: row["body"] for row in rows}
+            generated = {row["signature"]: row["generated_cpp"] for row in rows}
+            markers = {event: generated["System.Void " + api] for api, (event, _) in audit.CALLBACKS.items()}
+            lifecycle = audit.scene_lifecycle(methods, generated, dict(state="inspected", markers=markers))
+            for event in ("sceneUnloaded", "activeSceneChanged"):
+                self.assertEqual(markers[event], "callback_dispatch_marker")
+                expected = (["wrapper_add", "generated_add", "wrapper_remove", "generated_remove"]
+                            if name == "camera" else [])
+                self.assertEqual(lifecycle[event]["missing_observations"], expected)
+                self.assertEqual(lifecycle[event]["removal"], "unknown")
+                self.assertEqual(lifecycle[event]["delivery"], "unknown")
+
     def test_generated_dispatch_changes_without_wrappers(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -311,6 +329,7 @@ class Admission(unittest.TestCase):
                              "callback_dispatch_marker")
             self.assertEqual(result["callback_delivery"], "unknown")
             self.assertFalse(result["launch_supported"])
+            self.assertIn("generated_dispatch", result["after"]["scene_lifecycle"]["sceneUnloaded"]["missing_observations"])
             self.assertEqual(audit.compare_reports(before, before)["dispatch_comparison"],
                              dict(source_relation="same_hashes", changes={}))
             for fault in ("contradiction", "unsupported", "unpaired", "legacy", "fragment", "no_hashes"):
@@ -474,11 +493,14 @@ namespace UnityEngine.SceneManagement {
         }
     }
 }"""
+            wrappers = {}
+
             def inspect_wrapper(gap, assembly="UnityEngine.CoreModule"):
                 wrapper = build_managed(root / (assembly + gap), assembly, "1.0.0.0", "1.0",
                                         source.replace(gap, "throw new System.NotSupportedException();")
                                         .replace("UNLOAD", "il2cpp_runtime_invoke();")
                                         .replace("CHANGE", "il2cpp_runtime_invoke();"))
+                wrappers[assembly, gap] = wrapper
                 write(player / "BepInEx/interop/UnityEngine.CoreModule.dll", wrapper.read_bytes())
                 result = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py",
                                          "--game-exe", player / "Sample.exe", "--capabilities", "--declarations"],
@@ -494,6 +516,7 @@ namespace UnityEngine.SceneManagement {
                 evidence = facts["capability_evidence"]
                 self.assertEqual(evidence["core_wrapper_identity"], "name_match")
                 self.assertEqual(evidence["callback_delivery"], "unknown")
+                self.assertIn("source_evidence", evidence["scene_lifecycle"]["sceneUnloaded"]["missing_observations"])
                 self.assertEqual(evidence["callback_pairs"]["onPreRender"], dict(
                     state="paired_markers", get="static_field_marker", set="static_field_marker"))
                 # The retained reader must derive its own result from the signature rows.
@@ -544,6 +567,56 @@ namespace UnityEngine.SceneManagement {
             reports[-1].write_text(json.dumps(other))
             with self.assertRaisesRegex(ValueError, "Invalid or incomplete"):
                 audit.compare_reports(retained, reports[-1])
+
+            # Reuse the compiled wrapper with an intact unload pair and a throwing
+            # active-scene remover. Supply actual synthetic C++ rows for both.
+            write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
+            write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
+            write(player / "BepInEx/interop/UnityEngine.CoreModule.dll",
+                  wrappers["UnityEngine.CoreModule", "CHANGE"].read_bytes())
+            self.check_scene_sources(root, player)
+
+    def check_scene_sources(self, root, player):
+        cpp = player / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/UnityEngine.CoreModule.cpp"
+        scene = "UnityEngine.SceneManagement.Scene"
+        text = ""
+        for event, dispatch, args, delegate in (
+                ("sceneUnloaded", "Internal_SceneUnloaded", scene, "UnityAction_1"),
+                ("activeSceneChanged", "Internal_ActiveSceneChanged", f"{scene},{scene}", "UnityAction_2")):
+            text += definition(f"{scene}Manager::{dispatch}({args})", "SceneManager_" + dispatch + "_mAB",
+                               f"  ptr->get_{event}_1();\n  {delegate}_Invoke_mFA();")
+            for op in ("add", "remove"):
+                method = op + "_" + event
+                callback = "UnityEngine.Events.UnityAction`" + delegate[-1] + "<" + args + ">"
+                text += definition(f"{scene}Manager::{method}({callback})", "SceneManager_" + method + "_mBC",
+                                   "  " + method + "_helper();")
+
+        def capture(name, source):
+            write(cpp, source.encode())
+            result = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py",
+                                     "--game-exe", player / "Sample.exe", "--player", player, "--capabilities"],
+                                    cwd=root, capture_output=True, check=True, timeout=45)
+            report = json.loads(result.stdout)
+            path = root / name
+            path.write_bytes(result.stdout)
+            return path, report["engine_adapter"]["il2_cpp"]["capability_evidence"]["scene_lifecycle"]
+
+        before, good = capture("good.json", text)
+        self.assertEqual(good["sceneUnloaded"]["missing_observations"], [])
+        self.assertEqual(good["activeSceneChanged"]["missing_observations"], ["wrapper_remove"])
+        after, bad = capture("bad.json", text.replace("remove_sceneUnloaded_helper();", ""))
+        self.assertEqual(bad["sceneUnloaded"]["missing_observations"], ["generated_remove"])
+        self.assertEqual(bad["sceneUnloaded"]["generated_accessors"]["remove"], "empty_body")
+        result = audit.compare_reports(before, after)
+        self.assertEqual(result["unchanged"], 42)
+        self.assertEqual(result["dispatch_comparison"]["changes"], {})
+        self.assertEqual(result["after"]["scene_lifecycle"], bad)
+        report = json.loads(before.read_bytes())
+        rows = report["engine_adapter"]["il2_cpp"]["interop_methods"]
+        next(row for row in rows if "::remove_sceneUnloaded(" in row["signature"])["generated_cpp"] = "ambiguous"
+        after.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "Conflicting scene accessors"):
+            audit.compare_reports(before, after)
 
     def test_partial_camera_wrappers(self):
         for setter, state in (("not_observed", "wrapper_gap"), ("ambiguous", "wrapper_gap"),
