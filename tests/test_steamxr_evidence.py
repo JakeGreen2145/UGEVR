@@ -535,6 +535,33 @@ class SteamXREvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exact RGBA8"):
                 evidence.replay(self.base, self.save(docs))
 
+    def test_gamma_color_recovery(self):
+        for selected, storage, operation in ((29, 27, "gamma-rgba-copy"), (91, 91, "gamma-bgra-pack")):
+            with self.subTest(selected=selected):
+                record = self.docs["formats.json"]
+                record.update(linearScene=False, gammaScene=True)
+                record["data"]["values"] = [87, selected, 91]
+                record["create"]["format"] = selected
+                record["transfer"].update(storage=storage, operation=operation)
+                write = record["resources"]["write"]
+                write["target"]["storage"] = storage
+                for eye in ("left", "right"):
+                    write[eye]["bindFlags"] = 40 if selected == 91 else 32
+                pins, recovery = self.recovery()
+                result = evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(recovery))
+                self.assertEqual(result["recoveredSubmission"]["generation"], 2)
+                resumed = recovery["resumed"]["formats"]
+                resumed["transfer"]["operation"] = "linear-to-srgb"
+                with self.assertRaisesRegex(ValueError, "color transfer"):
+                    evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(recovery))
+                del resumed["gammaScene"]
+                with self.assertRaisesRegex(ValueError, "replaced recovery format"):
+                    evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(recovery))
+                if selected == 91:
+                    write["right"]["bindFlags"] = 32
+                    with self.assertRaisesRegex(ValueError, "bind flags"):
+                        evidence.replay(self.base, self.save(self.docs))
+
     def test_rehashed_format_and_transfer(self):
         for part, change in (
             ("key", dict(frame=8)), ("query", dict(count=65537)), ("query", dict(result=False)),

@@ -289,7 +289,7 @@ def _check_image_series(packet, cycles_sha256, cycles, submit, graphics, selecte
         color = dict(key=key, chain=selected["chain"], events=image["events"], projection=image["projection"])
         current = dict(submit, key=key)
         xr.check_color(color, cycle, current, graphics)
-        xr.check_transfer(image, current, color, formats["create"]["format"])
+        xr.check_transfer(image, current, color, formats["create"]["format"], formats.get("gammaScene") is True)
 
         # Match each detailed observation, even when another image
         # index or source pair would also be legal.

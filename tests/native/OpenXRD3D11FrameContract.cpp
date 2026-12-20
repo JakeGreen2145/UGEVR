@@ -169,9 +169,9 @@ HRESULT FailFirstFinish(ID3D11DeviceContext* context, ID3D11CommandList** comman
     return context->FinishCommandList(FALSE, commands);
 }
 
-void ConversionRetry(Warp& warp, Dispatch api, RunningStereo binding) {
-    binding.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    binding.convert = true;
+void ConversionRetry(Warp& warp, Dispatch api, RunningStereo binding, SceneColor scene) {
+    binding.format = scene == SceneColor::Gamma ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    binding.fallback = scene;
     auto first = warp.Make(Color(2, binding.format), 10);
     auto second = warp.Make(Color(2, binding.format), 20);
     script.images[0] = first.Get();
@@ -296,6 +296,7 @@ int main() {
     Check(loss.protocol.imageOutstanding && loss.protocol.teardownRequired &&
         !loss.protocol.release && !loss.protocol.end && !loss.transfer, "lost during wait");
     script.Expect("CIWBLAT");
-    ConversionRetry(warp, api, binding);
+    ConversionRetry(warp, api, binding, SceneColor::Linear);
+    ConversionRetry(warp, api, binding, SceneColor::Gamma);
     std::puts("PASS OpenXR scripted dispatch + D3D11 WARP: projection, readback, refusal and recovery");
 }

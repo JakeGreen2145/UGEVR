@@ -52,15 +52,16 @@ Other IDs offer only that format.
 | Case | Linear | Gamma |
 | --- | --- | --- |
 | 28 | Copy 28 | Copy 28 |
-| 29 | Encode RGBA sRGB | Refuse |
-| 91 | Encode BGRA sRGB | Refuse |
+| 29 | Encode RGBA sRGB | Preserve RGBA codes |
+| 91 | Encode BGRA sRGB | Pack BGRA codes |
 | 87 | Refuse | Refuse |
 
 The shader chooses raw RGBA bytes by camera X. Left is 32/128/192/73 and
 right is 160/64/96/181. The loader checks each moving marker's position,
 area, core pixels and black surround across eight projections. Its independent
-expected sRGB triples are 99/188/225 and 208/137/165, with one byte of RGB
+expected Linear-to-sRGB triples are 99/188/225 and 208/137/165, with one byte of RGB
 tolerance, reversed red and blue for 91 and exact alpha throughout.
+Gamma requires the original codes exactly, in BGRA order for 91.
 The receipt reports the actual swapchain format and final center samples in
 storage order. Refusal requires stage 15, failure -26, no space, swapchain,
 prediction or pair, then successful session and instance destruction.
@@ -274,6 +275,11 @@ The packaged player supplies the independent proof that the injector
 decides when to replace and when to stop.
 
 ## Packaged color matrix result at 9ea4534
+
+This historical matrix predates Gamma fallback. Its two Gamma sRGB
+refusals remain evidence for the original version only. Replay historical
+receipts with the original reader. The new Gamma cases have offline WARP
+coverage and still need a separately authorized player run.
 
 One Windows x64 Unity 2019.4.31f1 Mono Built-in D3D11 build per color
 space ran the four offers in order. All eight player exits were zero.

@@ -374,9 +374,9 @@ public sealed partial class OpenXRProbe : MonoBehaviour
                     args[colorArg + 1] != activeSpace || (activeSpace != "Linear" && activeSpace != "Gamma"))
                     throw new InvalidOperationException("Unexpected color probe configuration " + activeSpace);
                 offer = UInt32.Parse(args[colorArg + 2]);
-                refused = offer == 87 || (activeSpace == "Gamma" && offer != 28);
+                refused = offer == 87;
                 var enable = (EnableColor)Marshal.GetDelegateForFunctionPointer(
-                    GetProcAddress(module, "ProbeEnableColor"), typeof(EnableColor));
+                    GetProcAddress(module, activeSpace == "Gamma" ? "ProbeEnableGammaColor" : "ProbeEnableColor"), typeof(EnableColor));
                 color = (ReadColor)Marshal.GetDelegateForFunctionPointer(
                     GetProcAddress(module, "ProbeReadColor"), typeof(ReadColor));
                 if (enable(offer) != 1) throw new InvalidOperationException("Color fixture refused");

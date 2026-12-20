@@ -30,7 +30,7 @@ struct Host {
     std::wstring path;
     ComPtr<ID3D11Texture2D> source;
     DXGI_FORMAT format{};
-    bool linearScene = false;
+    SceneColor scene = SceneColor::Exact;
     bool requestDepth = false;
     bool depthEnabled = false;
     int destroyDepth = absent;
@@ -124,7 +124,7 @@ struct Host {
             }
 #endif
             bool opened = bridge->Load(path.c_str());
-            if (!opened || !bridge->CreateSession(device.Get(), format, linearScene)) {
+            if (!opened || !bridge->CreateSession(device.Get(), format, scene)) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
@@ -199,14 +199,14 @@ void __stdcall Render(int event, void* token) noexcept {
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
 static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,
-                        bool linearScene, bool requestDepth = false) noexcept {
+                        SceneColor scene, bool requestDepth = false) noexcept {
     if (!path || !*path || !source) return nullptr;
     try {
         auto h = std::make_unique<Host>();
         h->path = path;
         h->source = source;
         h->format = format;
-        h->linearScene = linearScene;
+        h->scene = scene;
         h->requestDepth = requestDepth;
         std::lock_guard lock(gate);
         if (slot || identity == INTPTR_MAX) return nullptr;
@@ -216,15 +216,19 @@ static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMA
 }
 
 HOST_API void* UgevrXr11Create(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format) noexcept {
-    return CreateHost(path, source, format, false);
+    return CreateHost(path, source, format, SceneColor::Exact);
 }
 
 HOST_API void* UgevrXr11CreateLinearScene(const wchar_t* path, ID3D11Texture2D* source) noexcept {
-    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, true);
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, SceneColor::Linear);
+}
+
+HOST_API void* UgevrXr11CreateGammaScene(const wchar_t* path, ID3D11Texture2D* source, int depth) noexcept {
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, SceneColor::Gamma, depth != 0);
 }
 
 HOST_API void* UgevrXr11CreateWithDepth(const wchar_t* path, ID3D11Texture2D* source, int linearScene) noexcept {
-    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, linearScene != 0, true);
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, linearScene ? SceneColor::Linear : SceneColor::Exact, true);
 }
 
 HOST_API int UgevrXr11DepthState(void* token, int* destroyed) noexcept {

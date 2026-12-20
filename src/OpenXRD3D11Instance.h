@@ -25,7 +25,7 @@ public:
     // Borrow both entry points through Stop. The export covers failed destroy lookup.
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
-    [[nodiscard]] bool CreateSession(ID3D11Device*, DXGI_FORMAT, bool linearScene = false);
+    [[nodiscard]] bool CreateSession(ID3D11Device*, DXGI_FORMAT, SceneColor scene = SceneColor::Exact);
     [[nodiscard]] bool Poll() { return session && session->Poll(); }
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput> input) noexcept {
         return session && session->AttachInput(std::move(input));

@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$ExitCode,
     [Parameter(Mandatory)][ValidateSet('Linear','Gamma')][string]$ColorSpace,
     [Parameter(Mandatory)][ValidateSet(28,29,91,87)][int]$Offer)
 $ErrorActionPreference = 'Stop'
-$refuse = $Offer -eq 87 -or ($ColorSpace -eq 'Gamma' -and $Offer -ne 28)
+$refuse = $Offer -eq 87
 $report = [ordered]@{
     passed=$false; exitCode=$ExitCode; failure=$null; space=$ColorSpace; offer=$Offer
     selected=$null; left=$null; right=$null; cleanup=$null; pairs=$null; passes=$null
@@ -41,12 +41,12 @@ try {
             $expected = switch ($selected) {
                 0  { 0,0,0,0,0,0,0,0 }
                 28 { 32,128,192,73,160,64,96,181 }
-                29 { 99,188,225,73,208,137,165,181 }
-                91 { 225,188,99,73,165,137,208,181 }
+                29 { if ($ColorSpace -eq 'Gamma') { 32,128,192,73,160,64,96,181 } else { 99,188,225,73,208,137,165,181 } }
+                91 { if ($ColorSpace -eq 'Gamma') { 192,128,32,73,96,64,160,181 } else { 225,188,99,73,165,137,208,181 } }
             }
             $bytes = $report.left + $report.right
             foreach ($i in 0..7) {
-                $limit = [int](($selected -in 29,91) -and ($i % 4 -ne 3))
+                $limit = [int](($ColorSpace -eq 'Linear') -and ($selected -in 29,91) -and ($i % 4 -ne 3))
                 if ([Math]::Abs([Convert]::ToInt32($bytes.Substring(2*$i,2),16) - $expected[$i]) -gt $limit) {
                     throw "Unexpected marker byte $i in $bytes"
                 }

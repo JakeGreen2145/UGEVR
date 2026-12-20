@@ -15,7 +15,7 @@ try {
             archiveSha256=$archive; passed=$true; cases=@(); logs=[ordered]@{}}
         foreach ($offer in 28,29,91,87) {
             $trace = @("$info OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.")
-            if ($offer -eq 87 -or ($space -eq 'Gamma' -and $offer -ne 28)) {
+            if ($offer -eq 87) {
                 $status = 'tick=1 failedCall=none loaderError=0 failure=-26 restart=Session reason=15 outcome=Inactive finished=0'
                 $cleanup = "phase=Drained $status color=-2147483648 space=-2147483648 session=0 instance=0"
                 $trace += "$err OpenXR stopped. System.InvalidOperationException: OpenXR restart refused. Restart the player. phase=Failed $status"
@@ -28,8 +28,10 @@ try {
                 $trace += 'OPENXR_PROBE_INJECTOR camera=main pairs=8 openvr=absent stop=disable'
                 $sample = switch ($offer) {
                     28 { 'selected=28 left=2080C049 right=A04060B5' }
-                    29 { 'selected=29 left=63BCE149 right=CF89A5B5' }
-                    91 { 'selected=91 left=E1BC6349 right=A589CFB5' }
+                    29 { if ($space -eq 'Gamma') { 'selected=29 left=2080C049 right=A04060B5' }
+                         else { 'selected=29 left=63BCE149 right=CF89A5B5' } }
+                    91 { if ($space -eq 'Gamma') { 'selected=91 left=C0802049 right=6040A0B5' }
+                         else { 'selected=91 left=E1BC6349 right=A589CFB5' } }
                 }
                 $end = 'pairs=8 time=88888888 passes=11'
             }
@@ -43,6 +45,13 @@ try {
             Copy-Item -LiteralPath $log -Destination $caseLog
             $receipt.logs[$name] = (Get-FileHash -LiteralPath $caseLog).Hash
             $receipt.cases += $report
+            if ($space -eq 'Gamma' -and $offer -in 29,91) {
+                foreach ($bad in '63BCE149','E1BC6349','2081C049','C0812049',$sample.Split('=')[-1]) {
+                    $edited = $trace.Clone()
+                    $edited[4] = $edited[4] -replace 'left=.{8}',"left=$bad"
+                    if ((Read-ColorFixture $edited).passed) { throw "Accepted altered Gamma $offer $bad" }
+                }
+            }
             if ((& "$PSScriptRoot\Read-UnityOpenXRProbe.ps1" -Log $log -ExitCode 0 -Injected).passed) {
                 throw 'Color trace accepted as baseline'
             }

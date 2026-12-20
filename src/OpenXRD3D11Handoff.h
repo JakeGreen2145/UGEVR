@@ -29,8 +29,8 @@ public:
     bool Load(const wchar_t* path) {
         return GetCurrentThreadId() == owner && instance.Load(path);
     }
-    bool CreateSession(ID3D11Device* device, DXGI_FORMAT format, bool linearScene = false) {
-        return GetCurrentThreadId() == owner && instance.CreateSession(device, format, linearScene);
+    bool CreateSession(ID3D11Device* device, DXGI_FORMAT format, SceneColor scene = SceneColor::Exact) {
+        return GetCurrentThreadId() == owner && instance.CreateSession(device, format, scene);
     }
     bool Poll();
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput> input) noexcept {

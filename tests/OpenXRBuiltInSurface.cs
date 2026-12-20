@@ -227,7 +227,7 @@ namespace Ugevr
         internal static int takes;
         internal static bool available, drained, failed, refuseRelease;
         internal static string loaderPath;
-        internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene)
+        internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene)
         {
             loaderPath = loader;
             if (loader != "test")

@@ -29,7 +29,7 @@ namespace Ugevr
         readonly RecordEvent record;
         readonly Action<CommandBuffer> execute;
         readonly Host host;
-        readonly bool linearScene;
+        readonly ColorSpace? scene;
         Texture bootstrap;
         RenderTexture left, right;
         bool active, stopping, released;
@@ -59,8 +59,13 @@ namespace Ugevr
             if (!deviceTexture) throw new ArgumentException("A live D3D11 bootstrap texture is required.");
             bootstrap = deviceTexture;
             // A non-sRGB render target alone says nothing about the project's scene values.
-            linearScene = allowSrgbFallback && dxgiFormat == 28 && QualitySettings.activeColorSpace == ColorSpace.Linear;
-            host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat, linearScene);
+            if (allowSrgbFallback && dxgiFormat == 28)
+            {
+                var activeSpace = QualitySettings.activeColorSpace;
+                if (activeSpace == ColorSpace.Linear || activeSpace == ColorSpace.Gamma) scene = activeSpace;
+            }
+            host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat,
+                scene == ColorSpace.Linear, scene == ColorSpace.Gamma);
         }
 
         internal bool Read(out Host.Status status)
@@ -120,15 +125,16 @@ namespace Ugevr
             // Unity may back a linear ARGB32 view with RGBA8 typeless storage.
             bool linearRGBA8 = left.format == RenderTextureFormat.ARGB32 && !left.sRGB &&
                                right.format == RenderTextureFormat.ARGB32 && !right.sRGB;
+            bool validScene = !scene.HasValue || (linearRGBA8 && QualitySettings.activeColorSpace == scene.Value);
 #if UGEVR_OPENXR_DEPTH
             if (depthActive)
             {
-                if (linearRGBA8 && (!linearScene || QualitySettings.activeColorSpace == ColorSpace.Linear) &&
+                if (linearRGBA8 && validScene &&
                     SubmitDepth(issue, prediction.Id, l, r)) return Pass.Submitted;
             }
             else
 #endif
-            if ((!linearScene || (linearRGBA8 && QualitySettings.activeColorSpace == ColorSpace.Linear)) &&
+            if (validScene &&
                 host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
             commands.Clear();
             return Pass.Refused;

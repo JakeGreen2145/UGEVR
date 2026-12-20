@@ -206,6 +206,8 @@ The [per-game binding probe](https://github.com/JakeGreen2145/UGEVR/pull/440) at
 
 [Scripted Unity player](openxr-probe-loader.md) passed baseline, focus, restart and resize. The [packaged injector](openxr-d3d11-host.md#standalone-injector-startup) passed eight pairs in 11 passes with OpenVR absent. Build a85896f separately rendered before and after one scripted session loss, then drained on a second loss.
 
+[D3D11 Gamma fallback](openxr-d3d11-transfer.md) preserved midtones and alpha on CPU WARP for sRGB-only 29 and 91. A fresh player matrix and independent external compositor observation are pending.
+
 The `9ea4534` color matrix passed four render cases and four expected refusals across Linear and Gamma builds. The [origin-change probe](openxr-local-probe.md) at `ade46cc` reused package `9ea4534`. One change produced eight pairs across two generations. In a separate [SDK run at 10975de](../tests/OpenXRPose/Validation.md#controlled-result-at-10975de), all eight pairs had matching callbacks.
 
 The host skipped the empty transition frame and refused registration after shutdown. Overlapping changes stopped after one pair with clean teardown. After the [first edge test failed](openxr-edge-occlusion.md#controlled-refusal-at-66740a4), the revised fixture at `b358eba` passed eight pairs on package `9ea4534`.

@@ -417,7 +417,7 @@ def check_d3d11_resources(resources, key, chain, transfer):
         require(type(desc) is dict, "D3D11 texture description")
         flags = integer(desc.get("bindFlags"), 0, 2**32 - 1)
         required = render_target
-        if role != "target" and transfer["operation"] == "linear-to-srgb":
+        if role != "target" and transfer["operation"] in ("linear-to-srgb", "gamma-bgra-pack"):
             required |= shader_resource
         require(flags & required == required, "D3D11 bind flags")
         exact(desc, dict(texture=texture, device=chain["device"], extent=chain["extent"],
@@ -430,7 +430,13 @@ def check_d3d11_resources(resources, key, chain, transfer):
 def check_formats(record, submit, color):
     """Reproduce color selection for the two RGBA8 scene clients."""
     d11 = submit["api"] == "d3d11"
-    fields(record, "key linearScene query data create transfer" + (" resources" if d11 else ""))
+    # Old linearScene=false also covers unknown projects. Only an explicit
+    # Gamma observation permits preserving encoded bytes on an sRGB fallback.
+    gamma = "gammaScene" in record
+    fields(record, "key linearScene query data create transfer" + (" resources" if d11 else "") +
+           (" gammaScene" if gamma else ""))
+    if gamma:
+        require(d11 and record["gammaScene"] is True and record["linearScene"] is False, "Gamma route")
     exact(record["key"], submit["key"], "different format frame")
     session = submit["session"]
     query, data = record["query"], record["data"]
@@ -446,24 +452,24 @@ def check_formats(record, submit, color):
     exact(data, dict(session=session, result=0, capacity=capacity, count=count, values=values),
           "format enumeration")
 
-    # DXGI_FORMAT values. The linear D3D11 path remembers the first
+    # DXGI_FORMAT values. The D3D11 path remembers the first
     # convertible entry but still searches the entire list for UNORM.
     rgba, rgba_srgb, bgra_srgb = 28, 29, 91
     linear = record["linearScene"]
     require((type(linear) is bool if d11 else linear is None), "color route")
     selected = rgba
     if rgba not in values:
-        require(linear is True, "exact RGBA8 required")
+        require(linear is True or gamma, "exact RGBA8 required")
         selected = next((v for v in values if v in (rgba_srgb, bgra_srgb)), None)
         require(selected is not None, "no convertible format")
 
     chain = color["chain"]
     exact(record["create"], dict(session=session, swapchain=chain["swapchain"], ticks=chain["created"],
                                  format=selected, result=0), "negotiated color format")
-    check_transfer(record, submit, color, selected)
+    check_transfer(record, submit, color, selected, gamma)
 
 
-def check_transfer(record, submit, color, selected):
+def check_transfer(record, submit, color, selected, gamma):
     """Check one write against the session's negotiated DXGI format."""
     d11 = submit["api"] == "d3d11"
     session = submit["session"]
@@ -479,9 +485,14 @@ def check_transfer(record, submit, color, selected):
     require(type(sources) is list and len(sources) == 2, "stereo source count")
     source = integer(sources[0])
     require(source == rgba or (d11 and source == 27), "source storage")
+    operation = "copy"
+    if selected != rgba:
+        operation = "linear-to-srgb"
+        if gamma:
+            operation = "gamma-bgra-pack" if selected == bgra_srgb else "gamma-rgba-copy"
     exact(transfer, dict(session=session, device=chain["device"], ticks=write["ticks"],
                          texture=write["texture"], storage=storage, sources=[source, source],
-                         operation="copy" if selected == rgba else "linear-to-srgb"),
+                         operation=operation),
           "color transfer")
     if d11:
         check_d3d11_resources(record["resources"], submit["key"], chain, transfer)
@@ -614,6 +625,7 @@ def check_recovery(record, files, pins_sha256, checkpoint):
     exact(color["chain"], files["color.json"]["chain"], "replaced recovery swapchain")
     for name in ("query", "data", "create", "linearScene"):
         exact(formats[name], files["formats.json"][name], "replaced recovery format")
+    exact(formats.get("gammaScene"), files["formats.json"].get("gammaScene"), "replaced recovery format")
     check_color(color, frame, current, files["graphics.json"])
     check_formats(formats, current, color)
     return fresh
