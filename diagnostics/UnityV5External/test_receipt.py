@@ -77,13 +77,22 @@ class External(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt.match_witness(projections, dict(witness, **bad))
 
-    def test_producer_boundary(self):
+    def retained(self):
         case = fixtures.SteamXREvidence()
         self.addCleanup(case.doCleanups)
         case.setUp()
         case.configure_v5()
+        # Leave room for the 41 returns after the selected presentation.
+        trace = case.docs["lineage.json"]
+        trace["close"] = trace["connections"][0]["close"] = 210
+        trace["exited"] = 220
+        trace["checkpoints"][-1]["ticks"] = 230
+        case.docs["submission.json"]["destroyed"] = 200
         pins = case.save(case.docs)
         journal = case.capture()
+        for event in journal["events"]:
+            if event["kind"] in ("disconnected", "exit", "complete"):
+                event["ticks"] += 100
         present = journal["events"][4]
         expected = copy.deepcopy({k: v for k, v in present.items() if k not in ("kind", "sequence")})
         luid = expected["luid"]
@@ -97,13 +106,19 @@ class External(unittest.TestCase):
         log = "\n".join(lines).encode()
         (case.base / "player.log").write_bytes(log)
 
+        args = dict(pins_sha256=pins, player_sha256=fixtures.sha(log),
+                    client=case.docs["lineage.json"]["client"], luid=luid)
+        return case.base, journal, expected, args
+
+    def test_producer_boundary(self):
+        base, journal, expected, args = self.retained()
+        present = journal["events"][4]
+
         def compare(producer=expected):
             raw = json.dumps(journal).encode()
-            (case.base / "observer.json").write_bytes(raw)
-            return receipt.compare_presentation(
-                case.base, pins_sha256=pins, journal_sha256=fixtures.sha(raw),
-                player_sha256=fixtures.sha(log), client=case.docs["lineage.json"]["client"],
-                luid=luid, expected_present=producer)
+            (base / "observer.json").write_bytes(raw)
+            return receipt.compare_presentation(base, journal_sha256=fixtures.sha(raw),
+                                                expected_present=producer, **args)
 
         result = compare()
         self.assertEqual((48, 7, 1200), (result["retiredPairs"], result["key"]["frame"],
@@ -121,10 +136,50 @@ class External(unittest.TestCase):
             compare()
         journal["events"].insert(4, present)
         # Change an unsampled corner and re-pin the observer, preserving every grid cell.
-        path = case.base / "present.bgra"
+        path = base / "present.bgra"
         data = bytearray(path.read_bytes())
         data[0] ^= 1
         path.write_bytes(data)
         present["sha256"] = fixtures.sha(data)
         with self.assertRaisesRegex(ValueError, "producer and observer disagree"):
             compare()
+
+    def test_latest_return(self):
+        base, journal, expected, args = self.retained()
+        raw = json.dumps(journal).encode()
+        (base / "observer.json").write_bytes(raw)
+        args.update(journal_sha256=fixtures.sha(raw), expected_present=expected)
+        keys = receipt.submitted((base / "player.log").read_text(), run=base.name, pid=9500,
+                                 start_ticks=30, luid=args["luid"])
+        rows = [dict(key=k, ticks=64+i if i < 7 else 74+i, xrEndFrame=0) for i, k in enumerate(keys)]
+
+        def check(returns, **changes):
+            trace = dict(clock="observer-ticks", journalSha256=args["journal_sha256"],
+                         lostEvents=0, returns=returns)
+            trace.update(changes)
+            data = json.dumps(trace).encode()
+            (base / "projection-returns.json").write_bytes(data)
+            return receipt.correlate_latest(base, trace_sha256=fixtures.sha(data), **args)
+
+        result = check(rows)
+        self.assertEqual((7, 70, 80, 1200), (result["key"]["frame"], result["lastCompletedTicks"],
+                                           result["presentTicks"], result["compositorFrameId"]))
+        self.assertFalse(result["clockProvenanceVerified"])
+        # Pixels and selected native call still agree. A newer successful
+        # projection already returned, so the stronger timing claim fails.
+        for index, delta, reason in (
+            (7, dict(ticks=79), "different latest"), (7, dict(ticks=80), "ambiguous"),
+            (6, dict(ticks=71), "submission tick"), (4, dict(ticks=67), "ambiguous"),
+            (47, dict(ticks=200), "ambiguous"), (0, dict(xrEndFrame=False), "projection failed"),
+            (10, dict(key=keys[11]), "different projection sequence")):
+            bad = rows.copy()
+            bad[index] = dict(rows[index], **delta)
+            with self.subTest(index=index, delta=delta), self.assertRaisesRegex(ValueError, reason):
+                check(bad)
+        for changes in (dict(clock="XrTime"), dict(lostEvents=1), dict(journalSha256="0"*64)):
+            with self.assertRaises(ValueError):
+                check(rows, **changes)
+        with self.assertRaisesRegex(ValueError, "missing projection"):
+            check(rows[:-1])
+        with self.assertRaisesRegex(ValueError, "projection-returns.json"):
+            receipt.correlate_latest(base, trace_sha256=result["projectionReturnsSha256"], **args)

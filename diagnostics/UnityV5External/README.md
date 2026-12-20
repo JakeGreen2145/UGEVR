@@ -163,6 +163,35 @@ numeric exits and cleanup evidence. Report the selected frame only.
 Consistency of a replay cannot authenticate how the pixels were collected
 or prove that all 48 submissions were visible.
 
+## Optional latest-return correlation
+
+For a stronger timing question, call `receipt.correlate_latest` with the
+same arguments as `compare_presentation` plus `trace_sha256`. It requires
+a separately pinned `projection-returns.json` from an independent native
+call observer. The trace has four fields.
+
+| Field | Requirement |
+| --- | --- |
+| `clock` | `observer-ticks`, the same clock and epoch as the presentation and session observations |
+| `journalSha256` | Digest of the original observer journal |
+| `lostEvents` | Integer zero |
+| `returns` | All 48 ordered projection returns, each with the complete `key`, integer `ticks` at return and integer `xrEndFrame` result zero |
+
+Exclude zero-layer calls from this projection list. Never derive timestamps
+from the client log, predicted display time, or a compositor frame counter.
+Compare all keys to the retired sequence. Require strictly increasing
+returns inside the native session lifetime. A tie with presentation leaves
+the order unknown and fails the check. The last return before presentation
+must match both the selected stereo key and its native submission tick.
+
+In the synthetic control, frame 7 returns at tick 70, presentation 1200
+occurs at 80 and frame 8 returns at 81. Moving frame 8 to 79 leaves the
+pixel evidence intact but defeats the latest-return claim. A compositor
+can legitimately present an older frame. This check cannot establish
+latency, discard policy, writer completion or external delivery.
+`clockProvenanceVerified` remains false. No independent clock collector
+or live trace is supplied here.
+
 ## Shutdown and refusal
 
 Only the issuer may call `V5ExitAfter`, using the final retired identity.
