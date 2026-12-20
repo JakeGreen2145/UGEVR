@@ -59,8 +59,14 @@ The two projected `onPreRender` field accessors occur only in the wrapper
 comparison. Check `compared` and `not_compared` before interpreting an
 empty change list. An older reader may have recorded only 19 or 26 methods.
 An unverified source reader contributes none. A recorded `not_observed`
-can participate in a change, but cannot establish stripping. Injected pose
-targets and disposal call arguments remain separate checks in the views below.
+can participate in a change, but cannot establish stripping.
+
+`method_changes.targets` compares four other definitions separately, the
+injected position and rotation getters and the two command buffer targets.
+`method_changes.dispose_call` reports the before and after call markers and
+whether both readers recorded the check. These observations can change
+even with identical public method markers. Keep them separate from the
+42 wrapper signatures.
 
 Use trusted reports and check their file digests against independent
 records. The internal digest covers input identities, not every observation.
@@ -167,6 +173,17 @@ executes the buffer and disposes it. `--capabilities` and both sides of
 `--compare-reports` expose `command_buffer`. Check the five wrapper invocation
 markers separately from the generated dispatch markers for creation, recording
 and execution and the bodies of both disposal overloads.
+
+Look in `command_buffer.targets` for `InitBuffer()` and
+`IssuePluginEventAndDataInternal(IntPtr,Int32,IntPtr)`. Each key includes
+the exact managed return and parameter types. The constructor or recording
+method needs a call to the matching generated symbol to earn its own dispatch
+marker. For example, if creation is `body_only` and `InitBuffer()` has an
+engine dispatch marker, check the link in the constructor. An `ambiguous`
+target instead points to duplicate definitions. A missing definition in
+inspected text is `not_observed`. Older inspected reports without this
+pair say `not_recorded` for both. The reader rejects partial pairs and
+conflicting observations for identical source hashes.
 
 `dispose_call=direct_true_marker` means the generated `Dispose()` body contains
 a standalone call on `__this` to the unique `Dispose(bool)` symbol with a true
