@@ -796,6 +796,109 @@ class SteamXREvidence(unittest.TestCase):
             with self.subTest(ticks=ticks), self.assertRaisesRegex(ValueError, "session event order"):
                 evidence.replay(self.base, self.save(self.docs))
 
+    def end_trace(self, recovering=True):
+        recovery_pin = None
+        if recovering:
+            journal, _, _ = self.capture_recovery("FOCUSED")
+            recovery_pin = sha((self.base / "recovery.json").read_bytes())
+        else:
+            self.save(self.docs)
+            journal = self.capture()
+        pins = sha((self.base / "pins.json").read_bytes())
+        data = json.dumps(journal).encode()
+        (self.base / "observer.json").write_bytes(data)
+        history = self.docs["lifecycle.json"]["events"]
+        trace = dict(pinsSha256=pins, journalSha256=sha(data), recoverySha256=recovery_pin,
+                     lostEvents=0, begin=history[2], end=history[-1], calls=[])
+        ticks = (58, 69, 74, 85, 89) if recovering else (58, 70, 74, 85, 89)
+        for number, tick in enumerate(ticks, 6):
+            display = number * 11111111
+            key = dict(self.docs["submission.json"]["key"], frame=number,
+                       generation=2 if recovering and number >= 9 else 1, predictedDisplayTime=display)
+            layers = [] if recovering and number == 8 else [
+                dict(space=91, swapchain=101, slices=[0, 1], type="PROJECTION")]
+            trace["calls"].append(dict(call="xrEndFrame", session=81, key=key, ticks=tick,
+                                       result=0, displayTime=display, blend="OPAQUE", layers=layers))
+
+        def verify(record, first=6, last=10, pin=None):
+            raw = json.dumps(record).encode()
+            (self.base / "end-frames.json").write_bytes(raw)
+            return collector.verify_d3d11_trace(
+                self.base, pins_sha256=pins, journal_sha256=sha(data), trace_sha256=pin or sha(raw),
+                first_frame=first, last_frame=last, recovery_sha256=recovery_pin)
+
+        return trace, verify
+
+    def test_pinned_end_traces(self):
+        for recovering in (False, True):
+            with self.subTest(recovering=recovering):
+                trace, verify = self.end_trace(recovering)
+                result = verify(trace)
+                self.assertEqual(sha(json.dumps(trace).encode()), result["endFramesSha256"])
+                self.assertEqual(result["endFrameCount"], 5)
+                self.assertEqual(result["projectionCount"], 4 if recovering else 5)
+                self.assertEqual(result["key"], trace["calls"][1]["key"])
+                if recovering:
+                    self.assertEqual(result["recoveredSubmission"], trace["calls"][3]["key"])
+                self.assertFalse(result["openXRBindingVerified"])
+                with self.assertRaisesRegex(ValueError, "end-frames.json"):
+                    verify(trace, pin="f" * 64)
+
+    def test_end_trace_inventory(self):
+        trace, verify = self.end_trace()
+        for index in range(5):
+            altered = copy.deepcopy(trace)
+            del altered["calls"][index]
+            with self.subTest(missing=index), self.assertRaisesRegex(ValueError, "count"):
+                verify(altered)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            verify(trace, first=5, last=9)
+        with self.assertRaisesRegex(ValueError, "outside trace"):
+            verify(dict(trace, calls=trace["calls"][:3]), last=8)
+        for field, value in (("pinsSha256", "f"*64), ("journalSha256", "f"*64),
+                             ("recoverySha256", None), ("lostEvents", False),
+                             ("begin", dict(trace["begin"], session=82)),
+                             ("end", dict(trace["end"], ticks=96))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(dict(trace, **{field: value}))
+
+    def test_repinned_end_calls(self):
+        trace, verify = self.end_trace()
+        calls = trace["calls"]
+        layer = calls[0]["layers"][0]
+        for index, patch in (
+            (0, dict(ticks=61)), (0, dict(session=82)), (0, dict(result=False)),
+            (0, dict(key=dict(calls[0]["key"], startTicks=31))),
+            (1, dict(ticks=70)), (1, dict(key=dict(calls[1]["key"], predictedDisplayTime=77777778))),
+            (2, dict(layers=[layer])), (2, dict(ticks=73)),
+            (2, dict(key=dict(calls[2]["key"], generation=2))),
+            (3, dict(ticks=86)), (3, dict(key=dict(calls[3]["key"], generation=1))),
+            (3, dict(displayTime=88888888)), (4, dict(ticks=85)), (4, dict(ticks=93)),
+            (4, dict(key=calls[3]["key"])), (4, dict(result=1)), (4, dict(blend="ADDITIVE")),
+            (4, dict(layers=[])), (4, dict(layers=[dict(layer, space=92)])),
+            (4, dict(layers=[dict(layer, swapchain=102)])), (4, dict(layers=[dict(layer, slices=[1, 0])])),
+        ):
+            changed = copy.deepcopy(trace)
+            changed["calls"][index].update(patch)
+            with self.subTest(index=index, patch=patch), self.assertRaises(ValueError):
+                verify(changed)
+
+    def test_end_trace_preserves_unwitnessed_collision(self):
+        trace, verify = self.end_trace()
+        # Frame 6 left collides with frame 9 right. Supplying only the
+        # selected and resumed projections would hide this ambiguity.
+        earlier = trace["calls"][0]
+        earlier["displayTime"] = earlier["key"]["predictedDisplayTime"] = 66068061
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            verify(trace)
+
+    def test_end_trace_requires_recovery_after_change(self):
+        self.docs["space.json"]["changes"] = [
+            dict(session=81, type="LOCAL", ticks=59, changeTime=88888888)]
+        trace, verify = self.end_trace(False)
+        with self.assertRaisesRegex(ValueError, "unhandled LOCAL"):
+            verify(trace)
+
     def test_two_observed_presentations(self):
         journal, frames, verify = self.capture_recovery()
         result = verify(journal, frames)
