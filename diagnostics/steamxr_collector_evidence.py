@@ -316,9 +316,45 @@ def _check_image_series(packet, cycles_sha256, cycles, submit, graphics, selecte
     return dict(stereoWrites=writes, distinctTargets=len(targets))
 
 
+def _check_render_series(packet, images_sha256, images, cycles, selected, recovery):
+    """Join the borrowed Render arguments and return to the locate, copy and projection."""
+    xr.fields(packet, "imageSeriesSha256 lostEvents renders")
+    xr.exact(packet["imageSeriesSha256"], images_sha256, "different image series")
+    xr.exact(packet["lostEvents"], 0, "render event loss")
+    renders = packet["renders"]
+    xr.require(type(renders) is list and len(renders) == len(cycles), "render cycle count")
+    count = 0
+    for record, image, cycle in zip(renders, images["images"], cycles):
+        key = cycle["key"]
+        if cycle["outcome"] == "Skipped":
+            xr.exact(record, dict(key=key, calls=[]), "render on skipped cycle")
+            continue
+        xr.fields(record, "key located projected calls")
+        views = {name: record[name] for name in ("key", "located", "projected")}
+        xr.check_views(views, cycle)
+        if key == selected["key"]:
+            xr.exact(views, selected, "different selected views")
+        if recovery is not None and key == recovery["resumed"]["frame"]["key"]:
+            xr.exact(views, recovery["resumed"]["views"], "different resumed views")
+
+        calls = record["calls"]
+        xr.require(type(calls) is list and len(calls) == 1 and type(calls[0]) is dict, "render call count")
+        tick = xr.integer(calls[0]["ticks"])
+        _, wait, write, _ = image["events"]
+        xr.require(wait["ticks"] < tick < write["ticks"], "render outside image wait and write")
+        # Frame carries the logical number, generation and display time.
+        # The enclosing cycle supplies the session and process identity.
+        frame = dict(generation=key["generation"], number=key["frame"], displayTime=key["predictedDisplayTime"])
+        xr.exact(calls[0], dict(call="StereoSource::Render", ticks=tick, frame=frame,
+                                views=views["located"]["views"], eyes=image["resources"]["producer"]["eyes"]),
+                 "different render arguments or return")
+        count += 1
+    return count
+
+
 def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
                        first_frame, last_frame, recovery_sha256=None, cycles_sha256=None,
-                       images_sha256=None):
+                       images_sha256=None, renders_sha256=None):
     """Derive candidates from every end call in an independently bounded D3D11 run."""
     first = xr.integer(first_frame, 1, 2**64 - 1)
     last = xr.integer(last_frame, first, 2**64 - 1)
@@ -427,6 +463,11 @@ def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
         image_result = _check_image_series(images, cycles_sha256, cycles, submit, graphics,
                                            retained("color.json"), retained("formats.json"), recovery)
         image_result["imageSeriesSha256"] = images_sha256
+    if renders_sha256 is not None:
+        xr.require(images_sha256 is not None, "render series requires image series")
+        renders = xr.document(xr.read(base / "render-series.json", renders_sha256, 16 << 20))
+        count = _check_render_series(renders, images_sha256, images, cycles, retained("views.json"), recovery)
+        image_result.update(renderSeriesSha256=renders_sha256, stereoRenders=count)
     result = verify_collection(base, pins_sha256, journal_sha256, projections,
                                recovery_sha256=recovery_sha256)
     if cycles is not None:
