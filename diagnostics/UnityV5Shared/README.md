@@ -31,6 +31,31 @@ the imported COM references. No caller can supply a handle.
    Each must leave both imported references held. Only the original key
    can release them, and that late reconciliation cannot publish a raster.
 
+## Fence continuity and reuse
+
+The fixture tests two distinct outcomes on a private WARP device.
+
+* In `rewind` and `poll-rewind`, the split has completed and the private
+  readback is still blocked. The writer queue advances the shared fence
+  from 17 to 18 without changing the image. A retirement request or a
+  readback poll observes 18. The writer then restores 17. The first
+  mismatch permanently disqualifies the raster. The original references
+  remain held until the readback completes and the owner acknowledges
+  the matching key. Cleanup returns no pixels and creates no output files.
+* In `reuse`, the owner waits for successful retirement of presentation
+  1200 before overwriting the same texture for 1201. The same writer
+  fence still reads 17 when the second import first tries to acquire it.
+  That is a wait for 18, not a grant to read. Both transfers check all
+  1,048,576 pixels per eye. Compare every byte after the second readback.
+  The first 8,388,608 bytes must still match the original pattern, and
+  the second image must invert each RGB channel while preserving alpha.
+
+Sampling can detect an observed mismatch only. A change and reversal
+between samples may escape detection. This test cannot replace a producer
+guarantee against reuse or supply a compositor synchronization contract.
+
+## Retained single-frame control
+
 The positive case retains `retirement.json` separately from `warp.json`
 and `warp.bgra`. The upload and packed rows use 8192 bytes, the mapped
 side-by-side footprint uses 8448, and each V5 slice uses 4096. The test
