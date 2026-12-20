@@ -111,12 +111,23 @@ concurrent host submitter. It gives no permission to use a queue outside
 that callback, and no evidence about Unity-owned eye states, the general
 plugin's shutdown path, IL2CPP, OpenXR or compositor delivery.
 
-## Unity target handoff (separate proposal)
+## Retained #612 one-pair acceptance
+
+On `a1811f2` against `40d28ed4`, the separately admitted Mono D3D12
+`-Targets` player offered two distinct Unity textures. The same pointers
+returned at release. The original frame fence advanced from 591 through
+592 to observed completion 593. The queue receipt recorded four events,
+zero resets and 91/91 matches. Editor, player, observer and independent
+replay exited zero. Two cleanup observations found zero owned processes.
+The retained record digest is
+`f88d12304005b177cd80f39ac55472615875860b2236b0459316bcf589735042`.
+This result covers one pair only. Replay with the original revision.
+
+## Unity target handoff
 
 Pass `-Targets` to the offline preparation command below to bind the new
 profile in the preflight. Only that profile adds `-v7-targets` to the player
-request. It requires a separate review and grant. No live target handoff
-has been observed. Use a fresh disposable project and one pair within the
+request. It requires a separate review and grant. Use a fresh disposable project and one pair within the
 same 20-second scene bound.
 
 1. After host admission, upload two patterns into distinct Unity-owned
@@ -149,6 +160,32 @@ frame fence, reset during staging, swapped queue and reset after submit.
 Swapped pixels must fail even with both signals completed. This fixture
 cannot supply a compositor writer fence, presentation identity or reuse
 acknowledgement. External delivery remains a [separate requirement](../../docs/openxr-final-surface-evidence.md).
+
+## Six-pair replacement proposal
+
+Use only `-Series` in place of `-Targets` during preparation. This binds
+`series=true` and a single `-v7-series` argument. Both existing profiles
+remain one-shot. The same 20-second deadline covers all six pairs.
+
+* Each new upload carries frame 1 through 6 in red on the left and green
+  on the right, with a blue column at (frame + eye ? 5) modulo 13.
+  Native readback checks all 91 RGBA pixels per eye for the current frame.
+* Preallocate a distinct replacement pair before offering frame 3.
+  Keep the original pair through its third marker. Release it there,
+  switch on frame 4 and release the second pair after frame 6.
+* Keep one registration, original queue and Unity frame fence. Each pair
+  has a separate DIRECT flight and completion fence. Re-arm only after
+  both retirements, pixel checks, the render marker and issuer receipt.
+  Serial-specific handlers reject delayed events, including ID zero.
+* Require six ordered offer, series, target and queue rows. Verify stable
+  source identities within each generation, disjoint replacement, monotonic
+  fence observations, the same device, threads and configured IDs, four
+  events before the first marker and three before each later marker.
+  Only the third and sixth receipts may report release.
+
+CPU WARP drives the exported series callbacks and independently injects
+a previous stage callback and previous-frame pixels on pair two. Both
+must fail and drain. Actual Unity reuse and replacement remain unobserved.
 
 ## Offline
 
@@ -188,6 +225,23 @@ The notification only updates a lock-free counter (two means two or more).
 Resource release remains gated on original completion and the render marker.
 These controls do not induce a live reset.
 
+### Sustained WARP ownership control
+
+The offline suite also drives 180 consecutive staged copies on one device,
+one writer queue and one DIRECT consumer queue. Each pair carries its serial
+in the red or green channel plus a moving blue stripe. Check all 32,760
+pixels across both slices and refuse the previous serial on every readback.
+Check 360 refused offers separately, two per pair. A new target pair is
+prepared while the writer is blocked at pairs 60 and
+120. Its offer must fail under both the writer and reader delays. Verify
+that the original resources remain bound and replace them only after both
+fences retire and the collector is empty. The next pair reuses the queues
+and advances the original frame fence.
+
+The harness drives the native staging and transfer primitives with a
+simulated host. It controls replacement itself. The 180-pair loop does not exercise the
+six-pair issuer or demonstrate Unity callback or display behavior.
+
 ## Separately authorized exclusive observation
 
 Only a separately assigned validator with an exact grant and exclusive
@@ -207,9 +261,9 @@ python -B "$probe\observe.py" observe $root --preflight-sha256 $pin
 python -B "$probe\observe.py" replay $root --preflight-sha256 $pin
 ~~~
 
-Require numeric zero exits throughout, a single accepted V7_QUEUE receipt
+Require numeric zero exits throughout, one accepted V7_QUEUE receipt per pair
 with nonzero device, queue, adapter and thread identities, three completed
-events for the default profile or four for targets before teardown, no device notifications and matching independent
+events for the default profile, four for targets or the series counts above, no device notifications and matching independent
 replay. Stop at first discrepancy. Preserve requests, exits, logs, inventory
 and replay. Independently reconcile all owned descendants and keep custody
 through uncertain cleanup. No other players, registrations, external XR,
