@@ -124,8 +124,34 @@ eye-code search.
 Replay adds `frameCyclesSha256` and `runtimeSkips`. The latter excludes
 the LOCAL boundary. The [offline examples](../tests/test_steamxr_evidence.py)
 exercise frames 7 through 10 with two runtime skips or one origin change
-and one runtime skip. They do not measure live pacing or prove image
-ownership on unwitnessed frames.
+and one runtime skip. Cycle records alone cannot establish image ownership.
+
+### D3D11 image series
+
+Supply both `cycles_sha256` and `images_sha256` to `verify_d3d11_trace`
+to check the color path on every cycle. Pin the raw `image-series.json`
+independently. Its `frameCyclesSha256` must match the cycle file. Record
+integer `lostEvents` of zero and one ordered row in `images` per cycle.
+
+* For a skipped cycle retain only the full frame `key` and empty `events`.
+  Neither a runtime skip nor a LOCAL boundary permits an acquisition.
+* For a submission retain the same `key`, [color events and projection](openxr-steamvr-preflight.md#color-image-ownership)
+  plus the [transfer and resources](openxr-steamvr-preflight.md#d3d11-eye-textures)
+  from that write. Use the session's original array swapchain and format.
+  Acquire, wait, write both slices and release strictly between locate and
+  end. The captured frames must also agree with their detailed records.
+
+A released index can appear again after a fresh acquisition. Keep a
+stable identity for each live texture and use a new identity for a
+replacement, even if a pointer is recycled. The reader checks that each
+repeated identity retains its full description, including bind flags and
+storage. The [synthetic tests](../tests/test_steamxr_evidence.py) accept
+a new target with a different compatible storage format and reject that
+same change on a reused texture.
+
+The result adds `imageSeriesSha256`, `stereoWrites` and `distinctTargets`.
+These checks cover the serial call records. They cannot establish GPU
+completion, pixel contents or compositor visibility for uncaptured frames.
 
 ## D3D11 recovery witness
 

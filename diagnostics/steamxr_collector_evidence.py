@@ -269,8 +269,56 @@ def _check_cycle(cycle, row, previous, submit, graphics, transitions, boundary):
     return True
 
 
+def _check_image_series(packet, cycles_sha256, cycles, submit, graphics, selected, formats, recovery):
+    """One serial image owner per projected cycle, no image calls on skips."""
+    xr.fields(packet, "frameCyclesSha256 lostEvents images")
+    xr.exact(packet["frameCyclesSha256"], cycles_sha256, "different cycle packet")
+    xr.exact(packet["lostEvents"], 0, "image event loss")
+    images = packet["images"]
+    xr.require(type(images) is list and len(images) == len(cycles), "image cycle count")
+    descriptors = {}
+    targets = set()
+    writes = 0
+    for image, cycle in zip(images, cycles):
+        key = cycle["key"]
+        if cycle["outcome"] == "Skipped":
+            xr.exact(image, dict(key=key, events=[]), "image work on skipped frame")
+            continue
+        xr.fields(image, "key events projection transfer resources")
+        xr.exact(image["key"], key, "different image cycle")
+        color = dict(key=key, chain=selected["chain"], events=image["events"], projection=image["projection"])
+        current = dict(submit, key=key)
+        xr.check_color(color, cycle, current, graphics)
+        xr.check_transfer(image, current, color, formats["create"]["format"])
+
+        # Match each detailed observation, even when another image
+        # index or source pair would also be legal.
+        if key == submit["key"]:
+            original = (selected, formats)
+        elif recovery is not None and key == recovery["resumed"]["frame"]["key"]:
+            original = (recovery["resumed"]["color"], recovery["resumed"]["formats"])
+        else:
+            original = None
+        if original is not None:
+            xr.exact(color, original[0], "different witnessed color")
+            for field in ("transfer", "resources"):
+                xr.exact(image[field], original[1][field], "different witnessed " + field)
+
+        # Cycle order and the locate-to-end bounds above establish that
+        # each prior release preceded the next acquisition, even on reuse.
+        write = image["resources"]["write"]
+        for role in ("left", "right", "target"):
+            desc = write[role]
+            known = descriptors.setdefault(desc["texture"], desc)
+            xr.exact(desc, known, "changed texture descriptor")
+        targets.add(write["target"]["texture"])
+        writes += 1
+    return dict(stereoWrites=writes, distinctTargets=len(targets))
+
+
 def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
-                       first_frame, last_frame, recovery_sha256=None, cycles_sha256=None):
+                       first_frame, last_frame, recovery_sha256=None, cycles_sha256=None,
+                       images_sha256=None):
     """Derive candidates from every end call in an independently bounded D3D11 run."""
     first = xr.integer(first_frame, 1, 2**64 - 1)
     last = xr.integer(last_frame, first, 2**64 - 1)
@@ -372,10 +420,17 @@ def verify_d3d11_trace(base, *, pins_sha256, journal_sha256, trace_sha256,
         if project:
             projections.append(key)
 
+    image_result = {}
+    if images_sha256 is not None:
+        xr.require(cycles is not None, "image series requires frame cycles")
+        images = xr.document(xr.read(base / "image-series.json", images_sha256, 16 << 20))
+        image_result = _check_image_series(images, cycles_sha256, cycles, submit, graphics,
+                                           retained("color.json"), retained("formats.json"), recovery)
+        image_result["imageSeriesSha256"] = images_sha256
     result = verify_collection(base, pins_sha256, journal_sha256, projections,
                                recovery_sha256=recovery_sha256)
     if cycles is not None:
         skipped = len(calls) - len(projections)
         result.update(frameCyclesSha256=cycles_sha256, runtimeSkips=skipped - int(recovery is not None))
     return dict(result, endFramesSha256=trace_sha256, endFrameCount=len(calls),
-                projectionCount=len(projections))
+                projectionCount=len(projections), **image_result)
