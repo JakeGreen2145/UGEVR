@@ -52,6 +52,36 @@ Pipeline output retains identified Core/URP/HDRP runtime assemblies and referenc
 
 Known loader files are inventoried and hashed. Managed BepInEx and MelonLoader identities together produce `potential_loader_conflict`. Presence never authorizes reuse or repair. Native proxy filenames do not identify their implementation. The command chooses no conflict remedy.
 
+### Choose the x64 loader
+
+Read `engine_adapter.route`, `loader.intended_product` and
+`loader.product.state` together. A Managed directory alone does not select
+Mono. The controller looks for a native runtime DLL exporting both Mono
+entry points, checks the player architecture and rejects competing IL2CPP
+evidence. The loader inventory is independent of this backend decision.
+
+* For a clean Mono candidate, supply the [development distribution](development-distribution.md).
+  `mono_pinned` requires the Windows x64 BepInEx 5.4.23.5 proxy,
+  Doorstop version and configuration, and all core DLL hashes from the
+  pinned release. The launch payload also needs the UnityVRInjector
+  assembly. This identity check does not authenticate arbitrary plugin code.
+* For IL2CPP, the intended product is the pinned BepInEx 6 Unity.IL2CPP
+  diagnostic package. `diagnostic_pins_only` covers the eight selected
+  binaries. Only the [controlled hosted chart](../diagnostics/Il2CppHostedStereo/session.md)
+  has a separate whole-tree and payload validation route. A generic launch
+  still refuses before deployment, even with matching diagnostic pins.
+* For `partial_or_unknown`, `mixed_or_foreign` or `incomplete`, preserve
+  the existing files and inspect a clean copy. Review `missing` and
+  `mismatched`. Explicit replacement options cannot bypass the product check.
+
+For Mono player deployment the controller checks the target and payload
+before creating the session, repeats the checks under the directory lease
+and checks the deployed loader before process start. Prepared players use
+the adjacent loader. Development helpers with no UnityPlayer or loader
+artifacts retain their existing test path. The offline deployment control
+deliberately trips the executable pin before startup and checks restoration
+of every original file. It does not establish live loader initialization.
+
 ## Discovery and limits
 
 Discovery uses the executable's parent and only its exact stem plus `_Data`, compared case-insensitively. Other adjacent `_Data` names are reported without selecting them. No drive search, process attachment or recursive tree traversal occurs. Reparse points in selected or discovered paths are refused before descending into them.

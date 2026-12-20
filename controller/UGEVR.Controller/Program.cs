@@ -193,9 +193,12 @@ internal static partial class Program
         if (expected != null || o.Has("game-preset") ||
             Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
             File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
-            File.Exists(Path.Combine(payload, "BepInEx", "plugins", "UnityVRInjector", "UnityVRInjector.dll")))
+            File.Exists(Path.Combine(parent, "UnityPlayer.dll")) ||
+            PlayerInspection.HasStartupFiles(parent) || PlayerInspection.HasStartupFiles(payload))
         {
-            var adapter = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected);
+            var adapter = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected,
+                prepared ? null : payload, prepared ? null : Path.GetFullPath(o.Required("game-root")), out var loader);
+            launch["loader_product"] = loader;
             launch["adapter_route"] = adapter.Route;
             launch["adapter_inputs_sha256"] = adapter.InputsSha256!;
         }
@@ -277,8 +280,15 @@ internal static partial class Program
             try { gameLease = new FileStream(Path.Combine(lockDirectory, leaseKey + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); leaseHeld = true; }
             catch (IOException) { throw new IOException("Another UGEVR session owns this game directory."); }
             if (session.TryGetValue("adapter_inputs_sha256", out var expected))
-                PlayerInspection.CheckLaunch(session["executable"], session["executable_sha256"], expected);
+            {
+                PlayerInspection.CheckLaunch(session["executable"], session["executable_sha256"], expected,
+                    o.Boolean("prepared", false) ? null : Path.GetFullPath(o.Required("distribution-root")),
+                    o.Boolean("prepared", false) ? null : leaseRoot, out var loader);
+                if (loader != session["loader_product"]) throw new IOException("Loader selection changed after preflight.");
+            }
             if (!o.Boolean("prepared", false)) await Deployment(o, directory, "Deploy", 0);
+            if (session.TryGetValue("loader_product", out var selectedLoader) && selectedLoader != "development_helper")
+                PlayerInspection.RequirePayload(leaseRoot);
             var start = new ProcessStartInfo(session["executable"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(session["executable"])! };
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
