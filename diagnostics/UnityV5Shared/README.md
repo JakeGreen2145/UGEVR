@@ -1,14 +1,15 @@
 # D3D12 shared texture retirement on CPU WARP
 
 Run `./diagnostics/UnityV5Shared/Test.ps1` on Windows with x64 MSVC, the
-Windows SDK and Unity 2019.4.31f1 plugin headers. The command creates a
+Windows 10 SDK with `OneCore.lib` and Unity 2019.4.31f1 plugin headers. The command creates a
 private output directory under `build`. No editor, player, registered
 driver, runtime or external handle is needed.
 
 The fixture explicitly selects WARP. Two DIRECT queues on the same
 device exchange one 2048×1024 BGRA8 surface. The fixture creates unnamed
-NT handles for its committed texture and writer fence, reopens both with
-`OpenSharedHandle` and closes the handles immediately. The reader retains
+NT handles for its committed texture and writer fence. It checks duplicates
+against both live originals before reopening them with `OpenSharedHandle`,
+then closes the original and duplicate handles. The reader retains
 the imported COM references. No caller can supply a handle.
 
 1. Delay the writer behind a gate. Refuse access before its queue
@@ -30,6 +31,21 @@ the imported COM references. No caller can supply a handle.
    with a different generation, adapter LUID, frame ID or writer fence value.
    Each must leave both imported references held. Only the original key
    can release them, and that late reconciliation cannot publish a raster.
+
+## Writer identity
+
+In `writer-binding`, an unrelated shared fence already reports 17 while the
+real writer is still pending. Both offers have the same key and describe
+identically shaped textures on the same device. The reader requires
+`CompareObjectHandles` to match each duplicate to its corresponding live
+export. Substituting either object or both, reversing the handle types or
+changing the presentation ID fails before import. The correct pair still
+imports once. Fresh duplicates cannot consume that offer again.
+
+The imported reader must still wait for the original writer, verify both
+full slices and retire normally. This checks one serialized, fixture-owned
+offer. It cannot establish who exported a foreign handle or whether an
+external compositor has finished writing.
 
 ## Fence continuity and reuse
 

@@ -3,6 +3,7 @@
 #include "../UnityV5Copy/Copy.h"
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,34 +87,54 @@ D3D12_TEXTURE_COPY_LOCATION Footprint(ID3D12Resource* buffer, UINT pitch) {
     return location;
 }
 
-template<class T> ComPtr<T> Reopen(ID3D12Device* device, T* local) {
-    HANDLE handle = nullptr;
-    OK(device->CreateSharedHandle(local, nullptr, GENERIC_ALL, nullptr, &handle));
-    ComPtr<T> imported;
-    const HRESULT result = device->OpenSharedHandle(handle, IID_PPV_ARGS(&imported));
-    CHECK(CloseHandle(handle));
-    OK(result);
-    return imported;
-}
+// All handles are unnamed, owned by the fixture and never inherited.
+struct SharedHandle {
+    HANDLE value = nullptr;
+
+    SharedHandle(ID3D12Device* device, ID3D12DeviceChild* object) {
+        OK(device->CreateSharedHandle(object, nullptr, GENERIC_ALL, nullptr, &value));
+    }
+    explicit SharedHandle(HANDLE source) {
+        const auto process = GetCurrentProcess();
+        CHECK(DuplicateHandle(process, source, process, &value, 0, FALSE, DUPLICATE_SAME_ACCESS));
+        CHECK(value != source);
+    }
+    SharedHandle(const SharedHandle&) = delete;
+    SharedHandle& operator=(const SharedHandle&) = delete;
+    ~SharedHandle() { CHECK(CloseHandle(value)); }
+};
 
 struct Key {
     UINT64 generation, frameId, luid, completion;
+
+    bool operator==(const Key& k) const {
+        return generation == k.generation && frameId == k.frameId &&
+               luid == k.luid && completion == k.completion;
+    }
 };
 
 // The owner binds both objects to one immutable record. Receiving a raw
 // texture handle alone would not grant permission to read or release it.
 struct Lease {
+private:
     const Key key;
     Resource image;
     Fence written;
+public:
+    ID3D12Resource* Image() const { return image.Get(); }
+    ID3D12Fence* Writer() const { return written.Get(); }
+
     bool consumed = false, invalid = false, retired = false;
     int readback = 0;
     Readback original{};
     UINT64 completed = 0;
     UINT matched[2]{};
 
+private:
+    friend struct Offer;
     Lease(Key owner, Resource imported, Fence writer)
         : key(owner), image(std::move(imported)), written(std::move(writer)) {}
+public:
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
 
@@ -122,10 +143,6 @@ struct Lease {
         CHECK(original.Start({target, target}, reader));
     }
 
-    bool Same(Key k) const {
-        return k.generation == key.generation && k.frameId == key.frameId &&
-               k.luid == key.luid && k.completion == key.completion;
-    }
     bool WriterCurrent() {
         const auto observed = written->GetCompletedValue();
         // Before acquisition a smaller value means wait. After acquisition
@@ -134,7 +151,7 @@ struct Lease {
         return observed == key.completion;
     }
     bool Acquire(ID3D12Device* device, Key requested) {
-        if (consumed || invalid || !Same(requested) || !key.generation || !key.frameId || !key.luid ||
+        if (consumed || invalid || !(key == requested) || !key.generation || !key.frameId || !key.luid ||
             key.luid != Adapter(device) || !key.completion || key.completion == UINT64_MAX ||
             FAILED(device->GetDeviceRemovedReason()) || !WriterCurrent()) return false;
         const auto d = image->GetDesc();
@@ -161,7 +178,7 @@ struct Lease {
         if (!consumed || retired) return false;
         // GPU completion cannot authenticate the owner's acknowledgement.
         // Only a later exact match may release these references for cleanup.
-        if (!Same(current)) { invalid = true; return false; }
+        if (!(key == current)) { invalid = true; return false; }
         // A pixel mismatch (-3) follows a completed Map and comparison.
         // It permits cleanup only. Unknown completion never releases.
         if (!WriterCurrent() || (readback != 1 && readback != -3) || completed != 1) return false;
@@ -177,15 +194,66 @@ struct Lease {
     }
 };
 
+// A single-threaded owner creates one offer per presentation. Compare live
+// duplicates of that exact export, not COM pointer addresses after reopening.
+struct Offer {
+    const Key key;
+    const SharedHandle texture, fence;
+    bool taken = false;
+
+    Offer(ID3D12Device* d, ID3D12Resource* surface, ID3D12Fence* ready, Key owner)
+        : key(owner), texture(d, surface), fence(d, ready) {}
+
+    std::unique_ptr<Lease> Take(ID3D12Device* d, Key requested,
+                                const SharedHandle& image, const SharedHandle& written) {
+        if (taken || !(key == requested) || !CompareObjectHandles(texture.value, image.value) ||
+            !CompareObjectHandles(fence.value, written.value)) return {};
+        Resource imported;
+        Fence writer;
+        OK(d->OpenSharedHandle(image.value, IID_PPV_ARGS(&imported)));
+        OK(d->OpenSharedHandle(written.value, IID_PPV_ARGS(&writer)));
+        taken = true;
+        return std::unique_ptr<Lease>(new Lease(key, std::move(imported), std::move(writer)));
+    }
+};
+
+std::unique_ptr<Lease> Import(ID3D12Device* d, ID3D12Resource* surface, ID3D12Fence* ready,
+                              Key key, bool substitutions = false) {
+    Offer owner(d, surface, ready, key);
+    SharedHandle image(owner.texture.value), written(owner.fence.value);
+    if (substitutions) {
+        // Same dimensions, LUID and ticket. Only the unrelated fence is ready.
+        auto other = Make(d, 2 * width, 1, common, D3D12_HEAP_TYPE_DEFAULT, true);
+        Fence completed;
+        OK(d->CreateFence(key.completion, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&completed)));
+        Offer decoy(d, other.Get(), completed.Get(), key);
+        SharedHandle wrongImage(decoy.texture.value), wrongFence(decoy.fence.value);
+        CHECK(completed->GetCompletedValue() == key.completion && ready->GetCompletedValue() < key.completion);
+        CHECK(!owner.Take(d, key, image, wrongFence));
+        CHECK(!owner.Take(d, key, wrongImage, written));
+        CHECK(!owner.Take(d, key, wrongImage, wrongFence));
+        CHECK(!owner.Take(d, key, written, image));
+        auto stale = key;
+        --stale.frameId;
+        CHECK(!owner.Take(d, stale, image, written) && !owner.taken);
+    }
+    auto lease = owner.Take(d, key, image, written);
+    CHECK(lease && owner.taken);
+    SharedHandle again(owner.texture.value), replay(owner.fence.value);
+    CHECK(!owner.Take(d, key, again, replay));
+    return lease; // All local handle copies close. Only imported COM references survive.
+}
+
 void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* reader,
              ID3D12Resource* surface, ID3D12Fence* ready, const Key& key, const std::string& mode,
              std::vector<BYTE>& retained) {
     Fence gate;
     OK(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
-    Lease lease{key, Reopen(d, surface), Reopen(d, ready)};
+    auto imported = Import(d, surface, ready, key, mode == "writer-binding");
+    auto& lease = *imported;
     if (mode == "reuse" && key.completion > value) {
         // The old completion is still visible before the second upload.
-        CHECK(lease.written->GetCompletedValue() == value && !lease.Acquire(d, key) && !lease.invalid);
+        CHECK(lease.Writer()->GetCompletedValue() == value && !lease.Acquire(d, key) && !lease.invalid);
     }
     auto upload = Make(d, packed * height, 1, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
     void* mapped = nullptr;
@@ -207,7 +275,7 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     CHECK(!lease.Acquire(d, key) && !lease.consumed);
     OK(gate->Signal(1));
     Commands(d).Run(writer);
-    CHECK(lease.written->GetCompletedValue() == key.completion);
+    CHECK(lease.Writer()->GetCompletedValue() == key.completion);
     auto stale = key, foreign = key, previous = key, uncertain = key;
     ++stale.generation;
     foreign.luid ^= 1;
@@ -217,12 +285,12 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     CHECK(!lease.Acquire(d, uncertain) && !lease.consumed);
     {
         // Even matching metadata must agree with the actual importing device.
-        Lease wrongAdapter{foreign, lease.image, lease.written};
-        CHECK(!wrongAdapter.Acquire(d, foreign));
+        auto wrongAdapter = Import(d, surface, ready, foreign);
+        CHECK(!wrongAdapter->Acquire(d, foreign));
         auto old = key;
         --old.completion;
-        Lease reused{old, lease.image, lease.written};
-        CHECK(!reused.Acquire(d, old) && reused.invalid);
+        auto reused = Import(d, surface, ready, old);
+        CHECK(!reused->Acquire(d, old) && reused->invalid);
     }
     CHECK(lease.Acquire(d, key) && !lease.Acquire(d, key));
 
@@ -233,7 +301,7 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     Resource eyes[2]{Make(d, width, 1, copyDest), Make(d, width, 1, copyDest)};
     Commands split(d);
     D3D12_TEXTURE_COPY_LOCATION source{};
-    source.pResource = lease.image.Get();
+    source.pResource = lease.Image();
     Barrier(split, source.pResource, common, copySource);
     split.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
     for (UINT i = 0; i < 2; ++i) {
@@ -254,7 +322,7 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     OK(reader->Wait(gate.Get(), 2));
     CHECK(copy.CopyStaged(key.generation, pair) == Result::Queued);
     CHECK(copy.Poll() == Result::Pending && !lease.Retire(mode == "stale" ? stale : key, true));
-    CHECK(lease.image && lease.written && !lease.retired);
+    CHECK(lease.Image() && lease.Writer() && !lease.retired);
     OK(gate->Signal(2));
     Commands(d).Run(reader);
     CHECK(copy.Poll() == Result::Complete);
@@ -273,22 +341,22 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         CHECK(flight.Check() == 1 && privateDone == 1);
         CHECK(pixels[0] == width * height && pixels[1] == width * height);
         CHECK(lease.original.fence->GetCompletedValue() == 0);
-        CHECK(!lease.Retire(key, true) && lease.image && lease.written);
+        CHECK(!lease.Retire(key, true) && lease.Image() && lease.Writer());
         CHECK(lease.Observe() == 0 && lease.completed == 0 && !lease.Retire(key, true));
-        CHECK(lease.image && lease.written && !lease.retired && !lease.invalid);
+        CHECK(lease.Image() && lease.Writer() && !lease.retired && !lease.invalid);
     }
     if (mode == "rewind" || mode == "poll-rewind") {
         // Only the private readback is pending. Change no texture contents.
         // A sampled writer advance must survive a return to the original value.
         OK(writer->Signal(ready, key.completion + 1));
         Commands(d).Run(writer);
-        CHECK(lease.written->GetCompletedValue() == key.completion + 1);
+        CHECK(lease.Writer()->GetCompletedValue() == key.completion + 1);
         if (mode == "rewind") CHECK(!lease.Retire(key, true));
         else CHECK(lease.Observe() == 0);
-        CHECK(lease.invalid && lease.image && lease.written && !lease.retired);
+        CHECK(lease.invalid && lease.Image() && lease.Writer() && !lease.retired);
         OK(writer->Signal(ready, key.completion));
         Commands(d).Run(writer);
-        CHECK(lease.written->GetCompletedValue() == key.completion);
+        CHECK(lease.Writer()->GetCompletedValue() == key.completion);
     }
     OK(gate->Signal(3));
     Commands(d).Run(reader);
@@ -319,7 +387,7 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         OK(reader->Signal(lease.original.fence.Get(), 2));
         Commands(d).Run(reader);
         CHECK(lease.original.fence->GetCompletedValue() == 2 && !lease.Retire(key, true));
-        CHECK(lease.invalid && !lease.retired && lease.image && lease.written);
+        CHECK(lease.invalid && !lease.retired && lease.Image() && lease.Writer());
         OK(reader->Signal(lease.original.fence.Get(), 1));
         Commands(d).Run(reader);
         CHECK(lease.original.fence->GetCompletedValue() == 1);
@@ -331,21 +399,21 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         ++otherValue.completion;
         for (const auto& request : {stale, foreign, previous, otherValue}) {
             CHECK(!lease.Retire(request, true));
-            CHECK(lease.invalid && !lease.retired && lease.image && lease.written);
-            CHECK(lease.written->GetCompletedValue() == key.completion);
+            CHECK(lease.invalid && !lease.retired && lease.Image() && lease.Writer());
+            CHECK(lease.Writer()->GetCompletedValue() == key.completion);
         }
     }
     const bool publish = lease.Retire(key, mode != "unconfirmed");
     if (mode == "rewind" || mode == "poll-rewind") {
-        CHECK(!publish && lease.invalid && lease.retired && !lease.image && !lease.written);
+        CHECK(!publish && lease.invalid && lease.retired && !lease.Image() && !lease.Writer());
         std::printf("Writer advance and rewind refused after drain (%s)\n", mode.c_str());
         return;
     }
     if (mode == "unconfirmed") {
-        CHECK(!publish && !lease.retired && lease.image && lease.written);
+        CHECK(!publish && !lease.retired && lease.Image() && lease.Writer());
         CHECK(!lease.Retire(key, true)); // reconcile without restoring publication
     }
-    CHECK(lease.retired && !lease.image && !lease.written && !lease.Retire(key, true));
+    CHECK(lease.retired && !lease.Image() && !lease.Writer() && !lease.Retire(key, true));
     if (mode == "foreign-read") {
         CHECK(publish && !lease.invalid);
         std::puts("Foreign completed readback ignored until original retirement");
@@ -355,6 +423,11 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         CHECK(!publish && lease.invalid);
         std::printf("Original readback refused and reconciled (%s) %u/%u\n",
                     mode.c_str(), lease.matched[0], lease.matched[1]);
+        return;
+    }
+    if (mode == "writer-binding") {
+        CHECK(publish && !lease.invalid);
+        std::puts("Writer pair substitutions and duplicate import refused, original retired");
         return;
     }
     if (mode == "reuse") {
@@ -394,7 +467,7 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
 void Run(const std::string& mode) {
     CHECK(mode == "success" || mode == "stale" || mode == "unconfirmed" || mode == "late" || mode == "rewind" ||
           mode == "poll-rewind" || mode == "reuse" || mode == "foreign-read" || mode == "wrong-right" ||
-          mode == "reader-rewind");
+          mode == "reader-rewind" || mode == "writer-binding");
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> warp;
     ComPtr<ID3D12Device> device;
