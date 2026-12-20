@@ -399,7 +399,112 @@ def event_source():
     return validate + record + internal + execute + clear
 
 
+def callback_source():
+    parts = []
+    for api, (event, delegate) in audit.CALLBACKS.items():
+        camera = event == "onPreRender"
+        owner = "Camera" if camera else "SceneManager"
+        typ = owner + "_tB2"
+        kind = delegate + "_tA1"
+        static = f"(({typ}_StaticFields*)il2cpp_codegen_static_fields_for({typ}_il2cpp_TypeInfo_var))"
+        getter = static + "->get_" + event + "_2();"
+        invoke = delegate + "_Invoke_mAC"
+        hidden = "NULL" if camera else invoke + "_RuntimeMethod_var"
+        args = {
+            "onPreRender": ["Camera_tB2 * L_3 = ___cam0;"],
+            "sceneUnloaded": ["Scene_tF1  L_3 = ___scene0;"],
+            "activeSceneChanged": ["Scene_tF1  L_3 = ___previousActiveScene0;", "Scene_tF1  L_4 = ___newActiveScene1;"],
+        }[event]
+        extra = ", L_4" if len(args) == 2 else ""
+        body = [f"{kind} * L_0 = {getter}", f"{kind} * L_2 = {getter}", *args, "NullCheck(L_2);",
+                f"{invoke}(L_2, L_3{extra}, /*hidden argument*/{hidden});"]
+        parts.append(definition(api, owner + "_" + api.split("::")[1].split("(")[0] + "_mAB",
+                                "  " + "\n  ".join(body)))
+        if camera:
+            continue
+        for op, method in (("add", "Combine"), ("remove", "Remove")):
+            signature = audit.SCENE_ACCESSORS[event][op]
+            parts.append(definition(signature.split(" ", 1)[1], f"SceneManager_{op}_{event}_mAF", f"""
+  {kind} * L_0 = {getter}
+  V_0 = L_0;
+  {kind} * L_1 = V_0;
+  V_1 = L_1;
+  {kind} * L_2 = V_1;
+  {kind} * L_3 = ___value0;
+  Delegate_t * L_4 = Delegate_{method}_mA1(L_2, L_3, NULL);
+  V_2 = (({kind} *)CastclassSealed((RuntimeObject*)L_4, {kind}_il2cpp_TypeInfo_var));
+  IL2CPP_RUNTIME_CLASS_INIT({typ}_il2cpp_TypeInfo_var);
+  {kind} * L_5 = V_2;
+  {kind} * L_6 = V_1;
+  {kind} * L_7 = InterlockedCompareExchangeImpl<{kind} *>(({kind} **)({static}->get_address_of_{event}_2()), L_5, L_6);"""))
+    return "".join(parts)
+
+
 class Admission(unittest.TestCase):
+    def test_callback_path_operands(self):
+        source = callback_source()
+        def paths(code):
+            return audit.callback_paths(audit.definitions([code], set().union(*audit.CALLBACK_CHECKS.values())))
+
+        for key, old, new in (
+                ("onPreRender.invoke", "___cam0", "other"),
+                ("onPreRender.invoke", "CameraCallback_Invoke_mAC(L_2", "CameraCallback_Invoke_mAC(L_0"),
+                ("sceneUnloaded.invoke", "___scene0", "other"),
+                ("activeSceneChanged.invoke", "___newActiveScene1", "___previousActiveScene0"),
+                ("activeSceneChanged.invoke", "UnityAction_2_Invoke_mAC_Runtime", "UnityAction_1_Invoke_mAC_Runtime"),
+                ("sceneUnloaded.add", "V_1 = L_1;", "V_1 = other;"),
+                ("sceneUnloaded.add", "___value0", "other"),
+                ("sceneUnloaded.remove", "Delegate_Remove", "Delegate_Combine"),
+                ("activeSceneChanged.add", "get_address_of_activeSceneChanged_2", "get_address_of_sceneUnloaded_2")):
+            with self.subTest(change=old):
+                self.assertEqual(paths(source.replace(old, new, 1))[key], "not_observed")
+        self.assertEqual(set(paths(source + source).values()), {"unresolved"})
+        split = paths(source.replace("get_sceneUnloaded_2", "get_sceneUnloaded_3", 1))
+        self.assertEqual(split["sceneUnloaded.invoke"], "not_observed")
+        self.assertEqual(split["sceneUnloaded.add"], "unresolved")
+
+    def test_callback_path_retained(self):
+        source = callback_source()
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", source)
+            changed = capture("changed", source.replace("L_3, L_4,", "L_4, L_3,").replace(
+                "get_address_of_sceneUnloaded_2", "get_address_of_sceneUnloaded_9", 1))
+            cpp.unlink()
+            result = audit.compare_reports(good, changed)
+            view = result["before"]["callback_paths"]
+            self.assertEqual(sorted(view["checks"].values()), ["call_marker"] * 3 + ["field_marker"] * 4)
+            self.assertEqual((view["delivery"], view["removal"]), ("unknown", "unknown"))
+            self.assertEqual(result["dispatch_comparison"]["changes"], {})
+            self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+            self.assertEqual(result["callback_path_comparison"]["changes"], [
+                dict(check="activeSceneChanged.invoke", before="call_marker", after="not_observed"),
+                dict(check="sceneUnloaded.add", before="field_marker", after="not_observed")])
+            self.assertFalse(result["launch_supported"])
+            for fault in ("missing", "unknown", "unresolved", "conflict", "legacy"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                checks = facts["generated_callback_paths"]
+                if fault == "legacy":
+                    del facts["generated_callback_paths"]
+                elif fault == "missing":
+                    del checks["sceneUnloaded.add"]
+                elif fault == "unresolved":
+                    checks["sceneUnloaded.add"] = "unresolved"
+                else:
+                    checks["sceneUnloaded.add"] = "call_marker" if fault == "unknown" else "not_observed"
+                changed.write_text(json.dumps(report))
+                if fault == "legacy":
+                    row = audit.compare_reports(good, changed)
+                    self.assertEqual(row["after"]["callback_paths"]["state"], "not_recorded")
+                    self.assertEqual(row["callback_path_comparison"]["compared"], 0)
+                elif fault == "unresolved":
+                    with self.assertRaises(ValueError):
+                        audit.compare_reports(changed, changed)
+                else:
+                    with self.assertRaises(ValueError):
+                        audit.compare_reports(good, changed)
+
     def test_event_argument_changes_with_unchanged_dispatch_markers(self):
         source = event_source()
         clear = "_il2cpp_icall_func(__this);"
