@@ -81,6 +81,34 @@ static class TextChecks
         try { Sample(backspace:true); throw new Exception("Disposed channel accepted an input sample"); }
         catch (ObjectDisposedException) { }
         Check("ab");
-        Console.WriteLine("PASS owned uGUI text, scalar backspace, invalid edits, neutral rearm, focus loss and teardown");
+        field.characterLimit=0;
+        field.changed=value => trace.Add(value);
+        using var ordered=new SyntheticUguiText(events,canvas,field,orderedInput:true);
+        var nextOwner=new object();
+        void Feed(long seq,string text=null,bool backspace=false,bool focused=true,object capture=null,
+                  InputField selected=null) =>
+            ordered.SampleOrdered(seq,selected ?? field,capture ?? owner,true,focused,text,backspace);
+        Feed(0); Feed(1,"ignored");
+        Check("ab");
+        Feed(2); Feed(2,focused:false,capture:nextOwner,selected:foreign);
+        Feed(3,scalar); Feed(3,scalar);
+        Check("ab"+scalar,"ab"+scalar);
+        Feed(4); Feed(6,backspace:true); Feed(5); Feed(7,"ignored");
+        Check("ab"+scalar);
+        Feed(9); Feed(10,backspace:true);
+        Check("ab","ab");
+        Feed(11); Feed(12,focused:false);
+        Feed(11); ordered.Sample(field,owner,true,true,null,false);
+        Feed(13,"ignored");
+        Check("ab");
+        Feed(14); Feed(15,capture:nextOwner); Feed(16,"ignored",capture:nextOwner);
+        Feed(17,capture:nextOwner); Feed(18,"x",capture:nextOwner);
+        Check("abx","abx");
+        Feed(19,capture:nextOwner); ordered.Cancel(); Feed(19,capture:nextOwner);
+        Feed(20,backspace:true,capture:nextOwner);
+        Check("abx");
+        Feed(21,capture:nextOwner); Feed(22,backspace:true,capture:nextOwner);
+        Check("ab","ab");
+        Console.WriteLine("PASS owned uGUI text, ordered text gaps, scalar backspace, invalid edits, neutral rearm, focus loss and teardown");
     }
 }

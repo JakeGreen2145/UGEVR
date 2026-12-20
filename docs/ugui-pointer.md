@@ -128,6 +128,12 @@ field changes require another neutral sample. Completed edits remain in the
 field. Caret movement, selection, composition, clipboard, secure fields
 and multiline editing are outside this slice.
 
+For a buffered text feed, opt into `orderedInput` and call `SampleOrdered`
+with positive, consecutive sequence numbers for the life of the adapter.
+Duplicate or older edits and context reports are ignored. A gap drops prior
+neutral, so neither append nor backspace can act until a valid neutral
+sample. A current focus or owner change still interrupts the channel.
+
 ## Offline replay
 
 From the repository root in Windows PowerShell:
