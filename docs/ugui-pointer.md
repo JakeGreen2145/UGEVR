@@ -250,3 +250,46 @@ Evidence retained at `X:\ugui-pointer-6ce43ed`.
 | replay.txt | `711cadd1ae20cc036ef5e59c495b185c6368ddc53637cc97106c3c92ee4e0e87` |
 | cleanup.json | `e1ab6251445d5c02530ce034ba23855d5b8e9a2721f58480d4e505bfdae4d63a` |
 | queue-receipt.json | `597625e0316d954281076a4bac1db7ba365bb2485858778b6d20fba782161525` |
+
+### Proposed graphical closeout
+
+Use the existing disposable `Prepare.ps1` and Unity 2019.4.31f1
+`BuildPointerGame.BuildVisible` entry. The editor argv is
+`-batchmode -quit -force-d3d11 -buildTarget Win64 -projectPath <project> -executeMethod BuildPointerGame.BuildVisible -logFile <editor-log>`.
+The separate player argv is
+`-force-d3d11 -screen-fullscreen 0 -screen-width 800 -screen-height 600 -ugevr-visible-pointer -logFile <player-log>`.
+
+The prior graphical attempt reported 3824×984 although its argv requested
+800×600. Unity 2019.4 documents standalone player batch mode as headless.
+This separate non-batch build identifies itself as UGEVR Visible uGUI Fixture
+and uses fixed 800×600 windowed defaults. The only input module is the authored
+SentinelModule. If the private window has the wrong client extent, the fixture
+requests 800×600 in windowed mode once and allows up to eight frames to settle.
+Entry and capture require the exact window mode and dimensions. No display mode
+or global Windows setting is changed. The ordinary headless Build entry and
+launch arguments remain separate.
+
+See the Unity 2019.4 [standalone command line](https://docs.unity3d.com/2019.4/Documentation/Manual/PlayerCommandLineArguments.html),
+[PlayerSettings](https://docs.unity3d.com/2019.4/Documentation/ScriptReference/PlayerSettings.html)
+and [Screen.SetResolution](https://docs.unity3d.com/2019.4/Documentation/ScriptReference/Screen.SetResolution.html)
+contracts.
+Use fresh private output and exact tool pins. Proposed root deadlines are 60 s
+for staging, 600 s for the editor, 90 s for the player and 30 s for replay.
+Use the existing reviewed containment boundary and require a natural zero
+exit and clean scope for every phase. Exact drain allowances require review.
+
+Run `python -B diagnostics/UguiPointer/verify.py <private-Player>/events.txt --visible`
+for the graphical evidence. It replays the original handler trace, then
+checks RGB24 neighborhoods at the actual down and scroll coordinates against
+the separately authored selected-canvas colors. It also requires the text
+and peer observer receipt. The fixture checks committed text on one legacy
+field after pointer teardown, refusal during focus loss and held recovery,
+then a fresh neutral and scalar deletion. The peer positive control proves
+the fixture's cooperative reservation boundary only. The ordinary headless
+argv and trace-only replay remain available without the visible flag.
+
+The graphical branch still requires qualification. The existing catalog
+covers the pointer trace and replay controls as repository work and has no
+graphical uGUI slot. IMGUI private draw and fault restoration are separate
+evidence. This fixture does not establish stock game OnGUI extraction, native
+keyboard input or game-wide input suppression.

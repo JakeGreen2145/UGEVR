@@ -6,13 +6,25 @@ using UnityEngine;
 
 public static class BuildPointerGame
 {
-    public static void Build()
+    public static void Build() { BuildPlayer(false); }
+
+    public static void BuildVisible() { BuildPlayer(true); }
+
+    static void BuildPlayer(bool visible)
     {
         if (Application.unityVersion != "2019.4.31f1") throw new Exception("Unexpected editor");
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         new GameObject("Synthetic tests").AddComponent<PointerGame>();
         if (!EditorSceneManager.SaveScene(scene, "Assets/Pointer.unity")) throw new Exception("Scene save failed");
-        PlayerSettings.productName = "UguiPointerFixture";
+        PlayerSettings.productName = visible ? PointerGame.VisibleProduct : "UguiPointerFixture";
+        if (visible)
+        {
+            PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
+            PlayerSettings.defaultScreenWidth = PointerGame.VisibleWidth;
+            PlayerSettings.defaultScreenHeight = PointerGame.VisibleHeight;
+            PlayerSettings.resizableWindow = false;
+            PlayerSettings.allowFullscreenSwitch = false;
+        }
         PlayerSettings.runInBackground = true;
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
         var report = BuildPipeline.BuildPlayer(new[] { "Assets/Pointer.unity" },

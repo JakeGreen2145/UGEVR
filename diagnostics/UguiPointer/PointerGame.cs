@@ -9,10 +9,94 @@ using UnityEngine.UI;
 
 public sealed class PointerGame : MonoBehaviour
 {
+    public const string VisibleProduct = "UGEVR Visible uGUI Fixture";
+    public const int VisibleWidth = 800, VisibleHeight = 600;
     GraphicRaycaster caster;
     EventSystem events;
     SentinelModule sentinel;
     SyntheticUguiPointer pointer;
+    bool visible;
+
+    // The fixture owns this input boundary. Only its unreserved peer action
+    // may reach the independent gameplay observer.
+    void RoutePeer(bool reserved, bool edge)
+    {
+        if (!reserved && edge) sentinel.ReceivePeerEdge();
+    }
+
+    static bool HasVisibleExtent()
+    {
+        return Screen.fullScreenMode == FullScreenMode.Windowed &&
+            Screen.width == VisibleWidth && Screen.height == VisibleHeight;
+    }
+
+    void CaptureVisible(Camera camera, string directory)
+    {
+        if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed before capture.");
+        if (camera.targetTexture || RenderTexture.active) throw new Exception("Unexpected capture target");
+        Canvas.ForceUpdateCanvases();
+        var pixels = new Texture2D(VisibleWidth, VisibleHeight, TextureFormat.RGB24, false);
+        try
+        {
+            camera.Render();
+            if (camera.targetTexture || RenderTexture.active) throw new Exception("Capture target changed");
+            if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed while rendering.");
+            pixels.ReadPixels(new Rect(0, 0, VisibleWidth, VisibleHeight), 0, 0, false);
+            using (var stream = File.Open(Path.Combine(directory, "visible.rgb"), FileMode.CreateNew, FileAccess.Write))
+            {
+                var bytes = pixels.GetRawTextureData();
+                stream.Write(bytes, 0, bytes.Length);
+            }
+        }
+        finally { Destroy(pixels); }
+    }
+
+    void CheckText(Canvas canvas, Camera camera, string directory)
+    {
+        var field = new GameObject("Owned plain text", typeof(RectTransform)).AddComponent<InputField>();
+        field.transform.SetParent(canvas.transform, false);
+        var label = new GameObject("Text", typeof(RectTransform)).AddComponent<Text>();
+        label.transform.SetParent(field.transform, false);
+        label.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        label.raycastTarget = false;
+        field.textComponent = label;
+        field.text = "A";
+        int notifications = 0;
+        field.onValueChanged.AddListener(value => ++notifications);
+        var owner = new object();
+        events.SetSelectedGameObject(null);
+        try
+        {
+            using (var text = new SyntheticUguiText(events, canvas, field))
+            {
+                text.Sample(field, owner, true, true, null, false);
+                RoutePeer(true, true);
+                text.Sample(field, owner, true, true, "\U0001F642", false);
+                if (field.text != "A\U0001F642" || notifications != 1) throw new Exception("Text append");
+                text.Sample(field, owner, true, false, null, true);
+                text.Sample(field, owner, true, true, null, true);
+                if (field.text != "A\U0001F642" || notifications != 1) throw new Exception("Text loss");
+                text.Sample(field, owner, true, true, null, false);
+                RoutePeer(true, true);
+                text.Sample(field, owner, true, true, null, true);
+                if (field.text != "A" || notifications != 2 || field.isFocused ||
+                    events.currentSelectedGameObject || canvas.worldCamera != camera)
+                    throw new Exception("Text restoration");
+            }
+            if (sentinel.PeerEdges != 0) throw new Exception("Reserved peer leak");
+            RoutePeer(false, true);
+            if (sentinel.PeerEdges != 1) throw new Exception("Missing peer positive control");
+            using (var writer = new StreamWriter(File.Open(Path.Combine(directory, "visible-state.txt"),
+                FileMode.CreateNew, FileAccess.Write)))
+                writer.WriteLine("text append loss rearm delete 2 peer 0 1 selection-empty");
+        }
+        finally
+        {
+            events.SetSelectedGameObject(events.gameObject);
+            Destroy(field.gameObject);
+        }
+    }
+
     readonly Vector2 a = new Vector2(50, 90), b = new Vector2(550, 90);
     readonly PanelHitMap crop = Map(-200,-60,1000,600,600,420);
 
@@ -42,7 +126,45 @@ public sealed class PointerGame : MonoBehaviour
 
     IEnumerator Start()
     {
-        if (!Application.isBatchMode || Application.unityVersion != "2019.4.31f1") { Application.Quit(2); yield break; }
+        visible = Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevr-visible-pointer") >= 0;
+        bool batch = Application.isBatchMode;
+        string version = Application.unityVersion;
+        if (visible)
+            Debug.Log("Visible pointer startup: batch=" + batch + " Unity=" + version +
+                " product=" + Application.productName + " graphics=" + SystemInfo.graphicsDeviceType +
+                " mode=" + Screen.fullScreenMode + " screen=" + Screen.width + "x" + Screen.height);
+        if (version != "2019.4.31f1" || batch == visible)
+        {
+            if (visible) Debug.LogError("Visible pointer refused: expected a non-batch Unity 2019.4.31f1 player.");
+            Application.Quit(2);
+            yield break;
+        }
+        if (visible)
+        {
+            if (Application.productName != VisibleProduct ||
+                SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ||
+                Screen.fullScreenMode != FullScreenMode.Windowed)
+            {
+                Debug.LogError("Visible pointer refused: expected the private windowed D3D11 fixture.");
+                Application.Quit(2);
+                yield break;
+            }
+            if (!HasVisibleExtent())
+            {
+                // Unity applies a resolution request at the end of a frame.
+                // Request a client size once, without changing the display mode.
+                Screen.SetResolution(VisibleWidth, VisibleHeight, FullScreenMode.Windowed);
+                for (int frame = 0; frame < 8 && !HasVisibleExtent(); frame++) yield return null;
+            }
+            Debug.Log("Visible pointer settled: mode=" + Screen.fullScreenMode +
+                " screen=" + Screen.width + "x" + Screen.height);
+            if (!HasVisibleExtent())
+            {
+                Debug.LogError("Visible pointer refused: expected an actual windowed 800x600 screen.");
+                Application.Quit(2);
+                yield break;
+            }
+        }
         var host = new GameObject("Game events");
         events = host.AddComponent<EventSystem>();
         sentinel = host.AddComponent<SentinelModule>();
@@ -50,6 +172,11 @@ public sealed class PointerGame : MonoBehaviour
         var original = new GameObject("Original UI camera").AddComponent<Camera>();
         original.pixelRect = new Rect(80,60,640,480);
         original.orthographic = true;
+        if (visible)
+        {
+            original.clearFlags = CameraClearFlags.SolidColor;
+            original.backgroundColor = Color.black;
+        }
         var canvas = new GameObject("Game UI", typeof(RectTransform)).AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceCamera;
         canvas.worldCamera = original;
@@ -59,6 +186,12 @@ public sealed class PointerGame : MonoBehaviour
         Cell("C",0,1);
         Cell("D",1,1);
         var replacement = Cell("R",0,0);
+        if (visible)
+        {
+            first.GetComponent<Image>().color = Color.red;
+            replacement.GetComponent<Image>().color = Color.clear;
+            canvas.transform.Find("B").GetComponent<Image>().color = Color.green;
+        }
         // Let both graphics acquire canvas depth before the first sample.
         // Swap hit eligibility during up without registering a new graphic.
         first.Replacement = replacement.GetComponent<Image>();
@@ -85,6 +218,7 @@ public sealed class PointerGame : MonoBehaviour
                     Send(new Vector2(599,420),false);
 
                     CellTrace.Scenario = "drag";
+                    if (visible) CaptureVisible(original, Path.GetDirectoryName(output));
                     Send(a,false); Send(a,true); Send(b,true);
                     pointer.Sample(caster,crop,b,true,true,true,new Vector2(1,-2));
                     Send(b,false); pointer.Cancel();
@@ -110,6 +244,11 @@ public sealed class PointerGame : MonoBehaviour
                     Send(a,false); pointer.Cancel();
                     CellTrace.Scenario = "dispose";
                     Send(b,false); Send(b,true);
+                }
+                if (visible)
+                {
+                    if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed during dispatch.");
+                    CheckText(canvas, original, Path.GetDirectoryName(output));
                 }
                 CheckOwner();
             }
@@ -145,6 +284,7 @@ public sealed class PointerGame : MonoBehaviour
 
     void Send(Vector2 position, bool pressed)
     {
+        if (visible) RoutePeer(true, pressed);
         pointer.Sample(caster,crop,position,true,true,pressed,Vector2.zero);
     }
 

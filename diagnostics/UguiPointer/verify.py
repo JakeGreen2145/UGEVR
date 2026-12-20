@@ -85,8 +85,34 @@ def verify(lines):
     return len(rows)
 
 
+def verify_visible(lines, rgb, state):
+    count = verify(lines)
+    if len(rgb) != 800 * 600 * 3:
+        raise ValueError("Wrong visible RGB24 extent")
+    # Join actual event coordinates to the independently authored colours.
+    for prefix, colour in (("drag A down ", b"\xff\x00\x00"),
+                           ("drag B scroll ", b"\x00\xff\x00")):
+        fields = next(line.split() for line in lines if line.startswith(prefix))
+        x, y = (round(float(value)) for value in fields[4:6])
+        for row in range(y - 3, y + 4):
+            start = (row * 800 + x - 3) * 3
+            if rgb[start:start + 21] != colour * 7:
+                raise ValueError(f"Visible target mismatch at {x},{y}")
+    if state.splitlines() != ["text append loss rearm delete 2 peer 0 1 selection-empty"]:
+        raise ValueError("Missing text, isolation or peer positive receipt")
+    return count
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("trace", type=Path)
+    parser.add_argument("--visible", action="store_true")
     args = parser.parse_args()
-    print("PASS", verify(args.trace.read_text(encoding="utf-8-sig").splitlines()), "game handler events")
+    lines = args.trace.read_text(encoding="utf-8-sig").splitlines()
+    if args.visible:
+        directory = args.trace.parent
+        count = verify_visible(lines, (directory / "visible.rgb").read_bytes(),
+                               (directory / "visible-state.txt").read_text(encoding="utf-8-sig"))
+    else:
+        count = verify(lines)
+    print("PASS", count, "game handler events")
