@@ -79,6 +79,56 @@ reference compilation does not run the AOT compiler.
   name and selector must reject the foreign handle. Its fresh approval
   must succeed exactly once and the replacement must unload.
 
+## Late reflected reads on the Unity thread
+
+The separate `-ugevrDialLateProbe` mode exercises a fixed retained getter.
+Exactly one dial switch is required. Missing, duplicate or mixed switches
+leave the driver inactive. The original `-ugevrDialProbe` trace and replay
+remain separate. Neither earlier player result covers this mode.
+
+The driver owns two successive additive scenes with the same selector.
+Each generation begins with an unsubscribed LateUpdate. The next two
+LateUpdates read `ProbeDial.Level` using cached `PropertyInfo.GetValue`
+on the exact approved component. Only the existing typed approval sets
+37 and captures it once between the reads. Two more consecutive ticks
+witness silence after removal. A matching unload closes the scope. The
+driver challenges the retired callback after destruction, then challenges
+the old callback, handle and generation against the fresh lifetime.
+
+Replay expects ten numbered ticks, one managed owner thread, two distinct
+nonzero instance IDs and two matching retirements. Only the unload boundary
+permits a frame gap. The coroutine fails after 120 elapsed frames and
+propagates callback failures to a nonzero exit. A separate wall deadline
+is required for stalls. The model deliberately reuses an ID to check that
+the handle gate is independent of numeric identity.
+
+### Separately authorized headless proof
+
+Use one exact clean checkout and a fresh private project. These phases
+require separate review and authorization. Record actual tool paths,
+arguments, working directories, environment and signed build evidence.
+
+1. From this directory run `Stage.ps1 -Destination <root>`. Use that
+   absolute project root as the editor working directory. With the approved
+   Unity 2019.4.31f1 IL2CPP editor use
+   `-batchmode -nographics -quit -buildTarget Win64 -projectPath <root> -executeMethod BuildDial.Build -logFile <root>/editor.log`.
+   Preserve the full project and original build log. For a split build
+   authenticate the producer and complete Player inventory independently.
+   Rehash the separate disposable copy before use. Never run in the cache.
+2. Before player launch retain `before = verify.identities(root)` and pin
+   `verify.inventory_digest(before)` independently of result.json. From the
+   private root invoke `Player/DialProbe.exe -batchmode -nographics -ugevrDialLateProbe -logFile <root>/player.log`
+   once. Require numeric zero exits, no forced cleanup and verified closure.
+3. Preserve result.json as below and independently hash the original raw
+   player.log at collection. From the repository root replay with
+   `python -B diagnostics/UnityIl2CppDial/verify.py <root> --late <before-sha256> <log-sha256>`.
+   Supply both pins from the independent records. Replay checks the same
+   bytes it parses. The offline controls re-pin malformed traces to test
+   callback semantics separately from file integrity.
+
+This is a cooperative AOT reflection and lifetime check only. It cannot
+qualify an installed title, attachment, graphics or arbitrary reflection.
+
 ## Evidence boundary
 
 An editor build or player run requires separate authorization and an

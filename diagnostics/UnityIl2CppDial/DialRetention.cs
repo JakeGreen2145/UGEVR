@@ -6,6 +6,72 @@ using UnityEngine.SceneManagement;
 
 namespace UGEVR.Examples
 {
+    // One fixed reflected getter. Only the existing typed operation can edit.
+    internal sealed class LateDial
+    {
+        readonly Thread owner = Thread.CurrentThread;
+        readonly ProbeDial target;
+        readonly PropertyInfo level;
+        readonly DialLookup scope;
+        readonly AuthoringHandle handle;
+        internal readonly int Generation;
+        internal readonly Scene Scene;
+        internal int Reads { get; private set; }
+        internal bool Closed { get; private set; }
+
+        internal static string Mode(string[] args)
+        {
+            var flags = Array.FindAll(args, arg => arg == "-ugevrDialProbe" || arg == "-ugevrDialLateProbe");
+            return flags.Length == 1 ? flags[0] : null;
+        }
+
+        internal LateDial(ProbeDial supplied, int generation, LateDial previous)
+        {
+            DialScenario.Require(previous == null ? generation == 1 :
+                previous.Closed && previous.Generation + 1 == generation && previous.target == null,
+                "generation order");
+            target = supplied;
+            Generation = generation;
+            Scene = target.gameObject.scene;
+            DialRetention.CheckMetadata(typeof(ProbeDial));
+            level = typeof(ProbeDial).GetProperty("Level",
+                BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance);
+            DialScenario.Require(DialLookup.Open(owner, target, out scope, true, 37) == AuthoringStatus.Unique,
+                                 "late approval");
+            DialScenario.Require(scope.Lookup(out handle) == AuthoringStatus.Unique &&
+                (previous == null || previous.handle.Selector.Matches(handle.Selector)), "late selector");
+            int ignored;
+            if (previous != null)
+                DialScenario.Require(scope.Read(previous.handle, out ignored) == AuthoringStatus.Stale,
+                                     "foreign handle reached replacement");
+        }
+
+        internal bool TryRead(int generation, out int value)
+        {
+            value = 0;
+            if (Thread.CurrentThread != owner || Closed || generation != Generation) return false;
+            AuthoringHandle current;
+            if (scope.Lookup(out current) != AuthoringStatus.Unique || !ReferenceEquals(current, handle)) return false;
+            value = (int)level.GetValue(target, null);
+            ++Reads;
+            return true;
+        }
+
+        internal void Edit()
+        {
+            DialScenario.Require(Thread.CurrentThread == owner && !Closed && Reads == 1 &&
+                scope.ApplyOnce(handle) == AuthoringStatus.Complete && target.Calls == 1 &&
+                target.Captured == 37, "late edit");
+        }
+
+        internal void Close()
+        {
+            DialScenario.Require(Thread.CurrentThread == owner && !Closed &&
+                scope.Revoke() == AuthoringStatus.Complete, "late revoke");
+            Closed = true;
+        }
+    }
+
     // The driver outlives the two additive scenes. Neither a saved numeric ID
     // nor the structural selector can authorize a new instance.
     internal sealed class DialRetention
