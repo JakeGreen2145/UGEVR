@@ -228,6 +228,19 @@ EYE_STATE = {
     "release": "System.Void UnityEngine.RenderTexture::Release()",
     "destroy": "System.Void UnityEngine.Object::Destroy(UnityEngine.Object)",
 }
+ACTIVE_TARGETS = {
+    "get": "UnityEngine.RenderTexture UnityEngine.RenderTexture::GetActive()",
+    "set": "System.Void UnityEngine.RenderTexture::SetActive(UnityEngine.RenderTexture)",
+}
+BINDING_STEPS = {
+    "save_active": ("save_active", "get"), "restore_active": ("restore_active", "set"),
+    "get": ("get",), "set": ("set",),
+    "read_target": ("read_target",), "bind_target": ("bind_target",),
+}
+BINDING_TYPES = {
+    "camera": ("read_target", "bind_target"),
+    "texture": tuple(BINDING_STEPS),
+}
 TARGET_SETUP = {
     "limit": "System.Int32 UnityEngine.SystemInfo::get_maxTextureSize()",
     "constructor": "System.Void UnityEngine.RenderTexture::.ctor(System.Int32,System.Int32,System.Int32,"
@@ -261,6 +274,68 @@ RESOURCE_EDGES = {
     "create_this": (RESOURCE_TARGETS["constructor"], RESOURCE_TARGETS["create"]),
     "destroy_zero": (EYE_STATE["destroy"], RESOURCE_TARGETS["destroy"]),
 }
+
+
+def binding_pattern(step, symbol, target):
+    """Use placeholders for the build-local type suffixes, preserving pointer types."""
+    if step == "save_active":
+        return (f"RT * V_0 = NULL; {{ RT * L_0 = {target}(NULL); V_0 = L_0; "
+                "goto IL_0009; } IL_0009: { RT * L_1 = V_0; return L_1; }")
+    if step == "restore_active":
+        return f"{{ RT * L_0 = ___value0; {target}(L_0, NULL); return; }}"
+    result, parameters, args = {
+        "get": ("RT *", "", ""),
+        "set": ("void", "RT *", "___rt0"),
+        "read_target": ("RT *", "CAM *", "__this"),
+        "bind_target": ("void", "CAM *, RT *", "__this, ___value0"),
+    }[step]
+    signature = ACTIVE_TARGETS[step] if step in ACTIVE_TARGETS else EYE_STATE[step]
+    api = signature.split(" ", 1)[1]
+    invoke = f"_il2cpp_icall_func({args});"
+    if result != "void":
+        invoke = f"{result} retVal = {invoke} return retVal;"
+    return (f"typedef {result} (*{symbol}_ftn) ({parameters}); static {symbol}_ftn _il2cpp_icall_func; "
+            f"if (!_il2cpp_icall_func) _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall "
+            f'("{api}"); {invoke}')
+
+
+def binding_observations(index):
+    signatures = {**EYE_STATE, **ACTIVE_TARGETS}
+    bodies = {k: evidence(index, sig) for k, sig in ACTIVE_TARGETS.items()}
+    calls = dict.fromkeys(BINDING_STEPS, "unresolved")
+    types = {}
+    for step, names in BINDING_STEPS.items():
+        if any(not index.get(signatures[name]) for name in names):
+            continue
+        symbol, body = index[signatures[step]]
+        target = index[signatures[names[1]]][0] if len(names) == 2 else None
+        calls[step] = "not_observed"
+        expected = "body_only" if target else "engine_dispatch_marker"
+        if evidence(index, signatures[step]) != expected:
+            continue
+        # Require one consistent type per role before normalizing. Never let
+        # literal placeholder names stand in for a generated type.
+        text = " ".join(body.split())
+        found = {}
+        for role, keys in BINDING_TYPES.items():
+            if step not in keys:
+                continue
+            prefix, placeholder = ("Camera", "CAM") if role == "camera" else ("RenderTexture", "RT")
+            matches = set(re.findall(rf"\b{prefix}_t[0-9A-F]+\b", text))
+            if len(matches) != 1 or re.search(rf"\b{placeholder}\b", text):
+                break
+            found[role] = matches.pop()
+            text = text.replace(found[role], placeholder)
+        else:
+            if text == binding_pattern(step, symbol, target):
+                calls[step] = "call_marker"
+                types[step] = found
+    for role, keys in BINDING_TYPES.items():
+        # Never export build-local suffixes as cross-build identities.
+        calls[role] = "unresolved"
+        if all(k in types for k in keys):
+            calls[role] = "same_type" if len({types[k][role] for k in keys}) == 1 else "different_type"
+    return dict(bodies=bodies, calls=calls)
 
 
 def resource_call(index, edge):
@@ -524,7 +599,7 @@ def enrich(report, exe, player):
             wanted = {m["signature"] for m in facts["interop_methods"]}
             index = definitions(sources(folder, hashes), wanted.union(
                 EYE_STATE.values(), TARGET_SETUP.values(), RESOURCE_TARGETS.values(), BUFFER_LIFETIME.values(),
-                EVENT_TARGETS.values(), OBJECT_TARGETS.values()))
+                EVENT_TARGETS.values(), OBJECT_TARGETS.values(), ACTIVE_TARGETS.values()))
             result = "inspected"
         else:
             result = "not_inspected"
@@ -550,6 +625,7 @@ def enrich(report, exe, player):
         facts["generated_callback_paths"] = callback_paths(index)
         facts["generated_camera_paths"] = camera_paths(index)
         facts["generated_object_checks"] = object_observations(index)
+        facts["generated_bindings"] = binding_observations(index)
         facts["generated_render_events"] = dict(
             bodies={name: evidence(index, sig) for name, sig in EVENT_TARGETS.items()},
             calls={name: event_step(index, name) for name in EVENT_STEPS})
@@ -818,6 +894,39 @@ def resource_evidence(facts, state, extra):
     return dict(result, bodies=bodies, calls=calls)
 
 
+def retained_bindings(facts, eye):
+    state = eye["source_state"]
+    view = dict(state=state, bodies={}, calls={}, bound="unknown", restored="unknown")
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_bindings" in facts:
+            raise ValueError("Texture binding checks require inspected source.")
+        return view
+    if "generated_bindings" not in facts:
+        return dict(view, state="not_recorded")
+    raw = facts["generated_bindings"]
+    bodies, calls = raw["bodies"], raw["calls"]
+    if (set(raw) != {"bodies", "calls"} or bodies.keys() != ACTIVE_TARGETS.keys()
+            or calls.keys() != BINDING_STEPS.keys() | BINDING_TYPES.keys()
+            or not set(bodies.values()) <= GENERATED_BODIES):
+        raise ValueError("Invalid texture binding inventory.")
+    known = {**eye["generated"], **bodies}
+    for step, keys in BINDING_STEPS.items():
+        expected = "body_only" if len(keys) == 2 else "engine_dispatch_marker"
+        if any(known[k] in ("not_observed", "ambiguous", "not_recorded") for k in keys):
+            allowed = {"unresolved"}
+        elif known[step] == expected:
+            allowed = {"call_marker", "not_observed"}
+        else:
+            allowed = {"not_observed"}
+        if calls[step] not in allowed:
+            raise ValueError("Inconsistent texture binding call.")
+    for role, keys in BINDING_TYPES.items():
+        complete = all(calls[k] == "call_marker" for k in keys)
+        if calls[role] not in (("same_type", "different_type") if complete else ("unresolved",)):
+            raise ValueError("Inconsistent texture binding type.")
+    return dict(view, bodies=bodies, calls=calls)
+
+
 def target_evidence(facts, state):
     methods = {r["signature"]: r for r in facts["interop_methods"]}
     draw = {k: methods[sig] for k, sig in EYE_DRAW.items()}
@@ -1064,6 +1173,7 @@ def capability_evidence(report):
         result["camera_paths"] = retained_camera_paths(facts, result["camera_read"])
         result["object_checks"] = retained_object_checks(facts, result["camera_read"])
         result.update(target_evidence(facts, dispatch["state"]))
+        result["texture_bindings"] = retained_bindings(facts, result["eye_target"])
     return result
 
 
@@ -1244,6 +1354,7 @@ def report_snapshot(path):
                        camera_read=capabilities["camera_read"], eye_target=capabilities["eye_target"],
                        camera_paths=capabilities["camera_paths"],
                        object_checks=capabilities["object_checks"],
+                       texture_bindings=capabilities["texture_bindings"],
                        resource_lifecycle=capabilities["resource_lifecycle"],
                        buffer_lifetime=capabilities["buffer_lifetime"],
                        render_events=capabilities["render_events"],
@@ -1303,6 +1414,7 @@ def compare_reports(original, prepared):
     buffers = lifecycle_changes("buffer_lifetime", BUFFER_LIFETIME, BUFFER_STEPS)
     events = lifecycle_changes("render_events", EVENT_TARGETS, EVENT_STEPS)
     objects = lifecycle_changes("object_checks", OBJECT_TARGETS, OBJECT_STEPS)
+    bindings = lifecycle_changes("texture_bindings", ACTIVE_TARGETS, {**BINDING_STEPS, **BINDING_TYPES})
     camera = method_changes(first["camera_paths"]["checks"], second["camera_paths"]["checks"],
                             POSE_CHECKS, label="check")
     changes = Counter((row["before"], row["after"]) for row in wrappers["changes"])
@@ -1313,6 +1425,8 @@ def compare_reports(original, prepared):
     dispatch = dict(source_relation="not_comparable", changes={})
     if previous and current:
         same = old_sources == new_sources
+        if same and any(view["changes"] for view in bindings.values()):
+            raise ValueError("Conflicting texture bindings for the same generated sources.")
         if same and any(view["changes"] for view in objects.values()):
             raise ValueError("Conflicting object checks for the same generated sources.")
         if same and any(view["changes"] for view in resources.values()):
@@ -1351,6 +1465,7 @@ def compare_reports(original, prepared):
                 callback_path_comparison=paths,
                 camera_path_comparison=camera,
                 object_comparison=objects,
+                binding_comparison=bindings,
                 resource_comparison=resources,
                 buffer_comparison=buffers,
                 event_comparison=events,
