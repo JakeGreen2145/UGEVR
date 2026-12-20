@@ -79,8 +79,12 @@ failures, and an authored synthetic image. Read-only replay of all 16 #580
 eye images separately confirmed desktop repaint exclusion. [Managed HUD recovery replay](ui-capture-boundaries.md#cooperative-hud-frame-recovery)
 also verified that a partial replacement leaves the prior complete image
 visible, recovery promotes a complete replacement, and source or target
-loss revokes stale frames. Private IMGUI pixels from a Unity player remain
-unverified.
+loss revokes stale frames. [Managed presented-frame input replay](ui-capture-boundaries.md#confirm-input-for-the-presented-hud-frame)
+verified one synthetic confirm edge for a current frame and neutral rearm
+after focus, source, target, reset or resource loss. A failed draw kept the
+receipt for the still-visible image. Old receipts stayed invalid even when
+the backing texture was reused. Private IMGUI pixels from a Unity player
+remain unverified.
 
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
 

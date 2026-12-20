@@ -3,7 +3,8 @@ import tempfile
 import unittest
 
 from diagnostics.replay_cooperative_imgui_evidence import (
-    RECOVERY_TRACE, TRACE, replay_managed, replay_recovery, replay_retained,
+    CONFIRM_TRACE, RECOVERY_TRACE, TRACE,
+    replay_managed, replay_presented_input, replay_recovery, replay_retained,
 )
 from tests import test_world_canvas_evidence as world_checks
 
@@ -98,3 +99,39 @@ class CooperativeHudRecoveryReplayChecks(ManagedDrawFixture):
         (self.root / "trace.txt").write_text(RECOVERY_TRACE.replace("source-revoked\n", ""), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "restoration trace"):
             replay_recovery(self.root)
+
+
+class CooperativeHudPresentedInputReplayChecks(unittest.TestCase):
+    def setUp(self):
+        self.evidence = CooperativeHudRecoveryReplayChecks()
+        self.evidence.setUp()
+        self.addCleanup(self.evidence.doCleanups)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.trace = self.root / "confirm-trace.txt"
+        self.trace.write_text(CONFIRM_TRACE, encoding="utf-8")
+        recovery = self.root / "recovery"
+        recovery.mkdir()
+        for path in self.evidence.root.iterdir():
+            (recovery / path.name).write_bytes(path.read_bytes())
+
+    def test_exact_receipts_and_six_intended_edges(self):
+        result = replay_presented_input(self.root)
+        self.assertEqual(result["accepted"], [
+            "first-press", "retained-press", "continuous-route-press",
+            "focus-press", "source-press", "resource-press",
+        ])
+
+    def test_stale_receipt_and_held_rearm_refused(self):
+        for denied in ("reused-stale", "focus-return-held", "reset-same-route-held", "resource-return-held"):
+            with self.subTest(denied=denied):
+                self.trace.write_text(CONFIRM_TRACE.replace(denied + " 0", denied + " 1"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "confirm trace"):
+                    replay_presented_input(self.root)
+
+    def test_input_trace_does_not_replace_frame_evidence(self):
+        path = self.root / "recovery" / "after-failure.rgba"
+        path.write_bytes(bytes(16 * 12 * 4))
+        with self.assertRaisesRegex(ValueError, "failed back-buffer"):
+            replay_presented_input(self.root)

@@ -24,6 +24,39 @@ RECOVERY_TRACE = (
 )
 RECOVERY_FILES = {"ordinary-before.rgba", "first.rgba", "after-failure.rgba",
                   "recovered.rgba", "ordinary-after.rgba", "trace.txt"}
+CONFIRM_TRACE = """no-frame-neutral 0
+open-held 0
+open-neutral 0
+first-press 1
+held-tail 0
+before-failure-neutral 0
+retained-press 1
+replaced-stale 0
+replaced-held 0
+replaced-neutral 0
+continuous-route-press 1
+reused-stale 0
+focus-off 0
+focus-return-held 0
+focus-neutral 0
+focus-press 1
+before-draw-neutral 0
+in-draw-denied 0
+after-draw-held 0
+before-reset-neutral 0
+reset-same-route-held 0
+reset-neutral 0
+source-lost 0
+source-return-held 0
+source-neutral 0
+source-press 1
+target-return-held 0
+target-neutral 0
+resource-lost 0
+resource-return-held 0
+resource-neutral 0
+resource-press 1
+"""
 BLUE = bytes((0, 0, 255))
 
 
@@ -72,6 +105,21 @@ def replay_recovery(directory):
     return {"scope": "managed cooperative HUD recovery", "frames": frame_digests(frames)}
 
 
+def replay_presented_input(directory):
+    files = {path.name: path for path in directory.iterdir()}
+    if directory.is_symlink() or set(files) != {"confirm-trace.txt", "recovery"} or any(
+        path.is_symlink() for path in files.values()
+    ) or not files["confirm-trace.txt"].is_file() or not files["recovery"].is_dir():
+        raise ValueError("unexpected cooperative HUD input inventory")
+    trace = files["confirm-trace.txt"].read_text(encoding="utf-8")
+    if trace != CONFIRM_TRACE:
+        raise ValueError("presented HUD confirm trace differs")
+    recovery = replay_recovery(files["recovery"])
+    return {"scope": "managed cooperative HUD presented input",
+            "accepted": [line[:-2] for line in trace.splitlines() if line.endswith(" 1")],
+            "frames": recovery["frames"]}
+
+
 def replay_retained(directory):
     checked = world_replay(directory)
     for name in FRAME_NAMES:
@@ -89,13 +137,17 @@ def replay_retained(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--retained", action="store_true", help="check #580 HUD eye repaint exclusion")
-    modes.add_argument("--recovery", action="store_true", help="check managed frame-transition evidence")
+    parser.set_defaults(replay=replay_managed)
+    modes.add_argument("--retained", dest="replay", action="store_const", const=replay_retained,
+                       help="check #580 HUD eye repaint exclusion")
+    modes.add_argument("--recovery", dest="replay", action="store_const", const=replay_recovery,
+                       help="check managed frame-transition evidence")
+    modes.add_argument("--presented-input", dest="replay", action="store_const", const=replay_presented_input,
+                       help="check managed confirm edges and frame recovery")
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        replay = replay_retained if args.retained else replay_recovery if args.recovery else replay_managed
-        print(json.dumps(replay(args.directory), indent=2, sort_keys=True))
+        print(json.dumps(args.replay(args.directory), indent=2, sort_keys=True))
     except (OSError, ValueError) as error:
         parser.exit(1, f"Cooperative IMGUI replay refused: {error}\n")
 
