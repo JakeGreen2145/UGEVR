@@ -55,11 +55,30 @@ class Checks(unittest.TestCase):
             log.write_text("V7_BUILD graphicsJobs=True MTRendering=True")
             o.save(root / "editor-exit.json", dict(exit=0, log=o.digest(log)))
             log.write_text("V7_BUILD graphicsJobs=False MTRendering=True")
-            with patch.object(o, "preflight"), patch.object(o, "run_once") as capture:
+            with patch.object(o, "preflight"), patch.object(o, "inputs", return_value=({}, "", False)), \
+                    patch.object(o, "run_once") as capture:
                 with self.assertRaisesRegex(ValueError, "Changed editor.log"):
                     o.observe(root, "unused")
                 capture.assert_called_once_with(root, "editor", o.commands(root)["editor"], root / "Project", 240)
             self.assertFalse((root / "build.json").exists())
+
+    def test_targets(self):
+        line = ("V7_TARGETS left=0000000000000004 right=0000000000000005 "
+                "before=7 value=8 completed=9 released=True")
+        offer = "V7_OFFER left=0000000000000004 right=0000000000000005"
+        good = LOG.replace("V7_QUEUE", offer + "\n" + line + "\nV7_QUEUE").replace("events=3", "events=4")
+        self.assertEqual(o.verify(good, True)["frameFence"], [7, 8, 9])
+        self.assertEqual(o.commands(Path("."), True)["player"], o.commands(Path("."))["player"] + ["-v7-targets"])
+        with self.assertRaises(ValueError):
+            o.verify(good)
+        with self.assertRaises(ValueError):
+            o.verify(LOG, True)
+        for old, new in ((offer, ""), (offer, offer.replace("0004", "0006")), (line, ""), (line, line + "\n" + line), ("events=4", "events=3"),
+                         ("0004 ", "0005 "), ("0005 ", "0000 "), ("before=7", "before=8"),
+                         ("value=8", "value=0"), ("completed=9", "completed=7"),
+                         ("completed=9", "completed=18446744073709551615"), ("released=True", "released=False")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                o.verify(good.replace(old, new), True)
 
     def test_receipt(self):
         self.assertEqual(o.verify(LOG)["events"], [71, 72])
@@ -74,7 +93,13 @@ class Checks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 o.verify(LOG + extra)
 
+    def test_target_replay(self):
+        self.roundtrip(True)
+
     def test_replay(self):
+        self.roundtrip(False)
+
+    def roundtrip(self, targets):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             base = root / "Project/Player"
@@ -90,10 +115,16 @@ class Checks(unittest.TestCase):
             files = {name: o.digest(base / plugin) for name in o.FILES}
             for src in o.SOURCES:
                 files[src] = o.digest(o.HERE / Path(src).name)
-            pin = o.save(root / "preflight.json", dict(editor=str(o.EDITOR), editorHash="a"*64, inputs=files))
-            for name, argv in o.commands(root).items():
+            pin = o.save(root / "preflight.json", dict(targets=targets, editor=str(o.EDITOR), editorHash="a"*64, inputs=files))
+            player_log = LOG
+            if targets:
+                player_log = LOG.replace("events=3", "events=4").replace("V7_QUEUE",
+                    "V7_OFFER left=0000000000000004 right=0000000000000005\n"
+                    "V7_TARGETS left=0000000000000004 right=0000000000000005 "
+                    "before=7 value=8 completed=9 released=True\nV7_QUEUE")
+            for name, argv in o.commands(root, targets).items():
                 log = root / (name + ".log")
-                log.write_text(LOG if name == "player" else "V7_BUILD graphicsJobs=False MTRendering=True")
+                log.write_text(player_log if name == "player" else "V7_BUILD graphicsJobs=False MTRendering=True")
                 request = o.save(root / (name + "-request.json"), argv + ["-logFile", str(log)])
                 key = o.save(root / (name + "-exit.json"), dict(exit=0, request=request, log=o.digest(log)))
                 if name == "editor":

@@ -7,7 +7,7 @@ namespace probe {
 using Microsoft::WRL::ComPtr;
 using namespace ugevr::d3d12;
 
-// One module, one pair. No borrowed Unity resources or implicit state assumptions.
+// One module, one pair. The direct queue only sees plugin-owned resources.
 struct Flight {
     static constexpr UINT width = 13, height = 7;
     static constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -21,9 +21,10 @@ struct Flight {
     std::optional<Transfer> transfer;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[2]{};
     UINT64 size{};
+    bool staged{};
     bool issued{}, signaled{}, queued{}, uncertain{};
 
-    bool Prepare(ID3D12Device* d, ID3D12CommandQueue* q) {
+    bool Prepare(ID3D12Device* d, ID3D12CommandQueue* q, bool bands = false) {
         device = d;
         queue = q;
         D3D12_HEAP_PROPERTIES heap{};
@@ -53,7 +54,8 @@ struct Flight {
             float color[] = {0, 0, 0, 1};
             draw->ClearRenderTargetView(handle, color, 0, nullptr);
             color[eye] = 1;
-            const D3D12_RECT patch = eye ? D3D12_RECT{6, 4, 12, 7} : D3D12_RECT{1, 0, 5, 2};
+            D3D12_RECT patch = eye ? D3D12_RECT{6, 4, 12, 7} : D3D12_RECT{1, 0, 5, 2};
+            if (bands) { patch.top = 0; patch.bottom = height; }
             draw->ClearRenderTargetView(handle, color, 1, &patch);
             handle.ptr += d->GetDescriptorHandleIncrementSize(rtv.Type);
         }
@@ -98,7 +100,7 @@ struct Flight {
         if (issued) return false;
         issued = true;
         ID3D12CommandList* commands[] = {draw.Get()};
-        queue->ExecuteCommandLists(1, commands);
+        if (!staged) queue->ExecuteCommandLists(1, commands);
         const Stereo pair{{eyes[0].Get(), rt}, {eyes[1].Get(), rt}, {target.Get(), rt}};
         const Result result = transfer->Copy(queue.Get(), 1, pair);
         queued = result == Result::Queued;
@@ -133,8 +135,8 @@ struct Flight {
                 const BYTE* row = static_cast<BYTE*>(bytes) + layout[eye].Offset + y * layout[eye].Footprint.RowPitch;
                 for (UINT x = 0; x < width; ++x) {
                     const BYTE* p = row + x * 4;
-                    const bool red = !eye && x >= 1 && x <= 4 && y <= 1;
-                    const bool green = eye && x >= 6 && x <= 11 && y >= 4;
+                    const bool red = !eye && x >= 1 && x <= 4 && (staged || y <= 1);
+                    const bool green = eye && x >= 6 && x <= 11 && (staged || y >= 4);
                     if (p[0] == 255 * red && p[1] == 255 * green && !p[2] && p[3] == 255)
                         ++matches[eye];
                 }

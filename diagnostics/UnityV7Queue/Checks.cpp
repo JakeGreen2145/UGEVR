@@ -12,7 +12,25 @@ IUnityGraphicsD3D12v7 v7{};
 IUnityGraphicsDeviceEventCallback changed;
 ID3D12Device* device;
 ID3D12CommandQueue* current;
-int configured, reads, unexpectedCalls;
+int configured, reads, unexpectedCalls, executed;
+bool swapped;
+ID3D12Fence* activeFrame;
+ID3D12CommandQueue* producer;
+Flight* fixture;
+ID3D12CommandList* transition;
+UINT64 UNITY_INTERFACE_API Execute(ID3D12GraphicsCommandList* commands, int count,
+                                   UnityGraphicsD3D12ResourceState* states) {
+    REQUIRE(step == Stage && GetCurrentThreadId() == report.boot && count == 2 && ++executed == 1);
+    for (int i = 0; i < count; ++i) {
+        REQUIRE(states[i].resource == fixture->eyes[swapped ? 1 - i : i].Get());
+        REQUIRE(states[i].expected == D3D12_RESOURCE_STATE_COPY_SOURCE &&
+                states[i].current == D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+    ID3D12CommandList* lists[] = {fixture->draw.Get(), transition, commands};
+    producer->ExecuteCommandLists(3, lists);
+    REQUIRE(SUCCEEDED(producer->Signal(activeFrame, 8)));
+    return 8;
+}
 bool duringRegister, duringConfig, duringRemoval;
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &gfx;
@@ -71,6 +89,47 @@ int main(int argc, char** argv) {
         return current;
     };
     UnityPluginLoad(&unity);
+    const bool targets = !std::strncmp(argv[1], "target", 6);
+    swapped = mode("target-pixels");
+    Flight draw;
+    ComPtr<ID3D12Resource> wrongFormat;
+    ComPtr<ID3D12Fence> original, gate, replacement;
+    ComPtr<ID3D12CommandQueue> writer;
+    ComPtr<ID3D12GraphicsCommandList> barrierList;
+    if (targets) {
+        REQUIRE(SUCCEEDED(d->CreateCommandQueue(&desc, IID_PPV_ARGS(&writer))));
+        REQUIRE(!Sources::Complete(7, 0, 8) && !Sources::Complete(7, 7, 8) &&
+                !Sources::Complete(7, 8, 7) && !Sources::Complete(7, 8, UINT64_MAX) &&
+                !Sources::Complete(7, UINT64_MAX, UINT64_MAX));
+        producer = writer.Get();
+        fixture = &draw;
+        REQUIRE(draw.Prepare(d.Get(), producer, true));
+        if (mode("target-format")) {
+            auto bad = draw.eyes[0]->GetDesc();
+            bad.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+            REQUIRE(SUCCEEDED(d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bad, Flight::rt,
+                                                          nullptr, IID_PPV_ARGS(&wrongFormat))));
+        }
+        REQUIRE(SUCCEEDED(d->CreateFence(7, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&original))));
+        REQUIRE(SUCCEEDED(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))));
+        REQUIRE(SUCCEEDED(d->CreateFence(80, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&replacement))));
+        activeFrame = original.Get();
+        v7.GetFrameFence = [] { return activeFrame; };
+        v7.ExecuteCommandList = Execute;
+        REQUIRE(SUCCEEDED(d->CreateCommandList(0, desc.Type, draw.allocator.Get(), nullptr,
+                                               IID_PPV_ARGS(&barrierList))));
+        for (auto& eye : draw.eyes) {
+            D3D12_RESOURCE_BARRIER b{};
+            b.Transition = {eye.Get(), 0, Flight::rt, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            barrierList->ResourceBarrier(1, &b);
+        }
+        REQUIRE(SUCCEEDED(barrierList->Close()));
+        transition = barrierList.Get();
+        REQUIRE(SUCCEEDED(writer->Wait(gate.Get(), 1)));
+    }
     // Main test thread emulates render and submission. A persistent issuer
     // thread calls the exported polling API, using events to avoid races.
     UnityRenderingEvent cb{};
@@ -85,7 +144,19 @@ int main(int argc, char** argv) {
             // A deadlocked inline or joined callback cannot reach next().
             if (WaitForSingleObject(wake, 10000) != WAIT_OBJECT_0) ExitProcess(3);
             if (stop) break;
+            if (targets && !report.issuer) {
+                auto* l = draw.eyes[0].Get();
+                auto* right = draw.eyes[1].Get();
+                REQUIRE(!V7Offer(nullptr, right) && !V7Offer(l, l));
+                REQUIRE(V7Offer(swapped ? right : l, swapped ? l : wrongFormat ? wrongFormat.Get() : right));
+                REQUIRE(!V7Offer(l, right));
+            }
             result = V7Next(&cb, &id, &r);
+            if (targets && result == 2) {
+                UINT64 before{}, value{}, completed{};
+                REQUIRE(V7Completion(&before, &value, &completed));
+                REQUIRE(before == 7 && value == 8 && completed == 8);
+            }
             SetEvent(done);
         }
     });
@@ -97,7 +168,43 @@ int main(int argc, char** argv) {
     REQUIRE(next() == 1 && id == 0 && cb);
     cb(id);
     REQUIRE(!reads && !unexpectedCalls);
-    if (duringRegister || duringConfig) {
+    if (targets) {
+        REQUIRE(next() == 1 && id == 71);
+        cb(id);
+        REQUIRE(reads == 1 && next() == 1 && id == 0 && step == Stage);
+        auto stage = cb;
+        if (mode("target-thread")) std::thread(cb, id).join();
+        else cb(id);
+        if (mode("target-format") || mode("target-thread")) {
+            REQUIRE(!executed && failed && !flight->issued);
+            REQUIRE(SUCCEEDED(gate->Signal(1)));
+        } else {
+            REQUIRE(executed == 1 && next() == 0 && !flight->issued && reads == 1);
+            if (mode("target-reset")) {
+                changed(kUnityGfxDeviceEventBeforeReset);
+                current = other.Get();
+            }
+            if (mode("target-fence") || mode("target-reset")) activeFrame = replacement.Get();
+            REQUIRE(next() == 0 && sources && !flight->issued && reads == 1);
+            REQUIRE(SUCCEEDED(gate->Signal(1)));
+            const auto start = GetTickCount64();
+            while (original->GetCompletedValue() != 8) REQUIRE(GetTickCount64() - start < 5000);
+            if (!mode("target-reset")) {
+                REQUIRE(next() == 1 && id == 72);
+                if (mode("target-stale")) stage(0);
+                if (mode("target-queue")) current = other.Get();
+                cb(id);
+                if (mode("target-pass") || mode("target-old") || swapped) {
+                    REQUIRE(next() == 0 && sources && flight->issued && Transfer::Collect() == 1);
+                    if (mode("target-old")) {
+                        changed(kUnityGfxDeviceEventBeforeReset);
+                        current = other.Get();
+                        REQUIRE(next() == 0 && reads == 2 && sources);
+                    }
+                } else REQUIRE(failed && !flight->issued);
+            }
+        }
+    } else if (duringRegister || duringConfig) {
         REQUIRE(registered && configured == (duringConfig ? 1 : 0) && !flight);
     } else if (!mode("missing")) {
         REQUIRE(configured == 2 && next() == 1 && id == 71);
@@ -130,9 +237,13 @@ int main(int argc, char** argv) {
     const auto start = GetTickCount64();
     while (next() == 0) REQUIRE(GetTickCount64() - start < 5000);
     REQUIRE(result == 1 && cb && id == 0 && step == Marker);
+    if (targets) REQUIRE(sources && flight && flight->Retired());
     if (duringRemoval) REQUIRE(verified && flight && flight->Retired());
     cb(id);
-    REQUIRE(next() == (mode("pass") ? 2 : -1));
+    REQUIRE(next() == (mode("pass") || mode("target-pass") ? 2 : -1));
+    REQUIRE(!sources);
+    if (swapped) REQUIRE(r.events == 4 && r.matches[0] == 21 && r.matches[1] == 21);
+    if (mode("target-pass")) REQUIRE(r.events == 4 && r.matches[0] == 91 && r.matches[1] == 91);
     REQUIRE(!changed && !flight && !unexpectedCalls && !Transfer::Collect() && r.marker == r.boot);
     if (mode("pass")) REQUIRE(r.matches[0] == 91 && r.matches[1] == 91 && r.events == 3);
     if (mode("old")) REQUIRE(r.resets == 2 && reads == 2 && !r.matches[0] && !r.matches[1]);

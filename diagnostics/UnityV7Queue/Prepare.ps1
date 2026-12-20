@@ -1,5 +1,5 @@
 # Offline only. No editor, player or runtime invocation.
-param([Parameter(Mandatory)][string]$Root)
+param([Parameter(Mandatory)][string]$Root, [switch]$Targets)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
@@ -34,7 +34,8 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin compilation failed' }
     & $tools.Compiler @flags "$PSScriptRoot\Checks.cpp" d3d12.lib dxgi.lib /FeChecks.exe
     if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
-    foreach ($mode in 'pass','old','missing','type','swap','stale','reset','foreign','register','configure','unregister') {
+    foreach ($mode in 'pass','old','missing','type','swap','stale','reset','foreign','register','configure','unregister',
+                      'target-pass','target-thread','target-format','target-fence','target-reset','target-stale','target-queue','target-old','target-pixels') {
         & .\Checks.exe $mode
         if ($LASTEXITCODE) { throw "WARP refusal $mode" }
     }
@@ -98,7 +99,7 @@ static class CheckHost
     foreach ($file in (Get-ChildItem $project -File -Recurse)) {
         $inputs[$file.FullName.Substring($project.Length+1).Replace('\','/')] = (Get-FileHash -LiteralPath $file.FullName).Hash
     }
-    [ordered]@{ editor=$editor; editorHash=(Get-FileHash $editor).Hash; headers=$hashes; inputs=$inputs } |
+    [ordered]@{ targets=$Targets.IsPresent; editor=$editor; editorHash=(Get-FileHash $editor).Hash; headers=$hashes; inputs=$inputs } |
         ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$stage\preflight.json"
     "Prepared V7Queue offline $((Get-FileHash "$stage\preflight.json").Hash)"
 } finally {

@@ -1,6 +1,6 @@
 # Unity 6 D3D12 direct queue observation
 
-This disposable Windows x64 Mono player tests one plugin-owned stereo pair on
+By default this disposable Windows x64 Mono player tests one plugin-owned stereo pair on
 the queue returned by the exact Unity v7 table. The installed 6000.0.64f1
 PluginAPI declares both v7 and v8. Only the v7 GUID
 `4624B0DA41B64AAC:915AABCB9BC3F0D3` is accepted. The installed headers do
@@ -52,10 +52,29 @@ On refusal the player prints all seven values and exits 1. Native boot
 and bind must independently run off the issuer before queue submission.
 Replay additionally requires one engine startup line with
 `kGfxThreadingModeThreaded` before the accepted host and queue rows.
-Missing or different engine text fails replay. That exact positive line
-remains a proposed acceptance criterion until observed in this player.
+Missing or different engine text fails replay.
 The offline x64 guard check measures the sequential layout and rejects
 eight incompatible cases. Synthetic logs do not qualify a runtime mode.
+
+## Retained #593 acceptance
+
+The third candidate `914a2dd` passed once on Unity 6000.0.64f1, frozen
+base `4f735403`, executed with main at `2e55f72`. The unchanged generated
+boot file still contained mode 6. The player actually reported
+`kGfxThreadingModeThreaded`, the boolean was true and the managed mode
+was MultiThreaded. Issuer 54788 differed from render and submission
+thread 5564. Configured events 13 and 14 retained the same DIRECT queue.
+Each eye matched 91 of 91 pixels, with original retirement and marker,
+zero resets and numeric zero editor, player, observer and replay exits.
+
+The first replay preflight stopped before spawning because main had
+advanced to `7b85f70`. After review of the three disjoint #606 paths,
+one offline replay completed. The player did not run again. Two final
+process snapshots found zero owned residuals after reconciling 219
+identities. The individual record digest was
+`97dd6a911adaa7d13a15054ca66aa8547329f32151bf2599d0cba4fb3b89b01d`.
+Use the original revision to replay that profile. This evidence covers
+plugin-owned textures only. Neither earlier refusal is reclassified.
 
 ## Boundary
 
@@ -69,7 +88,7 @@ identity before any submission. The issuer must be different. Unity may
 combine rendering and submission on one thread. All work is serialized and
 each callback is armed once. No command recording state is borrowed.
 
-The second event issues two asymmetric render-target clears, the production
+In the default profile the second configured event issues two asymmetric render-target clears, the production
 [stereo transfer](../../src/D3D12Transfer.cpp) into a two-slice texture,
 and an ordered readback on that same queue. Every texture belongs to this
 fixture. The left red rectangle covers eight pixels at the top, the right
@@ -91,6 +110,45 @@ ordering for this player only. It cannot independently detect every possible
 concurrent host submitter. It gives no permission to use a queue outside
 that callback, and no evidence about Unity-owned eye states, the general
 plugin's shutdown path, IL2CPP, OpenXR or compositor delivery.
+
+## Unity target handoff (separate proposal)
+
+Pass `-Targets` to the offline preparation command below to bind the new
+profile in the preflight. Only that profile adds `-v7-targets` to the player
+request. It requires a separate review and grant. No live target handoff
+has been observed. Use a fresh disposable project and one pair within the
+same 20-second scene bound.
+
+1. After host admission, upload two patterns into distinct Unity-owned
+   linear RGBA8, one-mip, single-sample 13 by 7 render textures. The left
+   eye has four red columns starting at x=1 and the right has six green
+   columns starting at x=6. All other pixels are opaque black. Keep the
+   upload and render textures alive and check their target identities on
+   every poll. There is no resize, reuse or camera state change.
+2. Offer the pair once. After queue binding, a separate callback on the
+   original render thread calls v7 `ExecuteCommandList` with two tracked
+   states, each COPY_SOURCE before and after. It copies into two private
+   textures, explicitly transitioning each from RENDER_TARGET to COPY_DEST
+   and back. This callback never reads the command queue.
+3. Wait passively for the original Unity frame fence. Require a finite
+   value strictly above the prior completion and an observation at or above
+   that value. An invalid returned value leaves the lease pinned. Only the
+   configured submission callback can consume the staged pair, after
+   rechecking the frame fence, device, queue, LUID, thread and notifications.
+   Skip the default native clears. Both eyes must match all 91 pixels.
+4. Require original DIRECT retirement and an empty collector before the
+   marker releases native references. Only then release both render
+   textures. Replay requires matching `V7_OFFER` and `V7_TARGETS` identities,
+   ordered fence values, confirmed release and four events before the
+   marker. Stop on the first divergence. Uncertain work stays retained.
+
+WARP simulates the host on a second independently blocked writer queue.
+The test checks the two state declarations, holds each fence in turn and
+refuses a foreign staging thread, wrong format, stale callback, replaced
+frame fence, reset during staging, swapped queue and reset after submit.
+Swapped pixels must fail even with both signals completed. This fixture
+cannot supply a compositor writer fence, presentation identity or reuse
+acknowledgement. External delivery remains a [separate requirement](../../docs/openxr-final-surface-evidence.md).
 
 ## Offline
 
@@ -151,7 +209,7 @@ python -B "$probe\observe.py" replay $root --preflight-sha256 $pin
 
 Require numeric zero exits throughout, a single accepted V7_QUEUE receipt
 with nonzero device, queue, adapter and thread identities, three completed
-events before teardown, no device notifications and matching independent
+events for the default profile or four for targets before teardown, no device notifications and matching independent
 replay. Stop at first discrepancy. Preserve requests, exits, logs, inventory
 and replay. Independently reconcile all owned descendants and keep custody
 through uncertain cleanup. No other players, registrations, external XR,

@@ -21,7 +21,65 @@ IUnityGraphics* graphics;
 IUnityGraphicsD3D12v7* api;
 Flight* flight; // Process lifetime on uncertain retirement. No DLL destructor.
 Receipt report{};
-enum Step { Boot, Bind, Submit, Marker, Closed };
+enum Step { Boot, Bind, Stage, Submit, Marker, Closed };
+
+// One offer per process. Managed ownership lasts through the final render marker.
+// Unity tracks both source states. Only private textures go to the DIRECT callback.
+struct Sources {
+    ComPtr<ID3D12Resource> input[2];
+    ComPtr<ID3D12Fence> frame;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    UnityGraphicsD3D12ResourceState states[2]{};
+    UINT64 before{}, value{}, completed{};
+    bool sent{};
+
+    bool Record() {
+        auto* d = flight->device.Get();
+        if (!api->ExecuteCommandList || !api->GetFrameFence || !(frame = api->GetFrameFence())) return false;
+        ComPtr<ID3D12Device> owner;
+        if (FAILED(frame->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != d ||
+            FAILED(d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
+            FAILED(d->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr,
+                                        IID_PPV_ARGS(&list)))) return false;
+        constexpr auto src = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        constexpr auto dst = D3D12_RESOURCE_STATE_COPY_DEST;
+        for (UINT i = 0; i < 2; ++i) {
+            auto* in = input[i].Get();
+            const auto desc = in->GetDesc();
+            if (FAILED(in->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != d ||
+                desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+                desc.Width != Flight::width || desc.Height != Flight::height ||
+                desc.DepthOrArraySize != 1 || desc.MipLevels != 1 ||
+                desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
+                !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
+                (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS))
+                return false;
+            states[i] = {in, src, src};
+            auto* out = flight->eyes[i].Get();
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Transition = {out, 0, Flight::rt, dst};
+            list->ResourceBarrier(1, &barrier);
+            list->CopyResource(out, in);
+            barrier.Transition = {out, 0, dst, Flight::rt};
+            list->ResourceBarrier(1, &barrier);
+        }
+        return SUCCEEDED(list->Close());
+    }
+
+    static bool Complete(UINT64 start, UINT64 required, UINT64 observed) {
+        return start < required && required <= observed && observed != UINT64_MAX;
+    }
+
+    bool Retired() {
+        if (!sent) return true;
+        if (FAILED(flight->device->GetDeviceRemovedReason())) return false;
+        completed = frame->GetCompletedValue();
+        return Complete(before, value, completed);
+    }
+};
+Sources* sources; // Never release unconfirmed GPU work during DLL teardown.
+UINT64 observation[3]{};
 Step step = Boot;
 bool armed, failed, registered, unloaded, verified;
 static_assert(std::atomic<UINT>::is_always_lock_free);
@@ -56,6 +114,21 @@ bool Initialize() {
     return !notifications.load();
 }
 
+bool StageInputs() {
+    if (!sources || !flight || sources->sent || report.boot != GetCurrentThreadId() ||
+        registry->Get<IUnityGraphics>() != graphics || graphics->GetRenderer() != kUnityGfxRendererD3D12 ||
+        registry->Get<IUnityGraphicsD3D12v7>() != api || !api->GetDevice ||
+        api->GetDevice() != flight->device.Get() || FAILED(flight->device->GetDeviceRemovedReason()) ||
+        notifications.load() || !sources->Record()) return false;
+    sources->before = sources->frame->GetCompletedValue();
+    if (sources->before == UINT64_MAX || api->GetFrameFence() != sources->frame.Get() ||
+        notifications.load()) return false;
+    sources->sent = true;
+    sources->value = api->ExecuteCommandList(sources->list.Get(), 2, sources->states);
+    return !notifications.load() && api->GetFrameFence() == sources->frame.Get() &&
+           sources->value > sources->before && sources->value != UINT64_MAX;
+}
+
 bool Direct(Step action) {
     if (registry->Get<IUnityGraphics>() != graphics || graphics->GetRenderer() != kUnityGfxRendererD3D12 ||
         registry->Get<IUnityGraphicsD3D12v7>() != api || notifications.load() ||
@@ -77,6 +150,11 @@ bool Direct(Step action) {
         flight = new (std::nothrow) Flight;
         return flight && flight->Prepare(d, q);
     }
+    if (sources) {
+        if (!sources->sent || !sources->Retired() || !api->GetFrameFence ||
+            api->GetFrameFence() != sources->frame.Get()) return false;
+        flight->staged = true;
+    }
     return flight && d == flight->device.Get() && q == flight->queue.Get() &&
            report.luid == luid && report.submit == report.bind && !notifications.load() && flight->Submit();
 }
@@ -96,13 +174,20 @@ void UNITY_INTERFACE_API Deliver(int id) {
     const DWORD tid = GetCurrentThreadId();
     if (tid == report.issuer || notifications.load()) failed = true;
     if constexpr (action == Marker) {
-        if (tid != report.boot || tid == report.issuer || (flight && !flight->Retired())) {
+        if (tid != report.boot || tid == report.issuer || (sources && !sources->Retired()) || (flight && !flight->Retired())) {
             failed = true;
             return;
         }
         if (registered) graphics->UnregisterDeviceEventCallback(Changed);
         if (notifications.load()) failed = true;
         registered = false;
+        if (sources) {
+            observation[0] = sources->before;
+            observation[1] = sources->value;
+            observation[2] = sources->completed;
+            delete sources;
+            sources = nullptr;
+        }
         delete flight;
         flight = nullptr;
         report.marker = tid;
@@ -112,10 +197,11 @@ void UNITY_INTERFACE_API Deliver(int id) {
     if constexpr (action == Boot) report.boot = tid;
     if constexpr (action == Bind) report.bind = tid;
     if constexpr (action == Submit) report.submit = tid;
-    if (!failed && !(action == Boot ? Initialize() : Direct(action))) failed = true;
+    if (!failed && !(action == Boot ? Initialize() : action == Stage ? StageInputs() : Direct(action))) failed = true;
     if (notifications.load()) failed = true;
     ++report.events;
-    step = failed || action == Submit ? Marker : action == Boot ? Bind : Submit;
+    step = failed || action == Submit ? Marker : action == Boot ? Bind :
+           action == Bind && sources ? Stage : Submit;
 }
 }
 
@@ -134,6 +220,29 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
 }
 
 #define EXPORT extern "C" UNITY_INTERFACE_EXPORT
+// A rejected offer never transfers ownership. No queue or Unity APIs on the issuer.
+EXPORT int V7Offer(ID3D12Resource* left, ID3D12Resource* right) {
+    std::lock_guard lock(guard);
+    if (!left || !right || left == right || !registry || unloaded || failed || armed ||
+        report.issuer || step != Boot || sources) return 0;
+    sources = new (std::nothrow) Sources;
+    if (!sources) return 0;
+    report.issuer = GetCurrentThreadId();
+    sources->input[0] = left;
+    sources->input[1] = right;
+    return 1;
+}
+
+EXPORT int V7Completion(UINT64* before, UINT64* value, UINT64* completed) {
+    std::lock_guard lock(guard);
+    if (!before || !value || !completed || unloaded || failed || !verified || notifications.load() ||
+        report.issuer != GetCurrentThreadId() || step != Closed || !observation[1]) return 0;
+    *before = observation[0];
+    *value = observation[1];
+    *completed = observation[2];
+    return 1;
+}
+
 // -2 unresolved, -1 clean refusal, 0 waiting, 1 issue callback, 2 verified.
 EXPORT int V7Next(UnityRenderingEvent* callback, int* id, Receipt* receipt) {
     std::lock_guard lock(guard);
@@ -149,6 +258,7 @@ EXPORT int V7Next(UnityRenderingEvent* callback, int* id, Receipt* receipt) {
     if (armed) return 0;
     if (step == Closed) return verified && !failed ? 2 : -1;
     if (failed && step != Boot) step = Marker;
+    if (sources && sources->sent && !sources->Retired()) return 0;
     if (step == Marker && flight) {
         if (!flight->Retired()) return 0;
         if (!failed && !verified) {
@@ -156,7 +266,7 @@ EXPORT int V7Next(UnityRenderingEvent* callback, int* id, Receipt* receipt) {
             if (!verified) failed = true;
         }
     }
-    const UnityRenderingEvent handlers[]{Deliver<Boot>, Deliver<Bind>, Deliver<Submit>, Deliver<Marker>};
+    const UnityRenderingEvent handlers[]{Deliver<Boot>, Deliver<Bind>, Deliver<Stage>, Deliver<Submit>, Deliver<Marker>};
     *id = Event(step);
     *callback = handlers[step];
     armed = true;
