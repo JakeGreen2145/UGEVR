@@ -104,6 +104,15 @@ static class CylindricalChecks
             new Position(400,400,1),new Position(400,0,1)},400,400);
         pointer.Sample(caster,owner,flat,new Vector2(300,100),true,true,false,default);
         Trace("Aup Aend Bexit");
-        Console.WriteLine("PASS cylindrical ray center, arc and height edges, pose, misses, event-camera coordinates and capture recovery");
+        using var ordered=new SyntheticUguiPointer(events,caster,allowDrop:false,orderedInput:true);
+        caster.Leaf=a;
+        var orderedRay=Ray(-HalfArc*.5,-.5);
+        ordered.SampleCurvedOrdered(1,caster,owner,map,orderedRay,true,true,false,default);
+        ordered.SampleCurvedOrdered(2,caster,owner,map,orderedRay,true,true,true,default);
+        ordered.SampleCurvedOrdered(1,caster,owner,map,orderedRay,false,false,false,default);
+        ordered.SampleCurvedOrdered(3,caster,owner,map,orderedRay,true,true,false,default);
+        ordered.Dispose();
+        Trace("Aenter Adown Ainit Aup Aclick Aexit");
+        Console.WriteLine("PASS cylindrical ray center, arc and height edges, pose, misses, event-camera coordinates, ordered samples and capture recovery");
     }
 }

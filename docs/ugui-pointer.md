@@ -134,6 +134,15 @@ Duplicate or older edits and context reports are ignored. A gap drops prior
 neutral, so neither append nor backspace can act until a valid neutral
 sample. A current focus or owner change still interrupts the channel.
 
+## Optional ordered pointer input
+
+A buffered host can opt into `orderedInput` and call `SampleOrdered` or
+`SampleCurvedOrdered` with a single positive, consecutive sequence across
+both surfaces. Older, duplicate and unsequenced samples are ignored. A gap
+cancels the owned press or drag and consumes the gap sample, including any
+release or scroll. A later neutral sample is required before another press.
+Cleanup sends the owed up, end-drag and exit events without click or drop.
+
 ## Offline replay
 
 From the repository root in Windows PowerShell:

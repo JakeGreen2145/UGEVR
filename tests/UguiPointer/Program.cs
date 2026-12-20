@@ -173,7 +173,29 @@ static class Program
         }
         DropSample(false,false); DropSample(true,false); DropSample(false,true); dropPointer.Cancel();
         Check("Aenter Adown Ainit Aexit Benter Aup Bexit");
-        Console.WriteLine("PASS 252000 pixel centres, click, captured drag, owned drop, scroll, loss, reparenting, neutral rearm and release interruption");
+        using var ordered=new SyntheticUguiPointer(events,caster,allowDrop:true,orderedInput:true);
+        var orderedOwner=new object();
+        void Feed(long seq,bool pressed,bool moved=false,bool scroll=false,bool focused=true)
+        {
+            caster.Leaf=moved?dropLeaf:leaf;
+            ordered.SampleOrdered(seq,caster,orderedOwner,map,new Vector2(moved?550:50,90),
+                true,focused,pressed,scroll?new Vector2(1,-2):default);
+        }
+        Feed(1,false); Feed(2,true); Feed(1,false,focused:false);
+        Feed(4,false,scroll:true); // Drop the gap sample, including release and scroll.
+        Check("Aenter Adown Ainit Aup Aexit");
+        Feed(3,false); Feed(5,true); Feed(6,false);
+        Check("Aenter");
+        Feed(7,true); Feed(8,true,true);
+        Check("Adown Ainit Aexit Benter Abegin Adrag");
+        Feed(10,false,true,true);
+        Check("Aup Aend Bexit");
+        ordered.Sample(caster,orderedOwner,map,new Vector2(50,90),true,true,false,default);
+        Feed(11,true); Feed(12,false);
+        Check("Aenter");
+        Feed(13,true); Feed(14,false); ordered.Dispose();
+        Check("Adown Ainit Aup Aclick Aexit");
+        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, click, owned drop, scroll, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();
