@@ -64,6 +64,29 @@ The first three lack those specific names in the inspected plugin and
 subsystem directories.
 Neither absence nor presence establishes active XR, graphics API or compatibility.
 
+## Can Ori use the cooperative declaration reader?
+
+**No current candidate has a qualified layout.** Ori shares metadata
+version 24 with the cooperative camera, but its native product version
+is `2018.4.24.47605`. The [declaration reader](il2cpp-admission.md)
+requires `2019.4.31.23231`. The other three candidates have version 27.
+
+The [offline CLI test](../tests/test_il2cpp_admission.py) pairs the
+2018 native version with synthetic metadata that passes the 2019
+positive control. Even with four matching hashes and a readable test
+wrapper, the declaration result is `unsupported_layout` and the source
+reader skips the generated files. This tests refusal without assuming
+anything about the actual 2018 table offsets or stripped members.
+
+To qualify a declaration comparison for Ori, first verify attributable
+2018.4.24f1 metadata definitions against a cooperative build of that
+revision with known type, field and method identities. Then require a
+separately authorized stationary copy matching the retained four-file
+identity above. Check the metadata digest before interpreting any rows.
+The retained report alone cannot supply those bytes. A declaration match
+would still leave wrapper availability, native callability, actual
+rendering and launch eligibility as separate questions.
+
 ## Missing evidence
 
 None of the four roots has BepInEx, its generated interop CoreModule, the
