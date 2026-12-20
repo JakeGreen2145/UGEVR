@@ -53,7 +53,7 @@ class Routing(unittest.TestCase):
         fixture = "diagnostics/UguiPointer/"
         files = [fixture + name for name in ("PointerGame.cs", "SentinelModule.cs",
                                              "test_verify.py", "verify.py", "Prepare.ps1")] + ["docs/ugui-pointer.md"]
-        head = "7ea225238e3806b721f85f6a645163770b6f1e14"
+        head = "b07bc9f66e118c5a3a83d8a7cb99c7c0691a29c5"
         scope = "ugui-pointer-visible-d3d11"
         candidate = dict(subject(*files), pr=705, head=head, dependencies={})
         plan = r.plan(candidate)
@@ -62,7 +62,8 @@ class Routing(unittest.TestCase):
         self.assertEqual(plan["exclusive"], [scope])
         self.assertFalse(r.evaluate(candidate, **dict(decisions(candidate), exclusive={}))["ready"])
 
-        for stale_head in ("33e2490d42b8b8552ea92f6fe80265b3af775bb7", "e" * 40):
+        for stale_head in ("33e2490d42b8b8552ea92f6fe80265b3af775bb7",
+                           "7ea225238e3806b721f85f6a645163770b6f1e14", "e" * 40):
             stale = r.plan(dict(candidate, head=stale_head))
             self.assertEqual(stale["route"], "triage")
             self.assertEqual(stale["exclusive"], [])
