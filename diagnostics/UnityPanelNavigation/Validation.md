@@ -112,6 +112,25 @@ game Canvas, submit the target to a headset, or extract world-space or IMGUI
 content. Actual pixels and alpha await a separately authorized Unity run.
 The retained #580 result remains bound to its original fixture revision.
 
+The original `panel-navigation-12d6d76` player exited zero, and independent
+replay refused its `UI/Default` half-alpha image. The 4,096 opaque marker
+pixels were RGBA `(255,0,0,255)`. The 4,096 half-alpha marker pixels were
+`(128,0,0,64)`. Both captures had 45,056 transparent black pixels outside
+the marker. This is consistent with applying the same source-alpha factor
+to the color and alpha channels over a transparent clear: for source
+coverage 0.5, red becomes 0.5 and destination alpha becomes 0.25. The raw
+bytes do not identify the original shader pass declaration.
+
+The successor uses an [authored coverage shader](ScreenCameraCoverage.shader)
+only for the private capture marker. It uses straight source RGB with
+source-alpha color factors and separate coverage factors `One` and
+`OneMinusSrcAlpha` for the alpha channel. At 0.5 coverage over transparent
+black, both stored premultiplied red and stored alpha should be near 128.
+Replay still refuses alpha 64, missing coverage, wrong color and leaked
+scene pixels. This is a fixture material contract. An arbitrary game
+material can produce a different output alpha. The successor shader's
+actual Unity output needs separate qualification.
+
 ## Offline commands
 
 Run the combined check from the clean fixture checkout after any desktop compiler pause ends.
@@ -130,7 +149,7 @@ python -B -m unittest discover -s diagnostics/UnityPanelNavigation -p test_verif
 powershell -NoProfile -File diagnostics/UnityPanelNavigation/Stage.ps1 -Destination X:/private/new-panel-navigation-stage
 ```
 
-Staging copies the complete compile inventory from a clean checkout and records the revision and source hashes. It does not invoke Unity. The offline check requires the same built-in IMGUI, UI and VR modules in the staged manifest and reference compile. The Python tests use authored pixels and include hidden-frame mutation, crossed eye, wrong preview, HUD or world marker loss, and unrestored stereo negatives.
+Staging copies the complete compile inventory and the authored coverage shader from a clean checkout and records the revision and source hashes. It does not invoke Unity. The offline check requires the same built-in IMGUI, UI and VR modules in the staged manifest and reference compile. The Python tests use authored pixels and include hidden-frame mutation, crossed eye, wrong preview, HUD or world marker loss, and unrestored stereo negatives.
 
 The original `panel-navigation-3922e87` attempt failed before the fixture compiled because the validator launched a different editor command. Its successor `panel-navigation-3922e87-r1` used the correct command and failed with CS1069 because the staged manifest omitted the built-in VR module. Neither attempt reached the panel player or yielded paired pixels.
 

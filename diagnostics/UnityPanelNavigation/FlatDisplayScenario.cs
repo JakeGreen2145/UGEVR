@@ -13,25 +13,26 @@ internal sealed class FlatDisplayScenario
     readonly RigidPose desktop = new RigidPose(new Position(0,0,0),Orientation.Identity);
     readonly RigidPose opening = new RigidPose(new Position(.09,0,0),Orientation.Yaw(.04));
     readonly Matrix4x4 projection = Matrix4x4.Perspective(60,4f/3,.05f,50);
-    readonly Shader shader,hudBlendShader;
+    readonly Shader shader,hudBlendShader,captureCoverageShader;
     readonly string directory;
     Camera camera;
     Canvas hud,world,unrelated;
     RectTransform hudRoot;
     Texture2D readback;
 
-    FlatDisplayScenario(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,string directory)
+    FlatDisplayScenario(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,Shader captureCoverageShader,string directory)
     {
         this.eyes=eyes;
         this.shader=shader;
         this.hudBlendShader=hudBlendShader;
+        this.captureCoverageShader=captureCoverageShader;
         this.directory=directory;
         origin.Recenter("true",opening);
     }
 
-    internal static Action Run(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,string output,Func<int> imguiPaints)
+    internal static Action Run(RenderTexture[] eyes,Shader shader,Shader hudBlendShader,Shader captureCoverageShader,string output,Func<int> imguiPaints)
     {
-        var scenario=new FlatDisplayScenario(eyes,shader,hudBlendShader,Path.Combine(output,"display-transitions"));
+        var scenario=new FlatDisplayScenario(eyes,shader,hudBlendShader,captureCoverageShader,Path.Combine(output,"display-transitions"));
         try
         {
             scenario.Capture();
@@ -242,6 +243,8 @@ internal sealed class FlatDisplayScenario
 
     void CaptureScreenCameraHud()
     {
+        if (!captureCoverageShader || !captureCoverageShader.isSupported)
+            throw new InvalidOperationException("Expected the authored coverage-alpha capture shader.");
         const int layer=29,width=256,height=192;
         const string folder="screen-camera-hud";
         var path=Path.Combine(directory,folder);
@@ -262,7 +265,7 @@ internal sealed class FlatDisplayScenario
         root.planeDistance=2;
         root.gameObject.layer=layer;
         var group=root.gameObject.AddComponent<CanvasGroup>();
-        Marker(root,"Screen-camera red capture marker",Color.red,new Vector2(.5f,.5f),32,hudBlendShader).layer=layer;
+        Marker(root,"Screen-camera red capture marker",Color.red,new Vector2(.5f,.5f),32,captureCoverageShader).layer=layer;
 
         void Ordinary(string name)
         {

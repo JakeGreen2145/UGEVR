@@ -113,6 +113,7 @@ class OracleChecks(unittest.TestCase):
         check_screen_camera_capture(images.__getitem__)
         interior = (100 * 256 + 120) * 4
         for name, offset, wrong, error in (
+            ("half.rgba", interior, bytes((128, 0, 0, 64)), "half-alpha"),
             ("half.rgba", interior, bytes((128, 0, 0, 255)), "half-alpha"),
             ("half.rgba", interior, bytes((255, 0, 0, 128)), "half-alpha"),
             ("opaque.rgba", interior, bytes(4), "opaque HUD interior"),

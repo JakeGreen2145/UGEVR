@@ -325,8 +325,8 @@ def check_screen_camera_capture(read):
             full_pixel = opaque[offset:offset + 4]
             half_pixel = half[offset:offset + 4]
             if 98 <= x < 158 and 66 <= y < 126:
-                # UI/Default outputs premultiplied RGB on a transparent
-                # clear. Check color and alpha independently in the interior.
+                # The dedicated shader writes premultiplied RGB with
+                # separate coverage alpha over the transparent clear.
                 if full_pixel != bytes((255, 0, 0, 255)):
                     raise ValueError("Isolated opaque HUD interior differs")
                 red, green, blue, alpha = half_pixel
