@@ -132,3 +132,33 @@ back-buffer draw, a distinct complete replacement, exact ordinary pixels,
 and the revocation trace. This is managed synthetic evidence. GPU buffer
 contents, Unity player appearance, and compositor delivery remain outside
 the test.
+
+
+## Confirm input for the presented HUD frame
+
+A cooperative host can obtain `CurrentPresentation(source, ordinaryTarget)`
+and draw its `Texture`. Pass that same receipt to
+`CooperativeHudConfirm.Sample` with the active source, ordinary target,
+focus state and synthetic confirm level. Only a new edge after a valid
+neutral sample returns true. The host owns the resulting action. The
+interface does not poll keys, send gameplay input, or emulate a pointer.
+
+A failed replacement keeps the same receipt for the still-visible frame.
+A complete replacement gets its own receipt even when it reuses a texture.
+Submitting an outdated receipt, losing focus, or sampling during a capture
+disarms confirm. A source change, ordinary-target change, reset, or observed
+loss creates a new route and requires neutral before another action. Regular
+frame refreshes on the same route can carry one armed edge forward when the
+host always supplies the current receipt.
+
+The managed private-target control records the exact accept/refuse trace
+and the existing frame recovery sequence. Replay requires both.
+
+```powershell
+dotnet run --project tests/ManagedBoundary -c Release -- --cooperative-hud-input X:/private/new-hud-input
+python -B -m diagnostics.replay_cooperative_imgui_evidence --presented-input X:/private/new-hud-input
+```
+
+This proves the cooperative synthetic confirm gate against managed buffers.
+It does not establish gameplay routing, native IMGUI pixels, or compositor
+delivery.

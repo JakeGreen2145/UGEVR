@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Ugevr;
+using UnityEngine;
+
+internal static class CooperativeHudConfirmChecks
+{
+    internal static void Run(Action<bool,string> check,string evidence=null)
+    {
+        var first=new RenderTexture {width=16,height=12};
+        var second=new RenderTexture {width=16,height=12};
+        var ordinary=new RenderTexture {width=16,height=12};
+        var otherTarget=new RenderTexture {width=16,height=12};
+        var source=new object();
+        var otherSource=new object();
+        var trace=new List<string>();
+        var previous=RenderTexture.active;
+        var previousCamera=Camera.current;
+        Action draw=null;
+        var frames=new CooperativeHudFrames(first,second,_ => draw?.Invoke());
+        var confirm=new CooperativeHudConfirm(frames);
+
+        void Sample(string name,bool expected,CooperativeHudFrames.Presentation presented,bool down,
+                    bool focused=true,object activeSource=null,RenderTexture target=null)
+        {
+            bool accepted=confirm.Sample(presented,activeSource ?? source,target ?? ordinary,focused,down);
+            check(accepted==expected,name);
+            trace.Add(name+" "+(accepted?"1":"0"));
+        }
+
+        try
+        {
+            Camera.current=null;
+            RenderTexture.active=ordinary;
+            Sample("no-frame-neutral",false,null,false);
+            frames.Render(true,source,ordinary);
+            var initial=frames.CurrentPresentation(source,ordinary);
+            Sample("open-held",false,initial,true);
+            Sample("open-neutral",false,initial,false);
+            Sample("first-press",true,initial,true);
+            Sample("held-tail",false,initial,true);
+            Sample("before-failure-neutral",false,initial,false);
+            draw=() => {throw new InvalidOperationException("controlled replacement failure");};
+            bool failed=false;
+            try {frames.Render(true,source,ordinary);}
+            catch(InvalidOperationException error) when(error.Message=="controlled replacement failure") { failed=true; }
+            check(failed && ReferenceEquals(frames.CurrentPresentation(source,ordinary),initial),
+                "failed draw preserves the exact presented receipt as well as its texture");
+            Sample("retained-press",true,initial,true);
+            draw=null;
+            frames.Render(true,source,ordinary);
+            var replacement=frames.CurrentPresentation(source,ordinary);
+            Sample("replaced-stale",false,initial,true);
+            Sample("replaced-held",false,replacement,true);
+            Sample("replaced-neutral",false,replacement,false);
+            frames.Render(true,source,ordinary);
+            var reused=frames.CurrentPresentation(source,ordinary);
+            check(reused.Texture==initial.Texture && !ReferenceEquals(reused,initial),
+                "a reused backing texture gets a distinct presentation receipt");
+            Sample("continuous-route-press",true,reused,true);
+            Sample("reused-stale",false,initial,true);
+            Sample("focus-off",false,reused,false,false);
+            Sample("focus-return-held",false,reused,true);
+            Sample("focus-neutral",false,reused,false);
+            Sample("focus-press",true,reused,true);
+
+            Sample("before-draw-neutral",false,reused,false);
+            draw=() => Sample("in-draw-denied",false,reused,true);
+            frames.Render(true,source,ordinary);
+            draw=null;
+            var afterDraw=frames.CurrentPresentation(source,ordinary);
+            Sample("after-draw-held",false,afterDraw,true);
+            Sample("before-reset-neutral",false,afterDraw,false);
+            frames.Reset();
+            frames.Render(true,source,ordinary);
+            var afterReset=frames.CurrentPresentation(source,ordinary);
+            Sample("reset-same-route-held",false,afterReset,true);
+            Sample("reset-neutral",false,afterReset,false);
+
+            frames.Render(false,otherSource,ordinary);
+            Sample("source-lost",false,afterReset,true);
+            frames.Render(true,otherSource,ordinary);
+            var other=frames.CurrentPresentation(otherSource,ordinary);
+            Sample("source-return-held",false,other,true,true,otherSource);
+            Sample("source-neutral",false,other,false,true,otherSource);
+            Sample("source-press",true,other,true,true,otherSource);
+
+            frames.Render(false,otherSource,otherTarget);
+            RenderTexture.active=otherTarget;
+            frames.Render(true,otherSource,otherTarget);
+            var moved=frames.CurrentPresentation(otherSource,otherTarget);
+            Sample("target-return-held",false,moved,true,true,otherSource,otherTarget);
+            Sample("target-neutral",false,moved,false,true,otherSource,otherTarget);
+            second.created=false;
+            Sample("resource-lost",false,moved,true,true,otherSource,otherTarget);
+            second.created=true;
+            frames.Render(true,otherSource,otherTarget);
+            var recovered=frames.CurrentPresentation(otherSource,otherTarget);
+            Sample("resource-return-held",false,recovered,true,true,otherSource,otherTarget);
+            Sample("resource-neutral",false,recovered,false,true,otherSource,otherTarget);
+            Sample("resource-press",true,recovered,true,true,otherSource,otherTarget);
+        }
+        finally
+        {
+            RenderTexture.active=previous;
+            Camera.current=previousCamera;
+        }
+
+        if (evidence==null) return;
+        if (Directory.Exists(evidence) || File.Exists(evidence))
+            throw new InvalidOperationException("Use a fresh HUD presented-input evidence directory.");
+        Directory.CreateDirectory(evidence);
+        CooperativeHudFrameChecks.Run(check,Path.Combine(evidence,"recovery"));
+        File.WriteAllLines(Path.Combine(evidence,"confirm-trace.txt"),trace);
+    }
+}

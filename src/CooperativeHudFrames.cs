@@ -7,12 +7,24 @@ namespace Ugevr
     /// <summary>Publishes only complete cooperative HUD draws for the current host route.</summary>
     public sealed class CooperativeHudFrames
     {
+        public sealed class Presentation
+        {
+            public RenderTexture Texture { get; private set; }
+            internal readonly object Route;
+
+            internal Presentation(RenderTexture texture,object route)
+            {
+                Texture=texture;
+                Route=route;
+            }
+        }
+
         readonly RenderTexture[] buffers;
         readonly CooperativeImguiCapture[] captures;
         readonly int ownerThread=Thread.CurrentThread.ManagedThreadId;
         object source;
         RenderTexture ordinary;
-        int published=-1;
+        Presentation published;
         bool rendering;
 
         public CooperativeHudFrames(RenderTexture first,RenderTexture second,Action<RenderTexture> draw)
@@ -29,50 +41,55 @@ namespace Ugevr
             RequireIdle();
             if (!ReferenceEquals(source,activeSource) || !ReferenceEquals(ordinary,ordinaryTarget))
             {
-                published=-1;
+                published=null;
                 source=activeSource;
                 ordinary=ordinaryTarget;
             }
             if (!ValidRoute())
             {
-                published=-1;
+                published=null;
                 if (privatePass) throw new InvalidOperationException("HUD capture route lost its source or target.");
                 return false;
             }
             if (!privatePass) return false;
 
             // Never clear or draw into the currently published texture.
-            int candidate=published==0?1:0;
+            int candidate=published!=null && published.Texture==buffers[0]?1:0;
             rendering=true;
             try
             {
                 captures[candidate].Render(true,ordinary);
                 if (!ValidRoute())
                     throw new InvalidOperationException("HUD capture route changed during rendering.");
-                published=candidate;
+                published=new Presentation(buffers[candidate],published==null?new object():published.Route);
                 return true;
             }
             finally
             {
                 rendering=false;
-                if (!ValidRoute()) published=-1;
+                if (!ValidRoute()) published=null;
             }
         }
 
         /// <summary>Read on the owning thread. Use synchronously before another render or reset.</summary>
-        public RenderTexture Current(object activeSource,RenderTexture ordinaryTarget)
+        public RenderTexture Current(object activeSource,RenderTexture ordinaryTarget) =>
+            CurrentPresentation(activeSource,ordinaryTarget)?.Texture;
+
+        /// <summary>Identify the exact completed frame selected by the host for display.</summary>
+        public Presentation CurrentPresentation(object activeSource,RenderTexture ordinaryTarget)
         {
             RequireThread();
-            if (!ValidRoute()) published=-1;
-            return published>=0 && ReferenceEquals(source,activeSource) &&
-                ReferenceEquals(ordinary,ordinaryTarget)?buffers[published]:null;
+            if (!ValidRoute()) published=null;
+            return ReferenceEquals(source,activeSource) && ReferenceEquals(ordinary,ordinaryTarget)?published:null;
         }
+
+        internal bool Rendering => rendering;
 
         /// <summary>Revokes the visible frame before focus loss, teardown, or target recreation.</summary>
         public void Reset()
         {
             RequireIdle();
-            published=-1;
+            published=null;
             source=null;
             ordinary=null;
         }
