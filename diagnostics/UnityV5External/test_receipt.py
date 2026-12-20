@@ -552,7 +552,7 @@ class External(unittest.TestCase):
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, "operation order"):
                 verify(bad)
 
-    def projection_capture(self):
+    def projection_capture(self, *, resources=False):
         base, args, images, returns, store = self.image_capture(projections=True)
 
         def read(name):
@@ -585,6 +585,10 @@ class External(unittest.TestCase):
                     view["fov"][0] -= key["frame"] / 10000
         series = dict(clock="observer-ticks", imageLifetimesSha256=args["lifetime_sha256"],
                       lostEvents=0, projections=rows)
+
+        if resources:
+            args["series_sha256"] = store("projection-series.json", series)
+            return base, args, store, read
 
         def verify(data, pin=None):
             digest = store("projection-series.json", data)
@@ -664,6 +668,130 @@ class External(unittest.TestCase):
             bad["projections"][15]["layer"].update(change)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed projection layer"):
                 verify(bad)
+
+    def resource_capture(self):
+        base, args, store, read = self.projection_capture(resources=True)
+        transfer = read("transfers.json")
+        chain = read("color.json")["chain"]
+        formats = read("formats.json")
+        desc = dict(device=35, dimension="TEXTURE2D", extent=[1024, 1024], storage=28,
+                    arraySize=1, mipLevels=1, samples=1, quality=0, layout="UNKNOWN",
+                    flags="ALLOW_RENDER_TARGET")
+        history = dict(projectionSeriesSha256=args["series_sha256"], lostEvents=0,
+                       eyes=[dict(desc, texture=t, view=28) for t in (401, 402)],
+                       swapchain=[dict(desc, texture=t, arraySize=2) for t in (301, 302, 303)],
+                       pairs=[])
+        for n, pair in enumerate(transfer["pairs"], 1):
+            left, right = 500+2*n, 501+2*n
+            target = 301+(n+1)%3
+            staging = [dict(desc, texture=t, flags="NONE", heap="DEFAULT", committed=True, initial="COPY_DEST")
+                       for t in (left, right)]
+            unity = dict(fence=42, ticket=n*10+2, states=[
+                dict(texture=t, expected="COPY_SOURCE", current="COPY_SOURCE") for t in (401, 402)],
+                commands=[
+                    dict(op="CopyResource", source=401, target=left),
+                    dict(op="transition", texture=left, subresource=0, before="COPY_DEST", after="COPY_SOURCE"),
+                    dict(op="CopyResource", source=402, target=right),
+                    dict(op="transition", texture=right, subresource=0, before="COPY_DEST", after="COPY_SOURCE")])
+            private = dict(queue=41, fence=43, value=n, commands=[
+                dict(op="transition", texture=target, subresource="ALL", before="RENDER_TARGET", after="COPY_DEST"),
+                dict(op="CopyTextureRegion", source=left, sourceSlice=0, target=target,
+                     targetSlice=0, offset=[0, 0, 0], box=None),
+                dict(op="CopyTextureRegion", source=right, sourceSlice=0, target=target,
+                     targetSlice=1, offset=[0, 0, 0], box=None),
+                dict(op="transition", texture=target, subresource="ALL", before="COPY_DEST", after="RENDER_TARGET")])
+            history["pairs"].append(dict(key=pair["key"].copy(), staging=staging, unity=unity, private=private))
+
+        def verify(data, pin=None):
+            digest = store("resource-history.json", data)
+            return receipt.verify_resource_history(base, resource_sha256=pin or digest,
+                                                   expected_eyes=[401, 402], **args)
+
+        def check(data, eyes=None):
+            receipt._check_resources(data, [401, 402] if eyes is None else eyes, chain, formats, transfer)
+        return history, transfer, verify, check
+
+    def test_resource_history(self):
+        history, _, verify, _ = self.resource_capture()
+        for storage in (28, 27):
+            for eye in history["eyes"]:
+                eye["storage"] = storage
+            result = verify(history)
+            self.assertEqual((48, 48, 7), (result["checkedResourcePairs"], result["checkedProjections"],
+                                           result["key"]["frame"]))
+            self.assertFalse(result["resourceProvenanceVerified"])
+            self.assertFalse(result["openXRBindingVerified"])
+        with self.assertRaisesRegex(ValueError, "resource-history.json"):
+            verify(dict(history, lostEvents=1), result["resourceHistorySha256"])
+        for change, reason in ((dict(lostEvents=False), "incomplete resource"),
+                               (dict(projectionSeriesSha256="0"*64), "different projection series"),
+                               (dict(pairs=history["pairs"][:-1]), "resource pair count")):
+            with self.subTest(field=list(change)), self.assertRaisesRegex(ValueError, reason):
+                verify(dict(history, **change))
+        history["pairs"][-1]["private"]["commands"].pop()
+        with self.assertRaisesRegex(ValueError, "private copy commands"):
+            verify(history)  # valid new digest, missing final restoration
+
+    def test_resource_ownership(self):
+        history, trace, _, check = self.resource_capture()
+        check(history)
+        for eyes in ([401, 401], [41, 402], [401, 301], [402, 401], [True, 402]):
+            with self.subTest(eyes=eyes), self.assertRaises(ValueError):
+                check(history, eyes)
+        for group, change in (
+            ("eyes", dict(view=29)), ("eyes", dict(storage=27)), ("eyes", dict(samples=4)),
+            ("eyes", dict(mipLevels=2)), ("eyes", dict(device=36)), ("eyes", dict(quality=True)),
+            ("swapchain", dict(extent=[1023, 1024])), ("swapchain", dict(arraySize=1)),
+            ("swapchain", dict(storage=27)), ("swapchain", dict(layout="ROW_MAJOR")),
+            ("staging", dict(flags="ALLOW_RENDER_TARGET")), ("staging", dict(heap="UPLOAD")),
+            ("staging", dict(committed=False)),
+            ("staging", dict(initial="COPY_SOURCE")), ("staging", dict(texture=403)),
+        ):
+            bad = copy.deepcopy(history)
+            rows = bad["pairs"][0]["staging"] if group == "staging" else bad[group]
+            rows[1].update(change)
+            with self.subTest(group=group, change=change), self.assertRaisesRegex(ValueError, "descriptor"):
+                check(bad)
+        # Reuse across *different* frames passes the older per-pair identity check.
+        for other in (401, 502):
+            last = trace["pairs"][-1]["events"]
+            last[0]["outputs"][0] = last[2]["inputs"][0] = other
+            bad = copy.deepcopy(history)
+            pair = bad["pairs"][-1]
+            pair["staging"][0]["texture"] = other
+            pair["unity"]["commands"][0]["target"] = other
+            pair["unity"]["commands"][1]["texture"] = other
+            pair["private"]["commands"][1]["source"] = other
+            with self.assertRaisesRegex(ValueError, "reused staging allocation"):
+                check(bad)
+
+    def test_resource_commands(self):
+        history, _, _, check = self.resource_capture()
+        for phase, index, change in (
+            ("unity", 0, dict(source=402)), ("unity", 1, dict(before="COMMON")),
+            ("unity", 2, dict(op="ResolveSubresource")), ("unity", 3, dict(subresource=1)),
+            ("private", 0, dict(subresource=0)), ("private", 1, dict(targetSlice=1)),
+            ("private", 1, dict(sourceSlice=False)), ("private", 2, dict(offset=[0, 1, 0])),
+            ("private", 2, dict(box=[0, 0, 0, 1, 1, 1])), ("private", 2, dict(target=303)),
+            ("private", 3, dict(after="COMMON")),
+        ):
+            bad = copy.deepcopy(history)
+            bad["pairs"][-1][phase]["commands"][index].update(change)
+            with self.subTest(phase=phase, change=change), self.assertRaisesRegex(ValueError, "commands"):
+                check(bad)
+        for phase, change in (("unity", dict(ticket=11)), ("unity", dict(fence=43)),
+                              ("private", dict(queue=42)), ("private", dict(value=True))):
+            bad = copy.deepcopy(history)
+            bad["pairs"][0][phase].update(change)
+            with self.assertRaisesRegex(ValueError, "commands"):
+                check(bad)
+        bad = copy.deepcopy(history)
+        bad["pairs"][6]["unity"]["states"][1]["current"] = "RENDER_TARGET"
+        with self.assertRaisesRegex(ValueError, "Unity staging commands"):
+            check(bad)
+        history["pairs"][2]["key"]["revision"] += 1
+        with self.assertRaisesRegex(ValueError, "resource frame identity"):
+            check(history)
 
     def module_capture(self):
         base, journal, expected, args = self.retained()

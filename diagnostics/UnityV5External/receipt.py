@@ -483,3 +483,83 @@ def verify_projection_series(session, *, series_sha256, **lifetimes):
         previous = image["retirement"]["ticks"]
     return dict(result, projectionSeriesSha256=series_sha256, checkedProjections=len(rows),
                 projectionProvenanceVerified=False)
+
+
+def verify_resource_history(session, *, resource_sha256, expected_eyes, **projections):
+    """Check the single-sample V5 resource and command history against the submitted series."""
+    result = verify_projection_series(session, **projections)
+    history = xr.document(xr.read(session / "resource-history.json", resource_sha256))
+    xr.fields(history, "projectionSeriesSha256 lostEvents eyes swapchain pairs")
+    xr.exact(history["projectionSeriesSha256"], result["projectionSeriesSha256"], "different projection series")
+    xr.exact(history["lostEvents"], 0, "incomplete resource history")
+    pins = xr.document(xr.read(session / "pins.json", result["pinsSha256"]))
+    chain = xr.document(xr.read(session / "color.json", pins["color.json"]))["chain"]
+    formats = xr.document(xr.read(session / "formats.json", pins["formats.json"]))
+    trace = xr.document(xr.read(session / "transfers.json", result["transfersSha256"]))
+    _check_resources(history, expected_eyes, chain, formats, trace)
+    return dict(result, resourceHistorySha256=resource_sha256, checkedResourcePairs=len(history["pairs"]),
+                resourceProvenanceVerified=False)
+
+
+def _check_resources(history, expected_eyes, chain, formats, trace):
+    # Allocation identities cover the whole capture. Raw address reuse cannot
+    # distinguish the fresh committed staging objects created by V5Stage.
+    binding = trace["binding"]
+    device = binding["device"]
+    occupied = set(chain["textures"])
+    occupied.update(binding[k] for k in ("device", "queue", "unityFence", "privateFence"))
+    require(type(expected_eyes) is list and len(expected_eyes) == 2, "expected stereo resources")
+    for eye in expected_eyes:
+        identity = xr.integer(eye, 1, 2**64 - 1)
+        require(identity not in occupied, "aliased Unity eye")
+        occupied.add(identity)
+
+    rgba, typeless = 28, 27
+    xr.exact(formats["create"]["format"], rgba, "single-sample V5 format")
+
+    def texture(identity, storage, slices, flags):
+        return dict(texture=identity, device=device, dimension="TEXTURE2D", extent=chain["extent"],
+                    storage=storage, arraySize=slices, mipLevels=1, samples=1, quality=0,
+                    layout="UNKNOWN", flags=flags)
+
+    eyes = history["eyes"]
+    require(type(eyes) is list and len(eyes) == 2 and type(eyes[0]) is dict, "Unity eye records")
+    storage = xr.integer(eyes[0].get("storage"))
+    require(storage in (rgba, typeless), "Unity eye storage")
+    xr.exact(eyes, [dict(texture(eye, storage, 1, "ALLOW_RENDER_TARGET"), view=rgba)
+                    for eye in expected_eyes], "Unity eye descriptor")
+    xr.exact(history["swapchain"], [texture(t, rgba, 2, "ALLOW_RENDER_TARGET")
+                                    for t in chain["textures"]], "swapchain descriptors")
+    pairs = history["pairs"]
+    require(type(pairs) is list and len(pairs) == len(trace["pairs"]), "resource pair count")
+    for pair, transfer in zip(pairs, trace["pairs"]):
+        xr.fields(pair, "key staging unity private")
+        xr.exact(pair["key"], transfer["key"], "resource frame identity")
+        stage, _, copy, signal, _ = transfer["events"]
+        outputs = stage["outputs"]
+        require(occupied.isdisjoint(outputs), "reused staging allocation")
+        occupied.update(outputs)
+        xr.exact(pair["staging"], [dict(texture(t, rgba, 1, "NONE"), heap="DEFAULT", committed=True,
+                                        initial="COPY_DEST") for t in outputs], "staging descriptors")
+
+        # Copy.cpp records each full copy and its barrier before the next eye.
+        commands = []
+        for src, dst in zip(expected_eyes, outputs):
+            commands.extend([dict(op="CopyResource", source=src, target=dst),
+                             dict(op="transition", texture=dst, subresource=0,
+                                  before="COPY_DEST", after="COPY_SOURCE")])
+        states = [dict(texture=t, expected="COPY_SOURCE", current="COPY_SOURCE") for t in expected_eyes]
+        xr.exact(pair["unity"], dict(fence=stage["fence"], ticket=stage["ticket"],
+                                     states=states, commands=commands), "Unity staging commands")
+
+        # D3D12Transfer::Record takes staged inputs already in COPY_SOURCE.
+        target = copy["texture"]
+        commands = [dict(op="transition", texture=target, subresource="ALL",
+                         before="RENDER_TARGET", after="COPY_DEST")]
+        for index, source in enumerate(outputs):
+            commands.append(dict(op="CopyTextureRegion", source=source, sourceSlice=0,
+                                 target=target, targetSlice=index, offset=[0, 0, 0], box=None))
+        commands.append(dict(op="transition", texture=target, subresource="ALL",
+                             before="COPY_DEST", after="RENDER_TARGET"))
+        xr.exact(pair["private"], dict(queue=copy["queue"], fence=signal["fence"],
+                                       value=signal["value"], commands=commands), "private copy commands")
