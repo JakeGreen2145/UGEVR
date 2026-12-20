@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 # No caller arguments reach PowerShell. In particular the default probe mode
@@ -81,7 +82,29 @@ def v5_copy_warp():
     return b"\n".join(outputs)
 
 
+def local_input_offline():
+    folder = "diagnostics/UnityLocalInput/"
+    with tempfile.TemporaryDirectory(prefix="uli-") as scratch:
+        project = Path(scratch) / "p"
+        args = ("-Project", str(project))
+        run_check(folder + "Prepare.ps1", args, ())
+        run_check(folder + "Compile-Offline.ps1", args, ())
+        for target in ("Player", "Editor"):
+            assemblies = ["UnityEngine.UI", "Unity.InputSystem", "LocalInputFixture"]
+            if target == "Editor":
+                assemblies.append("LocalInputEditor")
+            for assembly in assemblies:
+                dll = project / "OfflineCompile" / target / (assembly + ".dll")
+                if not dll.is_file() or not dll.stat().st_size:
+                    raise ValueError("missing local input reference build")
+        return run_check(folder + "Test-Prepare.ps1", ("-Scratch", str(Path(scratch) / "t")),
+                         (b"Preparation checks passed: cache replacement isolated, unpinned archive refused, "
+                          b"UIElements pinned, NUnit suite omitted.",))
+
+
 def run(name):
+    if name == "local-input-offline":
+        return local_input_offline()
     if name == "sleep-eyes-offline":
         return run_check("diagnostics/UnityOpenXR/Sleep/TestSleepEyes.ps1", (), (
             b"PASS sleep eye callbacks, wake gap, exact targets, drain and 11 refusals",
@@ -159,6 +182,18 @@ def run(name):
             if (b"PASS independent local component compile against the managed injector and Unity references" not in lines
                     or b"PASS local component stereo, isolation, cancellation and receipt controls" not in lines):
                 raise ValueError("missing local action observer coverage")
+        jitter = ("WestConfirmObserver.cs", "ReadWestConfirmHost.ps1")
+        if any((folder / name).is_file() for name in jitter):
+            expected = []
+            for profile in (b"1", b"2"):
+                expected.extend((
+                    b"PASS West/Confirm jitter, cancellation and reconnect profile=" + profile + b" receipts=17",
+                    b"JITTER_HOST drained pairs=22 events=17 peer=0",
+                    b"OPENXR_ACTION native syncs=23 poses=92 spaces=4",
+                ))
+            prefixes = (b"PASS West/Confirm jitter,", b"JITTER_HOST drained", b"OPENXR_ACTION native syncs=23 ")
+            if [line for line in host.splitlines() if line.startswith(prefixes)] != expected:
+                raise ValueError("missing or unexpected West/Confirm profile evidence")
         binding_files = ("Bindings/Program.cs", "Bindings/Selection.csproj", "SelectBindings.ps1", "ReadBindings.ps1")
         if any((folder / name).is_file() for name in binding_files):
             if b"PASS game-bound action suggestions and sticky cancellation" not in host.splitlines():
