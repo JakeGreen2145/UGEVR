@@ -77,6 +77,29 @@ fragment inventory. It reads only the reports. A difference between two
 source sets for the same player warrants checking their provenance. It
 cannot establish native stripping, actual delivery or silence after removal.
 
+## Check eye texture allocation
+
+Use `target_allocation` in `--capabilities` or on either side of
+`--compare-reports` to trace the [eye renderer's allocation checks](../src/OpenXRBuiltInEyes.cs).
+The view uses 16 existing wrapper signatures. The generated-source reader
+now checks 14 additional signatures and reuses `IsCreated` and
+`GetNativeTexturePtr` from the eye target view.
+
+* Check `limit`, `constructor`, `hide`, `set_mips`, `set_samples` and `create`
+  before interpreting readback. The five-argument constructor must take
+  `RenderTextureFormat` and `RenderTextureReadWrite` after three integers.
+  Its body can forward elsewhere, so a body alone meets the presence check.
+* Inspect `created`, `width`, `height`, `format`, `srgb`, `depth`, `dimension`,
+  `get_samples`, `get_mips` and `pointer` separately. For example, an intact
+  sample-count setter does not establish a working getter.
+
+Older eligible reports show `not_recorded` for the observations their reader
+omitted. The comparison rejects partial inventories outside the two historical
+layouts and conflicting observations for identical sources. Without eligible
+source evidence the generated map stays empty. Even with every marker present,
+`allocated` and `linear_argb32` remain unknown. Only a running player can
+confirm the requested values and the texture it received.
+
 ## Check eye target restoration
 
 Read `eye_target` in `--capabilities` or on each side of `--compare-reports`.
