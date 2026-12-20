@@ -80,6 +80,29 @@ class Checks(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 o.verify(good.replace(old, new), True)
 
+    def series_log(self):
+        prefix, queue = LOG.rsplit("V7_QUEUE", 1)
+        rows = []
+        for i in range(6):
+            eyes = f"left={4+i//3*2:016x} right={5+i//3*2:016x}"
+            rows.extend(["V7_OFFER " + eyes, f"V7_SERIES frame={i+1} generation={1+i//3}",
+                         f"V7_TARGETS {eyes} before={3*i} value={3*i+1} completed={3*i+2} released={i in (2, 5)}",
+                         "V7_QUEUE" + (queue if i else queue.replace("events=3", "events=4")).strip("\n")])
+        return prefix + "\n".join(rows)
+
+    def test_series(self):
+        good = self.series_log()
+        self.assertEqual(o.verify(good, "series")["pairs"], 6)
+        self.assertEqual(o.commands(Path("."), "series")["player"][-1], "-v7-series")
+        with self.assertRaises(ValueError):
+            o.verify(good, True)
+        for bad in (good.replace("frame=2", "frame=1"), good.replace("before=9", "before=7"),
+                    good.replace("released=True", "released=False", 1), good.replace("0006 ", "0004 "),
+                    good.replace("0005 ", "0009 ", 2), good.replace("0003 pixels", "0009 pixels", 1),
+                    good.replace("91,91", "90,91", 1), good + "\n" + good.splitlines()[-1], good[:-20]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                o.verify(bad, "series")
+
     def test_receipt(self):
         self.assertEqual(o.verify(LOG)["events"], [71, 72])
         for old, new in (("6000.0", "6000.1"), ("Direct3D 12", "Direct3D 11"),
@@ -92,6 +115,9 @@ class Checks(unittest.TestCase):
         for extra in ("V7_QUEUE unresolved", "NullReferenceException: bad", LOG.splitlines()[-1]):
             with self.assertRaises(ValueError):
                 o.verify(LOG + extra)
+
+    def test_series_replay(self):
+        self.roundtrip("series")
 
     def test_target_replay(self):
         self.roundtrip(True)
@@ -115,9 +141,12 @@ class Checks(unittest.TestCase):
             files = {name: o.digest(base / plugin) for name in o.FILES}
             for src in o.SOURCES:
                 files[src] = o.digest(o.HERE / Path(src).name)
-            pin = o.save(root / "preflight.json", dict(targets=targets, editor=str(o.EDITOR), editorHash="a"*64, inputs=files))
+            pin = o.save(root / "preflight.json", dict(targets=targets is True, series=targets == "series",
+                                                       editor=str(o.EDITOR), editorHash="a"*64, inputs=files))
             player_log = LOG
-            if targets:
+            if targets == "series":
+                player_log = self.series_log()
+            elif targets:
                 player_log = LOG.replace("events=3", "events=4").replace("V7_QUEUE",
                     "V7_OFFER left=0000000000000004 right=0000000000000005\n"
                     "V7_TARGETS left=0000000000000004 right=0000000000000005 "
@@ -131,7 +160,17 @@ class Checks(unittest.TestCase):
                     build = o.save(root / "build.json", dict(preflight=pin, files=o.inventory(base), editor=key))
                 else:
                     o.save(root / "run.json", dict(build=build, player=key))
-            self.assertEqual(o.replay(root, pin)["pixels"], [91, 91])
+            result = o.replay(root, pin)
+            if targets == "series":
+                self.assertEqual(result["releases"], [3, 6])
+                for extra in (dict(targets=True), dict(series=1)):
+                    with tempfile.TemporaryDirectory() as variant:
+                        base_info = json.loads((root / "preflight.json").read_bytes())
+                        other = o.save(Path(variant) / "preflight.json", base_info | extra)
+                        with self.assertRaisesRegex(ValueError, "Conflicting profiles"):
+                            o.inputs(Path(variant), other)
+            else:
+                self.assertEqual(result["pixels"], [91, 91])
             with self.assertRaises(ValueError):
                 o.replay(root, "f"*64)
             (base / o.DLL.upper()).write_bytes(b"fixture")

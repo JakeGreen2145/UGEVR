@@ -124,7 +124,7 @@ struct Flight {
                SUCCEEDED(device->GetDeviceRemovedReason()) && Transfer::Collect() == 0;
     }
 
-    bool Verify(UINT (&matches)[2]) const {
+    bool Verify(UINT (&matches)[2], UINT frame = 0) const {
         if (!queued || !Retired()) return false;
         void* bytes = nullptr;
         const D3D12_RANGE range{0, size};
@@ -135,6 +135,12 @@ struct Flight {
                 const BYTE* row = static_cast<BYTE*>(bytes) + layout[eye].Offset + y * layout[eye].Footprint.RowPitch;
                 for (UINT x = 0; x < width; ++x) {
                     const BYTE* p = row + x * 4;
+                    if (frame) {
+                        const UINT stripe = (frame + 5 * eye) % width;
+                        if (p[0] == (eye ? 0 : frame) && p[1] == (eye ? frame : 0) &&
+                            p[2] == (x == stripe ? 255 : 0) && p[3] == 255) ++matches[eye];
+                        continue;
+                    }
                     const bool red = !eye && x >= 1 && x <= 4 && (staged || y <= 1);
                     const bool green = eye && x >= 6 && x <= 11 && (staged || y >= 4);
                     if (p[0] == 255 * red && p[1] == 255 * green && !p[2] && p[3] == 255)

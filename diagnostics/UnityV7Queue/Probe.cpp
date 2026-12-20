@@ -3,6 +3,7 @@
 #include <IUnityInterface.h>
 #include <IUnityGraphics.h>
 #include <IUnityGraphicsD3D12.h>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <new>
@@ -23,7 +24,7 @@ Flight* flight; // Process lifetime on uncertain retirement. No DLL destructor.
 Receipt report{};
 enum Step { Boot, Bind, Stage, Submit, Marker, Closed };
 
-// One offer per process. Managed ownership lasts through the final render marker.
+// One outstanding offer. Managed ownership lasts through the final render marker.
 // Unity tracks both source states. Only private textures go to the DIRECT callback.
 struct Sources {
     ComPtr<ID3D12Resource> input[2];
@@ -81,6 +82,16 @@ struct Sources {
 Sources* sources; // Never release unconfirmed GPU work during DLL teardown.
 UINT64 observation[3]{};
 Step step = Boot;
+// Keep original identities alive between markers. Never release on DLL detach.
+struct Series {
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> frame;
+    UINT64 pair[2]{};
+    UINT thread{};
+};
+Series* lease;
+UINT ordinal;
+bool acknowledged;
 bool armed, failed, registered, unloaded, verified;
 static_assert(std::atomic<UINT>::is_always_lock_free);
 std::atomic<UINT> notifications{};
@@ -123,6 +134,10 @@ bool StageInputs() {
     sources->before = sources->frame->GetCompletedValue();
     if (sources->before == UINT64_MAX || api->GetFrameFence() != sources->frame.Get() ||
         notifications.load()) return false;
+    if (lease) {
+        if (ordinal == 1) lease->frame = sources->frame;
+        else if (lease->frame.Get() != sources->frame.Get() || sources->before < observation[2]) return false;
+    }
     sources->sent = true;
     sources->value = api->ExecuteCommandList(sources->list.Get(), 2, sources->states);
     return !notifications.load() && api->GetFrameFence() == sources->frame.Get() &&
@@ -144,6 +159,13 @@ bool Direct(Step action) {
     const UINT64 luid = (UINT64(UINT(id.HighPart)) << 32) | id.LowPart;
     if (!luid || notifications.load()) return false;
     if (action == Bind) {
+        if (lease) {
+            if (ordinal == 1) {
+                lease->queue = q;
+                lease->thread = report.bind;
+            } else if (q != lease->queue.Get() || report.device != reinterpret_cast<UINT64>(d) ||
+                       report.luid != luid || report.bind != lease->thread) return false;
+        }
         report.luid = luid;
         report.device = reinterpret_cast<UINT64>(d);
         report.queue = reinterpret_cast<UINT64>(q);
@@ -163,10 +185,10 @@ int Event(Step action) {
     return action == Bind ? report.first : action == Submit ? report.first + 1 : 0;
 }
 
-template<Step action>
+template<Step action, UINT sequence>
 void UNITY_INTERFACE_API Deliver(int id) {
     std::lock_guard lock(guard);
-    if (unloaded || !armed || step != action || id != Event(action)) {
+    if (unloaded || !armed || ordinal != sequence || step != action || id != Event(action)) {
         failed = true;
         return;
     }
@@ -178,9 +200,14 @@ void UNITY_INTERFACE_API Deliver(int id) {
             failed = true;
             return;
         }
-        if (registered) graphics->UnregisterDeviceEventCallback(Changed);
         if (notifications.load()) failed = true;
-        registered = false;
+        if (!lease || failed || ordinal == 6) {
+            if (registered) graphics->UnregisterDeviceEventCallback(Changed);
+            registered = false;
+            if (notifications.load()) failed = true;
+            delete lease;
+            lease = nullptr;
+        }
         if (sources) {
             observation[0] = sources->before;
             observation[1] = sources->value;
@@ -237,10 +264,53 @@ EXPORT int V7Completion(UINT64* before, UINT64* value, UINT64* completed) {
     std::lock_guard lock(guard);
     if (!before || !value || !completed || unloaded || failed || !verified || notifications.load() ||
         report.issuer != GetCurrentThreadId() || step != Closed || !observation[1]) return 0;
+    acknowledged = true;
     *before = observation[0];
     *value = observation[1];
     *completed = observation[2];
     return 1;
+}
+
+// Each new offer follows both retirements, the marker and the issuer receipt.
+// The issuer preallocates both pairs and keeps their addresses disjoint.
+EXPORT int V7Series(UINT frame, ID3D12Resource* left, ID3D12Resource* right) {
+    std::lock_guard lock(guard);
+    if (!left || !right || left == right || !registry || unloaded || failed || armed ||
+        notifications.load() || sources || flight || frame != ordinal + 1 || frame > 6) return 0;
+    if (frame == 1) {
+        if (step != Boot || report.issuer || lease) return 0;
+        lease = new (std::nothrow) Series;
+        if (!lease) return 0;
+        report.issuer = GetCurrentThreadId();
+    } else {
+        if (!lease || !registered || step != Closed || !verified || !acknowledged ||
+            report.issuer != GetCurrentThreadId()) return 0;
+        auto* l = reinterpret_cast<ID3D12Resource*>(lease->pair[0]);
+        auto* r = reinterpret_cast<ID3D12Resource*>(lease->pair[1]);
+        if (frame == 4 ? (left == l || left == r || right == l || right == r)
+                       : (left != l || right != r)) return 0;
+    }
+    sources = new (std::nothrow) Sources;
+    if (!sources) { failed = true; return 0; }
+    sources->input[0] = left;
+    sources->input[1] = right;
+    lease->pair[0] = reinterpret_cast<UINT64>(left);
+    lease->pair[1] = reinterpret_cast<UINT64>(right);
+    acknowledged = verified = false;
+    ordinal = frame;
+    report.events = report.marker = report.bind = report.submit = 0;
+    report.matches[0] = report.matches[1] = 0;
+    if (frame > 1) step = Bind;
+    return 1;
+}
+
+// Unconfigured stage/marker IDs must remain zero. Distinct callback addresses
+// bind those events to their original pair even after the next offer is armed.
+template<UINT index>
+UnityRenderingEvent Handler(Step action) {
+    const UnityRenderingEvent callbacks[]{Deliver<Boot,index>, Deliver<Bind,index>, Deliver<Stage,index>,
+                                         Deliver<Submit,index>, Deliver<Marker,index>};
+    return callbacks[action];
 }
 
 // -2 unresolved, -1 clean refusal, 0 waiting, 1 issue callback, 2 verified.
@@ -262,13 +332,13 @@ EXPORT int V7Next(UnityRenderingEvent* callback, int* id, Receipt* receipt) {
     if (step == Marker && flight) {
         if (!flight->Retired()) return 0;
         if (!failed && !verified) {
-            verified = flight->Verify(report.matches);
+            verified = flight->Verify(report.matches, ordinal);
             if (!verified) failed = true;
         }
     }
-    const UnityRenderingEvent handlers[]{Deliver<Boot>, Deliver<Bind>, Deliver<Stage>, Deliver<Submit>, Deliver<Marker>};
+    static constexpr auto handlers = std::array{Handler<0>, Handler<1>, Handler<2>, Handler<3>, Handler<4>, Handler<5>, Handler<6>};
     *id = Event(step);
-    *callback = handlers[step];
+    *callback = handlers[ordinal](step);
     armed = true;
     return 1;
 }

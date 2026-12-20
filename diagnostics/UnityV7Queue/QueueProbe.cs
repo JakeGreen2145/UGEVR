@@ -39,6 +39,12 @@ public sealed class QueueProbe : MonoBehaviour
     [DllImport("UgevrV7Queue", CallingConvention = CallingConvention.Cdecl)]
     static extern int V7Completion(out ulong before, out ulong value, out ulong completed);
 
+    [DllImport("UgevrV7Queue", CallingConvention = CallingConvention.Cdecl)]
+    static extern int V7Series(uint frame, IntPtr left, IntPtr right);
+
+    uint frame;
+    readonly RenderTexture[] replacement = new RenderTexture[2];
+    readonly IntPtr[] pending = new IntPtr[2];
     readonly RenderTexture[] eyes = new RenderTexture[2];
     readonly Texture2D[] uploads = new Texture2D[2];
     readonly IntPtr[] offered = new IntPtr[2];
@@ -56,13 +62,30 @@ public sealed class QueueProbe : MonoBehaviour
     {
         for (int i = 0; i < 2; ++i)
         {
-            eyes[i] = new RenderTexture(13, 7, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-            if (!eyes[i].Create()) throw new InvalidOperationException("target allocation");
+            if (frame <= 1)
+            {
+                eyes[i] = new RenderTexture(13, 7, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                if (!eyes[i].Create()) throw new InvalidOperationException("target allocation");
+            }
+            if (frame == 3)
+            {
+                replacement[i] = new RenderTexture(13, 7, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                if (!replacement[i].Create()) throw new InvalidOperationException("replacement");
+                pending[i] = replacement[i].GetNativeTexturePtr();
+                if (pending[i] == IntPtr.Zero || Array.IndexOf(offered, pending[i]) >= 0 || pending[0] == pending[1])
+                    throw new InvalidOperationException("replacement alias");
+            }
             uploads[i] = new Texture2D(13, 7, TextureFormat.RGBA32, false, true);
             var pixels = new Color32[91];
             for (int j = 0; j < pixels.Length; ++j)
             {
                 int x = j % 13;
+                if (frame != 0)
+                {
+                    byte stripe = (byte)(x == ((int)frame + 5 * i) % 13 ? 255 : 0);
+                    pixels[j] = new Color32((byte)(i == 0 ? frame : 0), (byte)(i == 1 ? frame : 0), stripe, 255);
+                    continue;
+                }
                 pixels[j] = i == 0 && x >= 1 && x < 5 ? new Color32(255, 0, 0, 255) :
                     i == 1 && x >= 6 && x < 12 ? new Color32(0, 255, 0, 255) : new Color32(0, 0, 0, 255);
             }
@@ -71,9 +94,13 @@ public sealed class QueueProbe : MonoBehaviour
             if (uploads[i].graphicsFormat != GraphicsFormat.R8G8B8A8_UNorm)
                 throw new InvalidOperationException("upload format");
             Graphics.CopyTexture(uploads[i], eyes[i]);
-            offered[i] = eyes[i].GetNativeTexturePtr();
+            IntPtr ptr = eyes[i].GetNativeTexturePtr();
+            if (frame > 1 && ptr != (frame == 4 ? pending[i] : offered[i]))
+                throw new InvalidOperationException("source changed");
+            offered[i] = ptr;
         }
-        if (!Owned(0) || !Owned(1) || offered[0] == offered[1] || V7Offer(offered[0], offered[1]) != 1)
+        if (!Owned(0) || !Owned(1) || offered[0] == offered[1]
+            || (frame == 0 ? V7Offer(offered[0], offered[1]) : V7Series(frame, offered[0], offered[1])) != 1)
             throw new InvalidOperationException("target offer");
     }
 
@@ -87,7 +114,7 @@ public sealed class QueueProbe : MonoBehaviour
     }
 
     float deadline;
-    bool halted;
+    bool halted, nextPair;
 
     void Start()
     {
@@ -105,7 +132,11 @@ public sealed class QueueProbe : MonoBehaviour
             return;
         }
         Debug.Log(row);
-        targets = Array.IndexOf(Environment.GetCommandLineArgs(), "-v7-targets") >= 0;
+        string[] args = Environment.GetCommandLineArgs();
+        int modes = Array.FindAll(args, a => a == "-v7-targets" || a == "-v7-series").Length;
+        if (modes > 1) { Debug.LogError("V7_QUEUE conflicting profiles"); Application.Quit(1); return; }
+        targets = modes == 1;
+        if (Array.IndexOf(args, "-v7-series") >= 0) frame = 1;
         if (targets)
         {
             try { Offer(); }
@@ -130,6 +161,13 @@ public sealed class QueueProbe : MonoBehaviour
             IntPtr callback;
             int id;
             QueueHost.Receipt r;
+            if (frame > 0 && nextPair)
+            {
+                nextPair = false;
+                Offer();
+                Debug.Log("V7_OFFER left=" + offered[0].ToString("x16") + " right=" + offered[1].ToString("x16"));
+                return;
+            }
             if (targets && (!Owned(0) || !Owned(1)))
                 throw new InvalidOperationException("target identity lost");
             int state = V7Next(out callback, out id, out r);
@@ -143,16 +181,24 @@ public sealed class QueueProbe : MonoBehaviour
             halted = true;
             bool ok = state == 2 && r.resets == 0 && r.issuer != 0 && r.issuer != r.boot &&
                 r.issuer != r.submit && r.boot == r.marker && r.marker != 0 && r.bind == r.submit &&
-                r.bind != 0 && r.first > 0 && r.events == (targets ? 4 : 3) && r.left == 91 && r.right == 91 &&
+                r.bind != 0 && r.first > 0 && r.events == (targets && frame <= 1 ? 4 : 3) && r.left == 91 && r.right == 91 &&
                 r.luid != 0 && r.device != 0 && r.queue != 0;
             if (targets)
             {
                 ulong before, value, completed;
                 int complete = V7Completion(out before, out value, out completed);
-                ReleaseEyes();
+                bool final = frame == 0 || frame == 3 || frame == 6;
+                ok = ok && complete == 1 && before < value && value <= completed && completed < ulong.MaxValue;
+                if (frame != 0 && !ok) throw new InvalidOperationException("series retirement");
+                if (final) ReleaseEyes();
+                else foreach (var upload in uploads) Destroy(upload);
                 bool released = !eyes[0].IsCreated() && !eyes[1].IsCreated();
-                ok = ok && released && complete == 1 && before < value &&
-                    value <= completed && completed < ulong.MaxValue;
+                ok = ok && (final ? released : Owned(0) && Owned(1));
+                if (frame != 0)
+                {
+                    if (!ok) throw new InvalidOperationException("series ownership");
+                    Debug.Log("V7_SERIES frame=" + frame + " generation=" + (frame <= 3 ? 1 : 2));
+                }
                 Debug.Log("V7_TARGETS left=" + offered[0].ToString("x16") + " right=" +
                     offered[1].ToString("x16") + " before=" + before + " value=" + value +
                     " completed=" + completed + " released=" + released);
@@ -162,6 +208,14 @@ public sealed class QueueProbe : MonoBehaviour
                 " first=" + r.first + " events=" + r.events + " resets=" + r.resets +
                 " luid=" + r.luid.ToString("x16") + " device=" + r.device.ToString("x16") +
                 " queue=" + r.queue.ToString("x16") + " pixels=" + r.left + "," + r.right);
+            if (frame > 0 && frame < 6)
+            {
+                if (frame == 3) Array.Copy(replacement, eyes, 2);
+                ++frame;
+                nextPair = true;
+                halted = false;
+                return;
+            }
             Application.Quit(ok ? 0 : 1);
         }
         catch (Exception e)

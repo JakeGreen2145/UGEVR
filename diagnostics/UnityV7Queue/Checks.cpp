@@ -46,7 +46,7 @@ void UNITY_INTERFACE_API Configure(int id, const UnityD3D12PluginEventConfig* co
 }
 
 // Exercise the same staging and DIRECT primitives repeatedly. The player ABI
-// remains one-shot. The driver below owns the sequence and the replacement gate.
+// is bypassed here. The driver below owns the sequence and the replacement gate.
 UINT serial;
 ID3D12GraphicsCommandList* paint;
 UINT64 UNITY_INTERFACE_API StagePaint(ID3D12GraphicsCommandList* list, int count,
@@ -63,7 +63,8 @@ UINT64 UNITY_INTERFACE_API StagePaint(ID3D12GraphicsCommandList* list, int count
     return serial;
 }
 
-void PaintEyes(bool first) {
+void PaintEyes(bool first, bool stale = false) {
+    const UINT pattern = stale ? serial - 1 : serial;
     auto handle = fixture->views->GetCPUDescriptorHandleForHeapStart();
     for (UINT eye = 0; eye < 2; ++eye) {
         D3D12_RESOURCE_BARRIER barrier{};
@@ -71,10 +72,10 @@ void PaintEyes(bool first) {
         if (!first) paint->ResourceBarrier(1, &barrier);
         // A unique red/green value on every draw, and a moving blue stripe.
         float color[] = {0, 0, 0, 1};
-        color[eye] = float(serial) / 255.f;
+        color[eye] = float(pattern) / 255.f;
         paint->ClearRenderTargetView(handle, color, 0, nullptr);
         color[2] = 1;
-        const LONG x = LONG((serial + eye * 5) % Flight::width);
+        const LONG x = LONG((pattern + eye * 5) % Flight::width);
         const D3D12_RECT stripe{x, 0, x + 1, Flight::height};
         paint->ClearRenderTargetView(handle, color, 1, &stripe);
         barrier.Transition.StateBefore = Flight::rt;
@@ -104,6 +105,93 @@ bool Matches(UINT expected) {
     const D3D12_RANGE none{};
     flight->buffer->Unmap(0, &none);
     return ok;
+}
+
+// Drive the exported issuer and actual render handlers on separate threads.
+void RunSeries(ID3D12CommandQueue* writer, ID3D12Fence* gate, const char* mode) {
+    ComPtr<ID3D12Fence> frame;
+    REQUIRE(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&frame))));
+    producer = writer;
+    activeFrame = frame.Get();
+    v7.GetFrameFence = [] { return activeFrame; };
+    v7.ExecuteCommandList = StagePaint;
+    Flight banks[2];
+    for (auto& bank : banks) REQUIRE(bank.Prepare(device, writer));
+    const bool late = !std::strcmp(mode, "series-late");
+    const bool stale = !std::strcmp(mode, "series-pixels");
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    REQUIRE(wake && done);
+    UnityRenderingEvent cb{}, oldStage{};
+    int id{};
+    std::thread render([&] {
+        for (;;) {
+            REQUIRE(WaitForSingleObject(wake, 5000) == WAIT_OBJECT_0);
+            if (!cb) break;
+            if (step == Stage && serial == 2 && late) oldStage(0);
+            cb(id);
+            SetEvent(done);
+        }
+    });
+    const UINT limit = late || stale ? 2 : 6;
+    for (serial = 1; serial <= limit; ++serial) {
+        fixture = &banks[(serial - 1) / 3];
+        ComPtr<ID3D12CommandAllocator> alloc;
+        ComPtr<ID3D12GraphicsCommandList> commands;
+        constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        REQUIRE(SUCCEEDED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&alloc))));
+        REQUIRE(SUCCEEDED(device->CreateCommandList(0, direct, alloc.Get(), nullptr, IID_PPV_ARGS(&commands))));
+        paint = commands.Get();
+        PaintEyes(serial == 1 || serial == 4, stale && serial == 2);
+        auto* l = fixture->eyes[0].Get();
+        auto* r = fixture->eyes[1].Get();
+        REQUIRE(!V7Series(serial + 1, l, r));
+        if (serial == 4) REQUIRE(!V7Series(4, banks[0].eyes[0].Get(), r));
+        REQUIRE(V7Series(serial, l, r) && !V7Series(serial, l, r));
+        REQUIRE(SUCCEEDED(current->Wait(gate, serial)));
+        Receipt row{};
+        const auto start = GetTickCount64();
+        bool blocked = false;
+        for (;;) {
+            REQUIRE(GetTickCount64() - start < 5000);
+            int result = V7Next(&cb, &id, &row);
+            if (result == 0) {
+                if (!blocked && step == Marker && flight->issued) {
+                    REQUIRE(!V7Series(serial + 1, l, r) && !flight->Retired());
+                    REQUIRE(SUCCEEDED(gate->Signal(serial)));
+                    blocked = true;
+                }
+                SwitchToThread();
+                continue;
+            }
+            if (result == 1) {
+                if (serial == 1 && step == Stage) oldStage = cb;
+                SetEvent(wake);
+                REQUIRE(WaitForSingleObject(done, 5000) == WAIT_OBJECT_0);
+                continue;
+            }
+            REQUIRE(!flight && !sources && step == Closed);
+            if (serial == 2 && (late || stale)) {
+                REQUIRE(result == -1 && failed && executed == (late ? 1 : 2));
+                if (late) REQUIRE(SUCCEEDED(gate->Signal(serial)));
+                else REQUIRE(blocked && !row.matches[0] && !row.matches[1]);
+                break;
+            }
+            REQUIRE(result == 2 && blocked && row.matches[0] == 91 && row.matches[1] == 91);
+            REQUIRE(!V7Series(serial + 1, l, r));
+            UINT64 before{}, value{}, completed{};
+            REQUIRE(V7Completion(&before, &value, &completed));
+            REQUIRE(before == serial - 1 && value == serial && completed == serial);
+            break;
+        }
+    }
+    cb = nullptr;
+    SetEvent(wake);
+    render.join();
+    CloseHandle(wake);
+    CloseHandle(done);
+    REQUIRE(!registered && !changed && !lease && !unexpectedCalls && Transfer::Collect() == 0);
+    std::printf("PASS V7Queue %s drained\n", mode);
 }
 
 void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
@@ -235,6 +323,10 @@ int main(int argc, char** argv) {
         return current;
     };
     UnityPluginLoad(&unity);
+    if (mode("series") || mode("series-late") || mode("series-pixels")) {
+        RunSeries(other.Get(), wait.Get(), argv[1]);
+        return 0;
+    }
     if (mode("sustain")) {
         Sustain(other.Get(), wait.Get());
         return 0;

@@ -14,20 +14,20 @@ from diagnostics.UnityV7Queue import observe, test_observe
 MODES = ("pass", "old", "missing", "type", "swap", "stale", "reset", "foreign",
          "register", "configure", "unregister",
          "target-pass", "target-thread", "target-format", "target-fence", "target-reset",
-         "target-stale", "target-queue", "target-old", "target-pixels")
+         "target-stale", "target-queue", "target-old", "target-pixels", "series", "series-late", "series-pixels")
 
 
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(test_observe)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.wasSuccessful() or result.skipped or result.testsRun < 7:
+    if not result.wasSuccessful() or result.skipped or result.testsRun < 9:
         raise RuntimeError("Missing receipt coverage")
     print("PASS V7Queue receipt controls", flush=True)
     with tempfile.TemporaryDirectory(prefix="v7-") as work:
         stage = Path(work) / "stage"
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-             str(HERE / "Prepare.ps1"), "-Root", str(stage), "-Targets"], cwd=ROOT,
+             str(HERE / "Prepare.ps1"), "-Root", str(stage), "-Series"], cwd=ROOT,
             env=dict(os.environ, MSBUILDDISABLENODEREUSE="1", UseSharedCompilation="false"),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         output = proc.stdout.decode("utf-8", errors="replace")
@@ -52,7 +52,7 @@ def main():
         if lines[-1] != "Prepared V7Queue offline " + pin.upper():
             raise RuntimeError("Wrong stage digest")
         plugin = observe.preflight(stage, pin)
-        if not observe.inputs(stage, pin)[2]:
+        if observe.inputs(stage, pin)[2] != "series":
             raise RuntimeError("Missing Unity target profile")
         path = stage / "Project" / observe.PLUGIN
         if plugin != observe.digest(stage / "Offline" / path.name):

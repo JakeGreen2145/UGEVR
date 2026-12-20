@@ -27,7 +27,9 @@ def inputs(root, expected):
     for path in SOURCES:
         require(files[path] == digest(HERE / Path(path).name), "Source drift")
     require(type(info.get("targets")) is bool, "Missing target selection")
-    return files, info["editorHash"].lower(), info["targets"]
+    series = info.get("series", False)
+    require(type(series) is bool and not (series and info["targets"]), "Conflicting profiles")
+    return files, info["editorHash"].lower(), "series" if series else info["targets"]
 
 
 def preflight(root, expected):
@@ -83,7 +85,8 @@ def commands(root, targets=False):
     return dict(editor=[str(EDITOR), "-batchmode", "-quit", "-projectPath", str(project),
                         "-buildTarget", "Win64", "-executeMethod", "BuildQueue.Build"],
                 player=[str(project / "Player/V7Queue.exe"), "-force-d3d12", "-screen-fullscreen", "0",
-                        "-screen-width", "640", "-screen-height", "480"] + (["-v7-targets"] if targets else []))
+                        "-screen-width", "640", "-screen-height", "480"] + (["-v7-series"] if targets == "series" else
+                        ["-v7-targets"] if targets else []))
 
 
 def verify(text, targets=False):
@@ -95,11 +98,17 @@ def verify(text, targets=False):
     require(not any(re.search(r"\w*Exception:|Shader error|V7_QUEUE unresolved", s) for s in rows),
             "Player error")
     events = [s for s in rows if s.startswith("V7_QUEUE")]
-    require(len(events) == 1, "Expected one queue receipt")
+    series = targets == "series"
+    require(len(events) == (6 if series else 1), "Unexpected queue receipt count")
     startup = "GfxDevice: creating device client; kGfxThreadingModeThreaded"
     require([s for s in rows if "kGfxThreadingMode" in s] == [startup], "Unexpected engine threading")
     require([s for s in rows if s.startswith("V7_HOST")] == [HOST] and
             rows.index(startup) < rows.index(HOST) < rows.index(events[0]), "Unexpected host")
+    evidence = [s for s in rows[rows.index(HOST)+1:] if s.startswith("V7_")]
+    require(len(evidence) == sum(s.startswith("V7_") for s in rows) - 1, "Early evidence")
+    if series:
+        return verify_series(evidence)
+    require(len(evidence) == (3 if targets else 1), "Unexpected profile rows")
     offers = [s for s in rows if s.startswith("V7_OFFER")]
     require(len(offers) == int(targets), "Unexpected offer")
     target_rows = [s for s in rows if s.startswith("V7_TARGETS")]
@@ -118,10 +127,37 @@ def verify(text, targets=False):
         require(int(left, 16) and int(right, 16) and left != right and
                 before < value <= done < 2**64 - 1, "Target lease")
         lease = dict(sources=[left, right], frameFence=[before, value, done])
-    count = 4 if targets else 3
+    return dict(queue_row(events[0], 4 if targets else 3), **lease)
+
+
+def verify_series(rows):
+    require(len(rows) == 24, "Incomplete series")
+    frames = []
+    for i in range(6):
+        offer, tag, result, queue = rows[i*4:i*4+4]
+        require(tag == f"V7_SERIES frame={i+1} generation={1+i//3}", "Series order")
+        match = re.fullmatch(r"V7_TARGETS left=([0-9a-f]{16}) right=([0-9a-f]{16}) before=(\d+) "
+                             r"value=(\d+) completed=(\d+) released=(True|False)", result)
+        require(match and match[6] == str(i in (2, 5)), "Series release")
+        eyes = list(match.groups()[:2])
+        require(offer == f"V7_OFFER left={eyes[0]} right={eyes[1]}" and
+                all(int(x, 16) for x in eyes) and eyes[0] != eyes[1], "Series offer")
+        before, value, completed = map(int, match.groups()[2:5])
+        require(before < value <= completed < 2**64-1, "Series fence")
+        binding = queue_row(queue, 3 if i else 4)
+        if i:
+            require(binding == frames[0]["binding"] and before >= frames[-1]["frameFence"][2],
+                    "Replaced queue or stale completion")
+            old = frames[-1]["sources"]
+            require(set(old).isdisjoint(eyes) if i == 3 else eyes == old, "Wrong replacement")
+        frames.append(dict(binding=binding, sources=eyes, frameFence=[before, value, completed]))
+    return dict(series=frames, pairs=6, generations=2, releases=[3, 6])
+
+
+def queue_row(line, count):
     match = re.fullmatch(r"V7_QUEUE state=2 issuer=(\d+) boot=(\d+) bind=(\d+) submit=(\d+) marker=(\d+) "
                          r"first=(\d+) events=" + str(count) + r" resets=0 luid=([0-9a-f]{16}) device=([0-9a-f]{16}) "
-                         r"queue=([0-9a-f]{16}) pixels=91,91", events[0])
+                         r"queue=([0-9a-f]{16}) pixels=91,91", line)
     require(match, "Incomplete transfer")
     issuer, boot, bind, submit, marker, first = map(int, match.groups()[:6])
     luid, device, queue = match.groups()[6:]
@@ -129,7 +165,7 @@ def verify(text, targets=False):
             issuer not in {boot, submit} and 0 < first < 2**31-1, "Event identity")
     require(all(int(k, 16) for k in (luid, device, queue)) and device != queue, "Binding identity")
     return dict(host=HOST, issuer=issuer, renderer=boot, submission=submit, events=[first, first+1],
-                luid=luid, device=device, queue=queue, pixels=[91, 91], **lease)
+                luid=luid, device=device, queue=queue, pixels=[91, 91])
 
 
 def observe(root, expected):
