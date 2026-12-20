@@ -132,3 +132,35 @@ post-reset controller records. Version 1 still expects six images. The
 original #239 run remains recorded as failed, and #324's retained replay
 still describes the version 1 evidence only. No version 2 player run is
 claimed by the offline checks.
+## Cooperative detach and material ownership proposal
+
+`AttachmentOwnershipProbe.Run` accepts an explicitly staged scene and has no
+startup hook. Supply three distinct mesh-only leaves under approved roots,
+three reviewed HMD attachment bindings with zero offsets, and existing
+color-capable materials. Initially both material slots on each renderer
+reference the same shared asset. The first two objects are the detach and
+material targets. The third is the unrelated control.
+
+The probe checks the applied world pose and restored local pose, confirms a
+two-owner detach, and verifies that only the third draw remains active.
+It then borrows one material slot on each selected renderer and makes an
+intervening edit to an unowned slot. A partial draw fault must restore both
+borrowed slots. A separate draw synchronously destroys the second selected
+object and throws. The first renderer must restore, the destroyed renderer's
+cleanup failure and original draw fault must both be reported, and the failed
+material scope must refuse another draw. Asset colors and the control slots
+must stay unchanged.
+
+For managed stand-in observations, capture clean command stdout and run
+`python -B tests/VisualAttachment/ownership_replay.py TRACE`. The standalone
+reader requires six ordered observations and checks the draw masks, restored
+slot counts, edit and control preservation, fault and retirement markers.
+Run its negative controls with
+`python -B -m unittest discover -s tests/VisualAttachment -p test_ownership_replay.py`.
+
+A future disposable Unity host must supply exact scene objects and reviewed
+bindings and use a synchronous destruction callback only on the staged
+disposable target. Pin the build, source, scene inputs and retained trace,
+require numeric zero exits and verify cleanup independently. The probe and
+reader exercise scene state, without pixel evidence or a player launcher.
+The managed stand-in provides no Unity destruction or player result.
