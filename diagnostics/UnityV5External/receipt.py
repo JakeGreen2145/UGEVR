@@ -1,8 +1,11 @@
 """Read-only V5 projection evidence. No device or runtime access."""
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import re
+import stat
+import zipfile
 
 from diagnostics import steamxr_evidence as xr
 from diagnostics.v5_projection_evidence import match_witness, submitted, verify_presentation
@@ -11,6 +14,95 @@ from diagnostics.v5_projection_evidence import match_witness, submitted, verify_
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+PLUGIN = "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll"
+INJECTOR = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll"
+BOOTSTRAP = ("winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.dll")
+PLAYER = ("V5Mono.exe", "UnityPlayer.dll", "V5Mono_Data/Managed/Assembly-CSharp.dll")
+FORBIDDEN = {"openxr_loader.dll", "openvr_api.dll", "warphost.dll",
+             "unityvrrenderbridge.dll", "ugevr.openxr.dll"}
+
+
+def file_inventory(root):
+    """Hash regular files in a stationary private tree without following redirects."""
+    require(root.is_absolute() and root.resolve(strict=True) == root, "inventory root")
+    files = {}
+    pending = [root]
+    while pending:
+        entry = pending.pop()
+        info = entry.lstat()
+        require(not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT, "redirected input")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(entry.iterdir())
+            continue
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "non-private file")
+        h = sha256()
+        with entry.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                h.update(chunk)
+        files[entry.relative_to(root).as_posix()] = h.hexdigest()
+    return files
+
+
+def _check_name(name):
+    require(type(name) is str and all(
+        part and not part.endswith((" ", ".")) and not re.search(r'[<>:"\\|?*\x00-\x1f]', part)
+        for part in name.split("/")), "noncanonical file name")
+
+
+def _validate_files(files, *, overlay):
+    required = (*BOOTSTRAP, PLUGIN, INJECTOR) if overlay else PLAYER
+    require(type(files) is dict, "expected file inventory")
+    for name, digest in files.items():
+        _check_name(name)
+        require(type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest), "file digest")
+        leaf = name.split("/")[-1].casefold()
+        require(leaf not in FORBIDDEN, "bundled runtime or bridge")
+        for fixed in (*PLAYER, *BOOTSTRAP, PLUGIN, INJECTOR):
+            if leaf == Path(fixed).name.casefold():
+                require(name == fixed and fixed in required, "unexpected location for " + name)
+        if leaf.endswith(".dll") and "plugins" in name.casefold().split("/"):
+            require(name in (PLUGIN, INJECTOR), "unexpected player plugin")
+        if name.casefold().startswith("bepinex/"):
+            require(overlay, "unexpected player plugin")
+    for name in required:
+        require(name in files and files[name] != sha256(b"").hexdigest(), "missing or empty " + name)
+
+
+def overlay_inventory(archive, overlay_sha256):
+    """Read only pinned ZIP bytes. Never extract the archive."""
+    raw = xr.read(archive, overlay_sha256, 64 << 20)
+    files = {}
+    seen = set()
+    with zipfile.ZipFile(BytesIO(raw)) as package:
+        require(sum(item.file_size for item in package.infolist()) <= 128 << 20, "overlay size")
+        for item in package.infolist():
+            name = item.orig_filename.replace("\\", "/")
+            require(name.casefold() not in seen, "duplicate overlay path")
+            seen.add(name.casefold())
+            require(not stat.S_ISLNK(item.external_attr >> 16), "overlay link")
+            if name.endswith("/"):
+                _check_name(name[:-1])
+                require(not item.file_size, "directory payload")
+                continue
+            files[name] = sha256(package.read(item)).hexdigest()
+    _validate_files(files, overlay=True)
+    return files
+
+
+def verify_player_files(player_dir, *, clean_manifest, clean_sha256, archive, overlay_sha256):
+    """Compare prelaunch files to the disjoint union of two separately pinned inputs."""
+    clean = xr.document(xr.read(clean_manifest, clean_sha256))
+    _validate_files(clean, overlay=False)
+    overlay = overlay_inventory(archive, overlay_sha256)
+    names = {name.casefold() for name in (*clean, *overlay)}
+    require(len(names) == len(clean) + len(overlay), "overlapping player and overlay files")
+    expected = {**clean, **overlay}
+    require(file_inventory(player_dir) == expected, "composed player inventory mismatch")
+    return dict(cleanSha256=clean_sha256, overlaySha256=overlay_sha256,
+                playerSha256=clean["V5Mono.exe"], pluginSha256=overlay[PLUGIN],
+                injectorSha256=overlay[INJECTOR], files=len(expected))
 
 
 def commands(session, player, loader, approved_digest):
@@ -22,7 +114,7 @@ def commands(session, player, loader, approved_digest):
     require(session.is_dir() and not (session / "player.log").exists() and
             not (session / "visibility.json").exists(), "fresh session")
     require(player.name == "V5Mono.exe" and player.is_file() and
-            not any(p.name.lower() in {"openxr_loader.dll", "openvr_api.dll", "warphost.dll"}
+            not any(p.name.lower() in FORBIDDEN
                     for p in player.parent.rglob("*")), "player or shadow runtime")
     require(loader.name == "openxr_loader.dll" and loader.is_file() and
             player.parent not in loader.parents and session not in loader.parents, "external loader")

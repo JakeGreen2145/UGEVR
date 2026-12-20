@@ -82,14 +82,13 @@ def check(work):
     for name in ("Editor/BuildExternal.cs", "ExternalProbe.cs", "FrameGrid.shader"):
         require((assets / name).read_bytes() == (work / HERE / Path(name).name).read_bytes(), name)
     shaders(work, assets)
-    plugin = "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll"
-    injector = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll"
-    with zipfile.ZipFile(stage / "Overlay.zip") as archive:
-        entries = {name.replace("\\", "/"): name for name in archive.namelist()}
-        require(not any(Path(n).name.lower() in ("openxr_loader.dll", "openvr_api.dll", "warphost.dll")
-                        for n in entries), "external overlay contains a runtime or fixture")
-        for name in (plugin, injector):
-            require(archive.read(entries[name]) == (stage / "Overlay" / name).read_bytes(), name)
+    # Inventory the generated archive and independently copied overlay in full.
+    sys.path.append(str(ROOT))
+    from diagnostics.UnityV5External import receipt
+    archive = stage / "Overlay.zip"
+    overlay = receipt.overlay_inventory(archive, hashlib.sha256(archive.read_bytes()).hexdigest())
+    require(receipt.file_inventory(stage / "Overlay") == overlay, "overlay inventory mismatch")
+    plugin = receipt.PLUGIN
     exports = run(work, *ps, "-Command",
                   "$t = & ./scripts/Resolve-BuildTools.ps1; & (Join-Path (Split-Path $t.Compiler) dumpbin.exe) "
                   f"/exports ./stage/Overlay/{plugin}; exit $LASTEXITCODE")
@@ -102,7 +101,7 @@ def check(work):
     require(tests.strip().endswith("OK") and all(re.search(rf"^{name} .*\.\.\. ok$", tests, re.M)
             for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary",
                          "test_latest_return", "test_grid_interiors", "test_transfer_chain",
-                         "test_transfer_refusals")), tests)
+                         "test_transfer_refusals", "test_composed_player", "test_overlay_identity")), tests)
     print("PASS V5 external receipt controls")
 
 
