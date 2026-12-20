@@ -20,7 +20,8 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", LOG}
+         "visibility.json", "graphics.json", "frame.json", "views.json", "color.json",
+         "lifecycle.json", "space.json", LOG}
 
 
 def require(ok, reason):
@@ -269,6 +270,42 @@ def check_frame(frame, submit, graphics, attached):
     exact(previous, submit["submitted"], "end frame timestamp")
 
 
+def check_space(record, submit, frame, chain, lifecycle):
+    """Join the LOCAL lifetime to the serial hosts' setup, selected frame and teardown."""
+    fields(record, "key create changes destroy")
+    exact(record["key"], frame["key"], "different reference frame")
+    owner = dict(session=submit["session"], space=submit["space"])
+    create, destroy = record["create"], record["destroy"]
+    fields(create, "call session space ticks result type position orientation")
+    fields(destroy, "call session space ticks result")
+    start, stop = integer(create["ticks"]), integer(destroy["ticks"])
+    exact(create, dict(**owner, call="xrCreateReferenceSpace", ticks=start, result=0,
+                       type="LOCAL", position=[0, 0, 0], orientation=[0, 0, 0, 1]),
+          "LOCAL creation")
+    exact(destroy, dict(**owner, call="xrDestroySpace", ticks=stop, result=0), "LOCAL destruction")
+    states = lifecycle["events"]
+    require(submit["created"] < start < chain["created"] < states[0]["ticks"] and
+            states[-1]["ticks"] < chain["destroyed"] < stop < submit["destroyed"],
+            "reference space lifetime")
+
+    # The single-interval fixture allows one future boundary on D3D11.
+    # D3D12 retires on notification, regardless of its effective XrTime.
+    changes = record["changes"]
+    require(type(changes) is list and len(changes) <= 1, "overlapping LOCAL changes")
+    if changes:
+        require(submit["api"] == "d3d11", "D3D12 LOCAL retirement")
+        change = changes[0]
+        fields(change, "session type ticks changeTime")
+        exact(change["session"], owner["session"], "LOCAL change owner")
+        exact(change["type"], "LOCAL", "reference change type")
+        wait = frame["events"][0]
+        observed = integer(change["ticks"])
+        require(chain["created"] < observed < wait["ticks"] and
+                all(observed != row["ticks"] for row in states), "LOCAL observation order")
+        require(wait["predictedDisplayTime"] < integer(change["changeTime"]),
+                "LOCAL change effective at prediction")
+
+
 def check_views(record, frame):
     """The flat fixture submits both located views unchanged, in array order."""
     fields(record, "key located projected")
@@ -453,6 +490,8 @@ def replay(base, pins_sha256):
     check_lifecycle(files["lifecycle.json"], submit, files["frame.json"])
     check_views(files["views.json"], files["frame.json"])
     check_color(files["color.json"], files["frame.json"], submit, files["graphics.json"])
+    check_space(files["space.json"], submit, files["frame.json"],
+                files["color.json"]["chain"], files["lifecycle.json"])
     exact(visible["key"], key, "stale compositor frame")
     exact(visible["compositor"], compositor, "wrong visibility owner")
     require(visible["source"] == "compositor-stereo", "non-compositor pixels")
@@ -466,7 +505,7 @@ def replay(base, pins_sha256):
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
             "session": submit["session"], "frameSha256": pins["frame.json"],
-            "lifecycleSha256": pins["lifecycle.json"],
+            "lifecycleSha256": pins["lifecycle.json"], "spaceSha256": pins["space.json"],
             "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}
 
 
