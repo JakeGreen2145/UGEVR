@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 from tests import test_steamxr_evidence as fixtures
 
@@ -12,6 +13,98 @@ from . import receipt
 
 class External(unittest.TestCase):
     peer = dict(run="openvr-" + "1" * 32, pid=123, start_ticks=456, luid="0123456789abcdef")
+
+    def package(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        player = root / "Player"
+        clean = root / "clean.json"
+        archive = root / "Overlay.zip"
+
+        def put(name, data):
+            path = player / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        for name in ("V5Mono.exe", "UnityPlayer.dll", "V5Mono_Data/Managed/Assembly-CSharp.dll",
+                     "V5Mono_Data/boot.config"):
+            put(name, name.encode())
+        clean.write_bytes(json.dumps(receipt.file_inventory(player)).encode())
+        overlay = {name: name.encode() for name in (
+            "V5Mono_Data/Plugins/x86_64/UgevrV5Transport.dll",
+            "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "winhttp.dll",
+            "doorstop_config.ini", "BepInEx/core/BepInEx.dll", "BepInEx/core/0Harmony.dll")}
+        for name, data in overlay.items():
+            put(name, data)
+
+        def pack(files):
+            with zipfile.ZipFile(archive, "w") as package:
+                for name, data in files.items():
+                    package.writestr(name, data)
+            return fixtures.sha(archive.read_bytes())
+
+        args = dict(clean_manifest=clean, clean_sha256=fixtures.sha(clean.read_bytes()),
+                    archive=archive, overlay_sha256=pack(overlay))
+        return player, args, overlay, pack
+
+    def test_composed_player(self):
+        player, args, overlay, pack = self.package()
+        result = receipt.verify_player_files(player, **args)
+        self.assertEqual(result["files"], 10)
+        self.assertEqual(result["playerSha256"], fixtures.sha(b"V5Mono.exe"))
+        for name in ("V5Mono.exe", "V5Mono_Data/boot.config", "BepInEx/core/0Harmony.dll",
+                     "doorstop_config.ini", receipt.PLUGIN, receipt.INJECTOR):
+            path = player / name
+            original = path.read_bytes()
+            for data in (None, b"changed"):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                with self.subTest(file=name, data=data), self.assertRaisesRegex(ValueError, "mismatch"):
+                    receipt.verify_player_files(player, **args)
+                path.write_bytes(original)
+        extra = player / "sidecar.dll"
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            receipt.verify_player_files(player, **args)
+        extra.unlink()
+        extra.hardlink_to(player / "UnityPlayer.dll")
+        with self.assertRaisesRegex(ValueError, "non-private"):
+            receipt.verify_player_files(player, **args)
+        extra.unlink()
+        # Even the same bytes cannot come from both approved sources.
+        args["overlay_sha256"] = pack({**overlay, "V5Mono_Data/BOOT.config": b"V5Mono_Data/boot.config"})
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            receipt.verify_player_files(player, **args)
+
+    def test_overlay_identity(self):
+        player, args, overlay, pack = self.package()
+        for field in ("overlay_sha256", "clean_sha256"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid evidence"):
+                receipt.verify_player_files(player, **dict(args, **{field: "0"*64}))
+        for path, reason in (
+            ("V5Mono_Data/Plugins/x86_64/ugevrv5transport.dll", "duplicate overlay"),
+            ("BepInEx/core/../alias", "noncanonical"),
+            ("BepInEx/plugins/extra.dll", "unexpected player plugin"),
+            ("plugins/UnityVRInjector.dll", "unexpected location"),
+            ("x/OpenXR_Loader.dll", "bundled runtime"),
+            ("nested/UnityVRRenderBridge.dll", "bundled runtime"),
+            ("V5Mono.exe", "unexpected location"),
+            ("winhttp.dll", "missing or empty"),
+        ):
+            pin = pack({**overlay, path: b""})
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                receipt.overlay_inventory(args["archive"], pin)
+        clean = args["clean_manifest"]
+        inventory = json.loads(clean.read_bytes())
+        for path, reason in (("Plugins/custom.dll", "unexpected player plugin"),
+                             ("plugins/WarpHost.dll", "bundled runtime"),
+                             ("BepInEx/core/alt.dll", "unexpected player plugin")):
+            clean.write_bytes(json.dumps({**inventory, path: fixtures.sha(b"x")}).encode())
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                receipt.verify_player_files(player, **dict(args, clean_sha256=fixtures.sha(clean.read_bytes()),
+                                                          overlay_sha256=pack(overlay)))
 
     def test_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:

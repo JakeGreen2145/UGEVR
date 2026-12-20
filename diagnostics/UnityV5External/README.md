@@ -72,6 +72,37 @@ Keep the Project and Overlay directories separate. Retain the approved
 archive digest and bind the editor, the real external loader and the
 runtime installation to independently reviewed identities.
 
+## Player file inventory
+
+The offline check compares every regular file in the generated Overlay
+directory with the corresponding ZIP entry. It also exercises the
+following prelaunch check on a synthetic player. Neither check launches
+Unity or authorizes a runtime.
+
+For a separately approved build, record `receipt.file_inventory(player_dir)`
+before applying the overlay. Save the resulting JSON object outside the
+player directory and retain its byte digest independently. Keys are
+case-preserving relative paths with forward slashes. Values are lowercase
+SHA-256 file digests. Keep the reviewed ZIP and its approved digest separate
+from the build. After applying it to the same private player, before first
+launch and with writes stopped, call
+
+```python
+files = receipt.verify_player_files(
+    player_dir, clean_manifest=manifest_path, clean_sha256=approved_build_pin,
+    archive=overlay_zip, overlay_sha256=approved_zip_pin)
+```
+
+The file inventory must equal the exact union of both inputs. A path
+collision fails even if the bytes match. The checker rejects redirected
+or hard-linked files, extra plugin DLLs, bundled loaders and misplaced
+transport, injector or bootstrap files. It checks ZIP members in memory
+without extracting them. The ZIP limit is 64 MiB compressed and 128 MiB
+expanded. The returned player, transport and injector hashes describe
+files on disk. A separate observer must still bind the actual process
+and loaded modules. This check cannot establish graphics pipeline
+selection, runtime isolation or the origin of a presentation.
+
 ## Admission requirements
 
 The simulated HMD in `diagnostics/test-hmd-driver/source/test_hmd.cpp`
