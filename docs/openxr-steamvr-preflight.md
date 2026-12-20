@@ -84,8 +84,31 @@ transport and compositor records alongside it. On Windows, replay with
 | openvrpaths.vrpath | Private path file, one config, log and runtime root, one external driver. |
 | logs\vrserver.txt | Final complete byte stream through graceful exit, checked again with Assert-SteamVRDriverInventory -RequireExit. |
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
+| graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
 | visibility.json | Independent compositor capture for that exact frame and both eyes. |
+
+### Graphics evidence before session creation
+
+Record the successful `xrGetD3D11GraphicsRequirementsKHR` or
+`xrGetD3D12GraphicsRequirementsKHR` call between `xrGetSystem` and
+`xrCreateSession` in the submission trace. Keep the returned nonzero
+`systemId` in the submission and in both observations. The requirements
+return must follow connection and precede inspection of the binding passed
+to session creation. Use the same clock throughout.
+
+Compare the returned adapter LUID with the device LUID and frame key.
+Record feature levels as numeric D3D constants. The observed level must
+meet the minimum. For D3D11 use the device level and a null queue. For
+D3D12 retain the supported level from the feature query, one node, a
+healthy device and a DIRECT queue whose owning device matches the bound
+device by a session-local identity token. Preserve original query and
+device observations independently of the submitted frame.
+
+Older bundles without these observations fail replay. Never reconstruct
+them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
+check consistency even when altered files have new hashes. Original
+observation and authentication remain prerequisites for external evidence.
 
 ### Smallest proposed proof for exclusive review
 

@@ -89,11 +89,17 @@ class SteamXREvidence(unittest.TestCase):
                    frame=7, predictedDisplayTime=77777777, luid="0011223344556677")
         self.docs["submission.json"] = dict(
             key=key, api="d3d11", client=client, runtime=images["client"], adapter=key["luid"],
-            created=50, submitted=70, destroyed=100,
+            systemId=27, created=50, submitted=70, destroyed=100,
             projection=dict(layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
-            calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrCreateSession xrBeginSession "
+            calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession xrBeginSession "
                                       "xrWaitFrame xrBeginFrame xrEndFrame xrEndSession "
                                       "xrDestroySession xrDestroyInstance").split()])
+        self.docs["graphics.json"] = dict(
+            run=base.name, client=client, runtime=images["client"], generation=1,
+            requirements=dict(call="xrGetD3D11GraphicsRequirementsKHR", result=0, ticks=43,
+                              systemId=27, luid="0011223344556677", minimum=0xb000),
+            binding=dict(api="d3d11", ticks=49, systemId=27, luid="0011223344556677",
+                         level=0xb100, device=35, queue=None))
         self.docs["visibility.json"] = dict(key=key, compositor=comp, source="compositor-stereo",
                                             ticks=80, eyes=dict(L=grid("L"), R=grid("R")))
         self.docs = json.loads(json.dumps(self.docs))  # independent snapshots for mutations
@@ -224,6 +230,11 @@ class SteamXREvidence(unittest.TestCase):
         old = trace["client"]["path"]
         exe = r"C:\fixture\V5Mono.exe"
         self.docs["submission.json"]["api"] = "d3d12"
+        self.docs["submission.json"]["calls"][2][0] = "xrGetD3D12GraphicsRequirementsKHR"
+        graphics = self.docs["graphics.json"]
+        graphics["client"]["path"] = exe
+        graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
+        graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
         for name in ("submission.json", "visibility.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
@@ -331,9 +342,54 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
+
+    def test_graphics_pin_and_query_order(self):
+        pins = self.save(self.docs)
+        (self.base / "graphics.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "graphics.json"):
+            evidence.replay(self.base, pins)
+        calls = self.docs["submission.json"]["calls"]
+        calls[2], calls[3] = calls[3], calls[2]
+        with self.assertRaisesRegex(ValueError, "session lifecycle"):
+            evidence.replay(self.base, self.save(self.docs))
+
+    def test_graphics_observations(self):
+        for api in ("d3d11", "d3d12"):
+            if api == "d3d12":
+                self.configure_v5()
+            wrong = "d3d12" if api == "d3d11" else "d3d11"
+            for section, field, value in [
+                ("requirements", "call", "xrGet" + wrong.upper() + "GraphicsRequirementsKHR"),
+                ("requirements", "result", False), ("requirements", "result", -1),
+                ("requirements", "systemId", 28), ("binding", "systemId", 28),
+                ("requirements", "ticks", 40), ("requirements", "ticks", 49),
+                ("binding", "ticks", 51), ("binding", "api", wrong),
+                ("requirements", "luid", "0011223344556678"),
+                ("binding", "luid", "1011223344556677"),
+                ("requirements", "minimum", 0xc000), ("binding", "level", 0xffff),
+                ("binding", "level", float(0xb100)), ("binding", "device", 0),
+                ("client", "startTicks", 31), ("runtime", "sha256", "0"*64),
+                (None, "generation", 2), (None, "run", "openvr-" + "b"*32),
+                ("binding", "queue", {} if api == "d3d11" else None),
+            ]:
+                with self.subTest(api=api, section=section, field=field, value=value):
+                    docs = copy.deepcopy(self.docs)
+                    record = docs["graphics.json"]
+                    (record[section] if section else record)[field] = value
+                    with self.assertRaises(ValueError):
+                        evidence.replay(self.base, self.save(docs))
+        for field, value in (("type", "COPY"), ("owner", 36), ("nodes", True), ("removedReason", -1)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "graphics queue"):
+                docs = copy.deepcopy(self.docs)
+                docs["graphics.json"]["binding"]["queue"][field] = value
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        del docs["submission.json"]["calls"][2]
+        with self.assertRaisesRegex(ValueError, "session lifecycle"):
+            evidence.replay(self.base, self.save(docs))
 
     def test_server_history(self):
         original = self.lines

@@ -19,7 +19,7 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", LOG}
+         "visibility.json", "graphics.json", LOG}
 
 
 def require(ok, reason):
@@ -169,6 +169,40 @@ def inventory(base, server, runtime, driver, sha):
                    check=True, timeout=30)
 
 
+def check_graphics(record, submit, opened):
+    """Join observed requirements to the actual session binding, before frame replay."""
+    fields(record, "run client runtime generation requirements binding")
+    key = submit["key"]
+    for name, expected in (("run", key["run"]), ("generation", key["generation"]),
+                           ("client", submit["client"]), ("runtime", submit["runtime"])):
+        exact(record[name], expected, "graphics owner mismatch")
+    query, binding = record["requirements"], record["binding"]
+    fields(query, "call result ticks systemId luid minimum")
+    fields(binding, "api ticks systemId luid level device queue")
+    api = submit["api"]
+    call = {"d3d11": "xrGetD3D11GraphicsRequirementsKHR",
+            "d3d12": "xrGetD3D12GraphicsRequirementsKHR"}[api]
+    exact(query["call"], call, "graphics query")
+    exact(query["result"], 0, "graphics result")
+    exact(binding["api"], api, "graphics binding type")
+    system = integer(submit["systemId"], 1, 2**64 - 1)
+    exact(query["systemId"], system, "graphics query system")
+    exact(binding["systemId"], system, "graphics binding system")
+    require(integer(opened) < integer(query["ticks"]) < integer(binding["ticks"])
+            <= integer(submit["created"]), "graphics chronology")
+    exact(query["luid"], key["luid"], "required adapter")
+    exact(binding["luid"], key["luid"], "bound adapter")
+    levels = (0xa000, 0xa100, 0xb000, 0xb100, 0xc000, 0xc100, 0xc200)
+    minimum, level = integer(query["minimum"]), integer(binding["level"])
+    require(minimum in levels and level in levels and level >= minimum and
+            (api == "d3d11" or minimum >= 0xb000), "graphics feature level")
+    device = integer(binding["device"], 1, 2**64 - 1)
+    exact(binding["queue"], None if api == "d3d11" else
+          {"type": "DIRECT", "owner": device, "nodes": 1, "removedReason": 0},
+          "graphics queue or device")
+    return call
+
+
 def replay(base, pins_sha256):
     pins = document(read(base / "pins.json", pins_sha256))
     require(set(pins) == FILES, "evidence set")
@@ -204,7 +238,7 @@ def replay(base, pins_sha256):
     trace, submit, visible = (files[n] for n in ("lineage.json", "submission.json", "visibility.json"))
     fields(trace, "client server compositor servers connections checkpoints selection argv layers "
                   "lostEvents selectionChanges open close exited exitCode")
-    fields(submit, "key api client runtime adapter created submitted destroyed calls projection")
+    fields(submit, "key api client runtime adapter systemId created submitted destroyed calls projection")
     fields(visible, "key compositor source ticks eyes")
     key = submit["key"]
     check_key(key)
@@ -263,8 +297,9 @@ def replay(base, pins_sha256):
     exact(submit["client"], client, "submission owner")
     exact(submit["runtime"], images["client"], "wrong OpenXR runtime")
     exact(submit["adapter"], key["luid"], "adapter mismatch")
+    query = check_graphics(files["graphics.json"], submit, trace["open"])
     exact(submit["calls"], [[op, 0] for op in (
-        "xrCreateInstance", "xrGetSystem", "xrCreateSession", "xrBeginSession",
+        "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
         "xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
     exact(submit["projection"], {"layers": 1, "views": ["L", "R"], "shouldRender": True,
