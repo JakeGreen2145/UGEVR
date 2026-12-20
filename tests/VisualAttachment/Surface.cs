@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 namespace UnityEngine.SceneManagement
@@ -23,7 +24,22 @@ namespace UnityEngine
     }
 
     public class Component : Object { public GameObject gameObject; }
-    public sealed class MeshRenderer : Component { }
+    public sealed class Material : Object { public Color color; }
+    public record struct Color(float r, float g, float b, float a);
+    public class Renderer : Component
+    {
+        public Transform transform => gameObject.transform;
+        public bool forceRenderingOff;
+        public ShadowCastingMode shadowCastingMode;
+        Material[] slots = new Material[0];
+        public Material[] sharedMaterials
+        {
+            get => (Material[])slots.Clone();
+            set => slots = (Material[])value.Clone();
+        }
+    }
+    public sealed class MeshRenderer : Renderer { }
+    public sealed class SkinnedMeshRenderer : Renderer { }
     public sealed class MeshFilter : Component { }
     public class Collider : Component
     {
@@ -95,4 +111,9 @@ namespace UnityEngine
         }
         public T[] GetComponents<T>() => (T[])(object)Attached.ToArray();
     }
+}
+
+namespace UnityEngine.Rendering
+{
+    public enum ShadowCastingMode { Off, On, TwoSided, ShadowsOnly }
 }

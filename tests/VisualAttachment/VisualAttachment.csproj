@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AuthoringRendererScope.cs;../../src/AuthoringMaterialScope.cs;../../src/AuthoringMaterialSetScope.cs" />
+    <Compile Include="../../diagnostics/UnityAttachment/AttachmentOwnershipProbe.cs" />
     <Compile Include="../../sdk/examples/ProfileHmdStartup.cs" />
     <Compile Include="../../src/AuthoringNearbySelection.cs" />
     <Compile Include="../../src/AuthoringBrowser.cs;../../src/AuthoringSelector.cs;../../src/VisualAttachment.cs;../../src/StoredVisualAttachment.cs;../../src/RebindingVisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />

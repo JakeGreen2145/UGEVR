@@ -147,6 +147,7 @@ Check(replacement.transform.Writes == 2, "no dead wrapper writes");
 Restored();
 Console.WriteLine("Visual attachment checks passed");
 ReattachmentChecks.Run();
+OwnershipProbeChecks.Run();
 NearbyAttachmentChecks.Run();
 VisualAttachmentResetChecks.Run();
 if (args.Length == 2 && args[0] is "--profile-startup" or "--profile-startup-relaunch")
