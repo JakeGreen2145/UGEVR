@@ -757,9 +757,45 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                         openxr_offline.run(name)
                     self.assertEqual(run.call_count, failed + 1)
 
+    def test_scripted_gamma_preserves_offline_checks_and_requires_exact_pr_head(self):
+        coverage = {
+            "d3d11-frame-warp": ["tests/native/OpenXRD3D11FrameContract.cpp"],
+            "d3d11-scheduler-warp": ["tests/native/OpenXRD3D11HostContract.cpp"],
+            "probe-color-report": ["scripts/Read-UnityOpenXRColor.ps1", "scripts/Test-UnityOpenXRColorReport.ps1"],
+        }
+        for name, paths in coverage.items():
+            self.assertEqual(r.CATALOG["tests"][name]["paths"], paths)
+            for path in paths:
+                self.assertIn(name, r.plan(subject(path))["tests"])
+
+        check = "openxr-scripted-gamma-d3d11"
+        self.assertEqual(r.CATALOG["tests"][check], dict(resource="gpu", argv=[], paths=[], held=False))
+        paths = [p for group in coverage.values() for p in group]
+        paths.extend(("src/OpenXRD3D11Instance.cpp", "tests/OpenXRBuiltInSurface.cs",
+                      "diagnostics/UnityOpenXR/OpenXRProbe.cs", "diagnostics/steamxr_evidence.py",
+                      "docs/openxr-d3d11-host.md"))
+        s = dict(subject(*paths), pr=707, head="a10e6dc6cbc3d301003b5559daec0b3845dfed21")
+        plan = r.plan(s)
+        self.assertEqual(plan["route"], "mixed")
+        self.assertEqual(plan["exclusive"], [check])
+        self.assertEqual(plan["tests"], sorted(set(coverage) | {
+            "controller", "depth-warp", "evidence", "integrity", "links",
+            "probe-compile", "probe-loader", "probe-report", "syntax",
+        }))
+        self.assertIsNotNone(r.exclusive_test(s, digest(plan), check))
+
+        stale = dict(s, head="a10e6dc6" + "f"*32)
+        unrelated = dict(s, pr=999990)
+        self.assertEqual(r.plan(stale)["route"], "triage")
+        for invalid in (stale, unrelated):
+            other_plan = r.plan(invalid)
+            self.assertEqual(other_plan["exclusive"], [])
+            self.assertIsNone(r.exclusive_test(invalid, digest(other_plan), check))
+        self.assertIsNone(r.exclusive_test(s, digest(r.plan(stale)), check))
+
     def test_exact_history_and_held_jobs(self):
         jobs = r.CATALOG["historical"]
-        self.assertEqual({row["pr"] for row in jobs.values()}, {234, 239, 245, 246, 258, 286, 291, 292, 303, 705})
+        self.assertEqual({row["pr"] for row in jobs.values()}, {234, 239, 245, 246, 258, 286, 291, 292, 303, 705, 707})
         held = set()
         for request, old in jobs.items():
             feature = r.FEATURES.get(str(old["pr"]))

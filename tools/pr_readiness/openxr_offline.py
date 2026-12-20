@@ -10,6 +10,12 @@ import tempfile
 # No caller arguments reach PowerShell. In particular the default probe mode
 # compiles references and runs the refusal contract, never -RunPlayer.
 CHECKS = {
+    "d3d11-frame-warp": ("Test-OpenXRD3D11Frame", (
+        b"PASS OpenXR scripted dispatch + D3D11 WARP: projection, readback, refusal and recovery",)),
+    "d3d11-scheduler-warp": ("Test-OpenXRD3D11Scheduler", (
+        b"Scheduler passed with delayed commands, scripted host and CPU WARP.",)),
+    "probe-color-report": ("Test-UnityOpenXRColorReport", (
+        b"Color report passed all eight cases and rejection controls.",)),
     "d3d12-session-warp": ("Test-OpenXRD3D12Session", (
         b"PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart and deferred cleanup",)),
     "depth-evidence": ("Test-UnityMatchedDepthEvidence", (b"Matched depth evidence controls passed.",)),
