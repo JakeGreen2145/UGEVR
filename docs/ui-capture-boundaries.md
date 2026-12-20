@@ -66,10 +66,36 @@ private eye textures demonstrates exclusion only. Capturing the whole
 desktop or replaying arbitrary game callbacks would include content outside
 the owned HUD and can run unrelated code.
 
-A bounded candidate is a cooperative host that owns an explicitly named
-draw routine and can draw its authored controls to a private target without
-re-entering the desktop callback. An independent target oracle would
-require the owned marker, a transparent outside region, and absence of an
-unrelated desktop repaint marker. The ordinary framebuffer and caller
-graphics state must match before and after. No generic IMGUI adapter or
-offscreen repaint contract is established by the current fixture.
+The cooperative control adds `Ugevr.CooperativeImguiCapture` for a
+host-owned routine that can draw directly to an explicit `RenderTexture`.
+It does not call the desktop `OnGUI` handler. The host calls it between
+camera renders with a created private target, passes its ordinary target
+for alias rejection, and selects the private pass explicitly. Calling
+`Render(false, ordinaryTarget)` skips the draw and the clear.
+
+The scope clears the private target to transparent black, invokes the
+routine once, and restores the active target, sRGB write flag, culling
+flag, and GL matrix stack even when the clear or routine throws. It refuses
+an active camera, a shared target, reentry, and off-thread calls. A routine
+that replaces the active target invalidates the sample. This is cooperative
+ownership. The host must draw only to the supplied target and keep any
+additional GL operations balanced. A failure means the target should not
+be used for that sample.
+
+The managed-only fixture can emit a synthetic capture for independent
+replay. Use a fresh output directory outside the checkout.
+
+```powershell
+dotnet run --project tests/ManagedBoundary -c Release -- --cooperative-imgui X:/private/new-imgui-control
+python -B -m diagnostics.replay_cooperative_imgui_evidence X:/private/new-imgui-control
+```
+
+Replay checks exactly one authored blue rectangle on a transparent
+background, exact equality of the two ordinary control frames, and the
+trace from the restoration assertions. Synthetic negatives cover missing
+or leaked pixels and missing failure-restoration evidence. Separately, the
+reader's `--retained` mode checks the 16 existing #580 eye images and route
+trace for desktop repaint exclusion. That result comes from the controlled
+player. The private capture's pixels are managed stand-ins. No stock
+offscreen `OnGUI` repaint, arbitrary game IMGUI extraction, or headset
+composition has been qualified.
