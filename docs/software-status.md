@@ -297,7 +297,8 @@ The managed [uGUI navigation fixture](ugui-pointer.md) exercises opt-in
 release submission, ordered-input gaps, and foreign selection protection.
 Managed pointer tests also cover cancellation of a press or drag when a
 buffered sample is missing. Callback edits to public hover data cannot add
-foreign exit recipients or suppress owned cleanup.
+foreign exit recipients or suppress owned cleanup. Managed scroll tests
+also cover stale hits after callbacks and preservation of the authored delta.
 
 ### Installation and recovery
 

@@ -201,6 +201,22 @@ namespace Ugevr
             }
         }
 
+        void Scroll(GameObject leaf, Vector2 point, Vector2 delta)
+        {
+            if (!data.position.Equals(point) || data.pointerCurrentRaycast.gameObject != leaf ||
+                data.pointerCurrentRaycast.module != caster) return;
+            var target = Handler<IScrollHandler>(leaf);
+            if (!target) return;
+
+            // Hover, press and release handlers can change the UI before scroll.
+            var refreshed = Pick();
+            if (refreshed.gameObject != leaf || !Current() || !data.position.Equals(point) ||
+                Handler<IScrollHandler>(leaf) != target) return;
+            data.pointerCurrentRaycast = refreshed;
+            data.scrollDelta = delta;
+            ExecuteEvents.Execute(target, data, ExecuteEvents.scrollHandler);
+        }
+
         void Reset()
         {
             armed = held = positioned = false;
@@ -304,11 +320,7 @@ namespace Ugevr
                 else if (!pressed && held && armed) Release(true);
                 held = pressed;
                 if (!pressed) armed = true;
-                if (armed && Current() && scroll.sqrMagnitude > 0)
-                {
-                    var target = Handler<IScrollHandler>(leaf);
-                    if (target) ExecuteEvents.Execute(target, data, ExecuteEvents.scrollHandler);
-                }
+                if (armed && Current() && scroll.sqrMagnitude > 0) Scroll(leaf, point, scroll);
             }
             catch { cancelled = true; throw; }
             finally

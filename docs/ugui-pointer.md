@@ -148,6 +148,9 @@ release or scroll. A later neutral sample is required before another press.
 Cleanup sends the owed up, end-drag and exit events without click or drop.
 Hover dispatch uses the adapter's own path. Event callbacks may inspect the
 public hover data, but editing it cannot add a recipient or remove owed exits.
+Scroll rechecks the authored pointer position, current hit and handler after
+callbacks. A changed hit drops the event, and a stable hit receives the
+original scroll delta.
 
 ## Offline replay
 
