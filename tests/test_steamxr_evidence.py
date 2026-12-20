@@ -109,6 +109,14 @@ class SteamXREvidence(unittest.TestCase):
                  orientationValid=True, positionValid=True),
             dict(call="xrEndFrame", result=0, session=81, ticks=70, displayTime=77777777,
                  space=91, projectionSlices=[0, 1])])
+        views = [
+            dict(eye="L", position=[-0.032, 1.6, -0.1], orientation=[0, 0, 0, 1],
+                 fov=[-0.85, 0.75, 0.8, -0.7]),
+            dict(eye="R", position=[0.032, 1.6, -0.1], orientation=[0, 0, 0, 1],
+                 fov=[-0.75, 0.85, 0.8, -0.7])]
+        self.docs["views.json"] = dict(
+            key=key, located=dict(session=81, space=91, displayTime=77777777, ticks=63, views=views),
+            projected=dict(session=81, space=91, displayTime=77777777, ticks=70, views=views))
         self.docs["visibility.json"] = dict(key=key, compositor=comp, source="compositor-stereo",
                                             ticks=80, eyes=dict(L=grid("L"), R=grid("R")))
         self.docs = json.loads(json.dumps(self.docs))  # independent snapshots for mutations
@@ -244,7 +252,7 @@ class SteamXREvidence(unittest.TestCase):
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -351,7 +359,7 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
 
@@ -384,6 +392,52 @@ class SteamXREvidence(unittest.TestCase):
             other["submission.json"]["session"] = 82
             with self.assertRaisesRegex(ValueError, "different created session"):
                 evidence.replay(self.base, self.save(other))
+
+    def test_pinned_projection_views(self):
+        for api, pin in (
+            ("d3d11", "c88b68281290a16c6dea84c543b9196cab265fabf352d857181f5c242fff446c"),
+            ("d3d12", "20e06f33274cd8c3b4daadef6961a25375c0b435d5556b7ca4aad2fc92f4cae3"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            self.assertEqual(sha((self.base / "views.json").read_bytes()), pin)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["viewsSha256"], result["openXRBindingVerified"]))
+            for stage in ("projected", "located"):
+                other = copy.deepcopy(self.docs)
+                other["views.json"][stage]["session"] = 82
+                with self.assertRaisesRegex(ValueError, stage + " view session"):
+                    evidence.replay(self.base, self.save(other))
+
+    def test_rehashed_projection_views(self):
+        for path, value in (
+            ("key frame", 6), ("located ticks", 62), ("projected displayTime", 77777778),
+            ("located space", 92), ("projected views 0 eye", "R"),
+            ("projected views 1 fov 0", -0.85), ("located views 0 position 0", 0.032),
+            ("located views 1 orientation", [0, 1, 0, 0]), ("projected views", []),
+        ):
+            with self.subTest(path=path):
+                docs = copy.deepcopy(self.docs)
+                target = docs["views.json"]
+                *parents, field = [int(k) if k.isdigit() else k for k in path.split()]
+                for k in parents:
+                    target = target[k]
+                target[field] = value
+                with self.assertRaises(ValueError):
+                    evidence.replay(self.base, self.save(docs))
+
+        # Matching both observations is insufficient for malformed geometry.
+        for field, values in (("orientation", [0, 0, 0, 0]), ("position", [True, 0, 0]),
+                              ("position", [1e39, 0, 0]), ("fov", [0, 0, 1, -1]),
+                              ("fov", [-1, 1, -1, 1]), ("fov", [-2, 1, 1, -1])):
+            with self.subTest(field=field, values=values):
+                docs = copy.deepcopy(self.docs)
+                for stage in ("located", "projected"):
+                    docs["views.json"][stage]["views"][0][field] = values
+                with self.assertRaises(ValueError):
+                    evidence.replay(self.base, self.save(docs))
 
     def test_rehashed_frame_events(self):
         for index, field, value in (

@@ -86,6 +86,7 @@ transport and compositor records alongside it. On Windows, replay with
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| views.json | Located and submitted per-eye poses and fields of view for that frame. |
 | frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
 | visibility.json | Independent compositor capture for that exact frame and both eyes. |
 
@@ -110,6 +111,20 @@ Older bundles without these observations fail replay. Never reconstruct
 them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
 check consistency even when altered files have new hashes. Original
 observation and authentication remain prerequisites for external evidence.
+
+### Stereo projection views
+
+For the flat fixture, retain a separate `views.json` with the frame `key` and
+two observations. Capture `located` from the returned stereo views and
+`projected` from the actual projection layer passed to end frame. Each
+records the corresponding call?s `session`, `space`, `displayTime`, return
+`ticks` and ordered `views`. Each view contains `eye` (L then R), `position`
+(XYZ metres), `orientation` (XYZW quaternion, squared norm within 0.0001
+of one) and `fov` (left, right, up, down in radians). Use identical numeric
+encoding for unchanged geometry. This fixture requires ordered angles
+strictly inside ??/2 and unchanged poses and frusta. It excludes flipped
+projections and late pose adjustments. A missing observation fails replay.
+Even a match cannot prove that a producer independently captured both calls.
 
 ### Selected frame and session
 
