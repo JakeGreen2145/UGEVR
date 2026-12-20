@@ -90,6 +90,11 @@ namespace Ugevr
             currentConflict=true;
             throw new InvalidOperationException(GameplayRefusal);
         }
+        internal static string DeviceLayoutName(string prefix,string token)
+        {
+            // Input System 1.0.2 parses trailing digits as Int32 when any peer exists.
+            return prefix+token+"Pad";
+        }
         PublicOwnedGamepad(string reason) {unavailable=reason;CleanupStatus="not_created";}
         internal PublicOwnedGamepad(Assembly assembly,bool pinnedTokens,string prefix,OwnedGamepadButton target)
             :this(assembly,pinnedTokens,prefix,target,false) {}
@@ -104,10 +109,11 @@ namespace Ugevr
             this.cancelState=cancelState;
             this.dualState=dualState;
             unavailable="";CleanupStatus="not_created";
-            identity="ugevr-synthetic-"+Guid.NewGuid().ToString("N");
+            var token=Guid.NewGuid().ToString("N");
+            identity="ugevr-synthetic-"+token;
             if(String.IsNullOrEmpty(prefix) || prefix.Length>64) throw new ArgumentException("Invalid owned layout prefix.");
             foreach(char c in prefix) if(!((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_')) throw new ArgumentException("Invalid owned layout prefix.");
-            layoutName=prefix+identity.Substring(16);
+            layoutName=DeviceLayoutName(prefix,token);
             padType=assembly.GetType("UnityEngine.InputSystem.Gamepad",true);
             stateType=assembly.GetType("UnityEngine.InputSystem.LowLevel.GamepadState",true);
             descriptionType=assembly.GetType("UnityEngine.InputSystem.Layouts.InputDeviceDescription",true);

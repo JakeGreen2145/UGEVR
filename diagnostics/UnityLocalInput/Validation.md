@@ -101,3 +101,17 @@ Evidence retained at `X:\local-input-d1206b2`.
 | build-exit.json | `30c18438034e90d8c822bb815145a1378a6203dd4095ea180ba9d556b79a6f54` |
 | cleanup.json | `a88ca15798cf2b09436e4a7cb6ec93d61223f3810757e72e35aaab9534cb365f` |
 | queue-receipt.json | `3aeb5f1dc13c77e4f4e99ed5e7b1037ace94cfbad4e1b5b777e1105ad0a7e5a7` |
+
+## Input System 1.0.2 device naming
+
+The #624 j2 player exited 1 in `StringHelpers.MakeUniqueName` during the
+owned add. Its log did not record the generated name. With a peer present,
+`InputManager` checks uniqueness even for unrelated names. The description
+overload supplies no explicit device name, so the builder uses the matched
+layout name. A long decimal tail on the random token can overflow the
+Int32 parser before any comparison.
+
+The layout now ends in `Pad`. The synthetic interface and serial retain the
+original token. The managed gamepad checks exercise a twelve-digit tail,
+the fixture matcher and restoration of the peer. A fresh player run is
+still needed to verify callback delivery. Both earlier attempts remain failed.
