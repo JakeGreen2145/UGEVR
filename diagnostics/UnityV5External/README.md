@@ -134,16 +134,30 @@ the same session, exact observer and server identities, a matching IPC
 timeline, capture timestamp, clean shutdown and independent review. A
 client screenshot, generated eye image or reconstructed grid is insufficient.
 
-Pass the **entire** ordered result of `receipt.submitted` as `projections`
-to `steamxr_collector_evidence.verify_collection(base, pins_sha256,
-journal_sha256, projections)`. Pin the player log separately. The journal
-binds `present.bgra` to one compositor frame ID and adapter LUID. Require
-that LUID to equal the independently expected adapter and the submitted
-key's LUID. Call `receipt.match_witness` on the same 48 keys and the
-verified `visibility.json` object, not the collector's summary.
-Require one unambiguous selected projection across all 96 eye masks,
-the same key from `receipt.match_witness` and the shared SteamXR replay,
-and both sampled eyes from the original compositor surface. Preserve the
+For a retained comparison use `receipt.compare_presentation`. Supply the
+session directory and independently pinned `pins_sha256`, `journal_sha256`,
+`player_sha256`, client process identity, adapter LUID and `expected_present`.
+The last input must come from the original presentation producer separately
+from the observer journal. It contains the compositor process identity,
+`frameId`, `ticks`, `luid`, `format`, `width`, `height`, `pitch` and `sha256`
+of the entire top-down BGRA8 surface including padding. Keep the compositor
+frame ID distinct from the selected client frame number. Never reconstruct
+this input from the observer, player or grid.
+
+The comparison requires one matching journal event, then runs the shared
+verifier against the same journal digest. It joins all 48 retired rows to
+the independently sampled eyes, requires an unambiguous match across the
+96 masks, and checks the selected projection against the native submission.
+A changed corner pixel outside the grid must fail against the original
+surface digest even if the observer digest is updated. The synthetic test
+selects client frame 7 from presentation 1200 and checks that removing the
+presentation also fails with the full client log intact.
+
+Both `producerProvenanceVerified` and `openXRBindingVerified` remain false.
+Matching files cannot establish who acquired the surface, when the writer
+finished or when the reader released it for reuse. These are separate
+[producer requirements](../../docs/openxr-final-surface-evidence.md).
+Preserve the
 raw player log, surface, observer timeline, process and driver inventories,
 numeric exits and cleanup evidence. Report the selected frame only.
 Consistency of a replay cannot authenticate how the pixels were collected

@@ -1,7 +1,11 @@
+import copy
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+
+from tests import test_steamxr_evidence as fixtures
 
 from . import receipt
 
@@ -72,3 +76,55 @@ class External(unittest.TestCase):
                     dict(eyes=dict(self.eyes, L=[[127]*3]*16))):
             with self.assertRaises(ValueError):
                 receipt.match_witness(projections, dict(witness, **bad))
+
+    def test_producer_boundary(self):
+        case = fixtures.SteamXREvidence()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.configure_v5()
+        pins = case.save(case.docs)
+        journal = case.capture()
+        present = journal["events"][4]
+        expected = copy.deepcopy({k: v for k, v in present.items() if k not in ("kind", "sequence")})
+        luid = expected["luid"]
+        lines = [f"V5_EXTERNAL begin {case.base.name} 9500 30"]
+        for n in range(1, 49):
+            t = n * 11111111
+            codes = [fixtures.sha(f"1:{n}:{t}:{eye}".encode())[:4] for eye in "LR"]
+            lines.append(f"V5_EXTERNAL retired 1 1 1 {n} {t} {luid} {codes[0]} {codes[1]}")
+        lines += ["V5_EXTERNAL xrRequestExitSession=0", "V5_EXTERNAL STOPPING xrEndSession=0",
+                  "V5_EXTERNAL closed 48 96"]
+        log = "\n".join(lines).encode()
+        (case.base / "player.log").write_bytes(log)
+
+        def compare(producer=expected):
+            raw = json.dumps(journal).encode()
+            (case.base / "observer.json").write_bytes(raw)
+            return receipt.compare_presentation(
+                case.base, pins_sha256=pins, journal_sha256=fixtures.sha(raw),
+                player_sha256=fixtures.sha(log), client=case.docs["lineage.json"]["client"],
+                luid=luid, expected_present=producer)
+
+        result = compare()
+        self.assertEqual((48, 7, 1200), (result["retiredPairs"], result["key"]["frame"],
+                                       result["compositorFrameId"]))
+        self.assertEqual(result["surfaceSha256"], expected["sha256"])
+        self.assertFalse(result["openXRBindingVerified"])
+        self.assertFalse(result["producerProvenanceVerified"])
+        for change in (dict(frameId=7), dict(frameId=1200.0), dict(ticks=81), dict(pitch=8192),
+                       dict(luid="1111222233334444"), dict(compositor=dict(expected["compositor"], pid=123))):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "producer"):
+                compare(dict(expected, **change))
+        # A complete client log and visibility summary cannot replace the original event.
+        journal["events"].remove(present)
+        with self.assertRaisesRegex(ValueError, "one presentation"):
+            compare()
+        journal["events"].insert(4, present)
+        # Change an unsampled corner and re-pin the observer, preserving every grid cell.
+        path = case.base / "present.bgra"
+        data = bytearray(path.read_bytes())
+        data[0] ^= 1
+        path.write_bytes(data)
+        present["sha256"] = fixtures.sha(data)
+        with self.assertRaisesRegex(ValueError, "producer and observer disagree"):
+            compare()
