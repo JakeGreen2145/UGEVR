@@ -267,9 +267,12 @@ Record the same session ID in each observation.
 * Record the [D3D11 scheduler's](../src/OpenXRD3D11Scheduler.cs) linear
   scene selection as `linearScene` and use null for V5. Both paths
   prefer an exact RGBA8 UNORM (28) copy anywhere in the returned list.
-  Only [linear D3D11](../src/OpenXRD3D11Session.cpp) can fall back to
-  the first RGBA8 or BGRA8 sRGB entry (29 or 91) using `linear-to-srgb`.
-  An ordinary copy uses `copy`.
+  An ordinary 28 copy uses `copy`. When 28 is absent, [D3D11](../src/OpenXRD3D11Session.cpp)
+  chooses the first 29 or 91 for a known scene. Linear uses `linear-to-srgb`.
+  Only an observed Gamma route adds `gammaScene: true` alongside
+  `linearScene: false`, fixed across recovery. Expect `gamma-rgba-copy`
+  for 29 or `gamma-bgra-pack` for 91. The latter needs both source SRVs.
+  A false Linear flag alone does not establish Gamma.
 * Both source textures must agree. For the linear RGBA8 eye textures,
   [D3D11](../src/OpenXRD3D11Transfer.cpp) also accepts typeless RGBA8
   storage (27). A typeless destination must match the selected family

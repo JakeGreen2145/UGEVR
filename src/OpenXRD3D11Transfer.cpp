@@ -45,8 +45,16 @@ static bool CreatePass(ID3D11Device* device, ComPtr<ID3D11VertexShader>& vertex,
     return ready;
 }
 
-bool SrgbTransfer::Initialize(ID3D11Device* device) noexcept {
-    return CreatePass(device, vertex, pixel, deferred, false);
+bool SrgbTransfer::Initialize(ID3D11Device* device, SceneColor scene, DXGI_FORMAT format) noexcept {
+    if (!device || destination != DXGI_FORMAT_UNKNOWN ||
+        (format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
+        (scene != SceneColor::Linear && scene != SceneColor::Gamma)) return false;
+    // Gamma codes already have the desired encoding. BGRA needs only a channel repack.
+    byteCopy = scene == SceneColor::Gamma && format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    repack = scene == SceneColor::Gamma && !byteCopy;
+    if (!byteCopy && !CreatePass(device, vertex, pixel, deferred, false)) return false;
+    destination = format;
+    return true;
 }
 
 bool FloatDepthTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
@@ -121,14 +129,26 @@ bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
     srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     srv.Texture2D.MipLevels = 1;
     D3D11_RENDER_TARGET_VIEW_DESC rtv{};
-    rtv.Format = desc.Format;
+    // Never alias a typed runtime sRGB image as UNORM. Pack Gamma into a
+    // private same-family array, then copy its bytes without another encode.
+    if (repack) {
+        D3D11_TEXTURE2D_DESC prior{};
+        if (packed) packed->GetDesc(&prior);
+        if (prior.Width != desc.Width || prior.Height != desc.Height) {
+            auto scratch = desc;
+            scratch.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            scratch.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(device->CreateTexture2D(&scratch, nullptr, &packed))) return false;
+        }
+    }
+    rtv.Format = repack ? DXGI_FORMAT_B8G8R8A8_UNORM : desc.Format;
     rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
     for (UINT i = 0; i < 2; ++i) {
         rtv.Texture2DArray = {0, i, 1};
         if (FAILED(device->CreateShaderResourceView(i ? right : left, &srv, &inputs[i])) ||
-            FAILED(device->CreateRenderTargetView(target, &rtv, &outputs[i]))) return false;
+            FAILED(device->CreateRenderTargetView(repack ? packed.Get() : target, &rtv, &outputs[i]))) return false;
     }
-    // The typed RTV encodes RGB once and packs channels. Alpha stays linear.
+    // Only Linear uses sRGB RTV encoding. Both preserve alpha.
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0, 1};
     deferred->RSSetViewports(1, &viewport);
     deferred->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -138,6 +158,10 @@ bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
         deferred->PSSetShaderResources(0, 1, inputs[i].GetAddressOf());
         deferred->OMSetRenderTargets(1, outputs[i].GetAddressOf(), nullptr);
         deferred->Draw(3, 0);
+    }
+    if (repack) {
+        deferred->OMSetRenderTargets(0, nullptr, nullptr);
+        deferred->CopyResource(target, packed.Get());
     }
     ComPtr<ID3D11CommandList> commands;
     const auto result = finish ? finish(deferred.Get(), &commands) : deferred->FinishCommandList(FALSE, &commands);
@@ -171,8 +195,8 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
         return TransferResult::MissingInput;
     if (left == right || left == waitedImage || right == waitedImage)
         return TransferResult::AliasedTexture;
-    if (conversion && (encoding != EyeEncoding::LinearRGBA8 ||
-        (negotiated != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && negotiated != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)))
+    if (conversion && (encoding != EyeEncoding::LinearRGBA8 || !conversion->Matches(negotiated) ||
+        negotiated == DXGI_FORMAT_UNKNOWN))
         return TransferResult::FormatMismatch;
 
     // Validate the complete pair before queuing even the first slice.
@@ -204,7 +228,7 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
             if ((!conversion && target.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
                 !MatchesStorage(desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM))
                 return TransferResult::FormatMismatch;
-            if (conversion && !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE))
+            if (conversion && !conversion->ByteCopy() && !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE))
                 return TransferResult::UnsupportedLayout;
             if (texture == left) leftFormat = desc.Format;
             if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
@@ -226,7 +250,7 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
     ID3D11DeviceContext* context = nullptr;
     sessionDevice->GetImmediateContext(&context);
     bool issued = true;
-    if (conversion) issued = conversion->Draw(sessionDevice, context, left, right, waitedImage, target);
+    if (conversion && !conversion->ByteCopy()) issued = conversion->Draw(sessionDevice, context, left, right, waitedImage, target);
     else {
         // One mip per slice, so the eye index is the destination subresource.
         context->CopySubresourceRegion(waitedImage, 0, 0, 0, 0, left, 0, nullptr);

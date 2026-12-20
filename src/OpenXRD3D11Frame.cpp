@@ -17,7 +17,7 @@ XrResult D3D11Frame::Initialize() {
         result = Images(owner.depth, depthImages);
         if (result != XR_SUCCESS) return result;
     }
-    if (owner.convert && !conversion.Initialize(owner.device))
+    if (owner.fallback != SceneColor::Exact && !conversion.Initialize(owner.device, owner.fallback, owner.format))
         return XR_ERROR_FEATURE_UNSUPPORTED;
     images.swap(colors);
     return XR_SUCCESS;
@@ -201,7 +201,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         }
     }
     transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding,
-        owner.format, owner.convert ? &conversion : nullptr);
+        owner.format, owner.fallback != SceneColor::Exact ? &conversion : nullptr);
     if (transfer != TransferResult::CopiesIssued) return false;
     if (owner.depth) {
         const auto& z = eyes.depth;

@@ -11,8 +11,8 @@ Missing methods raise NotSupportedException naming the required Unity API.
 Older builds still need the base CommandBuffer and RenderTexture APIs.
 
 The default constructor requires the requested format. A producer that
-renders linear values to two non-sRGB ARGB32 views can pass format 28 and
-`allowSrgbFallback: true`. Only an active Linear project enables the
+renders known scene values to two non-sRGB ARGB32 views can pass format 28 and
+`allowSrgbFallback: true`. Only an active Linear or Gamma project enables the
 [sRGB fallback](openxr-d3d11-host.md). The scheduler rechecks the color
 space and both views before queueing that producer's pair.
 

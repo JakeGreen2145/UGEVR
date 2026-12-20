@@ -30,7 +30,7 @@ struct RunningStereo {
     ID3D11Device* device;
     XrEnvironmentBlendMode blend;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    bool convert = false;
+    SceneColor fallback = SceneColor::Exact;
     XrSwapchain depth{};
     uint32_t width = 0, height = 0;
 };

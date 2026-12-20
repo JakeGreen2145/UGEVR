@@ -32,6 +32,17 @@ format. A differently typed image, even in the same family, is refused.
 The exact path preserves bytes and row order. There is no scaling, UV flip,
 alpha processing or MSAA resolve.
 
+### Gamma scene to sRGB
+
+The Unity view is non-sRGB in both scene modes. In Gamma its bytes already
+represent display codes. For 29, direct subresource copies preserve them.
+For 91, the shader loads the RGBA8 UNORM views without decoding and writes
+two BGRA8 UNORM slices in a generation-owned intermediate. The command
+list unbinds the views and copies the array to the compatible waited BGRA
+image. No UNORM alias of a typed sRGB target is required. The consumer's
+sRGB read decodes RGB once. Alpha is always an ordinary UNORM channel.
+The transfer never toggles Unity render state or resolves multisampling.
+
 ### Linear scene to sRGB
 
 The [Built-in route](openxr-d3d11-host.md) permits conversion only when
@@ -59,6 +70,6 @@ The standalone executable requests only D3D11 WARP. It reads staging rows for bo
 
 The scheduler contract additionally drives the production host through a
 scripted loader. It compares every output pixel to a CPU sRGB calculation
-within one code value for RGB and exactly for alpha. It checks the original
+within one code value for Linear RGB. Gamma and alpha must match exactly. It checks the original
 eyes, restored topology, refusal sentinels and release/end order. These
 synthetic checks do not establish external runtime or headset presentation.

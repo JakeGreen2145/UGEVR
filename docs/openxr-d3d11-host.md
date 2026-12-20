@@ -49,13 +49,17 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   or 91 (BGRA sRGB). The scheduler opts in through `UgevrXr11CreateLinearScene`.
   Keep camera output linear. Custom effects that already apply a display
   transfer function are outside this contract. The host cannot detect them.
-* Gamma and unknown projects keep the existing 28-only path. An unsupported
+* Gamma projects opt in through `UgevrXr11CreateGammaScene`. When 28 is
+  absent, the first listed 29 or 91 wins. The non-sRGB eye views already
+  contain display codes. Copy them for 29 or pack BGRA through a private
+  UNORM array for 91. Neither path applies a second transfer curve.
+* Unknown projects and producers without opt-in still require 28. An unsupported
   list produces stage 15 (Formats), failure -26, before space or swapchain
   creation. Stage 11 (Images) with -26 means incompatible runtime storage.
   At that stage -8 means conversion setup was unavailable. Check feature
   level 10+, deferred context support and the system D3DCompiler_47 DLL.
-* Check for `Submitted` after the callback. A missing shader-resource bind
-  on either eye causes `WriteFailed` and an empty end. Capture the first
+* Check for `Submitted` after the callback. For paths requiring a draw,
+  a missing shader-resource bind on either eye causes `WriteFailed` and an empty end. Capture the first
   failure and all four cleanup results. Do not infer color accuracy from
   successful projection.
 
@@ -64,7 +68,8 @@ CPU WARP [readback](openxr-d3d11-transfer.md). For a controlled player
 check, use a Linear scene with distinct RGB midtones in each eye and a
 loader offering only 29, then only 91. Compare the waited slices before
 release with the expected channel order and sRGB values. A linear byte of
-128 should become about 188. Repeat with Gamma and only 29 to verify refusal.
+128 should become about 188. Repeat both offers with Gamma. The byte must stay
+128 and the alpha codes must be exact. A lone 87 must still be refused.
 The stock black/white probe offers 28 and cannot establish this conversion.
 External runtime and physical presentation remain unverified.
 

@@ -6,6 +6,7 @@ using Event = void (__stdcall *)(int, void*);
 extern "C" {
 __declspec(dllimport) Event UgevrXr11Event();
 __declspec(dllimport) void* UgevrXr11Create(const wchar_t*, Texture*, DXGI_FORMAT);
+__declspec(dllimport) void* UgevrXr11CreateGammaScene(const wchar_t*, Texture*, int);
 __declspec(dllimport) void* UgevrXr11CreateLinearScene(const wchar_t*, Texture*);
 __declspec(dllimport) void* UgevrXr11CreateWithDepth(const wchar_t*, Texture*, int);
 __declspec(dllimport) const char* UgevrXr11DepthWrite(void*, int*, int*);
@@ -100,7 +101,7 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
     const bool alpha = color && wcsstr(argv[2], L"alpha");
     const bool wrongEye = color && wcsstr(argv[2], L"eye");
     const unsigned offer = color ? static_cast<unsigned>(_wtoi(argv[2] + 6)) : 0;
-    auto armColor = Load<int (__cdecl *)(unsigned)>(dll, "ProbeEnableColor");
+    auto armColor = Load<int (__cdecl *)(unsigned)>(dll, gamma ? "ProbeEnableGammaColor" : "ProbeEnableColor");
     if (color) Check(!armColor(10) && armColor(offer) && !armColor(offer) && !enable() && !enableRestart(),
         "exclusive color setup");
     Warp warp;
@@ -108,7 +109,8 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
     Check(!bind(nullptr) && bind(left.Get()) == 1 && !bind(right.Get()), "bind once");
     const bool depth = !wcsncmp(argv[2], L"depth-", 6);
     auto host = depth ? UgevrXr11CreateWithDepth(argv[1], left.Get(), 0) :
-        color && !gamma ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
+        gamma ? UgevrXr11CreateGammaScene(argv[1], left.Get(), 0) :
+        color ? UgevrXr11CreateLinearScene(argv[1], left.Get()) :
         UgevrXr11Create(argv[1], left.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     auto render = UgevrXr11Event();
     Check(host && render, "create host");
@@ -268,7 +270,7 @@ static int RunProbe(wchar_t** argv, Frame* firstFrame = nullptr, const Frame* re
         auto receipt = Load<int (__cdecl *)(unsigned*, unsigned*, unsigned*)>(dll, "ProbeReadColor");
         unsigned actual{}, a{}, b{};
         Check(!receipt(&actual, &a, &b), "no early color result");
-        const bool refuse = offer == 87 || (gamma && offer != 28);
+        const bool refuse = offer == 87;
         LossStatus s{};
         if (refuse) {
             Check(UgevrXr11Read(host, &s) && s.phase == 3 && s.reason == 15 && s.failure == -26 &&

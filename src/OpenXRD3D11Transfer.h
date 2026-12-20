@@ -6,6 +6,8 @@
 namespace ugevr::openxr {
 
 // Only a producer which knows the view encoding may opt into typeless storage.
+// LinearRGBA8 describes the non-sRGB Unity view. Scene values can already be encoded.
+enum class SceneColor { Exact, Linear, Gamma };
 enum class EyeEncoding { Typed, LinearRGBA8 };
 
 enum class TransferResult {
@@ -33,12 +35,18 @@ class SrgbTransfer {
 public:
     using Finish = HRESULT (*)(ID3D11DeviceContext*, ID3D11CommandList**);
     explicit SrgbTransfer(Finish finishCommands = nullptr) noexcept : finish(finishCommands) {}
-    bool Ready() const noexcept { return deferred != nullptr; }
-    bool Initialize(ID3D11Device*) noexcept;
+    bool Ready() const noexcept { return byteCopy || deferred != nullptr; }
+    bool Initialize(ID3D11Device*, SceneColor, DXGI_FORMAT) noexcept;
+    bool ByteCopy() const noexcept { return byteCopy; }
+    bool Matches(DXGI_FORMAT format) const noexcept { return format == destination; }
     bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
               ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
 private:
     const Finish finish;
+    DXGI_FORMAT destination = DXGI_FORMAT_UNKNOWN;
+    bool byteCopy = false;
+    bool repack = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> packed;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;

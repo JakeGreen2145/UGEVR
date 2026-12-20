@@ -136,12 +136,12 @@ class SchedulerContract
         else
         {
             Verify("CPPWL", 0, 0);
-            if (changeScene) QualitySettings.activeColorSpace = ColorSpace.Gamma;
+            if (changeScene) QualitySettings.activeColorSpace = scene == ColorSpace.Gamma ? ColorSpace.Linear : ColorSpace.Gamma;
             Check(scheduler.Pump(Record) == (changeScene ? Scheduler.Pass.Refused : Scheduler.Pass.Submitted));
             Graphics.Run(changeScene ? "-2 " : "LR 1 -2 ");
-            copied = changeScene || noRightView ? 0 : selected == 28 ? 1 : 2;
+            copied = changeScene || noRightView ? 0 : selected == 28 ? 1 : scene == ColorSpace.Gamma ? 3 : 2;
             Verify(changeScene ? "sPWL" : noRightView ? "AwRsPWL" : "AwREPWL", 0, copied);
-            if (copied == 2)
+            if (copied >= 2)
             {
                 Check(scheduler.Pump(Record) == Scheduler.Pass.Submitted);
                 Graphics.Run("LR 2 -3 ");
@@ -234,7 +234,16 @@ class SchedulerContract
         Format(ColorSpace.Linear, 29, 0, 0, 29, allowFallback: false);
         Format(ColorSpace.Linear, 29, 0, 29, 27);
         Format(ColorSpace.Linear, 91, 29, 91, 90);
-        Format(ColorSpace.Gamma, 29, 0, 0, 29);
+        Format(ColorSpace.Gamma, 29, 0, 29, 29);
+        Format(ColorSpace.Gamma, 29, 0, 29, 27);
+        Format(ColorSpace.Gamma, 91, 0, 91, 91);
+        Format(ColorSpace.Gamma, 91, 29, 91, 90);
+        Format(ColorSpace.Gamma, 91, 28, 28, 27);
+        Format(ColorSpace.Gamma, 87, 10, 0, 87);
+        Format(ColorSpace.Gamma, 29, 0, 0, 29, allowFallback: false);
+        Format(ColorSpace.Gamma, 29, 0, 29, 87);
+        Format(ColorSpace.Gamma, 91, 0, 91, 90, noRightView: true);
+        Format(ColorSpace.Gamma, 29, 0, 29, 27, changeScene: true);
         Format(ColorSpace.Gamma, 29, 28, 28, 28);
         Format(ColorSpace.Uninitialized, 91, 0, 0, 91);
         Format(ColorSpace.Linear, 87, 10, 0, 87);

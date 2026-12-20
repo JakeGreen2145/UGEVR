@@ -49,7 +49,7 @@ public:
     D3D11Session& operator=(const D3D11Session&) = delete;
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D11Device*, uint32_t width,
-                              uint32_t height, DXGI_FORMAT, bool linearScene = false, bool depthEnabled = false);
+                              uint32_t height, DXGI_FORMAT, SceneColor scene = SceneColor::Exact, bool depthEnabled = false);
     // Consume one event. False on empty queue or terminal status.
     [[nodiscard]] bool Poll();
     // Explicit opt-in between Create and the first session state event.

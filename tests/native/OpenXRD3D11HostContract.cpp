@@ -88,7 +88,7 @@ extern "C" __declspec(dllexport) void Configure(DXGI_FORMAT first, DXGI_FORMAT s
     test->warp.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
 }
 
-static void VerifySrgb(UINT slice, UINT seed) {
+static void VerifySrgb(UINT slice, UINT seed, bool gamma) {
     auto& warp = test->warp;
     D3D11_TEXTURE2D_DESC desc{};
     image->GetDesc(&desc);
@@ -110,7 +110,8 @@ static void VerifySrgb(UINT slice, UINT seed) {
                 double v = rgb[c] / 255.0;
                 double encoded = v <= .0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - .055;
                 UINT channel = expectedFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? 2 - c : c;
-                Check(std::abs(row[4*x + channel] - std::lround(encoded * 255)) <= 1, "sRGB midtones");
+                if (gamma) Check(row[4*x + channel] == rgb[c], "exact Gamma bytes");
+                else Check(std::abs(row[4*x + channel] - std::lround(encoded * 255)) <= 1, "sRGB midtones");
             }
             Check(row[4*x + 3] == rgb[3], "unchanged alpha");
         }
@@ -122,9 +123,9 @@ extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned reta
     if (trace != expected) std::fprintf(stderr, "expected %s, observed %s\n", expected, trace.c_str());
     Check(trace == expected, "host ordering");
     trace.clear();
-    if (copied == 2) {
-        VerifySrgb(0, 38);
-        VerifySrgb(1, 93);
+    if (copied == 2 || copied == 3) {
+        VerifySrgb(0, 38, copied == 3);
+        VerifySrgb(1, 93, copied == 3);
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         test->warp.context->IAGetPrimitiveTopology(&topology);
         Check(topology == D3D11_PRIMITIVE_TOPOLOGY_LINELIST, "restore Unity pipeline");

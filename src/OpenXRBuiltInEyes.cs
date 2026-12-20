@@ -58,7 +58,7 @@ namespace Ugevr
                 selection = new CameraLifetime(new RenderActivity());
                 Allocate(ref bootstrap, 1, 1);
                 // The owner controls both non-sRGB ARGB32 views. The scheduler
-                // additionally requires a Linear project before allowing conversion.
+                // freezes the active scene encoding before allowing sRGB fallback.
                 scheduler = new Scheduler(trustedLoader, bootstrap, 28, allowSrgbFallback: true);
             }
             catch

@@ -45,6 +45,8 @@ namespace Ugevr
         static extern IntPtr UgevrXr11Create(string path, IntPtr texture, int format);
         [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
         static extern IntPtr UgevrXr11CreateLinearScene(string path, IntPtr texture);
+        [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr UgevrXr11CreateGammaScene(string path, IntPtr texture, int depth);
         [DllImport(Library)] static extern IntPtr UgevrXr11Event();
         [DllImport(Library)] static extern int UgevrXr11Tick(IntPtr token);
         [DllImport(Library)] static extern int UgevrXr11Take(IntPtr token, out Handoff.Prediction prediction);
@@ -57,19 +59,25 @@ namespace Ugevr
         readonly IntPtr token;
         readonly IntPtr callback;
 
-        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat, bool linearScene = false)
+        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat, bool linearScene = false, bool gammaScene = false)
         {
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
+            if (gammaScene && (linearScene || dxgiFormat != 28)) throw new ArgumentException("Invalid Gamma source");
             callback = UgevrXr11Event();
+            int depth = 0;
 #if UGEVR_OPENXR_DEPTH
             depthRequested = dxgiFormat == 28 && Array.Exists(Environment.GetCommandLineArgs(),
                 arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase));
-            if (depthRequested)
-                token = UgevrXr11CreateWithDepth(trustedLoader, deviceTexture, linearScene ? 1 : 0);
-            else
+            if (depthRequested) depth = 1;
 #endif
-            token = linearScene && dxgiFormat == 28 ? UgevrXr11CreateLinearScene(trustedLoader, deviceTexture)
+            if (gammaScene)
+                token = UgevrXr11CreateGammaScene(trustedLoader, deviceTexture, depth);
+#if UGEVR_OPENXR_DEPTH
+            else if (depthRequested)
+                token = UgevrXr11CreateWithDepth(trustedLoader, deviceTexture, linearScene ? 1 : 0);
+#endif
+            else token = linearScene && dxgiFormat == 28 ? UgevrXr11CreateLinearScene(trustedLoader, deviceTexture)
                                                    : UgevrXr11Create(trustedLoader, deviceTexture, dxgiFormat);
             if (token == IntPtr.Zero) throw new InvalidOperationException("D3D11 host creation refused");
         }

@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr auto opaque = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
-bool colorProbe, listed, madeSpace;
+bool colorProbe, gammaProbe, listed, madeSpace;
 unsigned localMode, localEvents, localEmpty;
 unsigned selected, samples[2];
 constexpr int width = 256;
@@ -348,7 +348,7 @@ bool ProjectionMatches(const XrFrameEndInfo& info) {
 bool MarkerColor(UINT slice, const BYTE* p) {
     constexpr int linear[][4] = {{32,128,192,73}, {160,64,96,181}};
     constexpr int encoded[][4] = {{99,188,225,73}, {208,137,165,181}};
-    const bool exact = selected == DXGI_FORMAT_R8G8B8A8_UNORM;
+    const bool exact = gammaProbe || selected == DXGI_FORMAT_R8G8B8A8_UNORM;
     const auto expected = exact ? linear[slice] : encoded[slice];
     for (int c = 0; c < 3; ++c) {
         const int channel = selected == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? 2 - c : c;
@@ -556,6 +556,12 @@ EXPORT int __cdecl ProbeEnableColor(unsigned offer) {
         (offer != 28 && offer != 29 && offer != 91 && offer != 87)) return 0;
     colorProbe = true;
     format = static_cast<DXGI_FORMAT>(offer);
+    return 1;
+}
+
+EXPORT int __cdecl ProbeEnableGammaColor(unsigned offer) {
+    if (!ProbeEnableColor(offer)) return 0;
+    gammaProbe = true;
     return 1;
 }
 
