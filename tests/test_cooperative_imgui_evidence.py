@@ -1,0 +1,61 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from diagnostics.replay_cooperative_imgui_evidence import TRACE, replay_managed, replay_retained
+from tests import test_world_canvas_evidence as world_checks
+
+
+class CooperativeImguiReplayChecks(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        ordinary = bytes((13, 37, 71, 255)) + bytes((16 * 12 - 1) * 4)
+        (self.root / "ordinary-before.rgba").write_bytes(ordinary)
+        (self.root / "ordinary-after.rgba").write_bytes(ordinary)
+        private = bytearray(16 * 12 * 4)
+        for row in range(4, 8):
+            start = (row * 16 + 5) * 4
+            private[start:start + 24] = bytes((0, 0, 255, 255)) * 6
+        (self.root / "private.rgba").write_bytes(private)
+        (self.root / "trace.txt").write_text(TRACE, encoding="utf-8")
+
+    def test_exact_ordinary_and_private_frames(self):
+        result = replay_managed(self.root)
+        self.assertEqual(result["scope"], "managed stand-in")
+        self.assertEqual(result["private_pixels"], 24)
+
+    def test_ordinary_marker_leak_is_refused(self):
+        path = self.root / "ordinary-after.rgba"
+        image = path.read_bytes()
+        path.write_bytes(image[:-4] + bytes((0, 0, 255, 255)))
+        with self.assertRaisesRegex(ValueError, "ordinary pass"):
+            replay_managed(self.root)
+
+    def test_transparent_outside_and_actual_marker_are_required(self):
+        path = self.root / "private.rgba"
+        image = path.read_bytes()
+        interior = (5 * 16 + 6) * 4
+        for case, changed in (("outside", bytes((255, 0, 0, 255)) + image[4:]),
+                              ("interior", image[:interior] + bytes(4) + image[interior + 4:])):
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "private target"):
+                path.write_bytes(changed)
+                replay_managed(self.root)
+
+    def test_failure_restoration_trace_is_required(self):
+        path = self.root / "trace.txt"
+        path.write_text(TRACE.replace("draw-fault-restored\n", ""), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "restoration trace"):
+            replay_managed(self.root)
+
+    def test_retained_overlay_eye_with_desktop_repaint_leak_is_refused(self):
+        evidence = world_checks.WorldCanvasEvidenceChecks()
+        evidence.setUp()
+        self.addCleanup(evidence.doCleanups)
+        self.assertEqual(replay_retained(evidence.root)["frames"], 16)
+        path = evidence.root / "follow-half-0.rgb"
+        data = path.read_bytes()
+        path.write_bytes(bytes((0, 0, 255)) + data[3:])
+        with self.assertRaisesRegex(ValueError, "desktop IMGUI marker"):
+            replay_retained(evidence.root)

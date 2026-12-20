@@ -158,7 +158,7 @@ namespace UnityEngine
     public class RenderTexture : Object
     {
         public int width,height;
-        public bool created=true;
+        public bool created=true,sRGB;
         public bool IsCreated() { return created; }
         static RenderTexture savedActive;
         public static int ActiveQueries;

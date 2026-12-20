@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length>=1 && args.Length<=2 && args[0]=="--cooperative-imgui")
+        {
+            CooperativeImguiChecks.Run(Assert,args.Length==2?args[1]:null);
+            Console.WriteLine("Cooperative IMGUI checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--world-canvas-isolation")
         {
             WorldCanvasIsolationChecks.Run(Assert);
@@ -147,6 +153,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        CooperativeImguiChecks.Run(Assert);
         WorldCanvasIsolationChecks.Run(Assert);
         ScreenCameraHudChecks.Run(Assert);
         OverlayPresentationChecks.Run(Assert);

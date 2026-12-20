@@ -72,6 +72,13 @@ edge. Corresponding world masks stayed identical across HUD placement and
 opacity changes. The owned world-Canvas isolation control remains managed
 evidence. Private-target pixels and IMGUI extraction are still unverified.
 
+**Cooperative IMGUI target.** The [managed draw and replay control](ui-capture-boundaries.md#desktop-imgui-control)
+exercises a host-owned immediate-mode routine on a private target. It
+checks ordinary-pass exclusion, target and graphics-state restoration on
+failures, and an authored synthetic image. Read-only replay of all 16 #580
+eye images separately confirmed desktop repaint exclusion. Private
+IMGUI pixels from a Unity player remain unverified.
+
 The separate [screen-camera adapter](screen-camera-hud-capture.md) requires an authored Canvas, dedicated camera, private layer and target. Managed tests exercised ownership, restoration and refusal. At [`12d6d76`](https://github.com/JakeGreen2145/UGEVR/pull/610), the editor and player exited successfully, but replay rejected the half-opacity capture. Every one of the 3,600 interior pixels had RGBA `(128, 0, 0, 64)`. Both red and alpha had to fall between 126 and 129. The opaque interior matched `(255, 0, 0, 255)`. The capture remains unqualified.
 
 **Flat display and HUD isolation.** The [#532](https://github.com/JakeGreen2145/UGEVR/pull/532) private Mono D3D11 player at `379f978` failed its unrelated desktop HUD check. Staging and the editor exited successfully. The player exited 1 before hiding the HUD or entering flat mode. Of the 62 retained RGB24 files, only the initial stereo pair belongs to the display transition test. Replay did not start. Two cleanup checks found no remaining owned processes. The original log did not identify the field.

@@ -8,6 +8,11 @@ namespace UnityEngine
     static class GL
     {
         public static bool sRGBWrite,invertCulling;
+        public static int MatrixDepth;
+        public static Action<bool,bool,Color> ClearAction;
+        public static void PushMatrix() { MatrixDepth++; }
+        public static void PopMatrix() { MatrixDepth--; }
+        public static void Clear(bool depth,bool color,Color value) { ClearAction?.Invoke(depth,color,value); }
     }
 }
 
