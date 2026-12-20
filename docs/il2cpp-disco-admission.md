@@ -13,6 +13,41 @@ The [manifest comparison](il2cpp-renderer-candidates.md) prioritizes this
 build for investigation. It cannot confirm Built-in rendering, Linear color,
 D3D11, camera ownership or an inactive XR runtime.
 
+## Record the adapter refusal offline
+
+Run the report-only command with the exact retained JSON from `ef81d879`.
+
+~~~powershell
+python -B scripts/inspect_il2cpp.py --disco-capabilities-report <absolute-retained-report.json>
+~~~
+
+The raw report SHA-256 is
+`f1d8629265f18f2c1fd341c960f0878ea07fff346ecf2cadd29878588c151774`.
+The command also rechecks the four-input identity, native version, x64
+evidence, v27 header and absent wrapper. It refuses reserialized reports
+and different build revisions. It reads only the approved report bytes
+and leaves recorded installation paths unopened.
+
+The record lists all 42 distinct host signatures across camera selection
+and pose, eye draw, target restoration, object lifetime, scheduler and
+scene callbacks. Every wrapper body is unknown and native implementation
+is unobserved. The controlled camera paths cannot select a retained
+fallback for this build. Even the recurring pre-render dispatcher,
+callback add/remove path, target setters and command submission remain
+unresolved.
+
+The [cooperative legacy reader](../adapters/Il2Cpp/RetainedApi.cs) can
+select either `Input.GetKey(KeyCode)` or `Input.GetKey(string)` when it
+has exact retained body evidence. Both are outside this report's
+CoreModule inventory. The capability record disables that alternative
+and leaves title input unobserved. The [hosted stereo adapter](../adapters/Il2CppHostedStereo/Plugin.cs)
+uses its controlled OpenXR host inside the chart. That path supplies no
+evidence of a Disco input receiver or permission to start the title.
+
+The next decisive input is attributable CoreModule interop, applicable
+input interop and the matching native producer evidence for this build.
+Until then, unavailable evidence blocks camera and input selection.
+
 ## Per-signature evidence
 
 Every row below has the same three reported values. **Wrapper body**
