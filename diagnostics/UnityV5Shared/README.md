@@ -54,6 +54,31 @@ Sampling can detect an observed mismatch only. A change and reversal
 between samples may escape detection. This test cannot replace a producer
 guarantee against reuse or supply a compositor synchronization contract.
 
+## Reader identity and pixel refusal
+
+Each lease owns a single readback and records its completion and pixel
+counts. The fixture calls the V5 pixel checker serially because its counters
+are shared scratch space. Retirement rechecks the original reader fence
+alongside the shared writer fence and the owner's acknowledgement.
+
+* `foreign-read` completes a second copy of the same target on the same
+  DIRECT queue first. Its own fence reads 1 and both eyes match while
+  the original readback is gated at 0. The imported references stay held.
+  Once the original reaches 1, advancing the unrelated fence to 2 leaves
+  the original result eligible for retirement.
+* `reader-rewind` advances the original reader fence from 1 to 2 after
+  both eyes matched. Retirement refuses and retains both imports.
+  Restoring 1 and acknowledging the original key permits cleanup only.
+* `wrong-right` copies the left viewport into both eyes. The independent
+  packed readback still matches the source. The left slice matches all
+  1,048,576 pixels, while only eight coincident marker bits match on the
+  right. The completed pixel comparison returns `-3`. This allows release
+  after acknowledgement but permanently disqualifies the image.
+
+None of these controls writes a raster or metadata. Only the ordinary
+success case exports files. The experiment exercises local software
+queues with fixture-owned synchronization and no external handles.
+
 ## Retained single-frame control
 
 The positive case retains `retirement.json` separately from `warp.json`
